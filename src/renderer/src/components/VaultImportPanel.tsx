@@ -40,6 +40,8 @@ export function VaultImportPanel() {
   const [isLoading, setIsLoading] = useState(false)
 
   const loadTokenRef = useRef(0)
+  const [isStartingImport, setIsStartingImport] = useState(false)
+  const startingImportRef = useRef(false)
 
   // 1. Load active vault & latest job on mount
   const loadInitialState = useCallback(async () => {
@@ -55,9 +57,8 @@ export function VaultImportPanel() {
         setActiveJob(activeJobRes.job)
       } else {
         const latestJobRes = await window.api.getLatestImportJob()
-        if (latestJobRes.job && latestJobRes.job.status === 'interrupted') {
-          setActiveJob(latestJobRes.job)
-        }
+        const latestJob = latestJobRes.job
+        setActiveJob(latestJob && latestJob.vaultId === vaultRes.vault?.vaultId ? latestJob : null)
       }
     } catch (err) {
       setActionError((err as Error).message)
@@ -216,18 +217,39 @@ export function VaultImportPanel() {
   }
 
   // Import actions
-  const handleStartImport = async () => {
-    if (!activeVault || selectedLocationIds.size === 0) return
+  const canStartImport =
+    !isStartingImport &&
+    activeJob?.status !== 'running' &&
+    activeJob?.status !== 'paused' &&
+    activeJob?.status !== 'interrupted'
+
+  const handleStartImport = async (allUnimported: boolean) => {
+    if (
+      !activeVault ||
+      !canStartImport ||
+      startingImportRef.current ||
+      (!allUnimported && selectedLocationIds.size === 0)
+    )
+      return
+    startingImportRef.current = true
+    setIsStartingImport(true)
     setActionError(null)
     try {
-      const res = await window.api.startImport({
-        vaultId: activeVault.vaultId,
-        fileLocationIds: Array.from(selectedLocationIds)
-      })
-      setActiveJob(res.job)
+      const vaultId = activeVault.vaultId
+      const res = await window.api.startImport(
+        allUnimported
+          ? { vaultId, selection: 'all_unimported' }
+          : { vaultId, fileLocationIds: Array.from(selectedLocationIds) }
+      )
+      setActiveJob((previous) =>
+        previous?.id === res.job.id && previous.status !== 'running' ? previous : res.job
+      )
       setSelectedLocationIds(new Set())
     } catch (err) {
       setActionError((err as Error).message)
+    } finally {
+      startingImportRef.current = false
+      setIsStartingImport(false)
     }
   }
 
@@ -536,8 +558,8 @@ export function VaultImportPanel() {
               <button
                 type="button"
                 className="btn btn-primary"
-                onClick={handleStartImport}
-                disabled={selectedLocationIds.size === 0 || activeJob?.status === 'running'}
+                onClick={() => void handleStartImport(false)}
+                disabled={selectedLocationIds.size === 0 || !canStartImport}
               >
                 <ShieldCheck size={16} aria-hidden="true" />
                 <span>
@@ -545,7 +567,20 @@ export function VaultImportPanel() {
                   {formatBytes(selectedBytes)})
                 </span>
               </button>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => void handleStartImport(true)}
+                disabled={!canStartImport}
+                aria-describedby="vault-bulk-import-scope"
+              >
+                Import all
+              </button>
             </div>
+            <p id="vault-bulk-import-scope">
+              Import all copies scanned files with a verified hash across every page. Files already
+              covered by the vault and files awaiting a verified hash are skipped.
+            </p>
           </div>
 
           <div className="candidates-table-wrap">
@@ -555,7 +590,7 @@ export function VaultImportPanel() {
                   <th style={{ width: 40 }}>
                     <input
                       type="checkbox"
-                      aria-label="Select all files"
+                      aria-label="Select all files on this page"
                       checked={
                         candidates.length > 0 && selectedLocationIds.size === candidates.length
                       }
