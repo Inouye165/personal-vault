@@ -167,6 +167,15 @@ export function Header({
       )}
 
       <div className="top-status">
+        {state.phase === 'ready' && state.appInfo.isRecoveredLibrary && (
+          <span
+            className="status-badge recovered-library-badge"
+            data-testid="recovered-library-badge"
+            title="This window is running from a separately recovered library"
+          >
+            Recovered library
+          </span>
+        )}
         <span className="status-badge">
           <span className={`status-dot ${state.phase}`} aria-hidden="true" />
           <span>{statusLabel(state)}</span>

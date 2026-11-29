@@ -657,7 +657,8 @@ describe('Stage 8B Sub-slice 1C — Backup & Restore IPC handlers', () => {
         status: 'disconnected',
         accountEmail: null,
         accountDisplayName: null,
-        lastError: null
+        lastError: null,
+        isConfigured: true
       })
 
       const connectedAuth = (await handlers.get(IPC_CHANNELS.BACKUP_GDRIVE_CONNECT)!()) as {
@@ -668,7 +669,8 @@ describe('Stage 8B Sub-slice 1C — Backup & Restore IPC handlers', () => {
         status: 'connected',
         accountEmail: 'vault-owner@example.com',
         accountDisplayName: 'Vault Owner',
-        lastError: null
+        lastError: null,
+        isConfigured: true
       })
       expect(JSON.stringify(connectedAuth)).not.toContain('mock-access-token')
       expect(JSON.stringify(connectedAuth)).not.toContain('mock-refresh-token')
@@ -793,7 +795,8 @@ describe('Stage 8B Sub-slice 1C — Backup & Restore IPC handlers', () => {
         status: 'disconnected',
         accountEmail: null,
         accountDisplayName: null,
-        lastError: null
+        lastError: null,
+        isConfigured: true
       })
     } finally {
       await backupCoordinator.shutdown()
@@ -863,7 +866,8 @@ describe('Stage 8B Sub-slice 1C — Backup & Restore IPC handlers', () => {
       status: 'disconnected',
       accountEmail: null,
       accountDisplayName: null,
-      lastError: null
+      lastError: null,
+      isConfigured: true
     })
 
     // Re-instantiating from disk confirms no stale credentials were persisted
@@ -927,6 +931,276 @@ describe('Stage 8B Sub-slice 1C — Backup & Restore IPC handlers', () => {
         })
       ).rejects.toThrow(/overlaps/i)
     } finally {
+      await backupCoordinator.shutdown()
+      catalog.close()
+    }
+  })
+
+  it('prepares default Google Drive destination with write check, reuses on retry, preserves existing destinations, and reports unconfigured OAuth cleanly', async () => {
+    const baseDir = makeTempDir('pv-backup-gdrive-default-')
+    const { userDataDir, catalog } = await createPopulatedProfile(baseDir)
+
+    let backupCoordinator: BackupCoordinator | null = null
+    try {
+      const unconfiguredAuth = new GoogleDriveAuthService({
+        tokenFilePath: join(userDataDir, 'unconfigured-auth.enc'),
+        safeStorage: {
+          isEncryptionAvailable: () => true,
+          encryptString: (s: string) => Buffer.from(s, 'utf8'),
+          decryptString: (b: Buffer) => b.toString('utf8')
+        }
+      })
+      expect(unconfiguredAuth.getStatus()).toMatchObject({
+        status: 'disconnected',
+        isConfigured: false
+      })
+      await expect(unconfiguredAuth.connect()).rejects.toThrow(/not configured/i)
+      await expect(unconfiguredAuth.connect()).rejects.not.toThrow(/PV_GOOGLE_CLIENT_ID/)
+
+      const entries = new Map<
+        string,
+        { id: string; name: string; mimeType: string; parents: string[]; canAddChildren: boolean }
+      >([
+        [
+          'existing-folder-1',
+          {
+            id: 'existing-folder-1',
+            name: 'Personal Vault Backup',
+            mimeType: 'application/vnd.google-apps.folder',
+            parents: ['root'],
+            canAddChildren: true
+          }
+        ]
+      ])
+      let folderCreates = 0
+
+      const driveFetch: typeof fetch = async (input, init) => {
+        const urlStr =
+          typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+        const url = new URL(urlStr)
+        const method = (init?.method ?? 'GET').toUpperCase()
+        if (url.pathname === '/drive/v3/files' && method === 'GET') {
+          const files = Array.from(entries.values()).map((e) => ({
+            id: e.id,
+            name: e.name,
+            mimeType: e.mimeType
+          }))
+          return new Response(JSON.stringify({ files }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' }
+          })
+        }
+        if (url.pathname === '/drive/v3/files' && method === 'POST') {
+          folderCreates += 1
+          const body = JSON.parse(String(init?.body ?? '{}')) as { name: string }
+          const created = {
+            id: `created-folder-${folderCreates}`,
+            name: body.name,
+            mimeType: 'application/vnd.google-apps.folder',
+            parents: ['root'],
+            canAddChildren: true
+          }
+          entries.set(created.id, created)
+          return new Response(JSON.stringify({ id: created.id, name: created.name }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' }
+          })
+        }
+        const match = url.pathname.match(/^\/drive\/v3\/files\/([^/]+)$/)
+        if (match && method === 'GET') {
+          const entry = entries.get(decodeURIComponent(match[1]!))
+          if (!entry) return new Response(null, { status: 404 })
+          return new Response(
+            JSON.stringify({
+              id: entry.id,
+              name: entry.name,
+              trashed: false,
+              capabilities: { canAddChildren: entry.canAddChildren }
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          )
+        }
+        return new Response(null, { status: 404 })
+      }
+
+      const authService = new GoogleDriveAuthService({
+        tokenFilePath: join(userDataDir, 'google-drive-auth.enc'),
+        safeStorage: {
+          isEncryptionAvailable: () => true,
+          encryptString: (s: string) => Buffer.from(s, 'utf8'),
+          decryptString: (b: Buffer) => b.toString('utf8')
+        },
+        fetchFn: driveFetch,
+        signInFlow: async () => ({
+          accessToken: 'dummy-access-token',
+          refreshToken: 'dummy-refresh-token',
+          expiresInSeconds: 3600,
+          accountEmail: 'tester@example.com',
+          accountDisplayName: 'Tester'
+        })
+      })
+      await authService.connect()
+
+      backupCoordinator = new BackupCoordinator({
+        catalog,
+        userDataDir,
+        appVersion: '0.1.0',
+        googleDrive: {
+          getAccessToken: () => authService.getAccessToken(),
+          isAvailable: () => authService.getStatus().status === 'connected',
+          fetchFn: driveFetch
+        }
+      })
+      backupCoordinator.initialize()
+
+      const handlers = new Map<string, (...args: unknown[]) => Promise<unknown> | unknown>()
+      registerBackupIpcHandlers({
+        handle: (ch, fn) => handlers.set(ch, fn),
+        backupCoordinator,
+        catalog,
+        userDataDir,
+        googleDriveAuth: authService
+      })
+
+      const prepareFn = handlers.get(IPC_CHANNELS.BACKUP_GDRIVE_PREPARE_DEFAULT_DESTINATION)!
+      const first = (await prepareFn()) as {
+        destination: { id: string; targetPath: string }
+        reusedExisting: boolean
+        writeCheckPassed: boolean
+      }
+      expect(first.writeCheckPassed).toBe(true)
+      expect(first.reusedExisting).toBe(true)
+      expect(first.destination.targetPath).toBe('existing-folder-1')
+      expect(folderCreates).toBe(0)
+
+      // Retry preserves the same destination and does not duplicate
+      const second = (await prepareFn()) as {
+        destination: { id: string; targetPath: string }
+        reusedExisting: boolean
+        writeCheckPassed: boolean
+      }
+      expect(second.destination.id).toBe(first.destination.id)
+      expect(second.reusedExisting).toBe(true)
+      expect(backupCoordinator.listDestinations()).toHaveLength(1)
+
+      // Non-writable folder fails cleanly
+      entries.get('existing-folder-1')!.canAddChildren = false
+      await expect(prepareFn()).rejects.toThrow(/cannot save|permission|writable/i)
+    } finally {
+      if (backupCoordinator) await backupCoordinator.shutdown()
+      catalog.close()
+    }
+  })
+
+  it('emits capturing then running progress with exact totalObjectCount, defaults restore target to app-managed folder, saves key file, and opens recovered library only when complete', async () => {
+    const baseDir = makeTempDir('pv-backup-ux-ipc-')
+    const { userDataDir, catalog } = await createPopulatedProfile(baseDir)
+    const backupRepoDir = join(baseDir, 'backup-usb')
+    const keySavePath = join(baseDir, 'saved-recovery-key.txt')
+    mkdirSync(backupRepoDir, { recursive: true })
+
+    const backupCoordinator = new BackupCoordinator({
+      catalog,
+      userDataDir,
+      appVersion: '0.1.0'
+    })
+    backupCoordinator.initialize()
+
+    const progressEvents: Array<{
+      status: string
+      totalObjectCount: number
+      completedObjectCount: number
+    }> = []
+    const unsub = backupCoordinator.onProgress((job) => {
+      progressEvents.push({
+        status: job.status,
+        totalObjectCount: job.totalObjectCount,
+        completedObjectCount: job.completedObjectCount
+      })
+    })
+
+    const launchedProfiles: string[] = []
+    const handlers = new Map<string, (...args: unknown[]) => Promise<unknown> | unknown>()
+    registerBackupIpcHandlers({
+      handle: (ch, fn) => handlers.set(ch, fn),
+      backupCoordinator,
+      catalog,
+      userDataDir,
+      saveRecoveryKeyFile: async () => ({ canceled: false, filePath: keySavePath }),
+      launchRecoveredProfile: async (profilePath) => {
+        launchedProfiles.push(profilePath)
+      }
+    })
+
+    try {
+      const saveKeyFn = handlers.get(
+        (IPC_CHANNELS as Record<string, string>).BACKUP_SAVE_RECOVERY_KEY_FILE!
+      )!
+      const savedKeyRes = (await saveKeyFn({
+        recoveryKey: 'PVK-DUMMY-1111-2222-3333',
+        destinationName: 'Google Drive Backup'
+      })) as { canceled: boolean; filePath: string | null }
+      expect(savedKeyRes).toEqual({ canceled: false, filePath: keySavePath })
+      expect(readFileSync(keySavePath, 'utf8')).toContain('PVK-DUMMY-1111-2222-3333')
+
+      const dest = (await handlers.get(IPC_CHANNELS.BACKUP_CONFIGURE_DESTINATION)!({
+        name: 'USB Drive',
+        kind: 'local_fs',
+        targetPath: backupRepoDir
+      })) as { id: string }
+
+      const job = (await handlers.get(IPC_CHANNELS.BACKUP_START)!({
+        destinationId: dest.id
+      })) as { id: string; snapshotId: string }
+
+      const deadline = Date.now() + 15_000
+      let current = (await handlers.get(IPC_CHANNELS.BACKUP_GET_JOB)!({ jobId: job.id })) as {
+        status: string
+      }
+      while (Date.now() < deadline) {
+        if (current.status === 'completed' || current.status === 'failed') break
+        await new Promise((r) => setTimeout(r, 50))
+        current = (await handlers.get(IPC_CHANNELS.BACKUP_GET_JOB)!({ jobId: job.id })) as {
+          status: string
+        }
+      }
+      expect(current.status).toBe('completed')
+
+      // Must emit capturing first, then running with known totalObjectCount > 0
+      expect(progressEvents[0]?.status).toBe('capturing')
+      const runningWithTotal = progressEvents.find(
+        (e) => e.status === 'running' && e.totalObjectCount > 0
+      )
+      expect(runningWithTotal).toBeDefined()
+
+      // Restore omitting targetProfileDir uses app-managed default location disjoint from userDataDir
+      const restored = (await handlers.get(IPC_CHANNELS.BACKUP_RESTORE_RECOVERY_POINT)!({
+        backupRepoDir,
+        snapshotId: job.snapshotId
+      })) as { restoredProfilePath: string; restoredVaultPath: string | null }
+      expect(restored.restoredProfilePath).toBeTruthy()
+      expect(restored.restoredProfilePath).not.toContain(userDataDir)
+      expect(
+        inspectRestoredProfileStatus(restored.restoredProfilePath, restored.restoredVaultPath)
+          .status
+      ).toBe('complete')
+
+      const openFn = handlers.get(
+        (IPC_CHANNELS as Record<string, string>).BACKUP_OPEN_RECOVERED_LIBRARY!
+      )!
+      const openRes = (await openFn({ restoredProfilePath: restored.restoredProfilePath })) as {
+        launched: boolean
+        restoredProfilePath: string
+      }
+      expect(openRes.launched).toBe(true)
+      expect(launchedProfiles).toEqual([restored.restoredProfilePath])
+
+      // Reject launching an incomplete/non-restored directory
+      const nonRestoredDir = join(baseDir, 'not-restored')
+      mkdirSync(nonRestoredDir, { recursive: true })
+      await expect(openFn({ restoredProfilePath: nonRestoredDir })).rejects.toThrow()
+    } finally {
+      unsub()
       await backupCoordinator.shutdown()
       catalog.close()
     }

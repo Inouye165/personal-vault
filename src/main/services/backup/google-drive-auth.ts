@@ -29,6 +29,7 @@ export interface GoogleDriveAccountStatus {
   readonly accountEmail: string | null
   readonly accountDisplayName: string | null
   readonly lastError: string | null
+  readonly isConfigured: boolean
 }
 
 export interface GoogleDriveFolderSummary {
@@ -178,22 +179,29 @@ export class GoogleDriveAuthService {
     this.cachedTokens = this.tokenStore.load()
   }
 
+  public isOAuthConfigured(): boolean {
+    return Boolean(this.clientId || this.signInFlow)
+  }
+
   public getStatus(): GoogleDriveAccountStatus {
     const tokens = this.cachedTokens ?? this.tokenStore.load()
     this.cachedTokens = tokens
+    const isConfigured = this.isOAuthConfigured()
     if (!tokens) {
       return {
         status: 'disconnected',
         accountEmail: null,
         accountDisplayName: null,
-        lastError: null
+        lastError: null,
+        isConfigured
       }
     }
     return {
       status: tokens.status,
       accountEmail: tokens.accountEmail,
       accountDisplayName: tokens.accountDisplayName,
-      lastError: tokens.lastError
+      lastError: tokens.lastError,
+      isConfigured
     }
   }
 
@@ -368,6 +376,60 @@ export class GoogleDriveAuthService {
     return { id: created.id, name: created.name }
   }
 
+  public async verifyFolderWritable(folderId: string): Promise<{
+    readonly id: string
+    readonly name: string
+    readonly writable: boolean
+  }> {
+    const token = await this.getAccessToken()
+    const params = new URLSearchParams({
+      fields: 'id,name,trashed,capabilities(canAddChildren)'
+    })
+    const res = await this.fetchWithAuthRetry(
+      `${this.apiBaseUrl}/files/${encodeURIComponent(folderId)}?${params.toString()}`,
+      { method: 'GET' },
+      token
+    )
+    if (!res.ok) {
+      throw new BackupSnapshotError(
+        res.status === 401 || res.status === 403
+          ? 'destination_access_denied'
+          : 'destination_unavailable',
+        'Personal Vault cannot save to that Google Drive folder. Check permissions or reconnect Google Drive.'
+      )
+    }
+    const data = (await res.json()) as {
+      id?: string
+      name?: string
+      trashed?: boolean
+      capabilities?: { canAddChildren?: boolean }
+    }
+    if (data.trashed || data.capabilities?.canAddChildren === false) {
+      throw new BackupSnapshotError(
+        'destination_access_denied',
+        'Personal Vault cannot save to that Google Drive folder because it is read-only or in the trash.'
+      )
+    }
+    return {
+      id: data.id ?? folderId,
+      name: data.name ?? 'Personal Vault Backup',
+      writable: true
+    }
+  }
+
+  public async findOrCreateDefaultBackupFolder(
+    folderName = 'Personal Vault Backup'
+  ): Promise<{ readonly folder: GoogleDriveFolderSummary; readonly reusedExisting: boolean }> {
+    const normalizedTarget = folderName.trim().toLowerCase()
+    const existingFolders = await this.listFolders('root')
+    const existing = existingFolders.find((f) => f.name.trim().toLowerCase() === normalizedTarget)
+    if (existing) {
+      return { folder: existing, reusedExisting: true }
+    }
+    const created = await this.createFolder(folderName, 'root')
+    return { folder: created, reusedExisting: false }
+  }
+
   private async fetchWithAuthRetry(
     url: string,
     init: RequestInit,
@@ -404,7 +466,7 @@ export class GoogleDriveAuthService {
     readonly refreshToken?: string | null
   }> {
     if (!this.clientId) {
-      throw new Error('Google OAuth client ID is not configured (PV_GOOGLE_CLIENT_ID)')
+      throw new Error('Google Drive sign-in is not configured in this build.')
     }
     const body = new URLSearchParams({
       client_id: this.clientId,
@@ -438,7 +500,7 @@ export class GoogleDriveAuthService {
     if (!this.clientId) {
       throw new BackupSnapshotError(
         'destination_access_denied',
-        'Google Drive OAuth client ID is not configured (set PV_GOOGLE_CLIENT_ID)'
+        'Google Drive sign-in is not configured in this build.'
       )
     }
 

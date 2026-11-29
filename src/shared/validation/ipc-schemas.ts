@@ -4,7 +4,8 @@ export const AppInfoSchema = z.object({
   name: z.string().min(1),
   version: z.string().min(1),
   platform: z.string().min(1),
-  isPackaged: z.boolean()
+  isPackaged: z.boolean(),
+  isRecoveredLibrary: z.boolean().optional()
 })
 
 export type AppInfo = z.infer<typeof AppInfoSchema>

@@ -6,7 +6,12 @@
  * listing and verifying recovery points, and restoring into an isolated profile.
  */
 
-import { dialog, type BrowserWindow } from 'electron'
+import { spawn } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
+import { app, dialog, type BrowserWindow } from 'electron'
 import { IPC_CHANNELS } from '../../shared/contracts/channels'
 import {
   BackupConfigureDestinationRequestSchema,
@@ -16,6 +21,7 @@ import {
   BackupGoogleDriveFolderSchema,
   BackupGoogleDriveListFoldersRequestSchema,
   BackupGoogleDriveListFoldersResponseSchema,
+  BackupGoogleDrivePrepareDefaultDestinationResponseSchema,
   BackupJobActionRequestSchema,
   BackupJobActionResponseSchema,
   BackupJobRecordSchema,
@@ -25,11 +31,15 @@ import {
   BackupListJobsResponseSchema,
   BackupListRecoveryPointsRequestSchema,
   BackupListRecoveryPointsResponseSchema,
+  BackupOpenRecoveredLibraryRequestSchema,
+  BackupOpenRecoveredLibraryResponseSchema,
   BackupProgressEventSchema,
   BackupRecoverCatalogRequestSchema,
   BackupRecoverCatalogResponseSchema,
   BackupRestoreRequestSchema,
   BackupRestoreResponseSchema,
+  BackupSaveRecoveryKeyFileRequestSchema,
+  BackupSaveRecoveryKeyFileResponseSchema,
   BackupSelectDirectoryRequestSchema,
   BackupSelectDirectoryResponseSchema,
   BackupStartRequestSchema,
@@ -41,6 +51,7 @@ import type { BackupCoordinator } from '../services/backup/coordinator'
 import type { GoogleDriveAuthService } from '../services/backup/google-drive-auth'
 import { GoogleDriveTransport } from '../services/backup/google-drive-transport'
 import {
+  inspectRestoredProfileStatus,
   listRecoveryPoints,
   listRemoteRecoveryPoints,
   restoreRecoveryPointToIsolatedProfile,
@@ -68,6 +79,52 @@ export interface BackupIpcHandlerDeps {
     canceled: boolean
     directoryPath: string | null
   }>
+  readonly saveRecoveryKeyFile?: (input: {
+    readonly recoveryKey: string
+    readonly destinationName?: string
+  }) => Promise<{
+    canceled: boolean
+    filePath: string | null
+  }>
+  readonly launchRecoveredProfile?: (profilePath: string) => Promise<void> | void
+}
+
+function resolveDefaultRestoreDirs(
+  userDataDir: string | undefined,
+  snapshotId: string,
+  includeVault: boolean
+): { targetProfileDir: string; targetVaultDir: string | null } {
+  const envRoot = process.env.PV_RESTORED_LIBRARIES_ROOT?.trim()
+  const baseRoot =
+    envRoot && envRoot.length > 0
+      ? resolve(envRoot)
+      : join(dirname(resolve(userDataDir || tmpdir())), 'Personal Vault Restored Libraries')
+  const safeSnapPrefix = snapshotId.replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 24) || 'backup'
+  const folderName = `restored-${safeSnapPrefix}-${randomUUID().slice(0, 6)}`
+  const container = join(baseRoot, folderName)
+  return {
+    targetProfileDir: join(container, 'profile'),
+    targetVaultDir: includeVault ? join(container, 'vault') : null
+  }
+}
+
+function buildRecoveryKeyDocumentText(recoveryKey: string, destinationName?: string): string {
+  const created = new Date().toLocaleString()
+  return [
+    'Personal Vault — Backup Recovery Key',
+    '====================================',
+    '',
+    'Keep this recovery key in a safe place separate from your computer.',
+    'You will need it to decrypt and recover your Personal Vault library if you lose this computer.',
+    '',
+    destinationName ? `Backup destination: ${destinationName}` : null,
+    `Created: ${created}`,
+    '',
+    `Recovery key: ${recoveryKey}`,
+    ''
+  ]
+    .filter((line): line is string => line !== null)
+    .join('\r\n')
 }
 
 function getAllRegisteredVaultRoots(catalog?: CatalogDatabase): string[] {
@@ -87,7 +144,9 @@ export function registerBackupIpcHandlers(deps: BackupIpcHandlerDeps): void {
     catalog,
     userDataDir,
     getMainWindow,
-    selectBackupDirectory
+    selectBackupDirectory,
+    saveRecoveryKeyFile,
+    launchRecoveredProfile
   } = deps
 
   const resolveDriveTransport = (folderId: string): GoogleDriveTransport => {
@@ -283,6 +342,17 @@ export function registerBackupIpcHandlers(deps: BackupIpcHandlerDeps): void {
 
   handle(IPC_CHANNELS.BACKUP_RESTORE_RECOVERY_POINT, async (rawPayload) => {
     const req = BackupRestoreRequestSchema.parse(rawPayload)
+    const defaultDirs = !req.targetProfileDir
+      ? resolveDefaultRestoreDirs(userDataDir, req.snapshotId, req.targetVaultDir !== null)
+      : null
+    const targetProfileDir = req.targetProfileDir ?? defaultDirs!.targetProfileDir
+    const targetVaultDir =
+      req.targetVaultDir !== undefined
+        ? req.targetVaultDir
+        : defaultDirs
+          ? defaultDirs.targetVaultDir
+          : null
+
     if (req.destinationKind === 'google_drive') {
       if (!req.driveFolderId) {
         throw new Error('driveFolderId is required when restoring Google Drive recovery point')
@@ -291,8 +361,8 @@ export function registerBackupIpcHandlers(deps: BackupIpcHandlerDeps): void {
       const result = await restoreRemoteRecoveryPointToIsolatedProfile({
         transport,
         snapshotId: req.snapshotId,
-        targetProfileDir: req.targetProfileDir,
-        targetVaultDir: req.targetVaultDir ?? null,
+        targetProfileDir,
+        targetVaultDir,
         activeUserDataDir: userDataDir,
         activeSourceRoots: catalog && !catalog.isClosed() ? catalog.getAllSourceRoots() : [],
         activeVaultRoots: getAllRegisteredVaultRoots(catalog),
@@ -306,8 +376,8 @@ export function registerBackupIpcHandlers(deps: BackupIpcHandlerDeps): void {
     const result = await restoreRecoveryPointToIsolatedProfile({
       backupRepoDir: req.backupRepoDir,
       snapshotId: req.snapshotId,
-      targetProfileDir: req.targetProfileDir,
-      targetVaultDir: req.targetVaultDir ?? null,
+      targetProfileDir,
+      targetVaultDir,
       activeUserDataDir: userDataDir,
       activeSourceRoots: catalog && !catalog.isClosed() ? catalog.getAllSourceRoots() : [],
       activeVaultRoots: getAllRegisteredVaultRoots(catalog),
@@ -322,7 +392,8 @@ export function registerBackupIpcHandlers(deps: BackupIpcHandlerDeps): void {
         status: 'disconnected',
         accountEmail: null,
         accountDisplayName: null,
-        lastError: null
+        lastError: null,
+        isConfigured: false
       })
     }
     return BackupGoogleDriveAuthStatusSchema.parse(googleDriveAuth.getStatus())
@@ -330,7 +401,7 @@ export function registerBackupIpcHandlers(deps: BackupIpcHandlerDeps): void {
 
   handle(IPC_CHANNELS.BACKUP_GDRIVE_CONNECT, async () => {
     if (!googleDriveAuth) {
-      throw new Error('Google Drive auth service is not initialized')
+      throw new Error('Google Drive sign-in is not available in this session.')
     }
     const status = await googleDriveAuth.connect()
     return BackupGoogleDriveAuthStatusSchema.parse(status)
@@ -342,7 +413,8 @@ export function registerBackupIpcHandlers(deps: BackupIpcHandlerDeps): void {
         status: 'disconnected',
         accountEmail: null,
         accountDisplayName: null,
-        lastError: null
+        lastError: null,
+        isConfigured: false
       })
     }
     return BackupGoogleDriveAuthStatusSchema.parse(googleDriveAuth.disconnect())
@@ -365,6 +437,116 @@ export function registerBackupIpcHandlers(deps: BackupIpcHandlerDeps): void {
     const req = BackupGoogleDriveCreateFolderRequestSchema.parse(rawPayload)
     const created = await googleDriveAuth.createFolder(req.name, req.parentId)
     return BackupGoogleDriveFolderSchema.parse(created)
+  })
+
+  handle(IPC_CHANNELS.BACKUP_GDRIVE_PREPARE_DEFAULT_DESTINATION, async () => {
+    if (!googleDriveAuth) {
+      throw new Error('Google Drive sign-in is not available in this session.')
+    }
+    if (!backupCoordinator) {
+      throw new Error('BackupCoordinator is not initialized')
+    }
+    const existing = backupCoordinator
+      .listDestinations({ enabledOnly: true })
+      .find((d) => d.kind === 'google_drive' && Boolean(d.targetPath))
+    if (existing && existing.targetPath) {
+      const check = await googleDriveAuth.verifyFolderWritable(existing.targetPath)
+      return BackupGoogleDrivePrepareDefaultDestinationResponseSchema.parse({
+        destination: existing,
+        folderName: check.name || existing.name,
+        reusedExisting: true,
+        writeCheckPassed: true
+      })
+    }
+    const { folder, reusedExisting } =
+      await googleDriveAuth.findOrCreateDefaultBackupFolder('Personal Vault Backup')
+    await googleDriveAuth.verifyFolderWritable(folder.id)
+    const destination = backupCoordinator.configureDestination({
+      name: folder.name,
+      kind: 'google_drive',
+      targetPath: folder.id,
+      encryptionMode: 'aes-256-gcm-v1'
+    })
+    return BackupGoogleDrivePrepareDefaultDestinationResponseSchema.parse({
+      destination,
+      folderName: folder.name,
+      reusedExisting,
+      writeCheckPassed: true
+    })
+  })
+
+  handle(IPC_CHANNELS.BACKUP_SAVE_RECOVERY_KEY_FILE, async (rawPayload) => {
+    const req = BackupSaveRecoveryKeyFileRequestSchema.parse(rawPayload)
+    if (saveRecoveryKeyFile) {
+      const customRes = await saveRecoveryKeyFile({
+        recoveryKey: req.recoveryKey,
+        destinationName: req.destinationName
+      })
+      if (!customRes.canceled && customRes.filePath) {
+        mkdirSync(dirname(customRes.filePath), { recursive: true })
+        writeFileSync(
+          customRes.filePath,
+          buildRecoveryKeyDocumentText(req.recoveryKey, req.destinationName),
+          'utf8'
+        )
+      }
+      return BackupSaveRecoveryKeyFileResponseSchema.parse(customRes)
+    }
+
+    const win = getMainWindow?.() ?? null
+    const options: Electron.SaveDialogOptions = {
+      title: 'Save Personal Vault Recovery Key',
+      defaultPath: 'personal-vault-recovery-key.txt',
+      filters: [{ name: 'Text files', extensions: ['txt'] }]
+    }
+    const dialogRes = win
+      ? await dialog.showSaveDialog(win, options)
+      : await dialog.showSaveDialog(options)
+    if (dialogRes.canceled || !dialogRes.filePath) {
+      return BackupSaveRecoveryKeyFileResponseSchema.parse({
+        canceled: true,
+        filePath: null
+      })
+    }
+    writeFileSync(
+      dialogRes.filePath,
+      buildRecoveryKeyDocumentText(req.recoveryKey, req.destinationName),
+      'utf8'
+    )
+    return BackupSaveRecoveryKeyFileResponseSchema.parse({
+      canceled: false,
+      filePath: dialogRes.filePath
+    })
+  })
+
+  handle(IPC_CHANNELS.BACKUP_OPEN_RECOVERED_LIBRARY, async (rawPayload) => {
+    const req = BackupOpenRecoveredLibraryRequestSchema.parse(rawPayload)
+    const canonicalProfilePath = resolve(req.restoredProfilePath)
+    const status = inspectRestoredProfileStatus(canonicalProfilePath)
+    if (status.status !== 'complete') {
+      throw new Error(
+        'This folder does not contain a completed recovered library. Complete a recovery before opening it.'
+      )
+    }
+    if (launchRecoveredProfile) {
+      await launchRecoveredProfile(canonicalProfilePath)
+    } else {
+      const env = { ...process.env }
+      delete env.ELECTRON_RUN_AS_NODE
+      const launchArgs = app.isPackaged
+        ? [`--user-data-dir=${canonicalProfilePath}`]
+        : [app.getAppPath(), `--user-data-dir=${canonicalProfilePath}`]
+      const child = spawn(process.execPath, launchArgs, {
+        detached: true,
+        stdio: 'ignore',
+        env
+      })
+      child.unref()
+    }
+    return BackupOpenRecoveredLibraryResponseSchema.parse({
+      launched: true,
+      restoredProfilePath: canonicalProfilePath
+    })
   })
 
   handle(IPC_CHANNELS.BACKUP_RECOVER_CATALOG_FROM_VAULT, async (rawPayload) => {

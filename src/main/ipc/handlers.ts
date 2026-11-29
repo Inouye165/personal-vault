@@ -236,6 +236,7 @@ export interface IpcHandlerOptions {
   readonly googleDriveAuth?: GoogleDriveAuthService
   readonly updateCoordinator?: UpdateCoordinator
   readonly userDataDir?: string
+  readonly isRecoveredLibrary?: boolean
   readonly getMainWindow?: () => BrowserWindow | null
   readonly selectDocSemanticModelDirectory?: () => Promise<string | null>
   readonly selectDirectories?: () => Promise<{ cancelled: boolean; filePaths: string[] }>
@@ -279,6 +280,7 @@ export function registerIpcHandlers({
   googleDriveAuth,
   updateCoordinator,
   userDataDir,
+  isRecoveredLibrary = false,
   getMainWindow,
   selectDirectories,
   selectDocSemanticModelDirectory,
@@ -323,7 +325,8 @@ export function registerIpcHandlers({
       name: 'Personal Vault',
       version: app.getVersion(),
       platform: process.platform,
-      isPackaged: app.isPackaged
+      isPackaged: app.isPackaged,
+      isRecoveredLibrary
     })
     if (!result.success) throw new Error(`Invalid AppInfo in main process: ${result.error}`)
     return result.data

@@ -127,7 +127,7 @@ let videoPlaybackCoordinator: VideoPlaybackCoordinator | null = null
 let videoMediaReconciler: VideoMediaReconciler | null = null
 let disposeScanVideoReconcile: (() => void) | null = null
 
-function createWindow(): BrowserWindow {
+function createWindow(isRecoveredLibrary = false): BrowserWindow {
   logStartup('createWindow: initializing BrowserWindow')
   const window = new BrowserWindow({
     width: 1200,
@@ -136,7 +136,7 @@ function createWindow(): BrowserWindow {
     minHeight: 480,
     show: false,
     autoHideMenuBar: true,
-    title: 'Personal Vault',
+    title: isRecoveredLibrary ? 'Personal Vault — Recovered Library' : 'Personal Vault',
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
       sandbox: true,
@@ -365,6 +365,7 @@ if (!app.requestSingleInstanceLock()) {
           `Refusing startup: restored profile at "${userDataDir}" is ${restoreStatus.status}${restoreStatus.reason ? ` (${restoreStatus.reason})` : ''}`
         )
       }
+      const isRecoveredLibrary = restoreStatus.status === 'complete'
       const openedCatalog = await withProfileStartupCoordination(userDataDir, async () => {
         const catalogPath = join(userDataDir, 'vault-catalog.db')
         logStartup(`Opening catalog at ${catalogPath}`)
@@ -736,16 +737,17 @@ if (!app.requestSingleInstanceLock()) {
         googleDriveAuth,
         updateCoordinator,
         userDataDir,
+        isRecoveredLibrary,
         getMainWindow: () => mainWindow
       })
       logStartup('registerIpcHandlers completed')
 
-      createWindow()
+      createWindow(isRecoveredLibrary)
       updateCoordinator.scheduleStartupCheck()
 
       app.on('activate', () => {
         logStartup('app activate event')
-        if (BrowserWindow.getAllWindows().length === 0) createWindow()
+        if (BrowserWindow.getAllWindows().length === 0) createWindow(isRecoveredLibrary)
       })
     })
     .catch((err) => {

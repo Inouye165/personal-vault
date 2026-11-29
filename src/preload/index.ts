@@ -14,6 +14,7 @@ import {
   BackupGoogleDriveFolderSchema,
   BackupGoogleDriveListFoldersRequestSchema,
   BackupGoogleDriveListFoldersResponseSchema,
+  BackupGoogleDrivePrepareDefaultDestinationResponseSchema,
   BackupJobActionRequestSchema,
   BackupJobActionResponseSchema,
   BackupJobRecordSchema,
@@ -23,11 +24,15 @@ import {
   BackupListJobsResponseSchema,
   BackupListRecoveryPointsRequestSchema,
   BackupListRecoveryPointsResponseSchema,
+  BackupOpenRecoveredLibraryRequestSchema,
+  BackupOpenRecoveredLibraryResponseSchema,
   BackupProgressEventSchema,
   BackupRecoverCatalogRequestSchema,
   BackupRecoverCatalogResponseSchema,
   BackupRestoreRequestSchema,
   BackupRestoreResponseSchema,
+  BackupSaveRecoveryKeyFileRequestSchema,
+  BackupSaveRecoveryKeyFileResponseSchema,
   BackupSelectDirectoryRequestSchema,
   BackupSelectDirectoryResponseSchema,
   BackupStartRequestSchema,
@@ -41,6 +46,7 @@ import {
   type BackupGoogleDriveFolderDto,
   type BackupGoogleDriveListFoldersRequest,
   type BackupGoogleDriveListFoldersResponse,
+  type BackupGoogleDrivePrepareDefaultDestinationResponse,
   type BackupJobActionResponse,
   type BackupJobRecordDto,
   type BackupListDestinationsRequest,
@@ -49,11 +55,15 @@ import {
   type BackupListJobsResponse,
   type BackupListRecoveryPointsRequest,
   type BackupListRecoveryPointsResponse,
+  type BackupOpenRecoveredLibraryRequest,
+  type BackupOpenRecoveredLibraryResponse,
   type BackupProgressEvent,
   type BackupRecoverCatalogRequest,
   type BackupRecoverCatalogResponse,
   type BackupRestoreRequest,
   type BackupRestoreResponse,
+  type BackupSaveRecoveryKeyFileRequest,
+  type BackupSaveRecoveryKeyFileResponse,
   type BackupSelectDirectoryRequest,
   type BackupSelectDirectoryResponse,
   type BackupStartRequest,
@@ -2428,6 +2438,47 @@ const api: VaultApi = {
     const result = validatePayload(BackupGoogleDriveFolderSchema, raw)
     if (!result.success) {
       throw new Error(`Invalid createGoogleDriveFolder response from main: ${result.error}`)
+    }
+    return result.data
+  },
+
+  async prepareDefaultGoogleDriveDestination(): Promise<BackupGoogleDrivePrepareDefaultDestinationResponse> {
+    const raw = await ipcRenderer.invoke(IPC_CHANNELS.BACKUP_GDRIVE_PREPARE_DEFAULT_DESTINATION)
+    const result = validatePayload(BackupGoogleDrivePrepareDefaultDestinationResponseSchema, raw)
+    if (!result.success) {
+      throw new Error(
+        `Invalid prepareDefaultGoogleDriveDestination response from main: ${result.error}`
+      )
+    }
+    return result.data
+  },
+
+  async saveRecoveryKeyFile(
+    request: BackupSaveRecoveryKeyFileRequest
+  ): Promise<BackupSaveRecoveryKeyFileResponse> {
+    const parsed = validatePayload(BackupSaveRecoveryKeyFileRequestSchema, request)
+    if (!parsed.success) {
+      throw new Error(`Invalid saveRecoveryKeyFile request: ${parsed.error}`)
+    }
+    const raw = await ipcRenderer.invoke(IPC_CHANNELS.BACKUP_SAVE_RECOVERY_KEY_FILE, parsed.data)
+    const result = validatePayload(BackupSaveRecoveryKeyFileResponseSchema, raw)
+    if (!result.success) {
+      throw new Error(`Invalid saveRecoveryKeyFile response from main: ${result.error}`)
+    }
+    return result.data
+  },
+
+  async openRecoveredLibrary(
+    request: BackupOpenRecoveredLibraryRequest
+  ): Promise<BackupOpenRecoveredLibraryResponse> {
+    const parsed = validatePayload(BackupOpenRecoveredLibraryRequestSchema, request)
+    if (!parsed.success) {
+      throw new Error(`Invalid openRecoveredLibrary request: ${parsed.error}`)
+    }
+    const raw = await ipcRenderer.invoke(IPC_CHANNELS.BACKUP_OPEN_RECOVERED_LIBRARY, parsed.data)
+    const result = validatePayload(BackupOpenRecoveredLibraryResponseSchema, raw)
+    if (!result.success) {
+      throw new Error(`Invalid openRecoveredLibrary response from main: ${result.error}`)
     }
     return result.data
   },

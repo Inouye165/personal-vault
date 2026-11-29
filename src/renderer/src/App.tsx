@@ -20,6 +20,7 @@ import type { NavigationTab } from '../../shared/validation/ipc-schemas'
 
 export function App() {
   const [currentTab, setCurrentTab] = useState<NavigationTab>('all')
+  const [backupEntryMode, setBackupEntryMode] = useState<'backup' | 'recover'>('backup')
   const [searchQuery, setSearchQuery] = useState('')
   const [isMobileNavOpen, setIsMobileNavOpen] = useState(false)
   const isMobileViewport = useMediaQuery('(max-width: 767px)')
@@ -38,9 +39,19 @@ export function App() {
   }, [])
 
   const selectTab = (tab: NavigationTab) => {
+    if (tab === 'backup') {
+      setBackupEntryMode('backup')
+    }
     setCurrentTab(tab)
     setIsMobileNavOpen(false)
     void notifyTab(tab)
+  }
+
+  const openRecoverFromBackup = () => {
+    setBackupEntryMode('recover')
+    setCurrentTab('backup')
+    setIsMobileNavOpen(false)
+    void notifyTab('backup')
   }
 
   // Close mobile drawer only when viewport transitions from mobile to desktop
@@ -51,6 +62,14 @@ export function App() {
     }
     prevMobileRef.current = isMobileViewport
   }, [isMobileViewport, isMobileNavOpen])
+
+  useEffect(() => {
+    if (state.phase === 'ready') {
+      document.title = state.appInfo.isRecoveredLibrary
+        ? 'Personal Vault — Recovered Library'
+        : 'Personal Vault'
+    }
+  }, [state])
 
   // When a scan completes, refresh vault status counts
   useEffect(() => {
@@ -129,11 +148,17 @@ export function App() {
               <p>{state.message}</p>
             </div>
           )}
-          {state.phase === 'ready' && currentTab === 'backup' && <BackupRestorePanel />}
+          {state.phase === 'ready' && currentTab === 'backup' && (
+            <BackupRestorePanel key={backupEntryMode} initialMode={backupEntryMode} />
+          )}
           {state.phase === 'ready' &&
             currentTab !== 'backup' &&
             state.vaultStatus.sourceCount === 0 && (
-              <EmptyState currentTab={currentTab} scanJobsProps={scanPanelProps} />
+              <EmptyState
+                currentTab={currentTab}
+                scanJobsProps={scanPanelProps}
+                onRecoverFromBackup={openRecoverFromBackup}
+              />
             )}
           {state.phase === 'ready' &&
             state.vaultStatus.sourceCount > 0 &&

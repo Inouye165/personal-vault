@@ -1022,6 +1022,14 @@ export class BackupCoordinator {
             repo.updateDestination(dest.id, { repositoryId })
           }
         },
+        onPlanReady: (plan: { totalObjectCount: number; totalLogicalBytes: number }) => {
+          const runningJob = repo.updateJobState(initialJob.id, {
+            status: 'running',
+            totalObjectCount: plan.totalObjectCount,
+            totalLogicalBytes: plan.totalLogicalBytes
+          })
+          this.emitProgress(runningJob)
+        },
         onChunkVerified: (chunk: BackupChunkRef, action: 'written' | 'reused') => {
           if (!verifiedChunkIds.has(chunk.objectId)) {
             verifiedChunkIds.add(chunk.objectId)
@@ -1063,8 +1071,6 @@ export class BackupCoordinator {
         if (verifiedStaging) {
           result = await resumeBackupWithTransport({ ...sharedOptions, transport }, verifiedStaging)
         } else {
-          const runningJob = repo.updateJobState(initialJob.id, { status: 'running' })
-          this.emitProgress(runningJob)
           result = await this.captureGuard.runExclusive(() =>
             runBackupWithTransport({ ...sharedOptions, transport }, hooks)
           )
@@ -1077,8 +1083,6 @@ export class BackupCoordinator {
         if (verifiedStaging) {
           result = await resumeLocalBackupFromStaging(localOptions, verifiedStaging, hooks)
         } else {
-          const runningJob = repo.updateJobState(initialJob.id, { status: 'running' })
-          this.emitProgress(runningJob)
           result = await this.captureGuard.runExclusive(() => runLocalBackup(localOptions, hooks))
         }
       }

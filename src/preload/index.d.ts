@@ -10,6 +10,7 @@ import type {
   BackupGoogleDriveFolderDto,
   BackupGoogleDriveListFoldersRequest,
   BackupGoogleDriveListFoldersResponse,
+  BackupGoogleDrivePrepareDefaultDestinationResponse,
   BackupJobActionResponse,
   BackupJobRecordDto,
   BackupListDestinationsRequest,
@@ -18,11 +19,15 @@ import type {
   BackupListJobsResponse,
   BackupListRecoveryPointsRequest,
   BackupListRecoveryPointsResponse,
+  BackupOpenRecoveredLibraryRequest,
+  BackupOpenRecoveredLibraryResponse,
   BackupProgressEvent,
   BackupRecoverCatalogRequest,
   BackupRecoverCatalogResponse,
   BackupRestoreRequest,
   BackupRestoreResponse,
+  BackupSaveRecoveryKeyFileRequest,
+  BackupSaveRecoveryKeyFileResponse,
   BackupSelectDirectoryRequest,
   BackupSelectDirectoryResponse,
   BackupStartRequest,
@@ -429,6 +434,13 @@ export interface VaultApi {
   createGoogleDriveFolder: (
     request: BackupGoogleDriveCreateFolderRequest
   ) => Promise<BackupGoogleDriveFolderDto>
+  prepareDefaultGoogleDriveDestination: () => Promise<BackupGoogleDrivePrepareDefaultDestinationResponse>
+  saveRecoveryKeyFile: (
+    request: BackupSaveRecoveryKeyFileRequest
+  ) => Promise<BackupSaveRecoveryKeyFileResponse>
+  openRecoveredLibrary: (
+    request: BackupOpenRecoveredLibraryRequest
+  ) => Promise<BackupOpenRecoveredLibraryResponse>
   onBackupProgress: (listener: (event: BackupProgressEvent) => void) => () => void
   getUpdateState: () => Promise<UpdateStateDto>
   checkForUpdates: () => Promise<UpdateActionResponseDto>

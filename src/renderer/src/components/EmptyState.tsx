@@ -1,4 +1,4 @@
-import { FolderLock } from 'lucide-react'
+import { FolderLock, RotateCcw } from 'lucide-react'
 import type { NavigationTab } from '../../../shared/validation/ipc-schemas'
 import { viewLabel } from '../views'
 import { ScanJobsPanel, type ScanJobsPanelProps } from './ScanJobsPanel'
@@ -6,9 +6,10 @@ import { ScanJobsPanel, type ScanJobsPanelProps } from './ScanJobsPanel'
 export interface EmptyStateProps {
   readonly currentTab: NavigationTab
   readonly scanJobsProps?: ScanJobsPanelProps
+  readonly onRecoverFromBackup?: () => void
 }
 
-export function EmptyState({ currentTab, scanJobsProps }: EmptyStateProps) {
+export function EmptyState({ currentTab, scanJobsProps, onRecoverFromBackup }: EmptyStateProps) {
   return (
     <section className="empty-state-container" aria-labelledby="empty-state-heading">
       <div className="empty-state-card">
@@ -31,6 +32,17 @@ export function EmptyState({ currentTab, scanJobsProps }: EmptyStateProps) {
               {...scanJobsProps}
               selectButtonLabel={currentTab === 'photos' ? 'Add photos' : undefined}
             />
+          </div>
+        )}
+
+        {onRecoverFromBackup && (
+          <div className="empty-state-recover-section">
+            <p className="empty-state-recover-note">
+              Already have a backup from another computer or drive?
+            </p>
+            <button type="button" className="btn btn-secondary" onClick={onRecoverFromBackup}>
+              <RotateCcw size={15} aria-hidden="true" /> Recover from a backup
+            </button>
           </div>
         )}
       </div>

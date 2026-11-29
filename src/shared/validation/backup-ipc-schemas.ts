@@ -251,7 +251,7 @@ export const BackupRestoreRequestSchema = z
   .object({
     backupRepoDir: z.string().trim().min(1).optional(),
     snapshotId: z.string().trim().min(1),
-    targetProfileDir: z.string().trim().min(1),
+    targetProfileDir: z.string().trim().min(1).optional(),
     targetVaultDir: z.string().trim().min(1).nullable().optional(),
     destinationKind: z.enum(['local_fs', 'google_drive']).default('local_fs'),
     driveFolderId: z.string().trim().min(1).optional(),
@@ -315,10 +315,62 @@ export const BackupGoogleDriveAuthStatusSchema = z
     status: z.enum(['disconnected', 'connected', 'expired']),
     accountEmail: z.string().nullable(),
     accountDisplayName: z.string().nullable(),
-    lastError: z.string().nullable()
+    lastError: z.string().nullable(),
+    isConfigured: z.boolean().optional()
   })
   .strict()
 export type BackupGoogleDriveAuthStatusDto = z.infer<typeof BackupGoogleDriveAuthStatusSchema>
+
+export const BackupGoogleDrivePrepareDefaultDestinationResponseSchema = z
+  .object({
+    destination: BackupDestinationRecordSchema,
+    folderName: z.string().min(1),
+    reusedExisting: z.boolean(),
+    writeCheckPassed: z.boolean()
+  })
+  .strict()
+export type BackupGoogleDrivePrepareDefaultDestinationResponse = z.infer<
+  typeof BackupGoogleDrivePrepareDefaultDestinationResponseSchema
+>
+
+export const BackupSaveRecoveryKeyFileRequestSchema = z
+  .object({
+    recoveryKey: z.string().min(1),
+    destinationName: z.string().min(1).optional()
+  })
+  .strict()
+export type BackupSaveRecoveryKeyFileRequest = z.infer<
+  typeof BackupSaveRecoveryKeyFileRequestSchema
+>
+
+export const BackupSaveRecoveryKeyFileResponseSchema = z
+  .object({
+    canceled: z.boolean(),
+    filePath: z.string().min(1).nullable()
+  })
+  .strict()
+export type BackupSaveRecoveryKeyFileResponse = z.infer<
+  typeof BackupSaveRecoveryKeyFileResponseSchema
+>
+
+export const BackupOpenRecoveredLibraryRequestSchema = z
+  .object({
+    restoredProfilePath: z.string().trim().min(1)
+  })
+  .strict()
+export type BackupOpenRecoveredLibraryRequest = z.infer<
+  typeof BackupOpenRecoveredLibraryRequestSchema
+>
+
+export const BackupOpenRecoveredLibraryResponseSchema = z
+  .object({
+    launched: z.boolean(),
+    restoredProfilePath: z.string().min(1)
+  })
+  .strict()
+export type BackupOpenRecoveredLibraryResponse = z.infer<
+  typeof BackupOpenRecoveredLibraryResponseSchema
+>
 
 export const BackupGoogleDriveFolderSchema = z
   .object({
