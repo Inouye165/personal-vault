@@ -2847,4 +2847,200 @@ describe('Stage 8B Slice 3: Google Drive Transport (Mocked Drive API v3)', () =>
     expect(sha256Hex(readFileSync(restoredFile))).toBe(fx.payloadSha256)
     await coordinator2.shutdown()
   })
+
+  it('distinguishes 403 rateLimitExceeded/userRateLimitExceeded and 429 from auth/permission/quota errors, honors Retry-After with bounded backoff, preserves idempotency, and throws destination_rate_limited on exhaustion', async () => {
+    const mockDrive = new MockGoogleDriveServer()
+    const baseFetch = mockDrive.createFetch()
+    const recordedSleepMs: number[] = []
+    let listFailures = 0
+
+    const transportWithRetry = new GoogleDriveTransport({
+      rootFolderId: mockDrive.rootFolderId,
+      getAccessToken: () => 'mock-access-token',
+      apiBaseUrl: 'https://mock-drive.local/drive/v3',
+      uploadBaseUrl: 'https://mock-drive.local/upload/drive/v3',
+      retryDelaysMs: [15, 30],
+      sleepFn: async (ms) => {
+        recordedSleepMs.push(ms)
+      },
+      fetchFn: async (input, init) => {
+        const urlStr = typeof input === 'string' ? input : input.toString()
+        const url = new URL(urlStr)
+        if (url.pathname === '/drive/v3/files' && (init?.method ?? 'GET') === 'GET') {
+          listFailures += 1
+          if (listFailures === 1) {
+            return new Response(
+              JSON.stringify({
+                error: {
+                  code: 403,
+                  message: 'Rate Limit Exceeded',
+                  errors: [{ domain: 'usageLimits', reason: 'rateLimitExceeded' }]
+                }
+              }),
+              {
+                status: 403,
+                headers: { 'Content-Type': 'application/json', 'Retry-After': '1' }
+              }
+            )
+          }
+          if (listFailures === 2) {
+            return new Response(
+              JSON.stringify({
+                error: {
+                  code: 429,
+                  message: 'Too Many Requests',
+                  errors: [{ domain: 'usageLimits', reason: 'userRateLimitExceeded' }]
+                }
+              }),
+              {
+                status: 429,
+                headers: { 'Content-Type': 'application/json' }
+              }
+            )
+          }
+        }
+        return baseFetch(input, init)
+      }
+    })
+
+    // Recovers after 403 rateLimitExceeded (with Retry-After: 1s) and 429
+    const snapshots = await transportWithRetry.listSnapshotIds()
+    expect(snapshots).toEqual([])
+    expect(listFailures).toBe(3)
+    expect(recordedSleepMs[0]).toBeGreaterThanOrEqual(1000)
+    expect(recordedSleepMs[1]).toBe(30)
+
+    // Resumable upload chunk hitting 403 rateLimitExceeded recovers idempotently without duplicate files
+    let chunkPutRateLimitedOnce = false
+    const chunkUploadTransport = new GoogleDriveTransport({
+      rootFolderId: mockDrive.rootFolderId,
+      getAccessToken: () => 'mock-access-token',
+      apiBaseUrl: 'https://mock-drive.local/drive/v3',
+      uploadBaseUrl: 'https://mock-drive.local/upload/drive/v3',
+      uploadChunkSizeBytes: DRIVE_RESUMABLE_CHUNK_ALIGN_BYTES,
+      resumableThresholdBytes: 1024,
+      retryDelaysMs: [10, 20],
+      sleepFn: async () => {},
+      fetchFn: async (input, init) => {
+        const urlStr = typeof input === 'string' ? input : input.toString()
+        const url = new URL(urlStr)
+        if (
+          url.pathname.startsWith('/upload/resumable/') &&
+          (init?.method ?? 'GET') === 'PUT' &&
+          new Headers(init?.headers).get('Content-Range') !== 'bytes */' + String(300 * 1024) &&
+          !chunkPutRateLimitedOnce
+        ) {
+          chunkPutRateLimitedOnce = true
+          return new Response(
+            JSON.stringify({
+              error: {
+                code: 403,
+                message: 'User Rate Limit Exceeded',
+                errors: [{ domain: 'usageLimits', reason: 'userRateLimitExceeded' }]
+              }
+            }),
+            { status: 403, headers: { 'Content-Type': 'application/json', 'Retry-After': '1' } }
+          )
+        }
+        return baseFetch(input, init)
+      }
+    })
+    await chunkUploadTransport.ensureRepositoryLayout()
+    const payload = Buffer.alloc(300 * 1024, 0x42)
+    await chunkUploadTransport.writeObjectAtomic(
+      'rate-limited-chunk-obj',
+      payload,
+      'rate-limit-job-1'
+    )
+    const readBack = await chunkUploadTransport.readObject('rate-limited-chunk-obj')
+    expect(readBack).toEqual(payload)
+
+    // Exhausted 403 userRateLimitExceeded throws destination_rate_limited (not destination_access_denied)
+    const exhaustedTransport = new GoogleDriveTransport({
+      rootFolderId: mockDrive.rootFolderId,
+      getAccessToken: () => 'mock-access-token',
+      apiBaseUrl: 'https://mock-drive.local/drive/v3',
+      uploadBaseUrl: 'https://mock-drive.local/upload/drive/v3',
+      retryDelaysMs: [5, 10],
+      sleepFn: async () => {},
+      fetchFn: async () =>
+        new Response(
+          JSON.stringify({
+            error: {
+              code: 403,
+              message: 'User Rate Limit Exceeded',
+              errors: [{ domain: 'usageLimits', reason: 'userRateLimitExceeded' }]
+            }
+          }),
+          {
+            status: 403,
+            headers: { 'Content-Type': 'application/json', 'Retry-After': '45' }
+          }
+        )
+    })
+
+    await expect(exhaustedTransport.listSnapshotIds()).rejects.toSatisfy(
+      (err: unknown) =>
+        err instanceof BackupSnapshotError &&
+        err.code === 'destination_rate_limited' &&
+        err.retryAfterSeconds === 45
+    )
+
+    // Non-rate-limit 403 still maps to destination_access_denied without retrying
+    let authAttempts = 0
+    const deniedTransport = new GoogleDriveTransport({
+      rootFolderId: mockDrive.rootFolderId,
+      getAccessToken: () => 'mock-access-token',
+      apiBaseUrl: 'https://mock-drive.local/drive/v3',
+      uploadBaseUrl: 'https://mock-drive.local/upload/drive/v3',
+      retryDelaysMs: [5, 10],
+      sleepFn: async () => {},
+      fetchFn: async () => {
+        authAttempts += 1
+        return new Response(
+          JSON.stringify({
+            error: {
+              code: 403,
+              message: 'Insufficient Permission',
+              errors: [{ domain: 'global', reason: 'insufficientPermissions' }]
+            }
+          }),
+          { status: 403, headers: { 'Content-Type': 'application/json' } }
+        )
+      }
+    })
+    await expect(deniedTransport.listSnapshotIds()).rejects.toSatisfy(
+      (err: unknown) =>
+        err instanceof BackupSnapshotError && err.code === 'destination_access_denied'
+    )
+    expect(authAttempts).toBe(1)
+
+    // Quota 403 maps to destination_disk_full without retrying
+    let quotaAttempts = 0
+    const quotaTransport = new GoogleDriveTransport({
+      rootFolderId: mockDrive.rootFolderId,
+      getAccessToken: () => 'mock-access-token',
+      apiBaseUrl: 'https://mock-drive.local/drive/v3',
+      uploadBaseUrl: 'https://mock-drive.local/upload/drive/v3',
+      retryDelaysMs: [5, 10],
+      sleepFn: async () => {},
+      fetchFn: async () => {
+        quotaAttempts += 1
+        return new Response(
+          JSON.stringify({
+            error: {
+              code: 403,
+              message: 'Storage quota exceeded',
+              errors: [{ domain: 'global', reason: 'storageQuotaExceeded' }]
+            }
+          }),
+          { status: 403, headers: { 'Content-Type': 'application/json' } }
+        )
+      }
+    })
+    await expect(quotaTransport.listSnapshotIds()).rejects.toSatisfy(
+      (err: unknown) => err instanceof BackupSnapshotError && err.code === 'destination_disk_full'
+    )
+    expect(quotaAttempts).toBe(1)
+  })
 })

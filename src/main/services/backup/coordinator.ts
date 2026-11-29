@@ -1158,6 +1158,17 @@ export class BackupCoordinator {
         return paused
       }
 
+      if (classifiedCode === 'destination_rate_limited') {
+        const paused = repo.updateJobState(initialJob.id, {
+          status: 'paused',
+          pauseReason: 'provider_quota',
+          errorCode: 'destination_rate_limited',
+          errorMessage: message
+        })
+        this.emitProgress(paused)
+        return paused
+      }
+
       if (classifiedCode === 'destination_access_denied') {
         const paused = repo.updateJobState(initialJob.id, {
           status: 'paused',

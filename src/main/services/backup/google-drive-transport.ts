@@ -142,6 +142,7 @@ export interface GoogleDriveTransportOptions {
   readonly uploadChunkSizeBytes?: number
   readonly resumableThresholdBytes?: number
   readonly retryDelaysMs?: readonly number[]
+  readonly sleepFn?: (ms: number, signal?: AbortSignal) => Promise<void>
   readonly rateLimiter?: TransferRateLimiter
   readonly sessionStore?: GoogleDriveResumableSessionStore
   readonly uploadStateStore?: GoogleDriveUploadStateStore
@@ -161,8 +162,82 @@ function parseDriveRangeEndByte(rangeHeader: string | null): number | null {
   return Number.isSafeInteger(endByte) && endByte >= 0 ? endByte : null
 }
 
+const MAX_RETRY_AFTER_MS = 60_000
+
+function extractDriveErrorReasons(bodyText: string): string[] {
+  if (!bodyText || !bodyText.trim().startsWith('{')) return []
+  try {
+    const parsed = JSON.parse(bodyText) as {
+      error?: { errors?: Array<{ reason?: string }>; status?: string; message?: string }
+    }
+    const reasons: string[] = []
+    if (Array.isArray(parsed.error?.errors)) {
+      for (const entry of parsed.error.errors) {
+        if (typeof entry?.reason === 'string' && entry.reason.length > 0) {
+          reasons.push(entry.reason)
+        }
+      }
+    }
+    if (typeof parsed.error?.status === 'string') {
+      reasons.push(parsed.error.status)
+    }
+    return reasons
+  } catch {
+    return []
+  }
+}
+
+export function parseRetryAfterSeconds(headerValue: string | null | undefined): number | null {
+  if (!headerValue) return null
+  const trimmed = headerValue.trim()
+  if (!trimmed) return null
+  if (/^\d+$/.test(trimmed)) {
+    const sec = Number(trimmed)
+    return Number.isFinite(sec) && sec >= 0 ? sec : null
+  }
+  const dateMs = Date.parse(trimmed)
+  if (!Number.isNaN(dateMs)) {
+    const deltaSec = Math.ceil((dateMs - Date.now()) / 1000)
+    return deltaSec > 0 ? deltaSec : 0
+  }
+  return null
+}
+
+export function isDriveRateLimitBody(status: number, bodyText: string): boolean {
+  if (status === 429) return true
+  if (status !== 403) return false
+  const reasons = extractDriveErrorReasons(bodyText)
+  if (reasons.some((r) => r === 'rateLimitExceeded' || r === 'userRateLimitExceeded')) {
+    return true
+  }
+  return /rateLimitExceeded|userRateLimitExceeded|rate limit exceeded/i.test(bodyText)
+}
+
+export function isDriveQuotaExceededBody(bodyText: string): boolean {
+  const reasons = extractDriveErrorReasons(bodyText)
+  if (reasons.includes('storageQuotaExceeded')) return true
+  return bodyText.includes('storageQuotaExceeded')
+}
+
 function isRetryableStatus(status: number): boolean {
   return status === 429 || status === 500 || status === 502 || status === 503 || status === 504
+}
+
+async function isRetryableHttpResponse(
+  res: Response
+): Promise<{ retryable: boolean; bodyText?: string }> {
+  if (isRetryableStatus(res.status)) {
+    return { retryable: true }
+  }
+  if (res.status === 403) {
+    try {
+      const bodyText = await res.clone().text()
+      return { retryable: isDriveRateLimitBody(403, bodyText), bodyText }
+    } catch {
+      return { retryable: false }
+    }
+  }
+  return { retryable: false }
 }
 
 async function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
@@ -194,6 +269,7 @@ export class GoogleDriveTransport implements BackupTransport {
   private readonly uploadChunkSizeBytes: number
   private readonly resumableThresholdBytes: number
   private readonly retryDelaysMs: readonly number[]
+  private readonly sleepFn: (ms: number, signal?: AbortSignal) => Promise<void>
   private readonly rateLimiter: TransferRateLimiter
   private readonly sessionStore: GoogleDriveResumableSessionStore
   private readonly uploadStateStore: GoogleDriveUploadStateStore
@@ -219,7 +295,8 @@ export class GoogleDriveTransport implements BackupTransport {
     this.uploadChunkSizeBytes = chunkSize
     this.resumableThresholdBytes =
       options.resumableThresholdBytes ?? DEFAULT_DRIVE_RESUMABLE_THRESHOLD_BYTES
-    this.retryDelaysMs = options.retryDelaysMs ?? [250, 750, 1500]
+    this.retryDelaysMs = options.retryDelaysMs ?? [500, 1500, 3500]
+    this.sleepFn = options.sleepFn ?? sleepWithAbort
     this.rateLimiter = options.rateLimiter ?? new TransferRateLimiter({ maxBytesPerSecond: null })
     this.sessionStore = options.sessionStore ?? new Map<string, string>()
     if (options.uploadStateStore) {
@@ -252,12 +329,41 @@ export class GoogleDriveTransport implements BackupTransport {
     }
   }
 
-  private mapHttpError(status: number, bodyText: string, context: string): BackupSnapshotError {
-    if (status === 401 || status === 403) {
-      if (bodyText.includes('storageQuotaExceeded')) {
+  private computeRetryDelayMs(attempt: number, res?: Response | null): number {
+    const baseDelay =
+      this.retryDelaysMs[attempt] ?? this.retryDelaysMs[this.retryDelaysMs.length - 1] ?? 500
+    const retryAfterSeconds = parseRetryAfterSeconds(res?.headers.get('Retry-After'))
+    if (retryAfterSeconds === null) {
+      return baseDelay
+    }
+    return Math.min(Math.max(baseDelay, retryAfterSeconds * 1000), MAX_RETRY_AFTER_MS)
+  }
+
+  private async throwHttpError(res: Response, context: string): Promise<never> {
+    const bodyText = await res.text()
+    throw this.mapHttpError(res.status, bodyText, context, res.headers.get('Retry-After'))
+  }
+
+  private mapHttpError(
+    status: number,
+    bodyText: string,
+    context: string,
+    retryAfterHeader?: string | null
+  ): BackupSnapshotError {
+    if (status === 401 || status === 403 || status === 429) {
+      if (isDriveQuotaExceededBody(bodyText)) {
         return new BackupSnapshotError(
           'destination_disk_full',
           `Google Drive storage quota exceeded during ${context}`
+        )
+      }
+      if (isDriveRateLimitBody(status, bodyText)) {
+        const retryAfterSeconds = parseRetryAfterSeconds(retryAfterHeader)
+        const retrySuffix = retryAfterSeconds !== null ? ` (retry after ${retryAfterSeconds}s)` : ''
+        return new BackupSnapshotError(
+          'destination_rate_limited',
+          `Google Drive is temporarily limiting requests during ${context}${retrySuffix}`,
+          retryAfterSeconds
         )
       }
       return new BackupSnapshotError(
@@ -300,10 +406,11 @@ export class GoogleDriveTransport implements BackupTransport {
       this.checkCancelled(signal)
       try {
         const res = await this.fetchFn(url, { ...init, signal })
-        if (!isRetryableStatus(res.status) || attempt === this.retryDelaysMs.length) {
+        const check = await isRetryableHttpResponse(res)
+        if (!check.retryable || attempt === this.retryDelaysMs.length) {
           return res
         }
-        await sleepWithAbort(this.retryDelaysMs[attempt]!, signal)
+        await this.sleepFn(this.computeRetryDelayMs(attempt, res), signal)
       } catch (err) {
         if (err instanceof BackupSnapshotError) throw err
         if (signal?.aborted) {
@@ -316,7 +423,7 @@ export class GoogleDriveTransport implements BackupTransport {
             `Network failure during ${context}: ${(err as Error).message}`
           )
         }
-        await sleepWithAbort(this.retryDelaysMs[attempt]!, signal)
+        await this.sleepFn(this.computeRetryDelayMs(attempt, null), signal)
       }
     }
     throw new BackupSnapshotError(
@@ -350,7 +457,7 @@ export class GoogleDriveTransport implements BackupTransport {
         signal
       )
       if (!res.ok) {
-        throw this.mapHttpError(res.status, await res.text(), 'list Drive folder')
+        await this.throwHttpError(res, 'list Drive folder')
       }
       const data = (await res.json()) as {
         files?: DriveFileMetadata[]
@@ -426,7 +533,7 @@ export class GoogleDriveTransport implements BackupTransport {
       signal
     )
     if (!res.ok) {
-      throw this.mapHttpError(res.status, await res.text(), 'generate Drive file IDs')
+      await this.throwHttpError(res, 'generate Drive file IDs')
     }
     const data = (await res.json()) as { ids?: string[] }
     if (!Array.isArray(data.ids) || data.ids.length === 0) {
@@ -454,7 +561,7 @@ export class GoogleDriveTransport implements BackupTransport {
       return null
     }
     if (!res.ok) {
-      throw this.mapHttpError(res.status, await res.text(), `get Drive file metadata ${fileId}`)
+      await this.throwHttpError(res, `get Drive file metadata ${fileId}`)
     }
     const data = (await res.json()) as DriveFileMetadata & { trashed?: boolean }
     if (data.trashed) {
@@ -544,13 +651,21 @@ export class GoogleDriveTransport implements BackupTransport {
         }
       }
 
-      if (res && !isRetryableStatus(res.status)) {
-        throw this.mapHttpError(res.status, await res.text(), `create Drive folder "${name}"`)
+      const resCheck = res ? await isRetryableHttpResponse(res) : { retryable: false }
+      if (res && !resCheck.retryable) {
+        await this.throwHttpError(res, `create Drive folder "${name}"`)
       }
 
-      // Lost response or retryable error: check direct pre-generated ID first (immune to delayed listing),
-      // then check folder listing before retrying POST with the same pregeneratedId
-      if (transientFailure || (res && isRetryableStatus(res.status))) {
+      // Lost response or retryable error: sleep first on rate limits to respect cooldown,
+      // then reconcile pre-generated ID before retrying POST
+      if (transientFailure || (res && resCheck.retryable)) {
+        if (
+          res &&
+          (res.status === 403 || res.status === 429) &&
+          attempt < this.retryDelaysMs.length
+        ) {
+          await this.sleepFn(this.computeRetryDelayMs(attempt, res), signal)
+        }
         const direct = await this.getFileMetadataById(pregeneratedId, signal)
         if (direct) {
           this.folderCache.set(cacheKey, direct.id)
@@ -564,14 +679,16 @@ export class GoogleDriveTransport implements BackupTransport {
         }
         if (attempt === this.retryDelaysMs.length) {
           if (res) {
-            throw this.mapHttpError(res.status, await res.text(), `create Drive folder "${name}"`)
+            await this.throwHttpError(res, `create Drive folder "${name}"`)
           }
           throw new BackupSnapshotError(
             'destination_unavailable',
             `Failed to create Drive folder "${name}" after retries`
           )
         }
-        await sleepWithAbort(this.retryDelaysMs[attempt]!, signal)
+        if (!res || (res.status !== 403 && res.status !== 429)) {
+          await this.sleepFn(this.computeRetryDelayMs(attempt, res), signal)
+        }
       }
     }
 
@@ -590,7 +707,7 @@ export class GoogleDriveTransport implements BackupTransport {
       signal
     )
     if (!res.ok) {
-      throw this.mapHttpError(res.status, await res.text(), `download Drive file ${fileId}`)
+      await this.throwHttpError(res, `download Drive file ${fileId}`)
     }
     const buf = Buffer.from(await res.arrayBuffer())
     await this.rateLimiter.consume(buf.length, signal)
@@ -605,7 +722,7 @@ export class GoogleDriveTransport implements BackupTransport {
       signal
     )
     if (!res.ok && res.status !== 404) {
-      throw this.mapHttpError(res.status, await res.text(), `delete Drive file ${fileId}`)
+      await this.throwHttpError(res, `delete Drive file ${fileId}`)
     }
   }
 
@@ -701,8 +818,17 @@ export class GoogleDriveTransport implements BackupTransport {
         }
       }
 
-      if (res && !isRetryableStatus(res.status)) {
-        throw this.mapHttpError(res.status, await res.text(), `multipart upload "${name}"`)
+      const resCheck = res ? await isRetryableHttpResponse(res) : { retryable: false }
+      if (res && !resCheck.retryable) {
+        await this.throwHttpError(res, `multipart upload "${name}"`)
+      }
+
+      if (
+        res &&
+        (res.status === 403 || res.status === 429) &&
+        attempt < this.retryDelaysMs.length
+      ) {
+        await this.sleepFn(this.computeRetryDelayMs(attempt, res), signal)
       }
 
       // If this was a create (POST), reconcile by pregeneratedId first (immune to delayed listing),
@@ -734,14 +860,16 @@ export class GoogleDriveTransport implements BackupTransport {
 
       if (attempt === this.retryDelaysMs.length) {
         if (res) {
-          throw this.mapHttpError(res.status, await res.text(), `multipart upload "${name}"`)
+          await this.throwHttpError(res, `multipart upload "${name}"`)
         }
         throw new BackupSnapshotError(
           'destination_unavailable',
           `Network failure during multipart upload "${name}": ${String((networkErr as Error)?.message ?? networkErr)}`
         )
       }
-      await sleepWithAbort(this.retryDelaysMs[attempt]!, signal)
+      if (!res || (res.status !== 403 && res.status !== 429)) {
+        await this.sleepFn(this.computeRetryDelayMs(attempt, res), signal)
+      }
     }
 
     throw new BackupSnapshotError(
@@ -781,7 +909,7 @@ export class GoogleDriveTransport implements BackupTransport {
       signal
     )
     if (!res.ok) {
-      throw this.mapHttpError(res.status, await res.text(), `initiate resumable upload "${name}"`)
+      await this.throwHttpError(res, `initiate resumable upload "${name}"`)
     }
     const location = res.headers.get('location')
     if (!location) {
@@ -834,7 +962,8 @@ export class GoogleDriveTransport implements BackupTransport {
       }
       return { active: true, nextOffset: totalLength, completedFile }
     }
-    throw this.mapHttpError(res.status, await res.text(), 'query resumable upload status')
+    await this.throwHttpError(res, 'query resumable upload status')
+    throw new BackupSnapshotError('destination_unavailable', 'Unreachable')
   }
 
   private async verifyCommittedFile(
@@ -1040,7 +1169,7 @@ export class GoogleDriveTransport implements BackupTransport {
               `Google Drive resumable upload returned 308 at final byte without committing "${name}"`
             )
           }
-          await sleepWithAbort(this.retryDelaysMs[noProgressAttempts - 1] ?? 250, signal)
+          await this.sleepFn(this.computeRetryDelayMs(noProgressAttempts - 1, res), signal)
           continue
         }
         if (confirmedOffset > offset) {
@@ -1057,7 +1186,7 @@ export class GoogleDriveTransport implements BackupTransport {
           )
         }
         offset = confirmedOffset
-        await sleepWithAbort(this.retryDelaysMs[noProgressAttempts - 1] ?? 250, signal)
+        await this.sleepFn(this.computeRetryDelayMs(noProgressAttempts - 1, res), signal)
         continue
       }
 
@@ -1070,8 +1199,16 @@ export class GoogleDriveTransport implements BackupTransport {
         )
       }
 
-      if (networkError !== null || (res && isRetryableStatus(res.status))) {
+      const resCheck = res ? await isRetryableHttpResponse(res) : { retryable: false }
+      if (networkError !== null || (res && resCheck.retryable)) {
         noProgressAttempts += 1
+        if (
+          res &&
+          (res.status === 403 || res.status === 429) &&
+          noProgressAttempts <= maxNoProgressAttempts
+        ) {
+          await this.sleepFn(this.computeRetryDelayMs(noProgressAttempts - 1, res), signal)
+        }
         const recovery = await this.queryResumableOffset(sessionUri, data.length, signal)
         if (!recovery.active) {
           this.sessionStore.delete(sessionKey)
@@ -1108,7 +1245,7 @@ export class GoogleDriveTransport implements BackupTransport {
         }
         if (noProgressAttempts > maxNoProgressAttempts) {
           if (res) {
-            throw this.mapHttpError(res.status, await res.text(), `resumable upload "${name}"`)
+            await this.throwHttpError(res, `resumable upload "${name}"`)
           }
           throw new BackupSnapshotError(
             'destination_unavailable',
@@ -1118,12 +1255,14 @@ export class GoogleDriveTransport implements BackupTransport {
         if (recovery.nextOffset < data.length) {
           offset = recovery.nextOffset
         }
-        await sleepWithAbort(this.retryDelaysMs[noProgressAttempts - 1] ?? 250, signal)
+        if (!res || (res.status !== 403 && res.status !== 429)) {
+          await this.sleepFn(this.computeRetryDelayMs(noProgressAttempts - 1, res), signal)
+        }
         continue
       }
 
       if (res) {
-        throw this.mapHttpError(res.status, await res.text(), `resumable upload "${name}"`)
+        await this.throwHttpError(res, `resumable upload "${name}"`)
       }
     }
 

@@ -238,6 +238,33 @@ function getPlainJobHeadline(job: BackupJobRecordDto): string {
   }
 }
 
+function isRateLimitedJobOrError(
+  errorCode: string | null | undefined,
+  errorMessage: string | null | undefined
+): boolean {
+  if (errorCode === 'destination_rate_limited') return true
+  if (!errorMessage) return false
+  return /rateLimitExceeded|userRateLimitExceeded|temporarily limiting requests|rate limit exceeded|\(429\)/i.test(
+    errorMessage
+  )
+}
+
+function extractRetryWaitSeconds(errorMessage: string | null | undefined): number | null {
+  if (!errorMessage) return null
+  const m = /(?:retry after|try again in)\s+(\d+)\s*s(?:econds?)?/i.exec(errorMessage)
+  if (!m) return null
+  const val = Number(m[1])
+  return Number.isFinite(val) && val > 0 ? val : null
+}
+
+function getRateLimitUserMessage(errorMessage: string | null | undefined): string {
+  const retrySec = extractRetryWaitSeconds(errorMessage)
+  if (retrySec !== null) {
+    return `Google Drive is temporarily limiting requests. Try again in ${retrySec} ${retrySec === 1 ? 'second' : 'seconds'}, then click Resume.`
+  }
+  return 'Google Drive is temporarily limiting requests. Wait a moment, then click Resume.'
+}
+
 function getPlainPauseOrFailureDetail(job: BackupJobRecordDto): string | null {
   if (job.errorCode === 'wrong_recovery_secret') {
     return 'That recovery key did not match this backup. Enter the matching recovery key or phrase, then click Resume.'
@@ -245,8 +272,17 @@ function getPlainPauseOrFailureDetail(job: BackupJobRecordDto): string | null {
   if (job.errorCode === 'recovery_secret_required') {
     return 'Enter your recovery key or phrase, then click Resume.'
   }
+  if (isRateLimitedJobOrError(job.errorCode, job.errorMessage)) {
+    return getRateLimitUserMessage(job.errorMessage)
+  }
   if (job.errorCode === 'destination_access_denied') {
-    return 'Google Drive sign-in expired or lost permission. Click Reconnect Google Drive, then click Resume.'
+    if (
+      job.errorMessage &&
+      /expired|not connected|reconnect|401|unauthorized|invalid_grant/i.test(job.errorMessage)
+    ) {
+      return 'Google Drive sign-in expired or needs permission. Click Reconnect Google Drive, then click Resume.'
+    }
+    return job.errorMessage ?? 'Access to the backup destination was denied.'
   }
   if (
     job.status === 'queued_destination_unavailable' ||
@@ -343,6 +379,7 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
   const [isLoadingDriveFolders, setIsLoadingDriveFolders] = useState<boolean>(false)
   const [driveStatusNote, setDriveStatusNote] = useState<string | null>(null)
   const [driveError, setDriveError] = useState<string | null>(null)
+  const [driveReconnectedReady, setDriveReconnectedReady] = useState<boolean>(false)
   const [settingsError, setSettingsError] = useState<string | null>(null)
   const [settingsConfirm, setSettingsConfirm] = useState<string | null>(null)
 
@@ -420,6 +457,8 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
   const lastCompletedJobIdRef = useRef<string | null>(null)
   const repoLoadSeqRef = useRef(0)
   const restoreLoadSeqRef = useRef(0)
+  const inFlightRecoveryLoadRef = useRef<Map<string, Promise<void>>>(new Map())
+  const lastAutoLoadedTargetRef = useRef<string>('')
 
   // Holds the transient key for the single in-flight backup -> verify operation; cleared on finish/unmount
   const pendingVerifyRef = useRef<{
@@ -467,6 +506,20 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
     setVerificationFailure(null)
   }, [])
 
+  const destinationsRef = useRef(destinations)
+  const selectedDestIdRef = useRef(selectedDestId)
+  const selectedDestinationRef = useRef(selectedDestination)
+  const repoDirRef = useRef(repoDir)
+  const useCustomRestoreSourceRef = useRef(useCustomRestoreSource)
+
+  useEffect(() => {
+    destinationsRef.current = destinations
+    selectedDestIdRef.current = selectedDestId
+    selectedDestinationRef.current = selectedDestination
+    repoDirRef.current = repoDir
+    useCustomRestoreSourceRef.current = useCustomRestoreSource
+  }, [destinations, selectedDestId, selectedDestination, repoDir, useCustomRestoreSource])
+
   const loadRecoveryPointsForTarget = useCallback(
     async (
       target: {
@@ -486,66 +539,92 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
         : trimmedDir
           ? `dir:${trimmedDir}`
           : ''
-      const repoSeq = !forRestoreOnly ? ++repoLoadSeqRef.current : null
-      const restoreSeq =
-        forRestoreOnly || !useCustomRestoreSource ? ++restoreLoadSeqRef.current : null
+      const coalesceKey = `${targetKey}::${forRestoreOnly ? 'restore' : 'both'}`
+      if (targetKey) {
+        const existingPromise = inFlightRecoveryLoadRef.current.get(coalesceKey)
+        if (existingPromise) {
+          return existingPromise
+        }
+      }
 
-      if (!targetKey || typeof window.api?.listRecoveryPoints !== 'function') {
-        if (repoSeq !== null && repoSeq === repoLoadSeqRef.current) {
-          setRecoveryPoints([])
-          setRepoLoadState('idle')
+      const task = (async () => {
+        const repoSeq = !forRestoreOnly ? ++repoLoadSeqRef.current : null
+        const restoreSeq =
+          forRestoreOnly || !useCustomRestoreSourceRef.current ? ++restoreLoadSeqRef.current : null
+
+        if (!targetKey || typeof window.api?.listRecoveryPoints !== 'function') {
+          if (repoSeq !== null && repoSeq === repoLoadSeqRef.current) {
+            setRecoveryPoints([])
+            setRepoLoadState('idle')
+            setRepoLoadError(null)
+          }
+          if (restoreSeq !== null && restoreSeq === restoreLoadSeqRef.current) {
+            setRestoreRecoveryPoints([])
+            setRestoreLoadedRepoDir('')
+            setSelectedRestoreSnapshotId('')
+          }
+          return
+        }
+        if (repoSeq !== null) {
+          if (targetKey) {
+            lastAutoLoadedTargetRef.current = targetKey
+          }
+          setRepoLoadState('loading')
           setRepoLoadError(null)
         }
-        if (restoreSeq !== null && restoreSeq === restoreLoadSeqRef.current) {
-          setRestoreRecoveryPoints([])
-          setRestoreLoadedRepoDir('')
-          setSelectedRestoreSnapshotId('')
+        try {
+          const res = await window.api.listRecoveryPoints(
+            isDrive
+              ? { destinationKind: 'google_drive', driveFolderId }
+              : { backupRepoDir: trimmedDir }
+          )
+          if (repoSeq !== null && repoSeq === repoLoadSeqRef.current) {
+            setRecoveryPoints(res.recoveryPoints)
+            setRepoLoadState('loaded')
+            setRepoLoadError(null)
+          }
+          if (restoreSeq !== null && restoreSeq === restoreLoadSeqRef.current) {
+            setRestoreRecoveryPoints(res.recoveryPoints)
+            setRestoreLoadedRepoDir(targetKey)
+            setSelectedRestoreSnapshotId((prev) => {
+              if (
+                prev &&
+                res.recoveryPoints.some((rp) => rp.snapshotId === prev && rp.isComplete)
+              ) {
+                return prev
+              }
+              return res.recoveryPoints.find((rp) => rp.isComplete)?.snapshotId ?? ''
+            })
+          }
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'Backup destination cannot be read'
+          if (repoSeq !== null && repoSeq === repoLoadSeqRef.current) {
+            setRecoveryPoints([])
+            setRepoLoadState('error')
+            setRepoLoadError(msg)
+          }
+          if (restoreSeq !== null && restoreSeq === restoreLoadSeqRef.current) {
+            setRestoreRecoveryPoints([])
+            setRestoreLoadedRepoDir('')
+            setSelectedRestoreSnapshotId('')
+          }
+          if (forRestoreOnly && restoreSeq === restoreLoadSeqRef.current) {
+            setRestoreError(msg)
+          }
         }
-        return
+      })()
+
+      if (targetKey) {
+        inFlightRecoveryLoadRef.current.set(coalesceKey, task)
+        void task.finally(() => {
+          if (inFlightRecoveryLoadRef.current.get(coalesceKey) === task) {
+            inFlightRecoveryLoadRef.current.delete(coalesceKey)
+          }
+        })
       }
-      if (repoSeq !== null) {
-        setRepoLoadState('loading')
-        setRepoLoadError(null)
-      }
-      try {
-        const res = await window.api.listRecoveryPoints(
-          isDrive
-            ? { destinationKind: 'google_drive', driveFolderId }
-            : { backupRepoDir: trimmedDir }
-        )
-        if (repoSeq !== null && repoSeq === repoLoadSeqRef.current) {
-          setRecoveryPoints(res.recoveryPoints)
-          setRepoLoadState('loaded')
-          setRepoLoadError(null)
-        }
-        if (restoreSeq !== null && restoreSeq === restoreLoadSeqRef.current) {
-          setRestoreRecoveryPoints(res.recoveryPoints)
-          setRestoreLoadedRepoDir(targetKey)
-          setSelectedRestoreSnapshotId((prev) => {
-            if (prev && res.recoveryPoints.some((rp) => rp.snapshotId === prev && rp.isComplete)) {
-              return prev
-            }
-            return res.recoveryPoints.find((rp) => rp.isComplete)?.snapshotId ?? ''
-          })
-        }
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Backup destination cannot be read'
-        if (repoSeq !== null && repoSeq === repoLoadSeqRef.current) {
-          setRecoveryPoints([])
-          setRepoLoadState('error')
-          setRepoLoadError(msg)
-        }
-        if (restoreSeq !== null && restoreSeq === restoreLoadSeqRef.current) {
-          setRestoreRecoveryPoints([])
-          setRestoreLoadedRepoDir('')
-          setSelectedRestoreSnapshotId('')
-        }
-        if (forRestoreOnly && restoreSeq === restoreLoadSeqRef.current) {
-          setRestoreError(msg)
-        }
-      }
+      return task
     },
-    [useCustomRestoreSource]
+    []
   )
 
   const loadRecoveryPointsForDir = useCallback(
@@ -610,10 +689,13 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
           setGdriveAuth(authStatus)
         }
 
-        let nextRepo = repoDir
+        const currentSelectedId = selectedDestIdRef.current
+        const currentRepo = repoDirRef.current
+        let nextRepo = currentRepo
         let activeDest: BackupDestinationRecordDto | null =
-          destList.find((d) => d.id === selectedDestId) ?? null
-        if (destList.length > 0 && !selectedDestId) {
+          destList.find((d) => d.id === currentSelectedId) ?? null
+        let activeDestId = currentSelectedId
+        if (destList.length > 0 && !currentSelectedId) {
           const saved = readStoredDestinationSelection()
           const savedMatch = saved ? (destList.find((d) => d.id === saved.id) ?? null) : null
           const hasNewerDest = saved
@@ -621,23 +703,31 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
             : false
           const chosen = savedMatch && !hasNewerDest ? savedMatch : destList[0]!
           activeDest = chosen
+          activeDestId = chosen.id
+          selectedDestIdRef.current = chosen.id
           setSelectedDestId(chosen.id)
           if (chosen.kind !== 'google_drive' && chosen.targetPath) {
             nextRepo = chosen.targetPath
+            repoDirRef.current = chosen.targetPath
             setRepoDir(chosen.targetPath)
-            if (!useCustomRestoreSource) {
+            if (!useCustomRestoreSourceRef.current) {
               setRestoreRepoDir(chosen.targetPath)
             }
           } else {
             nextRepo = ''
+            repoDirRef.current = ''
             setRepoDir('')
           }
-        } else if (selectedDestId) {
+        } else if (currentSelectedId) {
           if (activeDest?.kind === 'google_drive') {
             nextRepo = ''
-            if (repoDir !== '') setRepoDir('')
-          } else if (activeDest?.targetPath && activeDest.targetPath !== repoDir) {
+            if (currentRepo !== '') {
+              repoDirRef.current = ''
+              setRepoDir('')
+            }
+          } else if (activeDest?.targetPath && activeDest.targetPath !== currentRepo) {
             nextRepo = activeDest.targetPath
+            repoDirRef.current = activeDest.targetPath
             setRepoDir(activeDest.targetPath)
           }
         }
@@ -648,13 +738,13 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
           if (
             activeDest.kind === 'google_drive' &&
             activeDest.targetPath &&
-            selectedDestId === activeDest.id
+            activeDestId === activeDest.id
           ) {
             void loadRecoveryPointsForTarget({
               destinationKind: 'google_drive',
               driveFolderId: activeDest.targetPath
             })
-          } else if (nextRepo && nextRepo === repoDir) {
+          } else if (nextRepo) {
             void loadRecoveryPointsForTarget({ backupRepoDir: nextRepo })
           }
         } else if (newestCompleted) {
@@ -665,7 +755,7 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
         setBackupRunError(err instanceof Error ? err.message : 'Failed to load backup state')
       }
     },
-    [loadRecoveryPointsForTarget, repoDir, selectedDestId, useCustomRestoreSource]
+    [loadRecoveryPointsForTarget]
   )
 
   const runVerificationForSnapshot = useCallback(
@@ -733,6 +823,11 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
     [backupRecoverySecret]
   )
 
+  const runVerificationForSnapshotRef = useRef(runVerificationForSnapshot)
+  useEffect(() => {
+    runVerificationForSnapshotRef.current = runVerificationForSnapshot
+  }, [runVerificationForSnapshot])
+
   useEffect(() => {
     const controller = new AbortController()
     queueMicrotask(() => void refreshState(controller.signal))
@@ -755,10 +850,12 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
             pendingVerifyRef.current.destinationId === job.destinationId))
       ) {
         const pending = pendingVerifyRef.current
-        const dest = destinations.find((d) => d.id === pending.destinationId) ?? selectedDestination
-        void runVerificationForSnapshot(
+        const dest =
+          destinationsRef.current.find((d) => d.id === pending.destinationId) ??
+          selectedDestinationRef.current
+        void runVerificationForSnapshotRef.current(
           dest ?? null,
-          dest?.kind === 'google_drive' ? '' : (dest?.targetPath ?? repoDir),
+          dest?.kind === 'google_drive' ? '' : (dest?.targetPath ?? repoDirRef.current),
           job.snapshotId,
           pending.secret
         )
@@ -769,7 +866,7 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
       controller.abort()
       unsubscribe?.()
     }
-  }, [destinations, refreshState, repoDir, runVerificationForSnapshot, selectedDestination])
+  }, [refreshState])
 
   // Subscribe to verified vault import progress for the inline "Add those files to the vault" flow
   useEffect(() => {
@@ -809,34 +906,41 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
     }
   }, [refreshState])
 
+  const selectedTargetKind = selectedDestination?.kind ?? ''
+  const selectedTargetPath = selectedDestination?.targetPath ?? ''
+
   useEffect(() => {
-    const selectedDest = destinations.find((d) => d.id === selectedDestId) ?? null
-    if (selectedDest?.kind === 'google_drive' && selectedDest.targetPath) {
-      const folderId = selectedDest.targetPath
-      let cancelled = false
-      queueMicrotask(() => {
-        if (!cancelled) {
-          void loadRecoveryPointsForTarget({
-            destinationKind: 'google_drive',
-            driveFolderId: folderId
-          })
-        }
-      })
-      return () => {
-        cancelled = true
-      }
-    }
-    if (!repoDir.trim()) return
+    const targetIdentity =
+      selectedTargetKind === 'google_drive' && selectedTargetPath
+        ? `gdrive:${selectedTargetPath}`
+        : repoDir.trim()
+          ? `dir:${repoDir.trim()}`
+          : ''
+    if (!targetIdentity || targetIdentity === lastAutoLoadedTargetRef.current) return
+    lastAutoLoadedTargetRef.current = targetIdentity
+
     let cancelled = false
     queueMicrotask(() => {
-      if (!cancelled) {
+      if (cancelled) return
+      if (selectedTargetKind === 'google_drive' && selectedTargetPath) {
+        void loadRecoveryPointsForTarget({
+          destinationKind: 'google_drive',
+          driveFolderId: selectedTargetPath
+        })
+      } else if (repoDir.trim()) {
         void loadRecoveryPointsForDir(repoDir)
       }
     })
     return () => {
       cancelled = true
     }
-  }, [destinations, selectedDestId, repoDir, loadRecoveryPointsForDir, loadRecoveryPointsForTarget])
+  }, [
+    selectedTargetKind,
+    selectedTargetPath,
+    repoDir,
+    loadRecoveryPointsForDir,
+    loadRecoveryPointsForTarget
+  ])
 
   const handleBrowseFolder = async (
     title: string,
@@ -864,6 +968,16 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
       const status = await window.api.connectGoogleDrive()
       setGdriveAuth(status)
       if (status.status === 'connected') {
+        const hasPausedDriveJob = jobs.some(
+          (j) =>
+            (j.status === 'paused' ||
+              j.status === 'interrupted' ||
+              j.status === 'queued_destination_unavailable') &&
+            (destinationsRef.current.find((d) => d.id === j.destinationId)?.kind ===
+              'google_drive' ||
+              selectedDestinationRef.current?.kind === 'google_drive')
+        )
+        setDriveReconnectedReady(hasPausedDriveJob)
         if (typeof window.api?.prepareDefaultGoogleDriveDestination === 'function') {
           const prep = await window.api.prepareDefaultGoogleDriveDestination()
           setSelectedDestId(prep.destination.id)
@@ -874,6 +988,7 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
           )
           await refreshState()
           if (prep.destination.targetPath) {
+            lastAutoLoadedTargetRef.current = `gdrive:${prep.destination.targetPath}`
             await loadRecoveryPointsForTarget({
               destinationKind: 'google_drive',
               driveFolderId: prep.destination.targetPath
@@ -898,6 +1013,7 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
     if (typeof window.api?.disconnectGoogleDrive !== 'function') return
     setDriveError(null)
     setDriveStatusNote(null)
+    setDriveReconnectedReady(false)
     setIsBusy(true)
     try {
       const status = await window.api.disconnectGoogleDrive()
@@ -1201,6 +1317,7 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
     setBackupRunError(null)
     setKeyStepError(null)
     setVerificationFailure(null)
+    setDriveReconnectedReady(false)
     setIsBusy(true)
     pendingVerifyRef.current = {
       jobId: null,
@@ -1263,6 +1380,7 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
     const secret = activeRecoveryKeyForBackup.trim()
     setBackupRunError(null)
     setKeyStepError(null)
+    setDriveReconnectedReady(false)
     setIsBusy(true)
     try {
       const job = secret
@@ -2631,37 +2749,52 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
                     </div>
                   )}
 
-                  {latestJob && getPlainPauseOrFailureDetail(latestJob) && (
-                    <div
-                      className={`backup-callout ${
-                        isLatestFailed ? 'backup-callout-error' : 'backup-callout-warning'
-                      }`}
-                      role={isLatestFailed ? 'alert' : 'status'}
-                    >
-                      {isLatestFailed ? (
-                        <XCircle size={16} aria-hidden="true" />
-                      ) : (
-                        <AlertTriangle size={16} aria-hidden="true" />
-                      )}
-                      <div className="backup-callout-content">
-                        <div>
-                          <strong>{getPlainJobHeadline(latestJob)}</strong>
-                          {': '}
-                          <span>{getPlainPauseOrFailureDetail(latestJob)}</span>
-                        </div>
-                        {(gdriveAuth?.status === 'expired' ||
-                          latestJob.errorCode === 'destination_access_denied') && (
-                          <button
-                            type="button"
-                            className="btn btn-secondary"
-                            disabled={isBusy}
-                            onClick={() => void handleConnectGoogleDrive()}
-                          >
-                            <LogIn size={14} aria-hidden="true" /> Reconnect Google Drive
-                          </button>
-                        )}
-                      </div>
+                  {latestJob &&
+                  driveReconnectedReady &&
+                  isLatestResumable &&
+                  selectedDestination?.kind === 'google_drive' ? (
+                    <div className="backup-callout backup-callout-success" role="status">
+                      <CheckCircle2 size={16} aria-hidden="true" />
+                      <span>Google Drive reconnected. Click Resume to continue your backup.</span>
                     </div>
+                  ) : (
+                    latestJob &&
+                    getPlainPauseOrFailureDetail(latestJob) && (
+                      <div
+                        className={`backup-callout ${
+                          isLatestFailed ? 'backup-callout-error' : 'backup-callout-warning'
+                        }`}
+                        role={isLatestFailed ? 'alert' : 'status'}
+                      >
+                        {isLatestFailed ? (
+                          <XCircle size={16} aria-hidden="true" />
+                        ) : (
+                          <AlertTriangle size={16} aria-hidden="true" />
+                        )}
+                        <div className="backup-callout-content">
+                          <div>
+                            <strong>{getPlainJobHeadline(latestJob)}</strong>
+                            {': '}
+                            <span>{getPlainPauseOrFailureDetail(latestJob)}</span>
+                          </div>
+                          {(gdriveAuth?.status === 'expired' ||
+                            (latestJob.errorCode === 'destination_access_denied' &&
+                              !isRateLimitedJobOrError(
+                                latestJob.errorCode,
+                                latestJob.errorMessage
+                              ))) && (
+                            <button
+                              type="button"
+                              className="btn btn-secondary"
+                              disabled={isBusy}
+                              onClick={() => void handleConnectGoogleDrive()}
+                            >
+                              <LogIn size={14} aria-hidden="true" /> Reconnect Google Drive
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    )
                   )}
 
                   {/* Outcome status */}
@@ -2848,8 +2981,9 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
                   <div className="backup-callout backup-callout-warning">
                     <AlertTriangle size={16} aria-hidden="true" />
                     <span>
-                      Backup destination is currently disconnected ({repoLoadError}). Reconnect it
-                      to check past backups.
+                      {isRateLimitedJobOrError(null, repoLoadError)
+                        ? getRateLimitUserMessage(repoLoadError)
+                        : `Backup destination is currently disconnected (${repoLoadError}). Reconnect it to check past backups.`}
                     </span>
                   </div>
                 )}

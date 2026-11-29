@@ -1425,4 +1425,212 @@ describe('Stage 8B Sub-slice 1B — Migration 17, BackupRepository & BackupCoord
       catalog.close()
     }
   })
+
+  it('pauses a Google Drive job on destination_rate_limited without discarding staging and resumes the exact same job', async () => {
+    const fixture = await createCoordinatorFixture()
+    tempDirs.push(fixture.rootDir)
+
+    let failListWithRateLimit = true
+    const mockDrive = {
+      files: new Map<
+        string,
+        { id: string; name: string; mimeType: string; parents: string[]; bytes: Buffer }
+      >()
+    }
+    mockDrive.files.set('root-rate-limit', {
+      id: 'root-rate-limit',
+      name: 'Personal Vault Backup',
+      mimeType: 'application/vnd.google-apps.folder',
+      parents: ['root'],
+      bytes: Buffer.alloc(0)
+    })
+
+    const coord = new BackupCoordinator({
+      catalog: fixture.catalog,
+      userDataDir: fixture.userDataDir,
+      appVersion: '0.1.0-test',
+      kdfParams: { N: 1024, r: 8, p: 1, keyLenBytes: 32 },
+      googleDrive: {
+        rootFolderId: 'root-rate-limit',
+        getAccessToken: () => 'mock-access-token',
+        apiBaseUrl: 'https://mock-drive.local/drive/v3',
+        uploadBaseUrl: 'https://mock-drive.local/upload/drive/v3',
+        resumableThresholdBytes: 10 * 1024 * 1024,
+        retryDelaysMs: [5],
+        fetchFn: async (input, init) => {
+          const url = new URL(typeof input === 'string' ? input : input.toString())
+          const method = init?.method ?? 'GET'
+          if (failListWithRateLimit && url.pathname === '/drive/v3/files' && method === 'GET') {
+            return new Response(
+              JSON.stringify({
+                error: {
+                  code: 403,
+                  message: 'Rate Limit Exceeded',
+                  errors: [{ domain: 'usageLimits', reason: 'rateLimitExceeded' }]
+                }
+              }),
+              {
+                status: 403,
+                headers: { 'Content-Type': 'application/json', 'Retry-After': '1' }
+              }
+            )
+          }
+          if (url.pathname === '/drive/v3/files/generateIds' && method === 'GET') {
+            const count = Number(url.searchParams.get('count') ?? '1')
+            return new Response(
+              JSON.stringify({ ids: Array.from({ length: count }, () => `id_${randomUUID()}`) }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } }
+            )
+          }
+          if (url.pathname === '/drive/v3/files' && method === 'GET') {
+            const q = url.searchParams.get('q') ?? ''
+            const parentMatch = /'([^']+)' in parents/.exec(q)
+            const nameMatch = /name = '([^']+)'/.exec(q)
+            const mimeMatch = /mimeType = '([^']+)'/.exec(q)
+            const matched = [...mockDrive.files.values()].filter((f) => {
+              if (parentMatch && !f.parents.includes(parentMatch[1]!)) return false
+              if (nameMatch && f.name !== nameMatch[1]) return false
+              if (mimeMatch && f.mimeType !== mimeMatch[1]) return false
+              return true
+            })
+            return new Response(
+              JSON.stringify({
+                files: matched.map((f) => ({
+                  id: f.id,
+                  name: f.name,
+                  mimeType: f.mimeType,
+                  size: String(f.bytes.length)
+                }))
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } }
+            )
+          }
+          if (url.pathname.startsWith('/drive/v3/files/') && method === 'GET') {
+            const id = decodeURIComponent(url.pathname.slice('/drive/v3/files/'.length))
+            const file = mockDrive.files.get(id)
+            if (!file) return new Response('Not found', { status: 404 })
+            if (url.searchParams.get('alt') === 'media') {
+              return new Response(new Uint8Array(file.bytes), { status: 200 })
+            }
+            return new Response(
+              JSON.stringify({
+                id: file.id,
+                name: file.name,
+                mimeType: file.mimeType,
+                size: String(file.bytes.length),
+                trashed: false
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } }
+            )
+          }
+          if (url.pathname.startsWith('/drive/v3/files/') && method === 'DELETE') {
+            const id = decodeURIComponent(url.pathname.slice('/drive/v3/files/'.length))
+            mockDrive.files.delete(id)
+            return new Response(null, { status: 204 })
+          }
+          if (url.pathname === '/drive/v3/files' && method === 'POST') {
+            const body = JSON.parse(String(init?.body ?? '{}')) as {
+              id?: string
+              name: string
+              mimeType: string
+              parents?: string[]
+            }
+            const id = body.id ?? `folder_${randomUUID()}`
+            mockDrive.files.set(id, {
+              id,
+              name: body.name,
+              mimeType: body.mimeType,
+              parents: body.parents ?? ['root-rate-limit'],
+              bytes: Buffer.alloc(0)
+            })
+            return new Response(
+              JSON.stringify({ id, name: body.name, mimeType: body.mimeType, size: '0' }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } }
+            )
+          }
+          if (url.pathname.startsWith('/upload/drive/v3/files')) {
+            const patchId = url.pathname.startsWith('/upload/drive/v3/files/')
+              ? decodeURIComponent(url.pathname.slice('/upload/drive/v3/files/'.length))
+              : undefined
+            const uploadType = url.searchParams.get('uploadType')
+            if (uploadType === 'multipart') {
+              const raw = Buffer.from(init?.body as Uint8Array)
+              const ct = new Headers(init?.headers).get('Content-Type') ?? ''
+              const bm = /boundary=([^;\s]+)/.exec(ct)
+              const boundary = bm![1]!
+              const marker = Buffer.from(`--${boundary}`)
+              const parts: Buffer[] = []
+              let pos = raw.indexOf(marker)
+              while (pos !== -1) {
+                const next = raw.indexOf(marker, pos + marker.length)
+                if (next === -1) break
+                parts.push(raw.subarray(pos + marker.length, next))
+                pos = next
+              }
+              const metaJson = JSON.parse(
+                parts[0]!.toString('utf8').split('\r\n\r\n')[1]!.trim()
+              ) as {
+                id?: string
+                name: string
+                parents?: string[]
+                mimeType?: string
+              }
+              const dataPart = parts[1]!
+              const headerEnd = dataPart.indexOf(Buffer.from('\r\n\r\n'))
+              const fileBytes = dataPart.subarray(headerEnd + 4, dataPart.length - 2)
+              const existing = patchId ? mockDrive.files.get(patchId) : undefined
+              const fileId = patchId ?? metaJson.id ?? `file_${randomUUID()}`
+              mockDrive.files.set(fileId, {
+                id: fileId,
+                name: metaJson.name ?? existing?.name ?? 'file',
+                mimeType: metaJson.mimeType ?? existing?.mimeType ?? 'application/octet-stream',
+                parents: metaJson.parents ?? existing?.parents ?? ['root-rate-limit'],
+                bytes: Buffer.from(fileBytes)
+              })
+              return new Response(
+                JSON.stringify({
+                  id: fileId,
+                  name: metaJson.name ?? existing?.name ?? 'file',
+                  mimeType: metaJson.mimeType ?? existing?.mimeType,
+                  size: String(fileBytes.length)
+                }),
+                { status: 200, headers: { 'Content-Type': 'application/json' } }
+              )
+            }
+          }
+          return new Response('Not Found', { status: 404 })
+        }
+      }
+    })
+    await coord.initialize()
+
+    try {
+      const dest = coord.configureDestination({
+        name: 'Google Drive Rate Limit Test',
+        kind: 'google_drive',
+        targetPath: 'root-rate-limit',
+        encryptionMode: 'aes-256-gcm-v1'
+      })
+
+      const started = await coord.startBackup(dest.id, { recoverySecret: 'dummy-test-key' })
+      const paused = await coord.waitForCompletion()
+
+      expect(paused?.id).toBe(started.id)
+      expect(paused?.status).toBe('paused')
+      expect(paused?.pauseReason).toBe('provider_quota')
+      expect(paused?.errorCode).toBe('destination_rate_limited')
+      expect(paused?.stagingDir).toBeTruthy()
+      expect(existsSync(paused!.stagingDir!)).toBe(true)
+
+      failListWithRateLimit = false
+      const resumed = await coord.resumeBackup(started.id, { recoverySecret: 'dummy-test-key' })
+      const completed = (await coord.waitForCompletion()) ?? resumed
+      expect(completed.id).toBe(started.id)
+      expect(completed.snapshotId).toBe(started.snapshotId)
+      expect(completed.status).toBe('completed')
+    } finally {
+      await coord.shutdown()
+      fixture.catalog.close()
+    }
+  })
 })

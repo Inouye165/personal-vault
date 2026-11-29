@@ -14,7 +14,12 @@ import { dirname } from 'node:path'
 import { shell } from 'electron'
 import { z } from 'zod'
 import { BackupSnapshotError } from './errors'
-import { GOOGLE_DRIVE_API_BASE_URL } from './google-drive-transport'
+import {
+  GOOGLE_DRIVE_API_BASE_URL,
+  isDriveQuotaExceededBody,
+  isDriveRateLimitBody,
+  parseRetryAfterSeconds
+} from './google-drive-transport'
 
 const GOOGLE_OAUTH_AUTH_URL = 'https://accounts.google.com/o/oauth2/v2/auth'
 const GOOGLE_OAUTH_TOKEN_URL = 'https://oauth2.googleapis.com/token'
@@ -334,12 +339,7 @@ export class GoogleDriveAuthService {
       token
     )
     if (!res.ok) {
-      throw new BackupSnapshotError(
-        res.status === 401 || res.status === 403
-          ? 'destination_access_denied'
-          : 'destination_unavailable',
-        `Failed to list Google Drive folders (${res.status})`
-      )
+      await this.throwDriveHttpError(res, 'list Google Drive folders', 'destination_unavailable')
     }
     const data = (await res.json()) as { files?: Array<{ id: string; name: string }> }
     return (data.files ?? []).map((f) => ({ id: f.id, name: f.name }))
@@ -365,11 +365,10 @@ export class GoogleDriveAuthService {
       token
     )
     if (!res.ok) {
-      throw new BackupSnapshotError(
-        res.status === 401 || res.status === 403
-          ? 'destination_access_denied'
-          : 'destination_write_failed',
-        `Failed to create Google Drive folder "${trimmed}" (${res.status})`
+      await this.throwDriveHttpError(
+        res,
+        `create Google Drive folder "${trimmed}"`,
+        'destination_write_failed'
       )
     }
     const created = (await res.json()) as { id: string; name: string }
@@ -391,12 +390,7 @@ export class GoogleDriveAuthService {
       token
     )
     if (!res.ok) {
-      throw new BackupSnapshotError(
-        res.status === 401 || res.status === 403
-          ? 'destination_access_denied'
-          : 'destination_unavailable',
-        'Personal Vault cannot save to that Google Drive folder. Check permissions or reconnect Google Drive.'
-      )
+      await this.throwDriveHttpError(res, 'verify Google Drive folder', 'destination_unavailable')
     }
     const data = (await res.json()) as {
       id?: string
@@ -428,6 +422,38 @@ export class GoogleDriveAuthService {
     }
     const created = await this.createFolder(folderName, 'root')
     return { folder: created, reusedExisting: false }
+  }
+
+  private async throwDriveHttpError(
+    res: Response,
+    action: string,
+    fallbackCode: 'destination_unavailable' | 'destination_write_failed'
+  ): Promise<never> {
+    const bodyText = await res.text()
+    if (isDriveQuotaExceededBody(bodyText)) {
+      throw new BackupSnapshotError(
+        'destination_disk_full',
+        `Google Drive storage is full while trying to ${action}.`
+      )
+    }
+    if (isDriveRateLimitBody(res.status, bodyText)) {
+      const retryAfterSeconds = parseRetryAfterSeconds(res.headers.get('Retry-After'))
+      const retrySuffix = retryAfterSeconds !== null ? ` (retry after ${retryAfterSeconds}s)` : ''
+      throw new BackupSnapshotError(
+        'destination_rate_limited',
+        `Google Drive is temporarily limiting requests during ${action}${retrySuffix}`,
+        retryAfterSeconds
+      )
+    }
+    if (res.status === 401 || res.status === 403) {
+      throw new BackupSnapshotError(
+        'destination_access_denied',
+        action === 'verify Google Drive folder'
+          ? 'Personal Vault cannot save to that Google Drive folder. Check permissions or reconnect Google Drive.'
+          : `Failed to ${action} (${res.status})`
+      )
+    }
+    throw new BackupSnapshotError(fallbackCode, `Failed to ${action} (${res.status})`)
   }
 
   private async fetchWithAuthRetry(

@@ -850,4 +850,288 @@ describe('Backup & Restore nontechnical guided UX', () => {
       expect(document.title).toBe('Personal Vault — Recovered Library')
     })
   })
+
+  it('coalesces recovery-point loading across destination array updates, shows temporary rate-limit status without asking to reconnect, and confirms resume after genuine reconnect', async () => {
+    const driveDest = {
+      id: 'dest-drive-loop',
+      name: 'Personal Vault Backup',
+      kind: 'google_drive' as const,
+      targetPath: 'drive-folder-loop',
+      maxBytesPerSecond: null,
+      dailyBudgetBytes: null,
+      encryptionMode: 'aes-256-gcm-v1' as const,
+      repositoryId: 'repo-loop',
+      isEnabled: true,
+      lastVerifiedSnapshotId: null,
+      lastVerifiedAtMs: null,
+      createdAtMs: 1000,
+      updatedAtMs: 1000
+    }
+    const localDest = {
+      id: 'dest-local-2',
+      name: 'Backup Drive E',
+      kind: 'local_fs' as const,
+      targetPath: 'E:\\VaultBackup',
+      maxBytesPerSecond: null,
+      dailyBudgetBytes: null,
+      encryptionMode: 'none' as const,
+      repositoryId: 'repo-local-2',
+      isEnabled: true,
+      lastVerifiedSnapshotId: null,
+      lastVerifiedAtMs: null,
+      createdAtMs: 1200,
+      updatedAtMs: 1200
+    }
+    const pausedJob = {
+      id: 'job-paused-rate-limit',
+      destinationId: 'dest-drive-loop',
+      snapshotId: 'snap-paused-1',
+      repositoryId: 'repo-loop',
+      status: 'paused' as const,
+      pauseReason: 'provider_quota' as const,
+      stagingDir: 'C:\\staging\\job-1',
+      verificationScope: null,
+      totalObjectCount: 4,
+      completedObjectCount: 0,
+      writtenChunkCount: 0,
+      reusedChunkCount: 0,
+      totalLogicalBytes: 4096,
+      totalStoredBytes: 0,
+      transferredBytes: 0,
+      manifestSha256: null,
+      abandonedFromJobId: null,
+      errorCode: 'destination_rate_limited',
+      errorMessage:
+        'Google Drive transient failure (403) during list Drive folder: rateLimitExceeded (retry after 45s)',
+      createdAtMs: 1000,
+      startedAtMs: 1000,
+      updatedAtMs: 2000,
+      completedAtMs: null
+    }
+
+    let progressListener: ((evt: BackupProgressEvent) => void) | null = null
+    // Every call returns a brand-new array/object reference just like real IPC deserialization
+    const listBackupDestinations = vi
+      .fn()
+      .mockImplementation(async () => [{ ...driveDest }, { ...localDest }])
+    const listRecoveryPoints = vi.fn().mockImplementation(async () => ({
+      backupRepoDir: 'google-drive://drive-folder-loop',
+      repositoryId: 'repo-loop',
+      recoveryPoints: []
+    }))
+    const connectGoogleDrive = vi.fn().mockResolvedValue({
+      status: 'connected' as const,
+      accountEmail: 'ron@example.com',
+      accountDisplayName: 'Ron',
+      lastError: null,
+      isConfigured: true
+    })
+    const resumeBackup = vi.fn().mockResolvedValue({
+      ...pausedJob,
+      status: 'running' as const,
+      pauseReason: null,
+      errorCode: null,
+      errorMessage: null
+    })
+
+    Object.defineProperty(window, 'api', {
+      configurable: true,
+      writable: true,
+      value: {
+        listBackupDestinations,
+        listBackupJobs: vi.fn().mockImplementation(async () => ({
+          items: [{ ...pausedJob }],
+          total: 1,
+          limit: 25,
+          offset: 0
+        })),
+        getActiveBackupJob: vi.fn().mockResolvedValue(null),
+        getGoogleDriveAuthStatus: vi.fn().mockResolvedValue({
+          status: 'connected',
+          accountEmail: 'ron@example.com',
+          accountDisplayName: 'Ron',
+          lastError: null,
+          isConfigured: true
+        }),
+        getBackupSummary: vi.fn().mockResolvedValue({
+          hasActiveVault: true,
+          activeVaultName: 'Personal Vault',
+          activeVaultPath: 'D:\\Vault',
+          vaultFileCount: 3,
+          vaultLogicalBytes: 3072,
+          catalogedFileCount: 3,
+          excludedScannedOnlyCount: 0,
+          catalogApproxBytes: 1024,
+          annotationsApproxBytes: 512,
+          estimatedTotalBytes: 4608,
+          isCatalogOnly: false
+        }),
+        listRecoveryPoints,
+        connectGoogleDrive,
+        resumeBackup,
+        onBackupProgress: vi.fn((cb) => {
+          progressListener = cb
+          return () => {
+            progressListener = null
+          }
+        })
+      }
+    })
+
+    render(<BackupRestorePanel />)
+
+    await waitFor(() => {
+      expect(listRecoveryPoints).toHaveBeenCalledTimes(1)
+    })
+
+    // Simulate progress tick emitting updated job while destination stays identical
+    await act(async () => {
+      progressListener?.({ job: { ...pausedJob, updatedAtMs: 2500 } })
+    })
+    await new Promise((r) => setTimeout(r, 50))
+
+    // Must NOT re-hammer Drive folder listing just because refreshState replaced destinations array
+    expect(listRecoveryPoints).toHaveBeenCalledTimes(1)
+
+    // Rate-limit copy is plain language, shows retry wait time when supplied, and does NOT offer Reconnect
+    expect(screen.getByText(/Google Drive is temporarily limiting requests\./i)).toBeInTheDocument()
+    expect(screen.getByText(/45 seconds|45s/i)).toBeInTheDocument()
+    expect(
+      screen.queryByRole('button', { name: /Reconnect Google Drive/i })
+    ).not.toBeInTheDocument()
+
+    // Explicit Refresh button still triggers a reload
+    const refreshBtns = screen.getAllByRole('button', { name: /Refresh backup history/i })
+    fireEvent.click(refreshBtns[0]!)
+    await waitFor(() => {
+      expect(listRecoveryPoints).toHaveBeenCalledTimes(2)
+    })
+
+    // Switching destinations still loads recovery points for the newly selected destination
+    fireEvent.click(screen.getByRole('button', { name: /Backup settings/i }))
+    fireEvent.click(screen.getByLabelText(/Backup Drive E/i))
+    await waitFor(() => {
+      expect(listRecoveryPoints).toHaveBeenCalledWith({ backupRepoDir: 'E:\\VaultBackup' })
+    })
+  })
+
+  it('replaces stale warning after genuine Google Drive reconnection when a paused Drive job exists', async () => {
+    const driveDest = {
+      id: 'dest-drive-reconn',
+      name: 'Personal Vault Backup',
+      kind: 'google_drive' as const,
+      targetPath: 'drive-folder-reconn',
+      maxBytesPerSecond: null,
+      dailyBudgetBytes: null,
+      encryptionMode: 'aes-256-gcm-v1' as const,
+      repositoryId: 'repo-reconn',
+      isEnabled: true,
+      lastVerifiedSnapshotId: null,
+      lastVerifiedAtMs: null,
+      createdAtMs: 1000,
+      updatedAtMs: 1000
+    }
+    const pausedJob = {
+      id: 'job-paused-reconn',
+      destinationId: 'dest-drive-reconn',
+      snapshotId: 'snap-reconn-1',
+      repositoryId: 'repo-reconn',
+      status: 'paused' as const,
+      pauseReason: 'destination_unavailable' as const,
+      stagingDir: 'C:\\staging\\job-reconn',
+      verificationScope: null,
+      totalObjectCount: 4,
+      completedObjectCount: 0,
+      writtenChunkCount: 0,
+      reusedChunkCount: 0,
+      totalLogicalBytes: 4096,
+      totalStoredBytes: 0,
+      transferredBytes: 0,
+      manifestSha256: null,
+      abandonedFromJobId: null,
+      errorCode: 'destination_access_denied',
+      errorMessage: 'Google Drive authorization expired; reconnect required',
+      createdAtMs: 1000,
+      startedAtMs: 1000,
+      updatedAtMs: 2000,
+      completedAtMs: null
+    }
+
+    let authStatus: 'expired' | 'connected' = 'expired'
+    const getGoogleDriveAuthStatus = vi.fn().mockImplementation(async () => ({
+      status: authStatus,
+      accountEmail: authStatus === 'connected' ? 'ron@example.com' : null,
+      accountDisplayName: authStatus === 'connected' ? 'Ron' : null,
+      lastError: authStatus === 'expired' ? 'Expired' : null,
+      isConfigured: true
+    }))
+    const connectGoogleDrive = vi.fn().mockImplementation(async () => {
+      authStatus = 'connected'
+      return {
+        status: 'connected' as const,
+        accountEmail: 'ron@example.com',
+        accountDisplayName: 'Ron',
+        lastError: null,
+        isConfigured: true
+      }
+    })
+
+    Object.defineProperty(window, 'api', {
+      configurable: true,
+      writable: true,
+      value: {
+        listBackupDestinations: vi.fn().mockResolvedValue([driveDest]),
+        listBackupJobs: vi.fn().mockResolvedValue({
+          items: [pausedJob],
+          total: 1,
+          limit: 25,
+          offset: 0
+        }),
+        getActiveBackupJob: vi.fn().mockResolvedValue(null),
+        getGoogleDriveAuthStatus,
+        connectGoogleDrive,
+        prepareDefaultGoogleDriveDestination: vi.fn().mockResolvedValue({
+          destination: driveDest,
+          folderName: 'Personal Vault Backup',
+          reusedExisting: true,
+          writeCheckPassed: true
+        }),
+        getBackupSummary: vi.fn().mockResolvedValue({
+          hasActiveVault: true,
+          activeVaultName: 'Personal Vault',
+          activeVaultPath: 'D:\\Vault',
+          vaultFileCount: 3,
+          vaultLogicalBytes: 3072,
+          catalogedFileCount: 3,
+          excludedScannedOnlyCount: 0,
+          catalogApproxBytes: 1024,
+          annotationsApproxBytes: 512,
+          estimatedTotalBytes: 4608,
+          isCatalogOnly: false
+        }),
+        listRecoveryPoints: vi.fn().mockResolvedValue({
+          backupRepoDir: 'google-drive://drive-folder-reconn',
+          repositoryId: 'repo-reconn',
+          recoveryPoints: []
+        }),
+        onBackupProgress: vi.fn().mockReturnValue(() => {})
+      }
+    })
+
+    render(<BackupRestorePanel />)
+
+    const reconnectButtons = await screen.findAllByRole('button', {
+      name: /Reconnect Google Drive/i
+    })
+    fireEvent.click(reconnectButtons[0]!)
+
+    await waitFor(() => {
+      expect(
+        screen.getByText(/Google Drive reconnected\. Click Resume to continue your backup\./i)
+      ).toBeInTheDocument()
+    })
+    expect(
+      screen.queryByText(/Google Drive authorization expired; reconnect required/i)
+    ).not.toBeInTheDocument()
+  })
 })
