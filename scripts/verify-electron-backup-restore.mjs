@@ -457,7 +457,7 @@ async function main() {
 
     const port4 = await freePort()
     const spec4 = getLaunchSpec(port4, incompleteProfileDir)
-    const env4 = { ...process.env }
+    const env4 = { ...process.env, PV_DISABLE_ERROR_DIALOG: '1' }
     delete env4.ELECTRON_RUN_AS_NODE
     const res4 = spawnSync(spec4.command, spec4.argv, {
       cwd: root,
