@@ -3243,6 +3243,11 @@ export class CatalogDatabase {
     }
   }
 
+  public listUnimportedCandidates(vaultId: string): readonly ImportCandidateItem[] {
+    // SQLite treats LIMIT -1 as unbounded. Only the main-process job uses it.
+    return this.getImportCandidates({ vaultId, filter: 'unimported', limit: -1 }).items
+  }
+
   public getImportCandidatesByLocationIds(
     vaultId: string,
     locationIds: readonly number[]

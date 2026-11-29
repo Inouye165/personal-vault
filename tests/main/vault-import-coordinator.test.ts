@@ -112,6 +112,64 @@ describe('VaultImportCoordinator', () => {
     expect(copies[0]?.sha256).toBe(sha)
   })
 
+  it('imports all verified candidates across pages and reports a missing source', async () => {
+    const identity = initializeVault({ vaultPath: vaultDir, vaultName: 'My Vault' })
+    const vaultId = identity.vaultId
+    db.registerVault({
+      vaultId,
+      vaultPath: vaultDir,
+      name: 'My Vault',
+      createdAtMs: identity.createdAtMs
+    })
+    db.registerSource(sourceDir)
+
+    const fixtures = Array.from({ length: 103 }, (_, index) => {
+      const fileName = `photo-${index}.jpg`
+      const originalPath = join(sourceDir, fileName)
+      const bytes = Buffer.from(`photo-${index}`)
+      writeFileSync(originalPath, bytes)
+      const stats = statSync(originalPath)
+      return {
+        originalPath,
+        fileName,
+        extension: '.jpg',
+        category: 'photo' as const,
+        byteSize: bytes.length,
+        birthtimeMs: stats.birthtimeMs,
+        mtimeMs: stats.mtimeMs,
+        discoveredAtMs: Date.now(),
+        sha256: createHash('sha256').update(bytes).digest('hex')
+      }
+    })
+    db.persistDiscoveryBatch(sourceDir, fixtures)
+    db.recordHashObservationsBatch(
+      fixtures.slice(0, 102).map((file) => ({
+        originalPath: file.originalPath,
+        sha256: file.sha256,
+        observedByteSize: file.byteSize,
+        observedMtimeMs: file.mtimeMs,
+        hashedAtMs: Date.now()
+      }))
+    )
+
+    await coordinator.startImport({
+      vaultId,
+      fileLocationIds: [db.getFileLocationByOriginalPath(fixtures[0]!.originalPath)!.id]
+    })
+    await coordinator.waitForCompletion()
+    rmSync(fixtures[101]!.originalPath)
+    const started = await coordinator.startImport({ vaultId, selection: 'all_unimported' })
+    expect(started.totalFiles).toBe(101)
+    const result = await coordinator.waitForCompletion()
+    expect(result).toMatchObject({ verifiedFiles: 100, failedFiles: 1 })
+    expect(db.getVaultCopiesForVault(vaultId)).toHaveLength(101)
+    expect(
+      db.getVaultImportItems(result.id).filter((item) => item.status === 'failed')
+    ).toHaveLength(1)
+    expect(readFileSync(fixtures[100]!.originalPath, 'utf8')).toBe('photo-100')
+    expect(existsSync(fixtures[102]!.originalPath)).toBe(true)
+  })
+
   it('handles cancellation gracefully with abort signal and marks job cancelled', async () => {
     const identity = initializeVault({ vaultPath: vaultDir, vaultName: 'My Vault' })
     db.registerVault({

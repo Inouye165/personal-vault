@@ -340,10 +340,16 @@ export const GetImportCandidatesResponseSchema = z.object({
 })
 export type GetImportCandidatesResponse = z.infer<typeof GetImportCandidatesResponseSchema>
 
-export const StartImportRequestSchema = z.object({
-  vaultId: z.string().min(1),
-  fileLocationIds: z.array(z.number().int().positive()).min(1)
-})
+export const StartImportRequestSchema = z.union([
+  z.strictObject({
+    vaultId: z.string().min(1),
+    fileLocationIds: z.array(z.number().int().positive()).min(1)
+  }),
+  z.strictObject({
+    vaultId: z.string().min(1),
+    selection: z.literal('all_unimported')
+  })
+])
 export type StartImportRequest = z.infer<typeof StartImportRequestSchema>
 
 export const ResumeImportRequestSchema = z.object({
@@ -545,6 +551,9 @@ export const GetThumbnailRequestSchema = z.object({
 })
 export type GetThumbnailRequest = z.infer<typeof GetThumbnailRequestSchema>
 
+export const OriginalPhotoSourceKindSchema = z.enum(['original', 'vault_copy', 'cached_preview'])
+export type OriginalPhotoSourceKind = z.infer<typeof OriginalPhotoSourceKindSchema>
+
 export const ThumbnailReadySchema = z.object({
   status: z.literal('ready'),
   locationId: z.number().int().positive(),
@@ -555,7 +564,8 @@ export const ThumbnailReadySchema = z.object({
   mimeType: z.string().min(1),
   width: z.number().int().positive(),
   height: z.number().int().positive(),
-  originalUnavailable: z.boolean().optional()
+  originalUnavailable: z.boolean().optional(),
+  sourceKind: OriginalPhotoSourceKindSchema.optional()
 })
 
 export const ThumbnailUnsupportedSchema = z.object({
@@ -589,9 +599,6 @@ export const GetOriginalPhotoRequestSchema = z.object({
   locationId: z.number().int().positive()
 })
 export type GetOriginalPhotoRequest = z.infer<typeof GetOriginalPhotoRequestSchema>
-
-export const OriginalPhotoSourceKindSchema = z.enum(['original', 'vault_copy', 'cached_preview'])
-export type OriginalPhotoSourceKind = z.infer<typeof OriginalPhotoSourceKindSchema>
 
 export const OriginalPhotoReadySchema = z.object({
   status: z.literal('ready'),

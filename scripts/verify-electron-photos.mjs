@@ -836,7 +836,8 @@ async function main() {
             const card = Array.from(
               document.querySelectorAll('.photo-card:not(.photo-skeleton)')
             ).find((c) => Boolean(c.querySelector('img.photo-thumbnail-img')));
-            if (card) card.click();
+            const detailsBtn = card?.querySelector('.photo-card-details-btn');
+            if (detailsBtn) detailsBtn.click();
           }
         })()`
       )

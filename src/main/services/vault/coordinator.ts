@@ -30,10 +30,9 @@ export interface VaultImportCoordinatorOptions {
   readonly copyAndVerifyFn?: typeof copyAndVerifyFileToVault
 }
 
-export interface StartImportOptions {
-  readonly vaultId: string
-  readonly fileLocationIds: readonly number[]
-}
+export type StartImportOptions =
+  | { readonly vaultId: string; readonly fileLocationIds: readonly number[] }
+  | { readonly vaultId: string; readonly selection: 'all_unimported' }
 
 export class VaultImportCoordinator {
   private readonly catalog: CatalogDatabase
@@ -160,14 +159,17 @@ export class VaultImportCoordinator {
       const sourceRoots = sources.items.map((s) => s.rootPath)
       validateVaultSeparation(activeVault.vaultPath, sourceRoots)
 
-      // Query candidate files for the requested locations directly in chunks
-      const selectedItems = this.catalog.getImportCandidatesByLocationIds(
-        options.vaultId,
-        options.fileLocationIds
-      )
+      const selectedItems =
+        'selection' in options
+          ? this.catalog.listUnimportedCandidates(options.vaultId)
+          : this.catalog.getImportCandidatesByLocationIds(options.vaultId, options.fileLocationIds)
 
       if (selectedItems.length === 0) {
-        throw new Error('No valid cataloged files found for the selected IDs')
+        throw new Error(
+          'selection' in options
+            ? 'No scanned files with verified hashes are waiting to be imported.'
+            : 'No valid cataloged files found for the selected IDs'
+        )
       }
 
       const jobId = randomUUID()
