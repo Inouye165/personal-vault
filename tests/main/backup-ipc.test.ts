@@ -3,12 +3,13 @@ import { createHash, randomUUID } from 'node:crypto'
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { IPC_CHANNELS } from '../../src/shared/contracts/channels'
 import { registerBackupIpcHandlers } from '../../src/main/ipc/backup-handlers'
 import { registerIpcHandlers } from '../../src/main/ipc/handlers'
 import { AnnotationJournal } from '../../src/main/services/annotations/journal'
 import { BackupCoordinator } from '../../src/main/services/backup/coordinator'
+import { BackupSnapshotError } from '../../src/main/services/backup/errors'
 import { GoogleDriveAuthService } from '../../src/main/services/backup/google-drive-auth'
 import { GoogleDriveTransport } from '../../src/main/services/backup/google-drive-transport'
 import { inspectRestoredProfileStatus } from '../../src/main/services/backup/restore'
@@ -658,7 +659,8 @@ describe('Stage 8B Sub-slice 1C — Backup & Restore IPC handlers', () => {
         accountEmail: null,
         accountDisplayName: null,
         lastError: null,
-        isConfigured: true
+        isConfigured: true,
+        isFeatureEnabled: true
       })
 
       const connectedAuth = (await handlers.get(IPC_CHANNELS.BACKUP_GDRIVE_CONNECT)!()) as {
@@ -670,7 +672,8 @@ describe('Stage 8B Sub-slice 1C — Backup & Restore IPC handlers', () => {
         accountEmail: 'vault-owner@example.com',
         accountDisplayName: 'Vault Owner',
         lastError: null,
-        isConfigured: true
+        isConfigured: true,
+        isFeatureEnabled: true
       })
       expect(JSON.stringify(connectedAuth)).not.toContain('mock-access-token')
       expect(JSON.stringify(connectedAuth)).not.toContain('mock-refresh-token')
@@ -796,7 +799,8 @@ describe('Stage 8B Sub-slice 1C — Backup & Restore IPC handlers', () => {
         accountEmail: null,
         accountDisplayName: null,
         lastError: null,
-        isConfigured: true
+        isConfigured: true,
+        isFeatureEnabled: true
       })
     } finally {
       await backupCoordinator.shutdown()
@@ -867,7 +871,8 @@ describe('Stage 8B Sub-slice 1C — Backup & Restore IPC handlers', () => {
       accountEmail: null,
       accountDisplayName: null,
       lastError: null,
-      isConfigured: true
+      isConfigured: true,
+      isFeatureEnabled: true
     })
 
     // Re-instantiating from disk confirms no stale credentials were persisted
@@ -1139,8 +1144,9 @@ describe('Stage 8B Sub-slice 1C — Backup & Restore IPC handlers', () => {
       const savedKeyRes = (await saveKeyFn({
         recoveryKey: 'PVK-DUMMY-1111-2222-3333',
         destinationName: 'Google Drive Backup'
-      })) as { canceled: boolean; filePath: string | null }
-      expect(savedKeyRes).toEqual({ canceled: false, filePath: keySavePath })
+      })) as { canceled: boolean; filePath: string | null; warnings?: string[] }
+      expect(savedKeyRes.canceled).toBe(false)
+      expect(savedKeyRes.filePath).toBe(keySavePath)
       expect(readFileSync(keySavePath, 'utf8')).toContain('PVK-DUMMY-1111-2222-3333')
 
       const dest = (await handlers.get(IPC_CHANNELS.BACKUP_CONFIGURE_DESTINATION)!({
@@ -1201,6 +1207,207 @@ describe('Stage 8B Sub-slice 1C — Backup & Restore IPC handlers', () => {
       await expect(openFn({ restoredProfilePath: nonRestoredDir })).rejects.toThrow()
     } finally {
       unsub()
+      await backupCoordinator.shutdown()
+      catalog.close()
+    }
+  })
+
+  it('reports media-type summary counts, Drive feature-flag gating, copy-folder validation warnings, recovery key save warnings, and Show me the file', async () => {
+    const baseDir = makeTempDir('pv-backup-ux-v2-ipc-')
+    const { userDataDir, catalog } = await createPopulatedProfile(baseDir)
+    const sourceDir = catalog.getAllSourceRoots()[0]!
+
+    // Add one unimported video and one unimported document to catalog
+    const now = Date.now()
+    const videoPath = join(sourceDir, 'clip.mp4')
+    const docPath = join(sourceDir, 'receipt.pdf')
+    writeFileSync(videoPath, Buffer.alloc(2048, 0x33))
+    writeFileSync(docPath, Buffer.alloc(1024, 0x44))
+    catalog.persistDiscoveryBatch(sourceDir, [
+      {
+        originalPath: videoPath,
+        fileName: 'clip.mp4',
+        extension: '.mp4',
+        category: 'photo',
+        mediaKind: 'video',
+        byteSize: 2048,
+        birthtimeMs: now - 1000,
+        mtimeMs: now - 1000,
+        discoveredAtMs: now
+      },
+      {
+        originalPath: docPath,
+        fileName: 'receipt.pdf',
+        extension: '.pdf',
+        category: 'document',
+        mediaKind: 'document',
+        byteSize: 1024,
+        birthtimeMs: now - 1000,
+        mtimeMs: now - 1000,
+        discoveredAtMs: now
+      }
+    ])
+
+    const backupCoordinator = new BackupCoordinator({
+      catalog,
+      userDataDir,
+      appVersion: '0.1.0'
+    })
+    backupCoordinator.initialize()
+
+    const shownPaths: string[] = []
+    const scannedKeyPath = join(sourceDir, 'key-inside-scanned.txt')
+    const authConfigured = new GoogleDriveAuthService({
+      clientId: 'test-client-id'
+    })
+
+    const handlers = new Map<string, (...args: unknown[]) => Promise<unknown> | unknown>()
+    registerBackupIpcHandlers({
+      handle: (ch, fn) => handlers.set(ch, fn),
+      backupCoordinator,
+      googleDriveAuth: authConfigured,
+      catalog,
+      userDataDir,
+      saveRecoveryKeyFile: async () => ({ canceled: false, filePath: scannedKeyPath }),
+      showItemInFolder: (filePath) => {
+        shownPaths.push(filePath)
+      }
+    })
+
+    const prevFlag = process.env.PV_ENABLE_GOOGLE_DRIVE_BACKUP
+    try {
+      const summary = (await handlers.get(IPC_CHANNELS.BACKUP_GET_SUMMARY)!()) as {
+        photoCount?: number
+        videoCount?: number
+        documentCount?: number
+        unimportedPhotoCount?: number
+        unimportedVideoCount?: number
+        unimportedDocumentCount?: number
+      }
+      expect(summary.photoCount).toBe(1)
+      expect(summary.videoCount).toBe(1)
+      expect(summary.documentCount).toBe(1)
+      expect(summary.unimportedPhotoCount).toBe(0)
+      expect(summary.unimportedVideoCount).toBe(1)
+      expect(summary.unimportedDocumentCount).toBe(1)
+
+      // Drive feature flag enabled when OAuth configured unless PV_ENABLE_GOOGLE_DRIVE_BACKUP=0
+      delete process.env.PV_ENABLE_GOOGLE_DRIVE_BACKUP
+      const enabledStatus = (await handlers.get(IPC_CHANNELS.BACKUP_GDRIVE_GET_STATUS)!()) as {
+        isConfigured?: boolean
+        isFeatureEnabled?: boolean
+      }
+      expect(enabledStatus.isConfigured).toBe(true)
+      expect(enabledStatus.isFeatureEnabled).toBe(true)
+
+      process.env.PV_ENABLE_GOOGLE_DRIVE_BACKUP = '0'
+      const disabledStatus = (await handlers.get(IPC_CHANNELS.BACKUP_GDRIVE_GET_STATUS)!()) as {
+        isFeatureEnabled?: boolean
+      }
+      expect(disabledStatus.isFeatureEnabled).toBe(false)
+
+      // Inspect copy folder inside scanned source -> blocked cleanly
+      const inspectFn = handlers.get(
+        (IPC_CHANNELS as Record<string, string>).BACKUP_INSPECT_COPY_FOLDER!
+      )!
+      const insideSourceRes = (await inspectFn({ folderPath: sourceDir })) as {
+        isInsideSourceFolder: boolean
+        blockingReason: string | null
+      }
+      expect(insideSourceRes.isInsideSourceFolder).toBe(true)
+      expect(insideSourceRes.blockingReason).toBeTruthy()
+
+      // Inspect valid empty folder -> writable & reports disk space / default recommendation
+      const goodCopyFolder = join(baseDir, 'photo-copies')
+      mkdirSync(goodCopyFolder, { recursive: true })
+      const okRes = (await inspectFn({
+        folderPath: goodCopyFolder,
+        estimatedBytes: 1024
+      })) as {
+        recommendedFolderPath: string
+        isWritable: boolean
+        fitsEstimatedBytes: boolean
+        availableBytes: number | null
+        blockingReason: string | null
+        samePhysicalDriveAsOriginals: string
+      }
+      expect(okRes.recommendedFolderPath.length).toBeGreaterThan(0)
+      expect(okRes.isWritable).toBe(true)
+      expect(okRes.fitsEstimatedBytes).toBe(true)
+      expect(typeof okRes.availableBytes).toBe('number')
+      expect(okRes.blockingReason).toBeNull()
+      expect(['yes', 'no', 'unknown']).toContain(okRes.samePhysicalDriveAsOriginals)
+
+      // Saving key inside temporary + scanned folder reports warnings & Show me the file works
+      const saveKeyFn = handlers.get(IPC_CHANNELS.BACKUP_SAVE_RECOVERY_KEY_FILE)!
+      const saveRes = (await saveKeyFn({
+        recoveryKey: 'PVK-DUMMY-ABCD-1234',
+        destinationName: 'Google Drive Backup'
+      })) as { canceled: boolean; filePath: string | null; warnings?: string[] }
+      expect(saveRes.warnings).toEqual(
+        expect.arrayContaining(['temporary_location', 'scanned_folder', 'same_computer'])
+      )
+
+      const showItemFn = handlers.get(
+        (IPC_CHANNELS as Record<string, string>).BACKUP_SHOW_ITEM_IN_FOLDER!
+      )!
+      const showRes = (await showItemFn({ filePath: scannedKeyPath })) as { shown: boolean }
+      expect(showRes.shown).toBe(true)
+      expect(shownPaths).toEqual([scannedKeyPath])
+
+      // Verify paused Google Drive destination access distinguishes not_connected vs ok vs access_denied vs rate_limited
+      const verifyAccessFn = handlers.get(
+        (IPC_CHANNELS as Record<string, string>).BACKUP_GDRIVE_VERIFY_DESTINATION_ACCESS!
+      )!
+      const notConnectedRes = (await verifyAccessFn({ folderId: 'folder-existing' })) as {
+        accessible: boolean
+        reasonCode?: string
+      }
+      expect(notConnectedRes.accessible).toBe(false)
+      expect(notConnectedRes.reasonCode).toBe('not_connected')
+
+      vi.spyOn(authConfigured, 'getStatus').mockReturnValue({
+        status: 'connected',
+        accountEmail: 'ron@example.com',
+        accountDisplayName: 'Ron',
+        lastError: null,
+        isConfigured: true,
+        isFeatureEnabled: true
+      })
+      vi.spyOn(authConfigured, 'verifyFolderWritable').mockResolvedValueOnce({
+        id: 'folder-existing',
+        name: 'Personal Vault Backup',
+        writable: true
+      })
+      const accessOk = (await verifyAccessFn({ folderId: 'folder-existing' })) as {
+        accessible: boolean
+        reasonCode?: string
+      }
+      expect(accessOk.accessible).toBe(true)
+      expect(accessOk.reasonCode).toBe('ok')
+
+      vi.spyOn(authConfigured, 'verifyFolderWritable').mockRejectedValueOnce(
+        new Error('HTTP 403 insufficient permissions')
+      )
+      const accessDenied = (await verifyAccessFn({ folderId: 'folder-wrong-account' })) as {
+        accessible: boolean
+        reasonCode?: string
+      }
+      expect(accessDenied.accessible).toBe(false)
+      expect(accessDenied.reasonCode).toBe('access_denied')
+
+      vi.spyOn(authConfigured, 'verifyFolderWritable').mockRejectedValueOnce(
+        new BackupSnapshotError('destination_rate_limited', 'Google Drive 429 rateLimitExceeded')
+      )
+      const accessRateLimited = (await verifyAccessFn({ folderId: 'folder-rate-limited' })) as {
+        accessible: boolean
+        reasonCode?: string
+      }
+      expect(accessRateLimited.accessible).toBe(false)
+      expect(accessRateLimited.reasonCode).toBe('rate_limited')
+    } finally {
+      if (prevFlag === undefined) delete process.env.PV_ENABLE_GOOGLE_DRIVE_BACKUP
+      else process.env.PV_ENABLE_GOOGLE_DRIVE_BACKUP = prevFlag
       await backupCoordinator.shutdown()
       catalog.close()
     }

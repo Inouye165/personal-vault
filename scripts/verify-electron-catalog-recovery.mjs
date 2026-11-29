@@ -351,7 +351,7 @@ async function main() {
       }
       return resultBox.textContent || '';
     })()`)
-    if (!/(Recovered )?2 (verified )?vault (files|copies)/i.test(uiRecoveryText)) {
+    if (!/(Recovered )?2 ((verified )?vault |saved )(files|copies)/i.test(uiRecoveryText)) {
       throw new Error(`Unexpected UI recovery result: ${uiRecoveryText}`)
     }
     console.log(`[verify:recovery:${mode}] [PASS] Phase 3: UI recovery succeeded`)

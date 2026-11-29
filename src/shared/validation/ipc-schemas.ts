@@ -260,6 +260,14 @@ export const VaultIdentitySchema = z.object({
 })
 export type VaultIdentity = z.infer<typeof VaultIdentitySchema>
 
+export const SelectVaultDirectoryRequestSchema = z
+  .object({
+    title: z.string().trim().min(1).max(128).optional(),
+    defaultPath: z.string().trim().min(1).optional()
+  })
+  .strict()
+export type SelectVaultDirectoryRequest = z.infer<typeof SelectVaultDirectoryRequestSchema>
+
 export const SelectVaultDirectoryResponseSchema = z.object({
   selectedDirectory: z.string().nullable()
 })

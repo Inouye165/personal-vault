@@ -26,7 +26,7 @@ import {
   rmSync,
   statSync
 } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import {
   BackupSnapshotCompleteMarkerV1Schema,
   BackupSnapshotManifestV1Schema,
@@ -140,6 +140,19 @@ export interface BackupSummary {
   readonly annotationsApproxBytes: number
   readonly estimatedTotalBytes: number
   readonly isCatalogOnly: boolean
+  readonly photoCount?: number
+  readonly videoCount?: number
+  readonly documentCount?: number
+  readonly unimportedPhotoCount?: number
+  readonly unimportedVideoCount?: number
+  readonly unimportedDocumentCount?: number
+  readonly unimportedLogicalBytes?: number
+  readonly unavailableCount?: number
+  readonly excludedCount?: number
+  readonly flaggedRecoveryKeyFiles?: ReadonlyArray<{
+    readonly fileName: string
+    readonly isInVault: boolean
+  }>
 }
 
 type AbortIntent = 'pause' | 'cancel' | 'shutdown' | null
@@ -418,6 +431,100 @@ export class BackupCoordinator {
       readFileSizeBestEffort(join(annotationsDir, '.pv_annotations_owner')) +
       readFileSizeBestEffort(join(annotationsDir, 'review-journal.jsonl'))
 
+    const mediaRows = db
+      .prepare(
+        `SELECT
+           COALESCE(fl.media_kind, fl.category) AS effective_kind,
+           fl.original_path AS original_path,
+           d.byte_size AS byte_size,
+           ${vaultRow ? 'vc.relative_path' : 'NULL'} AS vault_relative_path,
+           ${vaultRow ? 'CASE WHEN vc.id IS NOT NULL THEN 1 ELSE 0 END' : '0'} AS is_imported
+         FROM file_locations fl
+         JOIN discovery_observations d ON d.file_location_id = fl.id AND d.is_current = 1
+         ${
+           vaultRow
+             ? `LEFT JOIN hash_observations h
+                  ON h.discovery_observation_id = d.id
+                 AND h.is_active = 1
+                 AND h.observed_byte_size = d.byte_size
+                LEFT JOIN vault_copies vc
+                  ON vc.vault_id = ?
+                 AND vc.sha256 = h.sha256
+                 AND vc.byte_size = d.byte_size`
+             : ''
+         }`
+      )
+      .all(...(vaultRow ? [vaultRow.vault_id] : [])) as Array<{
+      effective_kind: string
+      original_path: string
+      byte_size: number
+      vault_relative_path: string | null
+      is_imported: number
+    }>
+
+    let photoCount = 0
+    let videoCount = 0
+    let documentCount = 0
+    let unimportedPhotoCount = 0
+    let unimportedVideoCount = 0
+    let unimportedDocumentCount = 0
+    let unimportedLogicalBytes = 0
+    let unavailableCount = 0
+    const seenKeyFiles = new Set<string>()
+    const flaggedRecoveryKeyFiles: Array<{ fileName: string; isInVault: boolean }> = []
+
+    const isAppGeneratedRecoveryKeyFile = (candidatePath: string, byteSize: number): boolean => {
+      if (byteSize <= 0 || byteSize > 8192) return false
+      if (!candidatePath.toLowerCase().endsWith('.txt')) return false
+      try {
+        if (!existsSync(candidatePath)) return false
+        const text = readFileSync(candidatePath, 'utf8')
+        return (
+          text.includes('Personal Vault — Backup Recovery Key') &&
+          /^Recovery key:\s+\S+/m.test(text)
+        )
+      } catch {
+        return false
+      }
+    }
+
+    for (const row of mediaRows) {
+      if (row.effective_kind === 'video') {
+        videoCount += 1
+        if (!row.is_imported) unimportedVideoCount += 1
+      } else if (row.effective_kind === 'document') {
+        documentCount += 1
+        if (!row.is_imported) unimportedDocumentCount += 1
+        const candidatePath =
+          row.is_imported && row.vault_relative_path && vaultRow
+            ? existsSync(join(vaultRow.vault_path, row.vault_relative_path))
+              ? join(vaultRow.vault_path, row.vault_relative_path)
+              : row.original_path
+            : row.original_path
+        if (isAppGeneratedRecoveryKeyFile(candidatePath, Number(row.byte_size ?? 0))) {
+          const fileName = basename(row.original_path)
+          const dedupeKey = `${fileName}:${row.is_imported ? '1' : '0'}`
+          if (!seenKeyFiles.has(dedupeKey)) {
+            seenKeyFiles.add(dedupeKey)
+            flaggedRecoveryKeyFiles.push({
+              fileName,
+              isInVault: Boolean(row.is_imported)
+            })
+          }
+        }
+      } else {
+        photoCount += 1
+        if (!row.is_imported) unimportedPhotoCount += 1
+      }
+      if (!row.is_imported) {
+        if (!existsSync(row.original_path)) {
+          unavailableCount += 1
+        } else {
+          unimportedLogicalBytes += Math.max(0, Number(row.byte_size ?? 0))
+        }
+      }
+    }
+
     return {
       hasActiveVault: Boolean(vaultRow),
       activeVaultName: vaultRow?.name ?? null,
@@ -429,7 +536,17 @@ export class BackupCoordinator {
       catalogApproxBytes,
       annotationsApproxBytes,
       estimatedTotalBytes: vaultLogicalBytes + catalogApproxBytes + annotationsApproxBytes,
-      isCatalogOnly: vaultFileCount === 0
+      isCatalogOnly: vaultFileCount === 0,
+      photoCount,
+      videoCount,
+      documentCount,
+      unimportedPhotoCount,
+      unimportedVideoCount,
+      unimportedDocumentCount,
+      unimportedLogicalBytes,
+      unavailableCount,
+      excludedCount: excludedScannedOnlyCount,
+      flaggedRecoveryKeyFiles
     }
   }
 

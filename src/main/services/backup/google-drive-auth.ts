@@ -35,6 +35,7 @@ export interface GoogleDriveAccountStatus {
   readonly accountDisplayName: string | null
   readonly lastError: string | null
   readonly isConfigured: boolean
+  readonly isFeatureEnabled: boolean
 }
 
 export interface GoogleDriveFolderSummary {
@@ -188,17 +189,23 @@ export class GoogleDriveAuthService {
     return Boolean(this.clientId || this.signInFlow)
   }
 
+  public isFeatureEnabled(): boolean {
+    return this.isOAuthConfigured() && process.env.PV_ENABLE_GOOGLE_DRIVE_BACKUP !== '0'
+  }
+
   public getStatus(): GoogleDriveAccountStatus {
     const tokens = this.cachedTokens ?? this.tokenStore.load()
     this.cachedTokens = tokens
     const isConfigured = this.isOAuthConfigured()
+    const isFeatureEnabled = this.isFeatureEnabled()
     if (!tokens) {
       return {
         status: 'disconnected',
         accountEmail: null,
         accountDisplayName: null,
         lastError: null,
-        isConfigured
+        isConfigured,
+        isFeatureEnabled
       }
     }
     return {
@@ -206,7 +213,8 @@ export class GoogleDriveAuthService {
       accountEmail: tokens.accountEmail,
       accountDisplayName: tokens.accountDisplayName,
       lastError: tokens.lastError,
-      isConfigured
+      isConfigured,
+      isFeatureEnabled
     }
   }
 

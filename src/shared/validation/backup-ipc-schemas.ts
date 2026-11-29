@@ -130,7 +130,26 @@ export const BackupSummarySchema = z
     catalogApproxBytes: z.number().int().nonnegative(),
     annotationsApproxBytes: z.number().int().nonnegative(),
     estimatedTotalBytes: z.number().int().nonnegative(),
-    isCatalogOnly: z.boolean()
+    isCatalogOnly: z.boolean(),
+    photoCount: z.number().int().nonnegative().optional(),
+    videoCount: z.number().int().nonnegative().optional(),
+    documentCount: z.number().int().nonnegative().optional(),
+    unimportedPhotoCount: z.number().int().nonnegative().optional(),
+    unimportedVideoCount: z.number().int().nonnegative().optional(),
+    unimportedDocumentCount: z.number().int().nonnegative().optional(),
+    unimportedLogicalBytes: z.number().int().nonnegative().optional(),
+    unavailableCount: z.number().int().nonnegative().optional(),
+    excludedCount: z.number().int().nonnegative().optional(),
+    flaggedRecoveryKeyFiles: z
+      .array(
+        z
+          .object({
+            fileName: z.string().min(1),
+            isInVault: z.boolean()
+          })
+          .strict()
+      )
+      .optional()
   })
   .strict()
 export type BackupSummaryDto = z.infer<typeof BackupSummarySchema>
@@ -269,7 +288,10 @@ export const BackupRestoreResponseSchema = z
     restoredVaultPath: z.string().nullable(),
     catalogSha256: BackupSha256HexSchema,
     verifiedFileCount: z.number().int().nonnegative(),
-    restoredAtMs: z.number().int().nonnegative()
+    restoredAtMs: z.number().int().nonnegative(),
+    recoveredPhotoCount: z.number().int().nonnegative().optional(),
+    recoveredVideoCount: z.number().int().nonnegative().optional(),
+    recoveredDocumentCount: z.number().int().nonnegative().optional()
   })
   .strict()
 export type BackupRestoreResponse = z.infer<typeof BackupRestoreResponseSchema>
@@ -316,7 +338,8 @@ export const BackupGoogleDriveAuthStatusSchema = z
     accountEmail: z.string().nullable(),
     accountDisplayName: z.string().nullable(),
     lastError: z.string().nullable(),
-    isConfigured: z.boolean().optional()
+    isConfigured: z.boolean().optional(),
+    isFeatureEnabled: z.boolean().optional()
   })
   .strict()
 export type BackupGoogleDriveAuthStatusDto = z.infer<typeof BackupGoogleDriveAuthStatusSchema>
@@ -343,15 +366,64 @@ export type BackupSaveRecoveryKeyFileRequest = z.infer<
   typeof BackupSaveRecoveryKeyFileRequestSchema
 >
 
+export const BackupRecoveryKeySaveWarningSchema = z.enum([
+  'temporary_location',
+  'scanned_folder',
+  'same_computer'
+])
+export type BackupRecoveryKeySaveWarning = z.infer<typeof BackupRecoveryKeySaveWarningSchema>
+
 export const BackupSaveRecoveryKeyFileResponseSchema = z
   .object({
     canceled: z.boolean(),
-    filePath: z.string().min(1).nullable()
+    filePath: z.string().min(1).nullable(),
+    warnings: z.array(BackupRecoveryKeySaveWarningSchema).optional()
   })
   .strict()
 export type BackupSaveRecoveryKeyFileResponse = z.infer<
   typeof BackupSaveRecoveryKeyFileResponseSchema
 >
+
+export const BackupInspectCopyFolderRequestSchema = z
+  .object({
+    folderPath: z.string().trim().min(1).optional(),
+    estimatedBytes: z.number().int().nonnegative().optional()
+  })
+  .strict()
+export type BackupInspectCopyFolderRequest = z.infer<typeof BackupInspectCopyFolderRequestSchema>
+
+export const BackupInspectCopyFolderResponseSchema = z
+  .object({
+    targetFolderPath: z.string().min(1),
+    recommendedFolderPath: z.string().min(1),
+    availableBytes: z.number().int().nonnegative().nullable(),
+    estimatedBytes: z.number().int().nonnegative(),
+    fitsEstimatedBytes: z.boolean().nullable(),
+    isWritable: z.boolean(),
+    isProtectedSystemFolder: z.boolean(),
+    isInsideSourceFolder: z.boolean(),
+    samePhysicalDriveAsOriginals: z.enum(['yes', 'no', 'unknown']),
+    isRemovableStorage: z.enum(['yes', 'no', 'unknown']),
+    physicalDriveDetail: z.string().nullable(),
+    warnings: z.array(z.string()),
+    blockingReason: z.string().nullable()
+  })
+  .strict()
+export type BackupInspectCopyFolderResponse = z.infer<typeof BackupInspectCopyFolderResponseSchema>
+
+export const BackupShowItemInFolderRequestSchema = z
+  .object({
+    filePath: z.string().trim().min(1)
+  })
+  .strict()
+export type BackupShowItemInFolderRequest = z.infer<typeof BackupShowItemInFolderRequestSchema>
+
+export const BackupShowItemInFolderResponseSchema = z
+  .object({
+    shown: z.boolean()
+  })
+  .strict()
+export type BackupShowItemInFolderResponse = z.infer<typeof BackupShowItemInFolderResponseSchema>
 
 export const BackupOpenRecoveredLibraryRequestSchema = z
   .object({
@@ -402,4 +474,27 @@ export const BackupGoogleDriveCreateFolderRequestSchema = z
   .strict()
 export type BackupGoogleDriveCreateFolderRequest = z.infer<
   typeof BackupGoogleDriveCreateFolderRequestSchema
+>
+
+export const BackupGoogleDriveVerifyDestinationAccessRequestSchema = z
+  .object({
+    folderId: z.string().trim().min(1)
+  })
+  .strict()
+export type BackupGoogleDriveVerifyDestinationAccessRequest = z.infer<
+  typeof BackupGoogleDriveVerifyDestinationAccessRequestSchema
+>
+
+export const BackupGoogleDriveVerifyDestinationAccessResponseSchema = z
+  .object({
+    accessible: z.boolean(),
+    folderName: z.string().nullable().optional(),
+    reasonCode: z
+      .enum(['ok', 'not_connected', 'access_denied', 'rate_limited', 'unknown'])
+      .optional(),
+    message: z.string().nullable().optional()
+  })
+  .strict()
+export type BackupGoogleDriveVerifyDestinationAccessResponse = z.infer<
+  typeof BackupGoogleDriveVerifyDestinationAccessResponseSchema
 >

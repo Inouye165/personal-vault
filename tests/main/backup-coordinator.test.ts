@@ -1633,4 +1633,95 @@ describe('Stage 8B Sub-slice 1B — Migration 17, BackupRepository & BackupCoord
       fixture.catalog.close()
     }
   })
+
+  it('flags app-generated recovery-key exports without flagging normal documents and reports unimportedLogicalBytes', async () => {
+    const tempDir = mkdtempSync(join(tmpdir(), 'pv-backup-key-flag-'))
+    tempDirs.push(tempDir)
+    const userDataDir = join(tempDir, 'profile')
+    const sourceDir = join(tempDir, 'sources')
+    const vaultDir = join(tempDir, 'vault')
+    mkdirSync(userDataDir, { recursive: true })
+    mkdirSync(sourceDir, { recursive: true })
+
+    const photoPath = join(sourceDir, 'sample.jpg')
+    const normalDocPath = join(sourceDir, 'notes.txt')
+    const keyDocPath = join(sourceDir, 'personal-vault-recovery-key.txt')
+    const photoBytes = Buffer.from('photo-bytes-123456')
+    const normalBytes = Buffer.from('Normal family trip itinerary notes.\nFlight departs 8am.')
+    const dummyKeyBytes = Buffer.from(
+      [
+        'Personal Vault — Backup Recovery Key',
+        '====================================',
+        '',
+        'Recovery key: PVK-DUMM-YKEY-TEST-1234',
+        ''
+      ].join('\r\n'),
+      'utf8'
+    )
+    writeFileSync(photoPath, photoBytes)
+    writeFileSync(normalDocPath, normalBytes)
+    writeFileSync(keyDocPath, dummyKeyBytes)
+
+    const journal = new AnnotationJournal({
+      storageDir: join(userDataDir, 'annotations'),
+      sourceRoots: () => [sourceDir],
+      vaultPath: () => vaultDir
+    })
+    await journal.initialize()
+    const catalog = CatalogDatabase.open({
+      catalogPath: join(userDataDir, 'vault-catalog.db'),
+      journal
+    })
+    const coord = new BackupCoordinator({ catalog, userDataDir, appVersion: '1.0.0' })
+    coord.initialize()
+
+    try {
+      const now = Date.now()
+      catalog.persistDiscoveryBatch(sourceDir, [
+        {
+          originalPath: photoPath,
+          fileName: 'sample.jpg',
+          extension: '.jpg',
+          category: 'photo',
+          byteSize: photoBytes.length,
+          birthtimeMs: now,
+          mtimeMs: now,
+          discoveredAtMs: now
+        },
+        {
+          originalPath: normalDocPath,
+          fileName: 'notes.txt',
+          extension: '.txt',
+          category: 'document',
+          byteSize: normalBytes.length,
+          birthtimeMs: now,
+          mtimeMs: now,
+          discoveredAtMs: now
+        },
+        {
+          originalPath: keyDocPath,
+          fileName: 'personal-vault-recovery-key.txt',
+          extension: '.txt',
+          category: 'document',
+          byteSize: dummyKeyBytes.length,
+          birthtimeMs: now,
+          mtimeMs: now,
+          discoveredAtMs: now
+        }
+      ])
+
+      const summary = coord.getBackupSummary()
+      expect(summary.photoCount).toBe(1)
+      expect(summary.documentCount).toBe(2)
+      expect(summary.unimportedLogicalBytes).toBe(
+        photoBytes.length + normalBytes.length + dummyKeyBytes.length
+      )
+      expect(summary.flaggedRecoveryKeyFiles).toEqual([
+        { fileName: 'personal-vault-recovery-key.txt', isInVault: false }
+      ])
+    } finally {
+      await coord.shutdown()
+      catalog.close()
+    }
+  })
 })

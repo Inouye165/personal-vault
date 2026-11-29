@@ -319,6 +319,7 @@ async function main() {
         'importSemanticModelFromFolder',
         'indexSelectedDocuments',
         'initializeVault',
+        'inspectPhotoCopyFolder',
         'installUpdateNow',
         'listBackupDestinations',
         'listBackupJobs',
@@ -392,6 +393,7 @@ async function main() {
         'setPhotoUserPlace',
         'setSimilarityDecision',
         'setTab',
+        'showItemInFolder',
         'startBackup',
         'startDocumentClassification',
         'startDocumentExtraction',
@@ -407,6 +409,7 @@ async function main() {
         'upsertSavedEvent',
         'upsertSavedPlace',
         'verifyExportJob',
+        'verifyGoogleDriveDestinationAccess',
         'verifyRecoveryPoint'
       ]
       if (JSON.stringify(bridge.methods) !== JSON.stringify(expectMethods)) {

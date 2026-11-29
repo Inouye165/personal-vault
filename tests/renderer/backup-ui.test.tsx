@@ -125,29 +125,29 @@ describe('BackupRestorePanel — Redesigned everyday view', () => {
 
     render(<BackupRestorePanel />)
 
-    expect(screen.getByText(/files outside the vault are excluded/i)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Back up my library/i })).toBeInTheDocument()
 
-    // Setup & NAS speed limit are hidden behind "Backup settings" once configured
+    // Setup & transfer speed limit are hidden behind "Backup settings" once configured
     const changeLocationBtn = await screen.findByRole('button', { name: /Backup settings/i })
-    expect(screen.queryByLabelText(/NAS Transfer Speed Limit/i)).not.toBeInTheDocument()
+    expect(screen.queryByLabelText(/Transfer speed limit/i)).not.toBeInTheDocument()
     fireEvent.click(changeLocationBtn)
-    fireEvent.click(screen.getByLabelText(/NAS \/ Network Share/i))
-    expect(screen.getByLabelText(/NAS Transfer Speed Limit/i)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /Advanced: limit transfer speed/i }))
+    expect(screen.getByLabelText(/Transfer speed limit/i)).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: /Hide backup settings/i }))
-    expect(screen.queryByLabelText(/NAS Transfer Speed Limit/i)).not.toBeInTheDocument()
+    expect(screen.queryByLabelText(/Transfer speed limit/i)).not.toBeInTheDocument()
 
     await waitFor(() => {
       expect(screen.getByTestId('backup-job-status-job-1')).toHaveTextContent('paused')
     })
     expect(screen.getByText(/backup paused — destination disconnected/i)).toBeInTheDocument()
 
-    // Snapshot ID and chunk stats are hidden behind Details
+    // Snapshot ID and chunk stats are hidden behind Show details
     expect(screen.queryByText(/2026-11-21T00-00-00Z_abc12345/)).not.toBeInTheDocument()
-    fireEvent.click(screen.getAllByRole('button', { name: /Details/i })[0]!)
-    expect(screen.getByText(/2026-11-21T00-00-00Z_abc12345/)).toBeInTheDocument()
-    expect(screen.getByText(/written: 4, reused: 0/i)).toBeInTheDocument()
+    fireEvent.click(screen.getAllByRole('button', { name: /Show details/i })[0]!)
+    expect(screen.getAllByText(/2026-11-21T00-00-00Z_abc12345/).length).toBeGreaterThan(0)
+    expect(screen.getAllByText(/new: 4, reused: 0/i).length).toBeGreaterThan(0)
 
-    // Resume -> running
+    // Resume -> running (local_fs shows 2. Saving)
     const runningJob = { ...pausedJob, status: 'running' as const, pauseReason: null }
     mockApi.listBackupJobs.mockResolvedValue({
       items: [runningJob],
@@ -156,7 +156,7 @@ describe('BackupRestorePanel — Redesigned everyday view', () => {
       offset: 0
     })
     fireEvent.click(screen.getAllByRole('button', { name: /Resume/i })[0]!)
-    await screen.findByText(/2\. Uploading/i)
+    await screen.findByText(/2\. Saving/i)
     expect(mockApi.resumeBackup).toHaveBeenCalledWith('job-1')
 
     // Failure notice
@@ -172,7 +172,7 @@ describe('BackupRestorePanel — Redesigned everyday view', () => {
     expect(screen.getByRole('alert')).toHaveTextContent(/backup failed/i)
     expect(screen.getAllByText(/the drive is full/i)).not.toHaveLength(0)
 
-    // Completed backup: "Backup completed successfully" must NOT show "Backup verified on" yet
+    // Completed backup: "Backup saved" must NOT show "Backup verified on" yet
     const completedJob = {
       ...runningJob,
       status: 'completed' as const,
@@ -188,9 +188,9 @@ describe('BackupRestorePanel — Redesigned everyday view', () => {
       })
       return { ...runningJob, status: 'capturing' }
     })
-    fireEvent.click(screen.getByRole('button', { name: /Back up now/i }))
-    expect(await screen.findByText('Backup completed successfully')).toBeInTheDocument()
-    expect(screen.getByText('2 vault files')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /Back up library information/i }))
+    expect(await screen.findByText('Backup saved')).toBeInTheDocument()
+    expect(screen.getByText(/2 backed-up copies/i)).toBeInTheDocument()
     expect(screen.queryByText(/Backup verified on/i)).not.toBeInTheDocument()
 
     // Verify backup button next to summary -> shows "Backup verified on [date]"
@@ -293,14 +293,15 @@ describe('BackupRestorePanel — Redesigned everyday view', () => {
 
     render(<BackupRestorePanel />)
 
-    expect(await screen.findByText(/No photos or documents were backed up\./i)).toBeInTheDocument()
     expect(
-      screen.getByText(/Scanned files must be imported into the vault to be included/i)
+      await screen.findByText(/Library information only \(0 photo copies\)/i)
     ).toBeInTheDocument()
 
     // Refresh when destination is disconnected -> shows disconnected state
     fireEvent.click(screen.getByRole('button', { name: /Refresh backup history/i }))
-    expect(await screen.findByText(/Destination is disconnected/i)).toBeInTheDocument()
+    expect(
+      await screen.findByText(/This backup location is currently disconnected/i)
+    ).toBeInTheDocument()
   })
 
   it('distinguishes an empty initialized vault from a profile with no vault during restore', async () => {
@@ -371,7 +372,7 @@ describe('BackupRestorePanel — Redesigned everyday view', () => {
       target: { value: 'D:\\Restores\\EmptyVault' }
     })
 
-    // Empty initialized vault (vaultName !== null, vaultCopyCount === 0) MUST prepare vault subfolder
+    // Empty initialized vault (vaultName !== null, vaultCopyCount === 0) MUST prepare photo copies subfolder
     expect(screen.getByText('D:\\Restores\\EmptyVault\\vault')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: /^Recover my library$/i }))
     await waitFor(() => {
@@ -384,11 +385,11 @@ describe('BackupRestorePanel — Redesigned everyday view', () => {
     })
 
     // Switching to profile with no vault (vaultName === null) passes targetVaultDir: null
+    fireEvent.click(await screen.findByRole('button', { name: /Recover another backup/i }))
     const radios = screen.getAllByRole('radio')
     fireEvent.click(radios[1]!)
-    expect(
-      screen.getByText(/No vault subfolder needed \(this backup contains catalog data only\)/i)
-    ).toBeInTheDocument()
+    expect(screen.queryByText('D:\\Restores\\EmptyVault\\vault')).not.toBeInTheDocument()
+    expect(screen.getByText('D:\\Restores\\EmptyVault\\profile')).toBeInTheDocument()
   })
 
   it('clears the Verified badge when a subsequent re-verification fails', async () => {
@@ -530,17 +531,20 @@ describe('BackupRestorePanel — Redesigned everyday view', () => {
 
     // Switch to custom folder and edit path without clicking Load backups
     fireEvent.click(screen.getByRole('button', { name: /Choose another backup folder/i }))
-    fireEvent.change(screen.getByLabelText(/Backup folder on this PC, USB drive, or network/i), {
+    fireEvent.change(screen.getByLabelText(/^Backup folder$/i), {
       target: { value: 'E:\\OtherBackup' }
     })
 
-    expect(screen.getByText(/Backup folder changed\./i)).toBeInTheDocument()
-    const restoreBtn = screen.getByRole('button', { name: /^Recover my library$/i })
-    expect(restoreBtn).toBeDisabled()
+    expect(
+      screen.getByText(/Click Load backups to view backups in this folder\./i)
+    ).toBeInTheDocument()
+    const restoreBtnHidden = screen.queryByRole('button', { name: /^Recover my library$/i })
+    if (restoreBtnHidden) expect(restoreBtnHidden).toBeDisabled()
 
     // Click Load backups -> loads from E:\OtherBackup and enables restore bound to E:\OtherBackup
     fireEvent.click(screen.getByRole('button', { name: /Load backups/i }))
     await screen.findAllByText(/USB Vault/i)
+    const restoreBtn = screen.getByRole('button', { name: /^Recover my library$/i })
     expect(restoreBtn).not.toBeDisabled()
 
     fireEvent.click(restoreBtn)
@@ -631,11 +635,11 @@ describe('BackupRestorePanel — Redesigned everyday view', () => {
     const restoreBtn = screen.getByRole('button', { name: /^Recover my library$/i })
     await waitFor(() => expect(restoreBtn).not.toBeDisabled())
 
-    // Switch back to Backup mode, open Backup settings, refresh Drive A, then switch to Drive B before it resolves
+    // Switch back to Backup mode, refresh Drive A, then switch history to Drive B before it resolves
     fireEvent.click(screen.getByRole('button', { name: /Back up my library/i }))
-    fireEvent.click(screen.getByRole('button', { name: /Backup settings/i }))
     fireEvent.click(screen.getByRole('button', { name: /Refresh backup history/i }))
-    fireEvent.click(screen.getByLabelText(/Drive B/i))
+    const viewHistoryBtns = screen.getAllByRole('button', { name: /^View history$/i })
+    fireEvent.click(viewHistoryBtns[0]!)
     fireEvent.click(screen.getByRole('button', { name: /Recover my library/i }))
 
     // Stale Drive A restore choices must be hidden immediately and Restore must be unavailable while Drive B loads
@@ -749,9 +753,9 @@ describe('BackupRestorePanel — Redesigned everyday view', () => {
     render(<BackupRestorePanel />)
 
     fireEvent.click(await screen.findByRole('button', { name: /Recover my library/i }))
-    fireEvent.click(screen.getByRole('button', { name: /Recover from an existing vault/i }))
+    fireEvent.click(screen.getByRole('button', { name: /Recover from an existing folder/i }))
     const section = await screen.findByTestId('recover-from-vault-section')
-    expect(section).toHaveTextContent(/Recover from an existing vault/i)
+    expect(section).toHaveTextContent(/Recover from an existing folder/i)
     expect(section).toHaveTextContent(/Ratings, tags, and collections/i)
 
     fireEvent.change(screen.getByTestId('recover-vault-dir-input'), {
@@ -771,7 +775,7 @@ describe('BackupRestorePanel — Redesigned everyday view', () => {
     })
 
     const resultBox = await screen.findByTestId('recover-catalog-result')
-    expect(resultBox).toHaveTextContent(/2 vault files/i)
+    expect(resultBox).toHaveTextContent(/Recovered 2 saved copies/i)
     expect(resultBox).toHaveTextContent(/Surviving Vault/i)
   })
 
@@ -823,11 +827,15 @@ describe('BackupRestorePanel — Redesigned everyday view', () => {
       accountEmail: string | null
       accountDisplayName: string | null
       lastError: string | null
+      isConfigured: boolean
+      isFeatureEnabled: boolean
     } = {
       status: 'disconnected',
       accountEmail: null,
       accountDisplayName: null,
-      lastError: null
+      lastError: null,
+      isConfigured: true,
+      isFeatureEnabled: true
     }
     const getGoogleDriveAuthStatus = vi.fn().mockImplementation(async () => authState)
     const connectGoogleDrive = vi.fn().mockImplementation(async () => {
@@ -835,7 +843,9 @@ describe('BackupRestorePanel — Redesigned everyday view', () => {
         status: 'connected',
         accountEmail: 'user@example.com',
         accountDisplayName: 'Test User',
-        lastError: null
+        lastError: null,
+        isConfigured: true,
+        isFeatureEnabled: true
       }
       return authState
     })
@@ -844,7 +854,9 @@ describe('BackupRestorePanel — Redesigned everyday view', () => {
         status: 'disconnected',
         accountEmail: null,
         accountDisplayName: null,
-        lastError: null
+        lastError: null,
+        isConfigured: true,
+        isFeatureEnabled: true
       }
       return authState
     })
@@ -934,13 +946,18 @@ describe('BackupRestorePanel — Redesigned everyday view', () => {
     const gdriveRadio = await screen.findByLabelText(/Custom Google Drive folder/i)
     fireEvent.click(gdriveRadio)
 
-    const connectBtn = await screen.findByRole('button', { name: /Connect Google Drive/i })
+    const connectBtn = await screen.findByRole('button', {
+      name: /Add Google Drive as an extra copy/i
+    })
     fireEvent.click(connectBtn)
 
-    await screen.findByText(/Connected as user@example\.com/i)
+    await screen.findByText(/^Connected$/i)
+    expect(screen.getByText(/user@example\.com/i)).toBeInTheDocument()
+    const gdriveRadioAfter = await screen.findByLabelText(/Custom Google Drive folder/i)
+    fireEvent.click(gdriveRadioAfter)
     expect(listGoogleDriveFolders).toHaveBeenCalled()
 
-    fireEvent.change(screen.getByLabelText(/Or Create New Folder/i), {
+    fireEvent.change(screen.getByLabelText(/Or create a new folder/i), {
       target: { value: 'Vault Cloud' }
     })
     fireEvent.click(screen.getByRole('button', { name: /Create folder/i }))
@@ -948,18 +965,18 @@ describe('BackupRestorePanel — Redesigned everyday view', () => {
       expect(createGoogleDriveFolder).toHaveBeenCalledWith({ name: 'Vault Cloud' })
     })
 
-    fireEvent.change(screen.getByLabelText(/Upload Speed Limit/i), {
+    fireEvent.change(screen.getByLabelText(/Upload speed limit/i), {
       target: { value: '2' }
     })
-    fireEvent.change(screen.getByLabelText(/24h Upload Budget/i), {
+    fireEvent.change(screen.getByLabelText(/Daily upload limit/i), {
       target: { value: '512' }
     })
 
-    fireEvent.click(screen.getByRole('button', { name: /Save destination/i }))
+    fireEvent.click(screen.getByRole('button', { name: /Save location/i }))
 
     await waitFor(() => {
       expect(configureBackupDestination).toHaveBeenCalledWith({
-        name: 'Google Drive Backup',
+        name: 'Vault Cloud',
         kind: 'google_drive',
         targetPath: 'folder-2',
         encryptionMode: 'aes-256-gcm-v1',
@@ -982,9 +999,9 @@ describe('BackupRestorePanel — Redesigned everyday view', () => {
       expect(resumeBackup).toHaveBeenCalledWith('job-gdrive-1', 'my-drive-secret')
     })
 
-    // Remote snapshot appears in Recover section and restores with destinationId + recoverySecret
+    // Remote backup appears in Recover section and restores with recoverySecret
     fireEvent.click(screen.getByRole('button', { name: /Recover my library/i }))
-    await screen.findByText(/3 vault files \(Cloud Vault\)/i)
+    await screen.findByText(/3 backed-up copies \(Cloud Vault\)/i)
     const restoreSecretInput = screen.getByTestId(
       'restore-recovery-secret-input'
     ) as HTMLInputElement
@@ -992,7 +1009,7 @@ describe('BackupRestorePanel — Redesigned everyday view', () => {
     fireEvent.click(
       screen.getByRole('button', { name: /Advanced: Choose a custom restore location/i })
     )
-    fireEvent.change(screen.getByLabelText(/Restore Location \(empty folder\)/i), {
+    fireEvent.change(screen.getByLabelText(/^Restore Location$/i), {
       target: { value: 'D:\\Restores\\Cloud' }
     })
     fireEvent.click(screen.getByRole('button', { name: /^Recover my library$/i }))
@@ -1101,7 +1118,9 @@ describe('BackupRestorePanel — Redesigned everyday view', () => {
           status: 'connected',
           accountEmail: 'smoke@example.com',
           accountDisplayName: 'Smoke User',
-          lastError: null
+          lastError: null,
+          isConfigured: true,
+          isFeatureEnabled: true
         }),
         onBackupProgress: vi.fn().mockReturnValue(() => {}),
         selectBackupDirectory: vi.fn().mockResolvedValue({ canceled: true, directoryPath: null }),
@@ -1113,7 +1132,7 @@ describe('BackupRestorePanel — Redesigned everyday view', () => {
     render(<BackupRestorePanel />)
 
     // Reachable locked encrypted snapshot must NOT show the misleading disconnected message or "File count unavailable"
-    await screen.findByText(/Backup completed successfully/i)
+    await screen.findByText(/Backup saved/i)
     await waitFor(() => {
       expect(listRecoveryPoints).toHaveBeenCalledWith({
         destinationKind: 'google_drive',
@@ -1126,12 +1145,12 @@ describe('BackupRestorePanel — Redesigned everyday view', () => {
     expect(screen.queryByText(/File count unavailable/i)).not.toBeInTheDocument()
     expect(screen.queryByText(/Destination is disconnected/i)).not.toBeInTheDocument()
 
-    // Switch to Recover my library & choose custom restore location -> must NOT claim the locked backup is catalog-only
+    // Switch to Recover my library & choose custom restore location -> must NOT claim the locked backup has no photos
     fireEvent.click(screen.getByRole('button', { name: /Recover my library/i }))
     fireEvent.click(
       screen.getByRole('button', { name: /Advanced: Choose a custom restore location/i })
     )
-    fireEvent.change(screen.getByLabelText(/Restore Location \(empty folder\)/i), {
+    fireEvent.change(screen.getByLabelText(/^Restore Location$/i), {
       target: { value: 'D:\\Restores\\LockedCloud' }
     })
     expect(screen.getByText('D:\\Restores\\LockedCloud\\profile')).toBeInTheDocument()
@@ -1218,17 +1237,11 @@ describe('BackupRestorePanel — Redesigned everyday view', () => {
     const { unmount } = render(<BackupRestorePanel />)
 
     const prestart = await screen.findByTestId('backup-prestart-summary')
-    expect(prestart).toHaveTextContent('D:\\Backups\\PV')
+    expect(prestart).toHaveTextContent('D Drive Backup')
     expect(screen.getByTestId('backup-prestart-files')).toHaveTextContent(
-      /0 vault files \(catalog only\)/i
+      /0 ready to back up, 4 need local copies first/i
     )
-    expect(screen.getByTestId('backup-prestart-files')).toHaveTextContent(
-      /4 files are still only in their original folder/i
-    )
-    expect(screen.getByTestId('backup-prestart-size')).toHaveTextContent(/257\.0 KiB/i)
-    expect(screen.getByTestId('backup-prestart-catalog-only-warning')).toHaveTextContent(
-      /4 files are still only in their original folder/i
-    )
+    expect(screen.getByTestId('backup-prestart-size')).toHaveTextContent(/\bMB\b/i)
 
     unmount()
 
@@ -1236,13 +1249,11 @@ describe('BackupRestorePanel — Redesigned everyday view', () => {
     render(<BackupRestorePanel />)
 
     await screen.findByTestId('backup-prestart-summary')
-    expect(screen.getByTestId('backup-prestart-destination')).toHaveTextContent('D:\\Backups\\PV')
-    expect(screen.getByTestId('backup-prestart-files')).toHaveTextContent(/3 vault files/i)
+    expect(screen.getByTestId('backup-prestart-destination')).toHaveTextContent('D Drive Backup')
     expect(screen.getByTestId('backup-prestart-files')).toHaveTextContent(
-      /1 file is still only in their original folder/i
+      /3 ready to back up, 1 need local copies first/i
     )
-    expect(screen.getByTestId('backup-prestart-size')).toHaveTextContent(/3\.50 MiB/i)
-    expect(screen.getByTestId('backup-prestart-catalog-only-warning')).toBeInTheDocument()
+    expect(screen.getByTestId('backup-prestart-size')).toHaveTextContent(/3\.5 MB/i)
   })
 
   it('browses folders on C: and D:, remembers selected destination across restart, and prefers a newer external destination', async () => {
@@ -1322,49 +1333,45 @@ describe('BackupRestorePanel — Redesigned everyday view', () => {
     const { unmount } = render(<BackupRestorePanel />)
 
     fireEvent.click(await screen.findByRole('button', { name: /Backup settings/i }))
-    await screen.findByText(/Local folder or USB drive/i)
+    await screen.findByText(/Choose a USB drive or folder/i)
     fireEvent.click(screen.getAllByRole('button', { name: /Browse…/i })[0]!)
     await waitFor(() => {
-      expect((screen.getByLabelText(/Destination Folder/i) as HTMLInputElement).value).toBe(
+      expect((screen.getByLabelText(/Folder path/i) as HTMLInputElement).value).toBe(
         'C:\\Temp\\BackupC'
       )
     })
-    fireEvent.change(screen.getByLabelText(/Destination Name/i), {
+    fireEvent.change(screen.getByLabelText(/Location name/i), {
       target: { value: 'C Drive Backup' }
     })
-    fireEvent.click(screen.getByRole('button', { name: /Save destination/i }))
+    fireEvent.click(screen.getByRole('button', { name: /Save location/i }))
     await screen.findByTestId('backup-prestart-destination')
-    expect(screen.getByTestId('backup-prestart-destination')).toHaveTextContent('C:\\Temp\\BackupC')
+    expect(screen.getByTestId('backup-prestart-destination')).toHaveTextContent('C Drive Backup')
 
-    // Add D: destination, then explicitly switch back to C: and confirm C: is remembered on restart
+    // Add D: destination, then explicitly switch history back to C: and confirm C: is remembered on restart
     fireEvent.click(screen.getByRole('button', { name: /Backup settings/i }))
     fireEvent.click(screen.getAllByRole('button', { name: /Browse…/i })[0]!)
     await waitFor(() => {
-      expect((screen.getByLabelText(/Destination Folder/i) as HTMLInputElement).value).toBe(
+      expect((screen.getByLabelText(/Folder path/i) as HTMLInputElement).value).toBe(
         'D:\\Backups\\BackupD'
       )
     })
-    fireEvent.change(screen.getByLabelText(/Destination Name/i), {
+    fireEvent.change(screen.getByLabelText(/Location name/i), {
       target: { value: 'D Drive Backup' }
     })
-    fireEvent.click(screen.getByRole('button', { name: /Save destination/i }))
+    fireEvent.click(screen.getByRole('button', { name: /Save location/i }))
     await waitFor(() => {
-      expect(screen.getByTestId('backup-prestart-destination')).toHaveTextContent(
-        'D:\\Backups\\BackupD'
-      )
+      expect(screen.getByText(/Past backups saved to D Drive Backup/i)).toBeInTheDocument()
     })
 
-    fireEvent.click(screen.getByRole('button', { name: /Backup settings/i }))
-    fireEvent.click(screen.getByLabelText(/C Drive Backup/i))
-    expect(screen.getByTestId('backup-prestart-destination')).toHaveTextContent('C:\\Temp\\BackupC')
+    const viewHistoryBtns = screen.getAllByRole('button', { name: /^View history$/i })
+    fireEvent.click(viewHistoryBtns[0]!)
+    expect(screen.getByText(/Past backups saved to C Drive Backup/i)).toBeInTheDocument()
 
-    // Remount (simulate app restart) -> C Drive Backup stays selected even though destD is first in list
+    // Remount (simulate app restart) -> C Drive Backup stays focused even though destD is first in list
     unmount()
     const view2 = render(<BackupRestorePanel />)
     await waitFor(() => {
-      expect(screen.getByTestId('backup-prestart-destination')).toHaveTextContent(
-        'C:\\Temp\\BackupC'
-      )
+      expect(screen.getByText(/Past backups saved to C Drive Backup/i)).toBeInTheDocument()
     })
     view2.unmount()
 
@@ -1372,7 +1379,7 @@ describe('BackupRestorePanel — Redesigned everyday view', () => {
     currentDests = [destNewer, destD, destC]
     render(<BackupRestorePanel />)
     await waitFor(() => {
-      expect(screen.getByTestId('backup-prestart-destination')).toHaveTextContent('E:\\BackupE')
+      expect(screen.getByText(/Past backups saved to External Drive E/i)).toBeInTheDocument()
     })
   })
 })

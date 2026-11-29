@@ -217,10 +217,10 @@ async function main() {
       const backupBtn = buttons.find((b) => /Backup & Restore/i.test(b.textContent || ''));
       if (!backupBtn) throw new Error('Backup & Restore nav button not found');
       backupBtn.click();
-      await new Promise((r) => setTimeout(r, 150));
+      await new Promise((r) => setTimeout(r, 200));
       const text = document.body.innerText;
-      if (!/files outside the vault are excluded/i.test(text)) {
-        throw new Error('Missing exclusion notice on Backup & Restore screen');
+      if (!/Only your empty library information would be saved|ready to back up|need local copies first/i.test(text)) {
+        throw new Error('Missing pre-backup summary notice on Backup & Restore screen');
       }
       const page = await window.api.listBackupJobs({ limit: 20, offset: 0 });
       if (page.total !== 0 || page.limit !== 20 || page.offset !== 0) {
@@ -354,7 +354,12 @@ async function main() {
       const jobStatus = document.querySelector('[data-testid="backup-job-status-' + jobBefore.id + '"]');
       if (jobStatus?.textContent !== 'completed') throw new Error('Completed job missing from Backup Jobs');
       const banner = document.querySelector('.backup-job-notice[role="status"]');
-      if (!banner?.textContent.includes('Backup completed successfully')) {
+      if (
+        !banner?.textContent ||
+        !/Backup saved|backed up to|Backup finished|Backup completed successfully/i.test(
+          banner.textContent
+        )
+      ) {
         throw new Error('Backup completion banner is missing');
       }
       const rps = await window.api.listRecoveryPoints({ backupRepoDir: ${JSON.stringify(backupRepoDir)} });
