@@ -40,6 +40,12 @@ describe('Stage 4 Vault IPC Schemas', () => {
       fileLocationIds: [1, 2, 3]
     }
     expect(StartImportRequestSchema.parse(valid)).toEqual(valid)
+    expect(
+      StartImportRequestSchema.parse({ vaultId: 'vault-uuid-1', selection: 'all_unimported' })
+    ).toEqual({ vaultId: 'vault-uuid-1', selection: 'all_unimported' })
+    expect(
+      StartImportRequestSchema.safeParse({ ...valid, selection: 'all_unimported' }).success
+    ).toBe(false)
     expect(() => StartImportRequestSchema.parse({ vaultId: '', fileLocationIds: [] })).toThrow()
   })
 

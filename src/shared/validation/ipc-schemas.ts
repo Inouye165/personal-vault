@@ -340,10 +340,16 @@ export const GetImportCandidatesResponseSchema = z.object({
 })
 export type GetImportCandidatesResponse = z.infer<typeof GetImportCandidatesResponseSchema>
 
-export const StartImportRequestSchema = z.object({
-  vaultId: z.string().min(1),
-  fileLocationIds: z.array(z.number().int().positive()).min(1)
-})
+export const StartImportRequestSchema = z.union([
+  z.strictObject({
+    vaultId: z.string().min(1),
+    fileLocationIds: z.array(z.number().int().positive()).min(1)
+  }),
+  z.strictObject({
+    vaultId: z.string().min(1),
+    selection: z.literal('all_unimported')
+  })
+])
 export type StartImportRequest = z.infer<typeof StartImportRequestSchema>
 
 export const ResumeImportRequestSchema = z.object({

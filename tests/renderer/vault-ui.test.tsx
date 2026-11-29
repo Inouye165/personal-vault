@@ -74,6 +74,34 @@ describe('VaultImportPanel UI Component', () => {
     })
   })
 
+  it('starts one bulk job without selecting the visible page', async () => {
+    const startImport = vi.fn().mockResolvedValue({
+      job: { id: 'bulk', vaultId: 'v-1', status: 'running', totalFiles: 150 }
+    })
+    setWindowApi({
+      getActiveVault: vi.fn().mockResolvedValue({
+        vault: { vaultId: 'v-1', vaultPath: 'D:/Vault', name: 'Personal Vault' }
+      }),
+      getImportCandidates: vi.fn().mockResolvedValue({ items: [], totalCount: 150 }),
+      getActiveImportJob: vi.fn().mockResolvedValue({ job: null }),
+      getLatestImportJob: vi.fn().mockResolvedValue({ job: null }),
+      startImport,
+      onImportProgress: vi.fn().mockReturnValue(() => {})
+    })
+    await act(async () => {
+      render(<VaultImportPanel />)
+    })
+    const button = screen.getByRole('button', { name: 'Import all' })
+    await act(async () => {
+      fireEvent.click(button)
+      fireEvent.click(button)
+    })
+    expect(startImport).toHaveBeenCalledExactlyOnceWith({
+      vaultId: 'v-1',
+      selection: 'all_unimported'
+    })
+  })
+
   it('renders candidates table and updates selection scope before starting import', async () => {
     const mockCandidates = [
       {

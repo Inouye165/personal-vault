@@ -351,11 +351,11 @@ async function run() {
 
     const locIds = candidatesRes.items.map((i) => i.fileLocationId)
 
-    // Test 6: Explicit verified import execution
+    // Test 6: Bulk verified import execution
     console.log('       Starting verified import of all candidates...')
     const importStartRes = await evaluate(
       cdp,
-      `window.api.startImport(${JSON.stringify({ vaultId, fileLocationIds: locIds })})`
+      `window.api.startImport(${JSON.stringify({ vaultId, selection: 'all_unimported' })})`
     )
     if (!importStartRes || !importStartRes.job) {
       throw new Error(`startImport failed: ${JSON.stringify(importStartRes)}`)
