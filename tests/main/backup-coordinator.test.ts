@@ -1716,10 +1716,81 @@ describe('Stage 8B Sub-slice 1B — Migration 17, BackupRepository & BackupCoord
       expect(summary.unimportedLogicalBytes).toBe(
         photoBytes.length + normalBytes.length + dummyKeyBytes.length
       )
-      expect(summary.flaggedRecoveryKeyFiles).toEqual([
-        { fileName: 'personal-vault-recovery-key.txt', isInVault: false }
-      ])
+      expect(summary.flaggedRecoveryKeyFiles).toHaveLength(1)
+      expect(summary.flaggedRecoveryKeyFiles?.[0]).toEqual({
+        fileName: 'personal-vault-recovery-key.txt',
+        filePath: keyDocPath,
+        fileLocationId: expect.any(String),
+        isInVault: false
+      })
     } finally {
+      await coord.shutdown()
+      catalog.close()
+    }
+  })
+
+  it('rejects local backup folders overlapping the active copy folder or default copy folder before vault creation', async () => {
+    const tempDir = mkdtempSync(join(tmpdir(), 'pv-backup-overlap-'))
+    tempDirs.push(tempDir)
+    const userDataDir = join(tempDir, 'profile')
+    const defaultVaultDir = join(tempDir, 'vault')
+    const sourceDir = join(tempDir, 'sources')
+    mkdirSync(userDataDir, { recursive: true })
+    mkdirSync(defaultVaultDir, { recursive: true })
+    mkdirSync(sourceDir, { recursive: true })
+
+    const journal = new AnnotationJournal({
+      storageDir: join(userDataDir, 'annotations'),
+      sourceRoots: () => [sourceDir],
+      vaultPath: () => null
+    })
+    await journal.initialize()
+    const catalog = CatalogDatabase.open({
+      catalogPath: join(userDataDir, 'vault-catalog.db'),
+      journal
+    })
+    const coord = new BackupCoordinator({ catalog, userDataDir, appVersion: '1.0.0' })
+    coord.initialize()
+
+    const prevRestoredRoot = process.env.PV_RESTORED_LIBRARIES_ROOT
+    process.env.PV_RESTORED_LIBRARIES_ROOT = join(tempDir, 'restored')
+    try {
+      expect(() =>
+        coord.configureDestination({
+          name: 'Overlap Default Copy Folder',
+          kind: 'local_fs',
+          targetPath: join(defaultVaultDir, 'backup-sub')
+        })
+      ).toThrow(/overlaps/i)
+
+      catalog.registerVault({
+        vaultId: randomUUID(),
+        vaultPath: defaultVaultDir,
+        name: 'Overlap Test Vault',
+        createdAtMs: Date.now()
+      })
+      expect(() =>
+        coord.configureDestination({
+          name: 'Overlap Active Copy Folder',
+          kind: 'local_fs',
+          targetPath: defaultVaultDir
+        })
+      ).toThrow(/overlaps/i)
+
+      const safeDir = join(tempDir, 'safe-backup')
+      mkdirSync(safeDir, { recursive: true })
+      const created = coord.configureDestination({
+        name: 'Safe USB Backup',
+        kind: 'local_fs',
+        targetPath: safeDir
+      })
+      expect(created.targetPath).toBe(safeDir)
+    } finally {
+      if (prevRestoredRoot === undefined) {
+        delete process.env.PV_RESTORED_LIBRARIES_ROOT
+      } else {
+        process.env.PV_RESTORED_LIBRARIES_ROOT = prevRestoredRoot
+      }
       await coord.shutdown()
       catalog.close()
     }

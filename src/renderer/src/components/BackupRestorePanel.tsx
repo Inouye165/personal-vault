@@ -49,7 +49,21 @@ export interface BackupRestorePanelProps {
 }
 
 type RepoLoadState = 'idle' | 'loading' | 'loaded' | 'error'
-type StepVisualState = 'done' | 'action_needed' | 'ready' | 'upcoming'
+type BackupWizardStep =
+  'overview' | 'choose_destination' | 'recovery_key' | 'review_backup' | 'verified'
+type RecoverWizardStep = 'choose_backup' | 'enter_key' | 'confirm_restore' | 'recovered'
+type DriveExistingKeyChoice = 'continue' | 'separate'
+type StepVisualState =
+  | 'done'
+  | 'backup_verified'
+  | 'action_needed'
+  | 'ready'
+  | 'checking_folder'
+  | 'key_entered'
+  | 'copying_photos'
+  | 'backing_up'
+  | 'checking_backup'
+  | 'upcoming'
 
 const SELECTED_BACKUP_DEST_STORAGE_KEY = 'pv.backup.selectedDestinationId'
 const INCLUDED_BACKUP_DESTS_STORAGE_KEY = 'pv.backup.includedDestinationIds'
@@ -63,6 +77,10 @@ interface StoredBackupDestinationSelection {
 interface VerifiedSnapshotInfo {
   readonly verifiedAtMs: number
   readonly result: BackupVerifyRecoveryPointResponse
+  readonly wasPartial?: boolean
+  readonly missingCount?: number
+  readonly totalLibraryCount?: number
+  readonly isCatalogOnly?: boolean
 }
 
 interface VerificationFailureInfo {
@@ -135,6 +153,42 @@ function writeStoredIncludedDestinations(ids: readonly string[]): void {
   } catch {
     // ignore storage errors
   }
+}
+
+function normalizeComparePath(raw: string): string {
+  const trimmed = raw.trim()
+  const replaced = trimmed.replace(/\//g, '\\').replace(/\\+$/, '')
+  const restoredRoot = replaced === '' && trimmed.startsWith('\\') ? '\\' : replaced
+  const withDriveSlash = /^[a-zA-Z]:$/.test(restoredRoot) ? `${restoredRoot}\\` : restoredRoot
+  const isWinLike =
+    (typeof process !== 'undefined' && process.platform === 'win32') ||
+    /^[a-zA-Z]:/.test(withDriveSlash) ||
+    withDriveSlash.startsWith('\\\\')
+  return isWinLike ? withDriveSlash.toLowerCase() : withDriveSlash
+}
+
+function pathsOverlap(a: string | null | undefined, b: string | null | undefined): boolean {
+  if (!a?.trim() || !b?.trim()) return false
+  const na = normalizeComparePath(a)
+  const nb = normalizeComparePath(b)
+  if (!na || !nb) return false
+  if (na === nb) return true
+  const naPrefix = na.endsWith('\\') ? na : `${na}\\`
+  const nbPrefix = nb.endsWith('\\') ? nb : `${nb}\\`
+  return na.startsWith(nbPrefix) || nb.startsWith(naPrefix)
+}
+
+function formatLocalOverlapOrContainmentError(rawMessage: string): string {
+  if (/registered vault|vault/i.test(rawMessage)) {
+    return 'This backup folder overlaps the folder where Personal Vault keeps your photo copies. Saving backups inside your copy folder puts both copies at risk. Choose another folder.'
+  }
+  if (/source root/i.test(rawMessage)) {
+    return 'This backup folder overlaps one of your original photo folders. Choose a separate folder so your originals stay safe.'
+  }
+  if (/app-owned data storage/i.test(rawMessage)) {
+    return 'This folder is reserved for Personal Vault app files. Choose another folder for your backups.'
+  }
+  return rawMessage
 }
 
 function generateReadableRecoveryKey(): string {
@@ -467,31 +521,104 @@ function getStatusPillClass(status: BackupJobStatusDto): string {
 }
 
 function StepBadge({ state }: { readonly state: StepVisualState }) {
-  if (state === 'done') {
-    return (
-      <span className="backup-step-status backup-step-status-done">
-        <CheckCircle2 size={14} aria-hidden="true" />
-        Done
-      </span>
-    )
+  switch (state) {
+    case 'backup_verified':
+      return (
+        <span className="backup-step-status backup-step-status-done">
+          <ShieldCheck size={14} aria-hidden="true" />
+          Backup verified
+        </span>
+      )
+    case 'done':
+      return (
+        <span className="backup-step-status backup-step-status-done">
+          <CheckCircle2 size={14} aria-hidden="true" />
+          Done
+        </span>
+      )
+    case 'ready':
+      return (
+        <span className="backup-step-status backup-step-status-ready">
+          <CheckCircle2 size={14} aria-hidden="true" />
+          Ready
+        </span>
+      )
+    case 'action_needed':
+      return (
+        <span className="backup-step-status backup-step-status-action">
+          <AlertTriangle size={14} aria-hidden="true" />
+          Action needed
+        </span>
+      )
+    case 'checking_folder':
+      return (
+        <span className="backup-step-status backup-step-status-neutral">
+          <Loader2 size={14} className="spin-icon" aria-hidden="true" />
+          Checking folder
+        </span>
+      )
+    case 'key_entered':
+      return (
+        <span className="backup-step-status backup-step-status-neutral">
+          <KeyRound size={14} aria-hidden="true" />
+          Key entered
+        </span>
+      )
+    case 'copying_photos':
+      return (
+        <span className="backup-step-status backup-step-status-ready">
+          <Loader2 size={14} className="spin-icon" aria-hidden="true" />
+          Copying photos
+        </span>
+      )
+    case 'backing_up':
+      return (
+        <span className="backup-step-status backup-step-status-ready">
+          <Loader2 size={14} className="spin-icon" aria-hidden="true" />
+          Backing up
+        </span>
+      )
+    case 'checking_backup':
+      return (
+        <span className="backup-step-status backup-step-status-ready">
+          <Loader2 size={14} className="spin-icon" aria-hidden="true" />
+          Checking backup
+        </span>
+      )
+    case 'upcoming':
+      return <span className="backup-step-status backup-step-status-upcoming">Waiting</span>
   }
-  if (state === 'ready') {
-    return (
-      <span className="backup-step-status backup-step-status-ready">
-        <CheckCircle2 size={14} aria-hidden="true" />
-        Ready
-      </span>
-    )
-  }
-  if (state === 'action_needed') {
-    return (
-      <span className="backup-step-status backup-step-status-action">
-        <AlertTriangle size={14} aria-hidden="true" />
-        Action needed
-      </span>
-    )
-  }
-  return <span className="backup-step-status backup-step-status-upcoming">Waiting</span>
+}
+
+function CompletedStepBar({
+  label,
+  summary,
+  onChange,
+  changeLabel = 'Change',
+  badge
+}: {
+  readonly label: string
+  readonly summary: string
+  readonly onChange?: () => void
+  readonly changeLabel?: string
+  readonly badge?: StepVisualState
+}) {
+  return (
+    <div className="backup-summary-chip">
+      <div className="backup-summary-chip-main">
+        <CheckCircle2 size={16} className="backup-summary-chip-icon" aria-hidden="true" />
+        <span>
+          <strong>{label}:</strong> {summary}
+        </span>
+        {badge && <StepBadge state={badge} />}
+      </div>
+      {onChange && (
+        <button type="button" className="backup-link-btn" onClick={onChange}>
+          {changeLabel}
+        </button>
+      )}
+    </div>
+  )
 }
 
 function getRecoveryKeySaveWarningMessage(warning: BackupRecoveryKeySaveWarning): string {
@@ -506,6 +633,9 @@ function getRecoveryKeySaveWarningMessage(warning: BackupRecoveryKeySaveWarning)
 
 export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePanelProps = {}) {
   const [activeMode, setActiveMode] = useState<BackupPanelMode>(initialMode)
+  const [hasLoadedInitialState, setHasLoadedInitialState] = useState<boolean>(false)
+  const [backupWizardStep, setBackupWizardStep] = useState<BackupWizardStep>('choose_destination')
+  const [recoverWizardStep, setRecoverWizardStep] = useState<RecoverWizardStep>('choose_backup')
 
   // Local folder setup + Advanced settings
   const [showLocalSetupForm, setShowLocalSetupForm] = useState<boolean>(false)
@@ -535,6 +665,9 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
   )
   const [useOwnKeyPhrase, setUseOwnKeyPhrase] = useState<boolean>(false)
   const [showKeyAdvanced, setShowKeyAdvanced] = useState<boolean>(false)
+  const [driveExistingKeyChoice, setDriveExistingKeyChoice] =
+    useState<DriveExistingKeyChoice>('continue')
+  const [showForgotKeyInfo, setShowForgotKeyInfo] = useState<boolean>(false)
   const [backupRecoverySecret, setBackupRecoverySecret] = useState<string>('')
   const [showEnteredBackupKey, setShowEnteredBackupKey] = useState<boolean>(false)
   const [hasExportedGeneratedKey, setHasExportedGeneratedKey] = useState<boolean>(false)
@@ -549,10 +682,10 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
   const [keyFailedForBackup, setKeyFailedForBackup] = useState<boolean>(false)
   const [showFileError, setShowFileError] = useState<string | null>(null)
   const [showAddAnotherDest, setShowAddAnotherDest] = useState<boolean>(false)
-  const [showStartNewFolderForm, setShowStartNewFolderForm] = useState<boolean>(false)
   const [newSeparateFolderName, setNewSeparateFolderName] = useState<string>('')
   const [isCreatingSeparateFolder, setIsCreatingSeparateFolder] = useState<boolean>(false)
   const [separateFolderError, setSeparateFolderError] = useState<string | null>(null)
+  const [separateFolderConfirm, setSeparateFolderConfirm] = useState<string | null>(null)
   const [showCopyFolderDetails, setShowCopyFolderDetails] = useState<boolean>(false)
 
   // Restore recovery key state (asked once)
@@ -574,7 +707,7 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
   const [isBatchRunning, setIsBatchRunning] = useState<boolean>(false)
   const refreshVersion = useRef(0)
 
-  // First-time photo-copy folder flow & inline copying
+  // Pre-backup copy folder, missing files consent, & key-file exclusion
   const [copyFolderInspection, setCopyFolderInspection] =
     useState<BackupInspectCopyFolderResponse | null>(null)
   const [copyFolderError, setCopyFolderError] = useState<string | null>(null)
@@ -584,12 +717,14 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
   const [importOutcomeNote, setImportOutcomeNote] = useState<string | null>(null)
   const [importReadyNote, setImportReadyNote] = useState<string | null>(null)
   const [importError, setImportError] = useState<string | null>(null)
-  const [allowMetadataOnlyBackup, setAllowMetadataOnlyBackup] = useState<boolean>(false)
-  const [missingItemsPrompt, setMissingItemsPrompt] = useState<string | null>(null)
+  const [confirmPartialBackup, setConfirmPartialBackup] = useState<boolean>(false)
+  const [excludedFlaggedKeyIds, setExcludedFlaggedKeyIds] = useState<readonly string[]>([])
+  const [backupHistoryExpanded, setBackupHistoryExpanded] = useState<boolean>(false)
 
   // Recovery points & verification state
   const [repoDir, setRepoDir] = useState<string>('')
   const [repoLoadState, setRepoLoadState] = useState<RepoLoadState>('idle')
+  const [repoLoadTargetKey, setRepoLoadTargetKey] = useState<string>('')
   const [repoLoadError, setRepoLoadError] = useState<string | null>(null)
   const [recoveryPoints, setRecoveryPoints] = useState<readonly BackupRecoveryPointSummary[]>([])
   const [verifiedByKey, setVerifiedByKey] = useState<Record<string, VerifiedSnapshotInfo>>({})
@@ -625,6 +760,7 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
   const [recoverError, setRecoverError] = useState<string | null>(null)
 
   const [isBusy, setIsBusy] = useState<boolean>(false)
+  const hasAutoInitializedStepRef = useRef<boolean>(false)
   const lastCompletedJobIdRef = useRef<string | null>(null)
   const repoLoadSeqRef = useRef(0)
   const restoreLoadSeqRef = useRef(0)
@@ -637,27 +773,66 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
     snapshotId: string | null
     destinationId: string
     secret: string
+    wasPartial: boolean
+    missingCount: number
+    totalLibraryCount: number
+    isCatalogOnly: boolean
   } | null>(null)
   const verifyInFlightSnapshotRef = useRef<string | null>(null)
 
-  const pendingAutoBackupAfterImportRef = useRef<{
-    secret: string
-    destIds: readonly string[]
-  } | null>(null)
   const importOutcomeWaiterRef = useRef<{
     resolve: (evt: VaultImportProgress) => void
   } | null>(null)
 
+  // Focus refs for accessible step heading transitions & interactive controls
+  const step1HeadingRef = useRef<HTMLHeadingElement>(null)
+  const step2HeadingRef = useRef<HTMLHeadingElement>(null)
+  const step3HeadingRef = useRef<HTMLHeadingElement>(null)
+  const step4HeadingRef = useRef<HTMLHeadingElement>(null)
+  const recoverStep1HeadingRef = useRef<HTMLHeadingElement>(null)
+  const recoverStep2HeadingRef = useRef<HTMLHeadingElement>(null)
+  const recoverStep3HeadingRef = useRef<HTMLHeadingElement>(null)
+  const recoverStep4HeadingRef = useRef<HTMLHeadingElement>(null)
   const backupSecretInputRef = useRef<HTMLInputElement>(null)
   const destPathInputRef = useRef<HTMLInputElement>(null)
   const restoreSecretInputRef = useRef<HTMLInputElement>(null)
   const openRecoveredBtnRef = useRef<HTMLButtonElement>(null)
   const copyFolderBoxRef = useRef<HTMLDivElement>(null)
 
+  const pendingFocusBackupStepRef = useRef<BackupWizardStep | null>(null)
+  const pendingFocusRecoverStepRef = useRef<RecoverWizardStep | null>(null)
+
+  const focusBackupStepHeading = useCallback((step: BackupWizardStep) => {
+    pendingFocusBackupStepRef.current = step
+  }, [])
+
+  const focusRecoverStepHeading = useCallback((step: RecoverWizardStep) => {
+    pendingFocusRecoverStepRef.current = step
+  }, [])
+
+  useEffect(() => {
+    const target = pendingFocusBackupStepRef.current
+    if (!target || target !== backupWizardStep) return
+    pendingFocusBackupStepRef.current = null
+    if (target === 'choose_destination') step1HeadingRef.current?.focus()
+    else if (target === 'recovery_key') step2HeadingRef.current?.focus()
+    else if (target === 'review_backup') step3HeadingRef.current?.focus()
+    else if (target === 'verified') step4HeadingRef.current?.focus()
+  }, [backupWizardStep, hasLoadedInitialState])
+
+  useEffect(() => {
+    const target = pendingFocusRecoverStepRef.current
+    if (!target || target !== recoverWizardStep) return
+    pendingFocusRecoverStepRef.current = null
+    if (target === 'choose_backup') recoverStep1HeadingRef.current?.focus()
+    else if (target === 'enter_key') recoverStep2HeadingRef.current?.focus()
+    else if (target === 'confirm_restore') recoverStep3HeadingRef.current?.focus()
+    else if (target === 'recovered') recoverStep4HeadingRef.current?.focus()
+  }, [recoverWizardStep])
+
   useEffect(() => {
     return () => {
       pendingVerifyRef.current = null
-      pendingAutoBackupAfterImportRef.current = null
     }
   }, [])
 
@@ -672,13 +847,23 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
     return selectedDestination ? [selectedDestination] : []
   }, [destinations, includedDestIds, selectedDestination])
 
+  const currentTargetKey = getDestinationTargetKey(selectedDestination, repoDir)
+  const desiredRestoreKey = useCustomRestoreSource
+    ? restoreRepoDir.trim()
+      ? `dir:${restoreRepoDir.trim()}`
+      : ''
+    : currentTargetKey
+
   const destinationsRef = useRef(destinations)
   const selectedDestIdRef = useRef(selectedDestId)
   const selectedDestinationRef = useRef(selectedDestination)
   const includedDestIdsRef = useRef(includedDestIds)
   const repoDirRef = useRef(repoDir)
+  const currentTargetKeyRef = useRef(currentTargetKey)
+  const desiredRestoreKeyRef = useRef(desiredRestoreKey)
   const useCustomRestoreSourceRef = useRef(useCustomRestoreSource)
   const backupSummaryRef = useRef<BackupSummaryDto | null>(null)
+  const backupWizardStepRef = useRef<BackupWizardStep>(backupWizardStep)
 
   useEffect(() => {
     destinationsRef.current = destinations
@@ -686,26 +871,57 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
     selectedDestinationRef.current = selectedDestination
     includedDestIdsRef.current = includedDestIds
     repoDirRef.current = repoDir
+    currentTargetKeyRef.current = currentTargetKey
+    desiredRestoreKeyRef.current = desiredRestoreKey
     useCustomRestoreSourceRef.current = useCustomRestoreSource
     backupSummaryRef.current = backupSummary
+    backupWizardStepRef.current = backupWizardStep
   }, [
     destinations,
     selectedDestId,
     selectedDestination,
     includedDestIds,
     repoDir,
+    currentTargetKey,
+    desiredRestoreKey,
     useCustomRestoreSource,
-    backupSummary
+    backupSummary,
+    backupWizardStep
   ])
 
-  const currentTargetKey = getDestinationTargetKey(selectedDestination, repoDir)
   const driveAvailable = isGoogleDriveFeatureAvailable(gdriveAuth)
+  const isDriveConnected = gdriveAuth?.status === 'connected'
 
-  const isNewEncryptedSetup = Boolean(
-    includedDestinations.some(
-      (d) => d.encryptionMode === 'aes-256-gcm-v1' && d.repositoryId === null
-    ) && recoveryPoints.length === 0
-  )
+  // Candidate local copy folders used for overlap protection on selection, save, and reload
+  const copyFolderOverlapRoots: string[] = []
+  if (activeVault?.vaultPath?.trim()) copyFolderOverlapRoots.push(activeVault.vaultPath.trim())
+  if (copyFolderInspection?.recommendedFolderPath?.trim()) {
+    copyFolderOverlapRoots.push(copyFolderInspection.recommendedFolderPath.trim())
+  }
+
+  const detectLocalOverlapError = (candidatePath: string | null | undefined): string | null => {
+    const trimmed = candidatePath?.trim()
+    if (!trimmed) return null
+    if (copyFolderOverlapRoots.some((root) => pathsOverlap(trimmed, root))) {
+      return 'Choose another folder — this folder overlaps where Personal Vault keeps its photo copies. Saving a backup inside your copy folder puts both copies at risk.'
+    }
+    return null
+  }
+
+  const liveLocalInputOverlapError =
+    storageMode === 'local' && (showLocalSetupForm || showBackupSettings)
+      ? detectLocalOverlapError(destPath)
+      : null
+
+  const conflictingSavedLocalDest =
+    includedDestinations.find(
+      (d) =>
+        (d.kind === 'local_fs' || d.kind === 'drive_for_desktop') &&
+        Boolean(detectLocalOverlapError(d.targetPath))
+    ) ?? null
+  const savedLocalOverlapError = conflictingSavedLocalDest
+    ? detectLocalOverlapError(conflictingSavedLocalDest.targetPath)
+    : null
 
   const clearDestinationScopedSecrets = useCallback(() => {
     pendingVerifyRef.current = null
@@ -720,6 +936,10 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
     setKeyStepError(null)
     setKeyFailedForBackup(false)
     setShowFileError(null)
+    setDriveExistingKeyChoice('continue')
+    setShowForgotKeyInfo(false)
+    setSeparateFolderError(null)
+    setSeparateFolderConfirm(null)
     setVerificationFailure(null)
   }, [])
 
@@ -756,9 +976,17 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
           forRestoreOnly || !useCustomRestoreSourceRef.current ? ++restoreLoadSeqRef.current : null
 
         if (!targetKey || typeof window.api?.listRecoveryPoints !== 'function') {
-          if (repoSeq !== null && repoSeq === repoLoadSeqRef.current) {
+          const fallbackLoaded = Boolean(
+            targetKey && typeof window.api?.listRecoveryPoints !== 'function'
+          )
+          if (
+            repoSeq !== null &&
+            repoSeq === repoLoadSeqRef.current &&
+            (!targetKey || targetKey === currentTargetKeyRef.current)
+          ) {
             setRecoveryPoints([])
-            setRepoLoadState('idle')
+            setRepoLoadTargetKey(targetKey)
+            setRepoLoadState(fallbackLoaded ? 'loaded' : 'idle')
             setRepoLoadError(null)
           }
           if (restoreSeq !== null && restoreSeq === restoreLoadSeqRef.current) {
@@ -770,6 +998,7 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
         }
         if (repoSeq !== null) {
           lastAutoLoadedTargetRef.current = targetKey
+          setRepoLoadTargetKey(targetKey)
           setRepoLoadState('loading')
           setRepoLoadError(null)
         }
@@ -784,12 +1013,22 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
               ? { destinationKind: 'google_drive', driveFolderId }
               : { backupRepoDir: trimmedDir }
           )
-          if (repoSeq !== null && repoSeq === repoLoadSeqRef.current) {
+          // Ignore delayed responses if user has already switched to a different destination/folder
+          if (
+            repoSeq !== null &&
+            repoSeq === repoLoadSeqRef.current &&
+            targetKey === currentTargetKeyRef.current
+          ) {
             setRecoveryPoints(res.recoveryPoints)
+            setRepoLoadTargetKey(targetKey)
             setRepoLoadState('loaded')
             setRepoLoadError(null)
           }
-          if (restoreSeq !== null && restoreSeq === restoreLoadSeqRef.current) {
+          if (
+            restoreSeq !== null &&
+            restoreSeq === restoreLoadSeqRef.current &&
+            targetKey === desiredRestoreKeyRef.current
+          ) {
             setRestoreRecoveryPoints(res.recoveryPoints)
             setRestoreLoadedRepoDir(targetKey)
             setSelectedRestoreSnapshotId((prev) => {
@@ -804,17 +1043,30 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
           }
         } catch (err) {
           const msg = err instanceof Error ? err.message : 'Backup location cannot be read'
-          if (repoSeq !== null && repoSeq === repoLoadSeqRef.current) {
+          if (
+            repoSeq !== null &&
+            repoSeq === repoLoadSeqRef.current &&
+            targetKey === currentTargetKeyRef.current
+          ) {
             setRecoveryPoints([])
+            setRepoLoadTargetKey(targetKey)
             setRepoLoadState('error')
             setRepoLoadError(msg)
           }
-          if (restoreSeq !== null && restoreSeq === restoreLoadSeqRef.current) {
+          if (
+            restoreSeq !== null &&
+            restoreSeq === restoreLoadSeqRef.current &&
+            targetKey === desiredRestoreKeyRef.current
+          ) {
             setRestoreRecoveryPoints([])
             setRestoreLoadedRepoDir('')
             setSelectedRestoreSnapshotId('')
           }
-          if (forRestoreOnly && restoreSeq === restoreLoadSeqRef.current) {
+          if (
+            forRestoreOnly &&
+            restoreSeq === restoreLoadSeqRef.current &&
+            targetKey === desiredRestoreKeyRef.current
+          ) {
             setRestoreError(msg)
           }
         }
@@ -863,6 +1115,7 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
         typeof window.api?.listBackupDestinations !== 'function' ||
         typeof window.api?.listBackupJobs !== 'function'
       ) {
+        setHasLoadedInitialState(true)
         return
       }
       const version = ++refreshVersion.current
@@ -887,14 +1140,33 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
         )
         if (signal?.aborted || version !== refreshVersion.current) return
         const safeDests = Array.isArray(destList) ? destList : []
+        const safeJobs = jobPage?.items ?? []
         setDestinations(safeDests)
-        setJobs(jobPage?.items ?? [])
+        setJobs(safeJobs)
         setActiveJob(currentActive ?? null)
         backupSummaryRef.current = summary ?? null
         setBackupSummary(summary ?? null)
         setActiveVault(vaultRes?.vault ?? null)
         if (authStatus) {
           setGdriveAuth(authStatus)
+        }
+
+        // Sync copy-folder inspection if no active vault yet (also needed for overlap checks before first backup)
+        if (
+          !vaultRes?.vault &&
+          typeof window.api?.inspectPhotoCopyFolder === 'function' &&
+          !copyFolderInspection
+        ) {
+          try {
+            const inspected = await window.api.inspectPhotoCopyFolder({
+              estimatedBytes: summary?.estimatedTotalBytes ?? 0
+            })
+            if (!signal?.aborted && version === refreshVersion.current) {
+              setCopyFolderInspection(inspected)
+            }
+          } catch {
+            // Best effort
+          }
         }
 
         // Initialize included destinations cleanly without dropping newly added destinations
@@ -941,6 +1213,10 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
             repoDirRef.current = ''
             setRepoDir('')
           }
+          currentTargetKeyRef.current = getDestinationTargetKey(chosen, nextRepo)
+          if (!useCustomRestoreSourceRef.current) {
+            desiredRestoreKeyRef.current = currentTargetKeyRef.current
+          }
         } else if (currentSelectedId) {
           if (activeDest?.kind === 'google_drive') {
             nextRepo = ''
@@ -953,9 +1229,65 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
             repoDirRef.current = activeDest.targetPath
             setRepoDir(activeDest.targetPath)
           }
+          currentTargetKeyRef.current = getDestinationTargetKey(activeDest, nextRepo)
+          if (!useCustomRestoreSourceRef.current) {
+            desiredRestoreKeyRef.current = currentTargetKeyRef.current
+          }
         }
 
-        const newestCompleted = jobPage.items.find((j) => j.status === 'completed')
+        // Route initial wizard landing screen once on first load
+        if (!hasAutoInitializedStepRef.current) {
+          hasAutoInitializedStepRef.current = true
+          if (safeDests.length === 0) {
+            setBackupWizardStep('choose_destination')
+          } else {
+            const focused = activeDest ?? safeDests[0]!
+            const focusJobs = safeJobs.filter((j) => j.destinationId === focused.id)
+            const topJob =
+              currentActive && currentActive.destinationId === focused.id
+                ? currentActive
+                : (focusJobs[0] ?? null)
+            const hasPausedOrFailed = Boolean(
+              topJob &&
+              (topJob.status === 'capturing' ||
+                topJob.status === 'running' ||
+                topJob.status === 'paused' ||
+                topJob.status === 'interrupted' ||
+                topJob.status === 'queued_destination_unavailable' ||
+                topJob.status === 'failed' ||
+                topJob.status === 'abandoned')
+            )
+            const vaultRoot = vaultRes?.vault?.vaultPath ?? null
+            const overlapsLocal = Boolean(
+              vaultRoot &&
+              (focused.kind === 'local_fs' || focused.kind === 'drive_for_desktop') &&
+              pathsOverlap(focused.targetPath, vaultRoot)
+            )
+            const anyIncludedEncrypted = safeDests.some(
+              (d) =>
+                (includedDestIdsRef.current.length === 0 ||
+                  includedDestIdsRef.current.includes(d.id)) &&
+                d.encryptionMode === 'aes-256-gcm-v1'
+            )
+            if (overlapsLocal) {
+              setBackupWizardStep('choose_destination')
+            } else if (
+              hasPausedOrFailed ||
+              (focused.kind === 'google_drive' && authStatus?.status === 'expired')
+            ) {
+              setBackupWizardStep('review_backup')
+            } else if (focused.lastVerifiedSnapshotId !== null || topJob?.status === 'completed') {
+              setBackupWizardStep('overview')
+            } else if (anyIncludedEncrypted) {
+              setBackupWizardStep('recovery_key')
+            } else {
+              setBackupWizardStep('review_backup')
+            }
+          }
+          setHasLoadedInitialState(true)
+        }
+
+        const newestCompleted = safeJobs.find((j) => j.status === 'completed')
         if (newestCompleted && newestCompleted.id !== lastCompletedJobIdRef.current && activeDest) {
           lastCompletedJobIdRef.current = newestCompleted.id
           if (
@@ -976,9 +1308,10 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
       } catch (err) {
         if (signal?.aborted || version !== refreshVersion.current) return
         setBackupRunError(err instanceof Error ? err.message : 'Failed to load backup state')
+        setHasLoadedInitialState(true)
       }
     },
-    [loadRecoveryPointsForTarget]
+    [copyFolderInspection, loadRecoveryPointsForTarget]
   )
 
   const runVerificationForSnapshot = useCallback(
@@ -986,7 +1319,13 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
       dest: BackupDestinationRecordDto | null,
       repoPath: string,
       snapshotId: string,
-      secretOverride?: string
+      secretOverride?: string,
+      meta?: {
+        readonly wasPartial: boolean
+        readonly missingCount: number
+        readonly totalLibraryCount: number
+        readonly isCatalogOnly: boolean
+      }
     ): Promise<BackupVerifyRecoveryPointResponse | null> => {
       const isDrive = dest?.kind === 'google_drive'
       const trimmedRepo = repoPath.trim()
@@ -1002,12 +1341,9 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
 
       const targetKey = getDestinationTargetKey(dest, trimmedRepo)
       const key = `${targetKey}::${snapshotId}`
-      const secret =
-        secretOverride ??
-        (pendingVerifyRef.current?.snapshotId === snapshotId
-          ? pendingVerifyRef.current.secret
-          : '') ??
-        (isDrive ? backupRecoverySecret : '')
+      const pendingMeta =
+        pendingVerifyRef.current?.snapshotId === snapshotId ? pendingVerifyRef.current : null
+      const secret = secretOverride ?? pendingMeta?.secret ?? (isDrive ? backupRecoverySecret : '')
 
       setIsCheckingBackup(true)
       setVerificationFailure(null)
@@ -1020,9 +1356,20 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
           snapshotId,
           ...(secret.trim() ? { recoverySecret: secret } : {})
         })
+        const resolvedMeta = meta ?? {
+          wasPartial: pendingMeta?.wasPartial ?? false,
+          missingCount: pendingMeta?.missingCount ?? 0,
+          totalLibraryCount: pendingMeta?.totalLibraryCount ?? res.verifiedFileCount,
+          isCatalogOnly:
+            pendingMeta?.isCatalogOnly ?? (!res.hasVault || res.verifiedFileCount === 0)
+        }
         setVerifiedByKey((prev) => ({
           ...prev,
-          [key]: { verifiedAtMs: Date.now(), result: res }
+          [key]: {
+            verifiedAtMs: Date.now(),
+            result: res,
+            ...resolvedMeta
+          }
         }))
         setVerificationFailure(null)
         if (pendingVerifyRef.current?.snapshotId === snapshotId) {
@@ -1034,7 +1381,7 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
         if (isWrongRecoveryKeyErrorMessage(msg)) {
           setKeyFailedForBackup(true)
           setKeyStepError(
-            'That recovery key did not match this backup. Enter the matching key, or start a new backup in a new folder.'
+            'That recovery key did not match this backup. Enter the matching key, or start a separate backup in a new folder.'
           )
         }
         setVerifiedByKey((prev) => {
@@ -1044,6 +1391,9 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
           return next
         })
         setVerificationFailure({ snapshotId, message: msg })
+        if (backupWizardStepRef.current === 'verified') {
+          setBackupWizardStep('review_backup')
+        }
         return null
       } finally {
         verifyInFlightSnapshotRef.current = null
@@ -1073,7 +1423,7 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
       ) {
         setKeyFailedForBackup(true)
         setKeyStepError(
-          'That recovery key did not match this backup. Enter the matching recovery key, or start a new backup in a new folder.'
+          'That recovery key did not match this backup. Enter the matching recovery key, or start a separate backup in a new folder.'
         )
       }
       if (
@@ -1095,12 +1445,19 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
         const dest =
           destinationsRef.current.find((d) => d.id === pending.destinationId) ??
           selectedDestinationRef.current
-        void runVerificationForSnapshotRef.current(
-          dest ?? null,
-          dest?.kind === 'google_drive' ? '' : (dest?.targetPath ?? repoDirRef.current),
-          job.snapshotId,
-          pending.secret
-        )
+        void runVerificationForSnapshotRef
+          .current(
+            dest ?? null,
+            dest?.kind === 'google_drive' ? '' : (dest?.targetPath ?? repoDirRef.current),
+            job.snapshotId,
+            pending.secret
+          )
+          .then((verifyRes) => {
+            if (verifyRes && backupWizardStepRef.current === 'review_backup') {
+              setBackupWizardStep('verified')
+              focusBackupStepHeading('verified')
+            }
+          })
       }
       void refreshState(controller.signal)
     })
@@ -1108,7 +1465,7 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
       controller.abort()
       unsubscribe?.()
     }
-  }, [refreshState])
+  }, [focusBackupStepHeading, refreshState])
 
   useEffect(() => {
     if (typeof window.api?.onImportProgress !== 'function') return
@@ -1170,7 +1527,7 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
     loadRecoveryPointsForTarget
   ])
 
-  // Compute Step 3 inclusion metrics cleanly from backupSummary
+  // Compute Step 3 inclusion metrics cleanly from backupSummary + excluded flagged key files
   const totalMediaCount = useMemo(() => {
     if (!backupSummary) return 0
     if (backupSummary.photoCount !== undefined) {
@@ -1183,15 +1540,32 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
     return backupSummary.catalogedFileCount
   }, [backupSummary])
 
+  const flaggedFiles = backupSummary?.flaggedRecoveryKeyFiles ?? []
+  const excludedUnimportedFlaggedCount = flaggedFiles.filter(
+    (f) => !f.isInVault && f.fileLocationId && excludedFlaggedKeyIds.includes(f.fileLocationId)
+  ).length
+
   const totalUnimportedCount = useMemo(() => {
     if (!backupSummary) return 0
-    return backupSummary.excludedScannedOnlyCount
-  }, [backupSummary])
+    return Math.max(0, backupSummary.excludedScannedOnlyCount - excludedUnimportedFlaggedCount)
+  }, [backupSummary, excludedUnimportedFlaggedCount])
 
   const unavailableCount = backupSummary?.unavailableCount ?? 0
   const copyableMissingCount = Math.max(0, totalUnimportedCount - unavailableCount)
   const readyCopyCount = backupSummary?.vaultFileCount ?? 0
-  const mediaNounAll = getMediaNoun(backupSummary, totalMediaCount || readyCopyCount)
+  const saveableMediaCount = readyCopyCount + copyableMissingCount
+
+  const includedPhotoCount = backupSummary?.photoCount ?? 0
+  const includedVideoCount = backupSummary?.videoCount ?? 0
+  const includedDocCount = Math.max(
+    0,
+    (backupSummary?.documentCount ?? 0) - excludedUnimportedFlaggedCount
+  )
+
+  const typedIncludedAllLabel =
+    backupSummary?.photoCount !== undefined
+      ? formatTypedCountList(includedPhotoCount, includedVideoCount, includedDocCount)
+      : `${Math.max(0, totalMediaCount - excludedUnimportedFlaggedCount)} ${getMediaNoun(backupSummary, totalMediaCount)}`
 
   // Auto-inspect default copy folder when user has no copy folder yet and items need copies
   useEffect(() => {
@@ -1225,7 +1599,8 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
 
   const handleBrowseFolder = async (
     title: string,
-    setter: (dir: string) => void
+    setter: (dir: string) => void,
+    options?: { readonly validateLocalBackupOverlap?: boolean }
   ): Promise<void> => {
     if (typeof window.api?.selectBackupDirectory !== 'function') return
     setSettingsError(null)
@@ -1234,6 +1609,12 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
       const res = await window.api.selectBackupDirectory({ title })
       if (!res.canceled && res.directoryPath) {
         setter(res.directoryPath)
+        if (options?.validateLocalBackupOverlap) {
+          const overlapMsg = detectLocalOverlapError(res.directoryPath)
+          if (overlapMsg) {
+            setSettingsError(overlapMsg)
+          }
+        }
       }
     } catch (err) {
       setSettingsError(err instanceof Error ? err.message : 'Could not select folder')
@@ -1243,62 +1624,102 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
   const handleConnectGoogleDrive = async (): Promise<void> => {
     if (typeof window.api?.connectGoogleDrive !== 'function') return
     setDriveError(null)
+    setSettingsError(null)
     setDriveReconnectedReady(false)
     setIsBusy(true)
     try {
       const status = await window.api.connectGoogleDrive()
       setGdriveAuth(status)
       if (status.status === 'connected') {
-        const pausedDriveJob = jobs.find(
-          (j) =>
-            (j.status === 'paused' ||
-              j.status === 'interrupted' ||
-              j.status === 'queued_destination_unavailable') &&
-            (destinationsRef.current.find((d) => d.id === j.destinationId)?.kind ===
-              'google_drive' ||
-              selectedDestinationRef.current?.kind === 'google_drive')
-        )
-        const pausedDriveDest = pausedDriveJob
-          ? (destinationsRef.current.find((d) => d.id === pausedDriveJob.destinationId) ??
-            (selectedDestinationRef.current?.kind === 'google_drive'
-              ? selectedDestinationRef.current
-              : null))
-          : null
+        const isResumableStatus = (s: BackupJobStatusDto): boolean =>
+          s === 'paused' || s === 'interrupted' || s === 'queued_destination_unavailable'
 
-        if (
-          pausedDriveJob &&
-          pausedDriveDest?.targetPath &&
-          typeof window.api?.verifyGoogleDriveDestinationAccess === 'function'
-        ) {
-          const accessCheck = await window.api.verifyGoogleDriveDestinationAccess({
-            folderId: pausedDriveDest.targetPath
-          })
-          if (!accessCheck.accessible) {
-            setDriveReconnectedReady(false)
-            if (accessCheck.reasonCode === 'rate_limited') {
-              setDriveError(getRateLimitUserMessage(accessCheck.message))
-            } else {
-              setDriveError(
-                `You signed in to Google Drive, but this Google account can’t access the paused backup folder (‘${pausedDriveDest.name}’). Sign in with the Google account that owns that folder, or start a new backup in a new folder below.`
+        // Find paused Drive job with multiple destinations: prefer the currently selected Drive destination
+        // first, otherwise find any paused/interrupted/unavailable job tied to a Drive destination.
+        const currentSelectedDest =
+          destinationsRef.current.find((d) => d.id === selectedDestIdRef.current) ??
+          selectedDestinationRef.current
+        const pausedSelectedDriveJob =
+          currentSelectedDest?.kind === 'google_drive'
+            ? jobs.find(
+                (j) => j.destinationId === currentSelectedDest.id && isResumableStatus(j.status)
               )
-            }
-            await refreshState()
-            return
+            : undefined
+        const pausedAnyDriveJob =
+          pausedSelectedDriveJob ??
+          jobs.find((j) => {
+            if (!isResumableStatus(j.status)) return false
+            const d = destinationsRef.current.find((item) => item.id === j.destinationId)
+            return d?.kind === 'google_drive'
+          })
+        const pausedDriveDest = pausedAnyDriveJob
+          ? (destinationsRef.current.find((d) => d.id === pausedAnyDriveJob.destinationId) ?? null)
+          : currentSelectedDest?.kind === 'google_drive'
+            ? currentSelectedDest
+            : null
+
+        if (pausedAnyDriveJob && pausedDriveDest?.targetPath) {
+          // Always retain the paused job's exact destination rather than overwriting with default folder
+          selectedDestIdRef.current = pausedDriveDest.id
+          setSelectedDestId(pausedDriveDest.id)
+          writeStoredDestinationSelection(pausedDriveDest.id)
+          const nextInc = Array.from(new Set([...includedDestIdsRef.current, pausedDriveDest.id]))
+          includedDestIdsRef.current = nextInc
+          setIncludedDestIds(nextInc)
+          writeStoredIncludedDestinations(nextInc)
+          repoDirRef.current = ''
+          setRepoDir('')
+          currentTargetKeyRef.current = `gdrive:${pausedDriveDest.targetPath}`
+          if (!useCustomRestoreSourceRef.current) {
+            desiredRestoreKeyRef.current = currentTargetKeyRef.current
           }
+
+          if (typeof window.api?.verifyGoogleDriveDestinationAccess === 'function') {
+            const accessCheck = await window.api.verifyGoogleDriveDestinationAccess({
+              folderId: pausedDriveDest.targetPath
+            })
+            if (!accessCheck.accessible) {
+              setDriveReconnectedReady(false)
+              if (accessCheck.reasonCode === 'rate_limited') {
+                setDriveError(getRateLimitUserMessage(accessCheck.message))
+              } else {
+                setDriveError(
+                  `You signed in to Google Drive, but this Google account can’t open the paused backup folder (‘${pausedDriveDest.name}’). Sign in with the Google account that owns that folder, or start a separate backup in a new folder.`
+                )
+              }
+              await refreshState()
+              return
+            }
+          }
+
           setDriveReconnectedReady(true)
-        } else {
-          setDriveReconnectedReady(Boolean(pausedDriveJob))
+          await refreshState()
+          lastAutoLoadedTargetRef.current = `gdrive:${pausedDriveDest.targetPath}`
+          await loadRecoveryPointsForTarget({
+            destinationKind: 'google_drive',
+            driveFolderId: pausedDriveDest.targetPath
+          })
+          return
         }
 
+        // Not reconnecting an existing paused Drive job: prepare or reuse default Google Drive folder
+        setDriveReconnectedReady(false)
         if (typeof window.api?.prepareDefaultGoogleDriveDestination === 'function') {
           const prep = await window.api.prepareDefaultGoogleDriveDestination()
+          selectedDestIdRef.current = prep.destination.id
           setSelectedDestId(prep.destination.id)
           writeStoredDestinationSelection(prep.destination.id)
           const nextInc = Array.from(new Set([...includedDestIdsRef.current, prep.destination.id]))
           includedDestIdsRef.current = nextInc
           setIncludedDestIds(nextInc)
           writeStoredIncludedDestinations(nextInc)
+          repoDirRef.current = ''
           setRepoDir('')
+          currentTargetKeyRef.current = getDestinationTargetKey(prep.destination, '')
+          if (!useCustomRestoreSourceRef.current) {
+            desiredRestoreKeyRef.current = currentTargetKeyRef.current
+          }
+          clearDestinationScopedSecrets()
           await refreshState()
           if (prep.destination.targetPath) {
             lastAutoLoadedTargetRef.current = `gdrive:${prep.destination.targetPath}`
@@ -1333,6 +1754,7 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
       return
     }
     setSeparateFolderError(null)
+    setSeparateFolderConfirm(null)
     setKeyStepError(null)
     setBackupRunError(null)
     setIsCreatingSeparateFolder(true)
@@ -1345,21 +1767,32 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
         targetPath: folder.id,
         encryptionMode: 'aes-256-gcm-v1'
       })
+      const newKey = `gdrive:${folder.id}`
+      selectedDestIdRef.current = created.id
       setSelectedDestId(created.id)
       writeStoredDestinationSelection(created.id)
       const nextInc = [created.id]
       includedDestIdsRef.current = nextInc
       setIncludedDestIds(nextInc)
       writeStoredIncludedDestinations(nextInc)
+      repoDirRef.current = ''
       setRepoDir('')
+      currentTargetKeyRef.current = newKey
+      if (!useCustomRestoreSourceRef.current) {
+        desiredRestoreKeyRef.current = newKey
+      }
+      repoLoadSeqRef.current += 1
+      lastAutoLoadedTargetRef.current = newKey
       setRecoveryPoints([])
+      setRepoLoadTargetKey(newKey)
       setRepoLoadState('loaded')
       setRepoLoadError(null)
-      lastAutoLoadedTargetRef.current = `gdrive:${folder.id}`
       clearDestinationScopedSecrets()
       setUseOwnKeyPhrase(false)
-      setShowStartNewFolderForm(false)
       setNewSeparateFolderName('')
+      setSeparateFolderConfirm(
+        `Created new folder ‘${folder.name}’. Save the new recovery key below to protect backups in this folder.`
+      )
       await refreshState()
     } catch (err) {
       setSeparateFolderError(
@@ -1411,23 +1844,33 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
   }
 
   const handleSelectPrimaryDestination = (dest: BackupDestinationRecordDto): void => {
+    selectedDestIdRef.current = dest.id
     setSelectedDestId(dest.id)
     writeStoredDestinationSelection(dest.id)
     setBackupRunError(null)
     setVerificationFailure(null)
     setDriveReconnectedReady(false)
+    setDriveError(null)
+    clearDestinationScopedSecrets()
     if (!useCustomRestoreSource) {
       setRestoreRecoveryPoints([])
       setRestoreLoadedRepoDir('')
       setSelectedRestoreSnapshotId('')
     }
     if (dest.kind === 'google_drive') {
+      repoDirRef.current = ''
       setRepoDir('')
+      currentTargetKeyRef.current = dest.targetPath ? `gdrive:${dest.targetPath}` : ''
     } else if (dest.targetPath) {
+      repoDirRef.current = dest.targetPath
       setRepoDir(dest.targetPath)
+      currentTargetKeyRef.current = `dir:${dest.targetPath}`
       if (!useCustomRestoreSource) {
         setRestoreRepoDir(dest.targetPath)
       }
+    }
+    if (!useCustomRestoreSource) {
+      desiredRestoreKeyRef.current = currentTargetKeyRef.current
     }
   }
 
@@ -1454,6 +1897,20 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
       setSettingsError('Enter a name for this backup location.')
       return
     }
+
+    if (storageMode === 'local') {
+      const trimmedTarget = destPath.trim()
+      if (!trimmedTarget) {
+        setSettingsError('Choose a USB drive or folder before saving.')
+        return
+      }
+      const overlapErr = detectLocalOverlapError(trimmedTarget)
+      if (overlapErr) {
+        setSettingsError(overlapErr)
+        return
+      }
+    }
+
     setIsBusy(true)
     try {
       if (storageMode === 'google_drive') {
@@ -1483,13 +1940,19 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
           dailyBudgetBytes,
           encryptionMode: 'aes-256-gcm-v1'
         })
+        selectedDestIdRef.current = created.id
         setSelectedDestId(created.id)
         writeStoredDestinationSelection(created.id)
         const nextInc = Array.from(new Set([...includedDestIdsRef.current, created.id]))
         includedDestIdsRef.current = nextInc
         setIncludedDestIds(nextInc)
         writeStoredIncludedDestinations(nextInc)
+        repoDirRef.current = ''
         setRepoDir('')
+        currentTargetKeyRef.current = getDestinationTargetKey(created, '')
+        if (!useCustomRestoreSourceRef.current) {
+          desiredRestoreKeyRef.current = currentTargetKeyRef.current
+        }
         clearDestinationScopedSecrets()
         setSettingsConfirm('Google Drive backup location saved.')
         setShowLocalSetupForm(false)
@@ -1503,11 +1966,6 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
         }
       } else {
         const trimmedTarget = destPath.trim()
-        if (!trimmedTarget) {
-          setSettingsError('Choose a USB drive or folder before saving.')
-          setIsBusy(false)
-          return
-        }
         let maxBytesPerSecond: number | null = null
         if (localRateCapMB.trim()) {
           const mb = Number(localRateCapMB)
@@ -1525,15 +1983,19 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
           maxBytesPerSecond,
           encryptionMode: 'none'
         })
+        selectedDestIdRef.current = created.id
         setSelectedDestId(created.id)
         writeStoredDestinationSelection(created.id)
         const nextInc = Array.from(new Set([...includedDestIdsRef.current, created.id]))
         includedDestIdsRef.current = nextInc
         setIncludedDestIds(nextInc)
         writeStoredIncludedDestinations(nextInc)
+        repoDirRef.current = trimmedTarget
         setRepoDir(trimmedTarget)
-        if (!useCustomRestoreSource) {
+        currentTargetKeyRef.current = `dir:${trimmedTarget}`
+        if (!useCustomRestoreSourceRef.current) {
           setRestoreRepoDir(trimmedTarget)
+          desiredRestoreKeyRef.current = currentTargetKeyRef.current
         }
         clearDestinationScopedSecrets()
         setSettingsConfirm(`Saved ${created.name}.`)
@@ -1543,11 +2005,54 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
         await loadRecoveryPointsForDir(trimmedTarget)
       }
     } catch (err) {
-      setSettingsError(err instanceof Error ? err.message : 'Could not save backup location.')
+      const msg = err instanceof Error ? err.message : 'Could not save backup location.'
+      setSettingsError(formatLocalOverlapOrContainmentError(msg))
     } finally {
       setIsBusy(false)
     }
   }
+
+  // Destination & encryption key state classification (race-safe)
+  const hasSavedDestination = destinations.length > 0 && includedDestinations.length > 0
+  const needsRecoveryKey = includedDestinations.some((d) => d.encryptionMode === 'aes-256-gcm-v1')
+  const selectedEncryptedDest =
+    selectedDestination?.encryptionMode === 'aes-256-gcm-v1'
+      ? selectedDestination
+      : (includedDestinations.find((d) => d.encryptionMode === 'aes-256-gcm-v1') ?? null)
+
+  const hasRecoveryListApi = typeof window.api?.listRecoveryPoints === 'function'
+  const isTargetCheckSettled = Boolean(
+    !needsRecoveryKey ||
+    !currentTargetKey ||
+    !hasRecoveryListApi ||
+    (repoLoadTargetKey === currentTargetKey && repoLoadState === 'loaded')
+  )
+  const isDriveFolderCheckPending = Boolean(
+    needsRecoveryKey &&
+    currentTargetKey &&
+    hasRecoveryListApi &&
+    (repoLoadTargetKey !== currentTargetKey ||
+      repoLoadState === 'loading' ||
+      repoLoadState === 'idle')
+  )
+  const isDriveFolderCheckFailed = Boolean(
+    needsRecoveryKey &&
+    currentTargetKey &&
+    repoLoadTargetKey === currentTargetKey &&
+    repoLoadState === 'error'
+  )
+
+  const hasExistingEncryptedBackup = Boolean(
+    needsRecoveryKey &&
+    isTargetCheckSettled &&
+    (recoveryPoints.length > 0 ||
+      (selectedEncryptedDest &&
+        selectedEncryptedDest.repositoryId !== null &&
+        selectedEncryptedDest.lastVerifiedSnapshotId !== null))
+  )
+  const isNewEncryptedSetup = Boolean(
+    needsRecoveryKey && isTargetCheckSettled && !hasExistingEncryptedBackup
+  )
 
   const activeRecoveryKeyForBackup = useMemo(() => {
     if (isNewEncryptedSetup && !useOwnKeyPhrase) {
@@ -1569,9 +2074,7 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
     try {
       const res = await window.api.saveRecoveryKeyFile({
         recoveryKey: generatedRecoveryKey,
-        destinationName:
-          includedDestinations.find((d) => d.encryptionMode === 'aes-256-gcm-v1')?.name ??
-          'Google Drive Backup'
+        destinationName: selectedEncryptedDest?.name ?? 'Google Drive Backup'
       })
       if (!res.canceled && res.filePath) {
         setKeySavedFilePath(res.filePath)
@@ -1583,11 +2086,11 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
     }
   }
 
-  const handleShowSavedKeyFile = async (): Promise<void> => {
-    if (!keySavedFilePath || typeof window.api?.showItemInFolder !== 'function') return
+  const handleShowItemInFolder = async (filePath: string): Promise<void> => {
+    if (!filePath || typeof window.api?.showItemInFolder !== 'function') return
     setShowFileError(null)
     try {
-      await window.api.showItemInFolder({ filePath: keySavedFilePath })
+      await window.api.showItemInFolder({ filePath })
     } catch (err) {
       setShowFileError(err instanceof Error ? err.message : 'Could not open that folder.')
     }
@@ -1631,7 +2134,6 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
     setImportError(null)
     setImportOutcomeNote(null)
     setImportReadyNote(null)
-    setMissingItemsPrompt(null)
 
     let targetVault = activeVault
     if (!targetVault) {
@@ -1674,15 +2176,51 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
       throw new Error('Could not set up the photo-copy folder.')
     }
 
+    let importPayload:
+      | { readonly vaultId: string; readonly selection: 'all_unimported' }
+      | { readonly vaultId: string; readonly fileLocationIds: number[] } = {
+      vaultId: targetVault.vaultId,
+      selection: 'all_unimported'
+    }
+
+    // Filter out flagged recovery-key files explicitly excluded by the user (originals stay untouched)
+    if (excludedFlaggedKeyIds.length > 0 && typeof window.api?.getImportCandidates === 'function') {
+      const excludedSet = new Set(excludedFlaggedKeyIds)
+      const selectedIds: number[] = []
+      let offset = 0
+      const pageLimit = 500
+      while (true) {
+        const page = await window.api.getImportCandidates({
+          vaultId: targetVault.vaultId,
+          filter: 'unimported',
+          limit: pageLimit,
+          offset
+        })
+        for (const item of page.items) {
+          if (!excludedSet.has(String(item.fileLocationId))) {
+            selectedIds.push(item.fileLocationId)
+          }
+        }
+        if (page.items.length < pageLimit || offset + page.items.length >= page.totalCount) {
+          break
+        }
+        offset += page.items.length
+      }
+      if (selectedIds.length === 0) {
+        return true
+      }
+      importPayload = {
+        vaultId: targetVault.vaultId,
+        fileLocationIds: selectedIds
+      }
+    }
+
     setIsImportingCopies(true)
     const outcomePromise = new Promise<VaultImportProgress>((resolveWaiter) => {
       importOutcomeWaiterRef.current = { resolve: resolveWaiter }
     })
 
-    const res = await window.api.startImport({
-      vaultId: targetVault.vaultId,
-      selection: 'all_unimported'
-    })
+    const res = await window.api.startImport(importPayload)
     const initialProgress: VaultImportProgress = {
       jobId: res.job.id,
       vaultId: res.job.vaultId,
@@ -1756,6 +2294,14 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
     setIsBusy(true)
     setIsBatchRunning(targets.length > 1)
 
+    const currentMissingCount = unavailableCount
+    const currentTotalLibraryCount = Math.max(
+      totalMediaCount - excludedUnimportedFlaggedCount,
+      saveableMediaCount
+    )
+    const currentWasPartial = currentMissingCount > 0 && confirmPartialBackup
+    const currentCatalogOnly = saveableMediaCount === 0
+
     if (targets.length > 1) {
       const initialMap: Record<string, BatchDestinationOutcome> = {}
       for (const d of targets) {
@@ -1822,6 +2368,9 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
       })
     }
 
+    let singleVerifiedSuccess = false
+    let allBatchSucceeded = targets.length > 1
+
     try {
       for (let i = 0; i < targets.length; i++) {
         const dest = targets[i]!
@@ -1831,7 +2380,11 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
             jobId: null,
             snapshotId: null,
             destinationId: dest.id,
-            secret: destSecret
+            secret: destSecret,
+            wasPartial: currentWasPartial,
+            missingCount: currentMissingCount,
+            totalLibraryCount: currentTotalLibraryCount,
+            isCatalogOnly: currentCatalogOnly
           }
         }
         try {
@@ -1841,16 +2394,13 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
           })
           if (targets.length === 1 && pendingVerifyRef.current) {
             pendingVerifyRef.current = {
+              ...pendingVerifyRef.current,
               jobId: started.id,
-              snapshotId: started.snapshotId,
-              destinationId: dest.id,
-              secret: destSecret
+              snapshotId: started.snapshotId
             }
           }
           setRequestedJob(started)
 
-          // For single-destination async jobs, onBackupProgress drives live stages & verification.
-          // For multi-destination batches, await each sequentially so one failure never blocks the next.
           const finalJob =
             started.status === 'completed' || targets.length > 1
               ? started.status === 'completed'
@@ -1874,8 +2424,20 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
                 dest,
                 dest.kind === 'google_drive' ? '' : (dest.targetPath ?? repoDir),
                 finalJob.snapshotId,
-                destSecret
+                destSecret,
+                {
+                  wasPartial: currentWasPartial,
+                  missingCount: currentMissingCount,
+                  totalLibraryCount: currentTotalLibraryCount,
+                  isCatalogOnly: currentCatalogOnly
+                }
               )
+              if (verifyRes && targets.length === 1) {
+                singleVerifiedSuccess = true
+              }
+              if (!verifyRes) {
+                allBatchSucceeded = false
+              }
               const resolvedVerifiedCount =
                 verifyRes?.verifiedFileCount ?? backupSummaryRef.current?.vaultFileCount ?? 0
               setBatchOutcomes((prev) => ({
@@ -1896,14 +2458,18 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
                 }
               }))
             } else if (finalJob.status === 'paused') {
+              allBatchSucceeded = false
               if (
                 finalJob.errorCode === 'wrong_recovery_secret' ||
                 isWrongRecoveryKeyErrorMessage(finalJob.errorMessage)
               ) {
                 setKeyFailedForBackup(true)
                 setKeyStepError(
-                  'That recovery key did not match this backup. Enter the matching recovery key, or start a new backup in a new folder.'
+                  'That recovery key did not match this backup. Enter the matching recovery key, or start a separate backup in a new folder.'
                 )
+                setBackupWizardStep('recovery_key')
+                focusBackupStepHeading('recovery_key')
+                queueMicrotask(() => backupSecretInputRef.current?.focus())
               }
               setBatchOutcomes((prev) => ({
                 ...prev,
@@ -1918,11 +2484,15 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
                 }
               }))
             } else {
+              allBatchSucceeded = false
               if (isWrongRecoveryKeyErrorMessage(finalJob.errorMessage)) {
                 setKeyFailedForBackup(true)
                 setKeyStepError(
-                  'That recovery key did not match this backup. Enter the matching recovery key, or start a new backup in a new folder.'
+                  'That recovery key did not match this backup. Enter the matching recovery key, or start a separate backup in a new folder.'
                 )
+                setBackupWizardStep('recovery_key')
+                focusBackupStepHeading('recovery_key')
+                queueMicrotask(() => backupSecretInputRef.current?.focus())
               }
               setBatchOutcomes((prev) => ({
                 ...prev,
@@ -1940,12 +2510,17 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
           }
           await refreshState()
         } catch (err) {
-          const msg = err instanceof Error ? err.message : 'Could not complete backup.'
-          if (isWrongRecoveryKeyErrorMessage(msg)) {
+          allBatchSucceeded = false
+          const rawMsg = err instanceof Error ? err.message : 'Could not complete backup.'
+          const msg = formatLocalOverlapOrContainmentError(rawMsg)
+          if (isWrongRecoveryKeyErrorMessage(rawMsg)) {
             setKeyFailedForBackup(true)
             setKeyStepError(
-              'That recovery key did not match this backup. Enter the matching recovery key, or start a new backup in a new folder.'
+              'That recovery key did not match this backup. Enter the matching recovery key, or start a separate backup in a new folder.'
             )
+            setBackupWizardStep('recovery_key')
+            focusBackupStepHeading('recovery_key')
+            queueMicrotask(() => backupSecretInputRef.current?.focus())
           }
           if (targets.length === 1) {
             pendingVerifyRef.current = null
@@ -1973,6 +2548,13 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
           await loadRecoveryPointsForDir(repoDir)
         }
       }
+      if (
+        (targets.length === 1 && singleVerifiedSuccess) ||
+        (targets.length > 1 && allBatchSucceeded)
+      ) {
+        setBackupWizardStep('verified')
+        focusBackupStepHeading('verified')
+      }
     } finally {
       setIsBusy(false)
       setIsBatchRunning(false)
@@ -1983,7 +2565,7 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
     const recPath = copyFolderInspection?.recommendedFolderPath
     if (!recPath) return
     const ok = await runCopyToFolder(recPath)
-    if (ok && includedDestinations.length > 0) {
+    if (ok && includedDestinations.length > 0 && (!unavailableCount || confirmPartialBackup)) {
       const secret = activeRecoveryKeyForBackup.trim()
       if (!needsRecoveryKey || secret) {
         await executeBackupForDestinations(includedDestinations, secret)
@@ -2016,7 +2598,7 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
       }
     }
     const ok = await runCopyToFolder(picked.selectedDirectory)
-    if (ok && includedDestinations.length > 0) {
+    if (ok && includedDestinations.length > 0 && (!unavailableCount || confirmPartialBackup)) {
       const secret = activeRecoveryKeyForBackup.trim()
       if (!needsRecoveryKey || secret) {
         await executeBackupForDestinations(includedDestinations, secret)
@@ -2026,25 +2608,34 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
 
   const handlePrimaryBackupAction = async (): Promise<void> => {
     if (includedDestinations.length === 0) return
+    if (savedLocalOverlapError) {
+      setBackupRunError(savedLocalOverlapError)
+      return
+    }
+    if (unavailableCount > 0 && !confirmPartialBackup) {
+      return
+    }
     const needsKey = includedDestinations.some((d) => d.encryptionMode === 'aes-256-gcm-v1')
     const secret = activeRecoveryKeyForBackup.trim()
     if (needsKey && !secret) {
-      setKeyStepError('Save or enter your recovery key in Step 2 first.')
-      backupSecretInputRef.current?.focus()
+      setKeyStepError('Save or enter your recovery key before backing up.')
+      setBackupWizardStep('recovery_key')
+      focusBackupStepHeading('recovery_key')
+      queueMicrotask(() => backupSecretInputRef.current?.focus())
       return
     }
     setKeyStepError(null)
     setKeyFailedForBackup(false)
-    setMissingItemsPrompt(null)
 
-    if (copyableMissingCount > 0 && !allowMetadataOnlyBackup) {
+    if (copyableMissingCount > 0) {
       if (!activeVault) {
         if (copyFolderInspection?.recommendedFolderPath && !copyFolderInspection.blockingReason) {
           const ok = await runCopyToFolder(copyFolderInspection.recommendedFolderPath)
           if (!ok) return
         } else {
-          setMissingItemsPrompt(
-            `${copyableMissingCount} ${getMediaNoun(backupSummary, copyableMissingCount)} aren’t included yet. Add them first? Choose where to keep your photo copies in Step 3 above.`
+          setCopyFolderError(
+            copyFolderInspection?.blockingReason ??
+              'Choose where Personal Vault should keep its photo copies above before continuing.'
           )
           copyFolderBoxRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'center' })
           return
@@ -2087,15 +2678,24 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
         jobId: job.id,
         snapshotId: job.snapshotId,
         destinationId: job.destinationId,
-        secret
+        secret,
+        wasPartial: unavailableCount > 0,
+        missingCount: unavailableCount,
+        totalLibraryCount: Math.max(
+          totalMediaCount - excludedUnimportedFlaggedCount,
+          saveableMediaCount
+        ),
+        isCatalogOnly: saveableMediaCount === 0
       }
       setRequestedJob(job)
       if (job.status === 'paused' && job.errorCode === 'wrong_recovery_secret') {
         setKeyFailedForBackup(true)
         setKeyStepError(
-          'That recovery key did not match this backup. Enter the matching recovery key, or start a new backup in a new folder.'
+          'That recovery key did not match this backup. Enter the matching recovery key, or start a separate backup in a new folder.'
         )
-        backupSecretInputRef.current?.focus()
+        setBackupWizardStep('recovery_key')
+        focusBackupStepHeading('recovery_key')
+        queueMicrotask(() => backupSecretInputRef.current?.focus())
       }
       await refreshState()
       if (job.status === 'completed') {
@@ -2107,21 +2707,27 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
         } else if (repoDir.trim()) {
           await loadRecoveryPointsForDir(repoDir)
         }
-        await runVerificationForSnapshot(
+        const verifyRes = await runVerificationForSnapshot(
           selectedDestination,
           selectedDestination?.kind === 'google_drive' ? '' : repoDir,
           job.snapshotId,
           secret
         )
+        if (verifyRes) {
+          setBackupWizardStep('verified')
+          focusBackupStepHeading('verified')
+        }
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Could not resume backup.'
       if (isWrongRecoveryKeyErrorMessage(msg)) {
         setKeyFailedForBackup(true)
         setKeyStepError(
-          'That recovery key did not match this backup. Enter the matching recovery key, or start a new backup in a new folder.'
+          'That recovery key did not match this backup. Enter the matching recovery key, or start a separate backup in a new folder.'
         )
-        backupSecretInputRef.current?.focus()
+        setBackupWizardStep('recovery_key')
+        focusBackupStepHeading('recovery_key')
+        queueMicrotask(() => backupSecretInputRef.current?.focus())
       } else {
         setBackupRunError(msg)
       }
@@ -2158,17 +2764,130 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
     }
     const secret = secretOverride ?? activeRecoveryKeyForBackup.trim()
     if (isDrive && !secret) {
-      setKeyStepError('Enter your recovery key in Step 2 to verify this encrypted backup.')
-      backupSecretInputRef.current?.focus()
+      setKeyStepError('Enter your recovery key to check this encrypted backup.')
+      setBackupWizardStep('recovery_key')
+      focusBackupStepHeading('recovery_key')
+      queueMicrotask(() => backupSecretInputRef.current?.focus())
       return
     }
     setIsBusy(true)
     try {
-      await runVerificationForSnapshot(selectedDestination, trimmedRepo, snapshotId, secret)
+      const verifyRes = await runVerificationForSnapshot(
+        selectedDestination,
+        trimmedRepo,
+        snapshotId,
+        secret
+      )
+      if (verifyRes) {
+        setBackupWizardStep('verified')
+        focusBackupStepHeading('verified')
+      }
     } finally {
       setIsBusy(false)
     }
   }
+
+  // Destination jobs & attempt status calculation (strictly separates historical backups from current attempt)
+  const destJobs = useMemo(
+    () => jobs.filter((job) => !selectedDestId || job.destinationId === selectedDestId),
+    [jobs, selectedDestId]
+  )
+
+  const latestJob = useMemo(() => {
+    if (activeJob && (!selectedDestId || activeJob.destinationId === selectedDestId)) {
+      return activeJob
+    }
+    if (requestedJob && (!selectedDestId || requestedJob.destinationId === selectedDestId)) {
+      return destJobs.find((j) => j.id === requestedJob.id) ?? requestedJob
+    }
+    return destJobs[0] ?? null
+  }, [activeJob, destJobs, requestedJob, selectedDestId])
+
+  const latestRecoveryPoint = recoveryPoints[0] ?? null
+
+  // Current attempt snapshot: if latestJob exists and did NOT complete (e.g. failed/paused), NEVER substitute an older snapshot!
+  const latestCompletedSnapshotId = latestJob
+    ? latestJob.status === 'completed'
+      ? latestJob.snapshotId
+      : null
+    : latestRecoveryPoint?.isComplete
+      ? latestRecoveryPoint.snapshotId
+      : null
+
+  const previousVerifiedAtMs =
+    selectedDestination?.lastVerifiedAtMs ??
+    recoveryPoints.find((rp) => rp.isComplete)?.completedAtMs ??
+    destJobs.find((j) => j.status === 'completed')?.completedAtMs ??
+    null
+  const hasPreviousVerifiedBackup = Boolean(
+    selectedDestination?.lastVerifiedSnapshotId ||
+    recoveryPoints.some((rp) => rp.isComplete) ||
+    destJobs.some((j) => j.status === 'completed')
+  )
+
+  const latestVerifiedInfo =
+    latestCompletedSnapshotId && currentTargetKey
+      ? (verifiedByKey[`${currentTargetKey}::${latestCompletedSnapshotId}`] ?? null)
+      : null
+
+  const isLatestPreparing = latestJob?.status === 'capturing'
+  const isLatestUploading = latestJob?.status === 'running'
+  const isLatestRunning = isLatestPreparing || isLatestUploading || isBatchRunning
+  const isLatestResumable =
+    latestJob?.status === 'paused' ||
+    latestJob?.status === 'interrupted' ||
+    latestJob?.status === 'queued_destination_unavailable'
+  const isLatestFailed = latestJob?.status === 'failed' || latestJob?.status === 'abandoned'
+  const isDestinationDisconnected = repoLoadState === 'error' && Boolean(repoLoadError)
+
+  const hasBatchFailures = Object.values(batchOutcomes).some(
+    (o) => o.status === 'failed' || o.status === 'paused'
+  )
+  const hasCurrentAttemptIssue = Boolean(
+    isLatestResumable ||
+    isLatestFailed ||
+    verificationFailure ||
+    backupRunError ||
+    hasBatchFailures ||
+    savedLocalOverlapError
+  )
+
+  const verifiedBatchEntries = Object.values(batchOutcomes).filter((o) => o.status === 'verified')
+  const anyVerifiedSuccess = Boolean(
+    !hasCurrentAttemptIssue &&
+    !isLatestRunning &&
+    !isCheckingBackup &&
+    (verifiedBatchEntries.length > 0 || latestVerifiedInfo !== null)
+  )
+
+  const progressPercent =
+    latestJob && latestJob.totalLogicalBytes > 0
+      ? Math.min(100, Math.round((latestJob.transferredBytes / latestJob.totalLogicalBytes) * 100))
+      : latestJob && latestJob.totalObjectCount > 0
+        ? Math.min(
+            100,
+            Math.round((latestJob.completedObjectCount / latestJob.totalObjectCount) * 100)
+          )
+        : 0
+
+  // Restore derived state
+  const selectedRestoreChoice =
+    restoreRecoveryPoints.find((rp) => rp.snapshotId === selectedRestoreSnapshotId) ?? null
+  const isRestoreSourceDisconnected =
+    !useCustomRestoreSource && repoLoadState === 'error' && Boolean(repoLoadError)
+  const isRestoreSourceSynced = Boolean(
+    desiredRestoreKey && restoreLoadedRepoDir === desiredRestoreKey
+  )
+  const restoreSourceNeedsReload = Boolean(
+    useCustomRestoreSource
+      ? restoreRepoDir.trim() && restoreLoadedRepoDir !== desiredRestoreKey
+      : restoreLoadedRepoDir && desiredRestoreKey && !isRestoreSourceSynced
+  )
+  const restoreRequiresKey = Boolean(
+    desiredRestoreKey.startsWith('gdrive:') ||
+    selectedRestoreChoice?.integrityStatus === 'sealed_unverified' ||
+    (!useCustomRestoreSource && selectedDestination?.encryptionMode === 'aes-256-gcm-v1')
+  )
 
   const handleRestoreFiles = async (): Promise<void> => {
     if (typeof window.api?.restoreRecoveryPoint !== 'function') return
@@ -2182,7 +2901,7 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
       setRestoreError(
         restoreSourceNeedsReload
           ? 'Backup folder changed. Click Load backups first.'
-          : 'Choose a backup in Step 1 before recovering.'
+          : 'Choose a backup in Step 1 before restoring.'
       )
       return
     }
@@ -2199,7 +2918,9 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
     const secret = restoreRecoverySecret.trim()
     if (isEncryptedRestore && !secret) {
       setRestoreKeyError('Enter your recovery key to unlock this backup.')
-      restoreSecretInputRef.current?.focus()
+      setRecoverWizardStep('enter_key')
+      focusRecoverStepHeading('enter_key')
+      queueMicrotask(() => restoreSecretInputRef.current?.focus())
       return
     }
 
@@ -2219,7 +2940,6 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
         : joinChildPath(restoreLocationDir, 'vault')
       : undefined
 
-    setRestoreRecoverySecret('')
     setRestoreResult(null)
     setIsRecovering(true)
     setIsBusy(true)
@@ -2234,7 +2954,10 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
           : {}),
         ...(secret ? { recoverySecret: secret } : {})
       })
+      // Clear key on success so sensitive input never lingers after recovery finishes
+      setRestoreRecoverySecret('')
       setRestoreResult(res)
+      setRecoverWizardStep('recovered')
       queueMicrotask(() => openRecoveredBtnRef.current?.focus())
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Recovery failed.'
@@ -2242,7 +2965,9 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
         setRestoreKeyError(
           'That recovery key did not match this backup. Check the key and try again.'
         )
-        restoreSecretInputRef.current?.focus()
+        setRecoverWizardStep('enter_key')
+        focusRecoverStepHeading('enter_key')
+        queueMicrotask(() => restoreSecretInputRef.current?.focus())
       } else {
         setRestoreError(msg)
       }
@@ -2297,105 +3022,14 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
     }
   }
 
-  const destJobs = useMemo(
-    () => jobs.filter((job) => !selectedDestId || job.destinationId === selectedDestId),
-    [jobs, selectedDestId]
-  )
-
-  const latestJob = useMemo(() => {
-    if (activeJob && (!selectedDestId || activeJob.destinationId === selectedDestId)) {
-      return activeJob
-    }
-    if (requestedJob && (!selectedDestId || requestedJob.destinationId === selectedDestId)) {
-      return destJobs.find((j) => j.id === requestedJob.id) ?? requestedJob
-    }
-    return destJobs[0] ?? null
-  }, [activeJob, destJobs, requestedJob, selectedDestId])
-
-  const latestRecoveryPoint = recoveryPoints[0] ?? null
-
-  const latestSnapshotId =
-    latestJob?.status === 'completed'
-      ? latestJob.snapshotId
-      : latestRecoveryPoint?.isComplete
-        ? latestRecoveryPoint.snapshotId
-        : null
-
-  const latestVerifiedInfo =
-    latestSnapshotId && currentTargetKey
-      ? (verifiedByKey[`${currentTargetKey}::${latestSnapshotId}`] ?? null)
-      : null
-
-  const isLatestPreparing = latestJob?.status === 'capturing'
-  const isLatestUploading = latestJob?.status === 'running'
-  const isLatestRunning = isLatestPreparing || isLatestUploading || isBatchRunning
-  const isLatestResumable =
-    latestJob?.status === 'paused' ||
-    latestJob?.status === 'interrupted' ||
-    latestJob?.status === 'queued_destination_unavailable'
-  const isLatestCompleted = Boolean(
-    latestJob?.status === 'completed' || (!latestJob && latestRecoveryPoint?.isComplete)
-  )
-  const isLatestFailed = latestJob?.status === 'failed' || latestJob?.status === 'abandoned'
-  const isDestinationDisconnected = repoLoadState === 'error' && Boolean(repoLoadError)
-
-  const progressPercent =
-    latestJob && latestJob.totalLogicalBytes > 0
-      ? Math.min(100, Math.round((latestJob.transferredBytes / latestJob.totalLogicalBytes) * 100))
-      : latestJob && latestJob.totalObjectCount > 0
-        ? Math.min(
-            100,
-            Math.round((latestJob.completedObjectCount / latestJob.totalObjectCount) * 100)
-          )
-        : 0
-
-  const selectedRestoreChoice =
-    restoreRecoveryPoints.find((rp) => rp.snapshotId === selectedRestoreSnapshotId) ?? null
-  const isRestoreSourceDisconnected =
-    !useCustomRestoreSource && repoLoadState === 'error' && Boolean(repoLoadError)
-  const desiredRestoreKey = useCustomRestoreSource
-    ? restoreRepoDir.trim()
-      ? `dir:${restoreRepoDir.trim()}`
-      : ''
-    : currentTargetKey
-  const isRestoreSourceSynced = Boolean(
-    desiredRestoreKey && restoreLoadedRepoDir === desiredRestoreKey
-  )
-  const restoreSourceNeedsReload = Boolean(
-    useCustomRestoreSource
-      ? restoreRepoDir.trim() && restoreLoadedRepoDir !== desiredRestoreKey
-      : restoreLoadedRepoDir && desiredRestoreKey && !isRestoreSourceSynced
-  )
-  const restoreRequiresKey = Boolean(
-    desiredRestoreKey.startsWith('gdrive:') ||
-    selectedRestoreChoice?.integrityStatus === 'sealed_unverified' ||
-    (!useCustomRestoreSource && selectedDestination?.encryptionMode === 'aes-256-gcm-v1')
-  )
-
-  const hasSavedDestination = destinations.length > 0 && includedDestinations.length > 0
-  const needsRecoveryKey = includedDestinations.some((d) => d.encryptionMode === 'aes-256-gcm-v1')
-  const selectedEncryptedDest =
-    includedDestinations.find((d) => d.encryptionMode === 'aes-256-gcm-v1') ?? null
-  const hasExistingEncryptedBackup = Boolean(needsRecoveryKey && !isNewEncryptedSetup)
-  const isDriveConnected = gdriveAuth?.status === 'connected'
-
-  const step1State: StepVisualState = hasSavedDestination ? 'done' : 'action_needed'
-  const isStep1DestinationDone = hasSavedDestination
-
+  // Backup wizard readiness checks
   const hasUsableRecoveryKey = Boolean(
     !needsRecoveryKey ||
     (isNewEncryptedSetup && !useOwnKeyPhrase
       ? keyConfirmedSaved
-      : backupRecoverySecret.trim().length > 0)
+      : backupRecoverySecret.trim().length > 0 && driveExistingKeyChoice === 'continue')
   )
-
-  const step2State: StepVisualState = !isStep1DestinationDone
-    ? 'upcoming'
-    : keyFailedForBackup
-      ? 'action_needed'
-      : !needsRecoveryKey || hasUsableRecoveryKey
-        ? 'done'
-        : 'action_needed'
+  const canContinueFromStep1 = Boolean(hasSavedDestination && !savedLocalOverlapError)
 
   const step3NeedsFirstTimeFolder = Boolean(!activeVault && copyableMissingCount > 0)
   const canUseRecommendedCopyFolder = Boolean(
@@ -2404,66 +3038,67 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
     !copyFolderInspection.blockingReason
   )
   const step3BlockedByMissingCopies = Boolean(
-    step3NeedsFirstTimeFolder && !allowMetadataOnlyBackup && !canUseRecommendedCopyFolder
+    step3NeedsFirstTimeFolder && !canUseRecommendedCopyFolder
   )
 
-  const step3State: StepVisualState = !isStep1DestinationDone
-    ? 'upcoming'
-    : isImportingCopies
-      ? 'ready'
-      : step3BlockedByMissingCopies
-        ? 'action_needed'
-        : step3NeedsFirstTimeFolder && canUseRecommendedCopyFolder
-          ? 'ready'
-          : totalMediaCount === 0 && readyCopyCount === 0 && !allowMetadataOnlyBackup
-            ? 'ready'
+  const step3StatusBadge: StepVisualState = isImportingCopies
+    ? 'copying_photos'
+    : isLatestPreparing
+      ? 'copying_photos'
+      : isLatestUploading
+        ? 'backing_up'
+        : isCheckingBackup
+          ? 'checking_backup'
+          : hasCurrentAttemptIssue ||
+              step3BlockedByMissingCopies ||
+              (unavailableCount > 0 && !confirmPartialBackup)
+            ? 'action_needed'
+            : anyVerifiedSuccess
+              ? 'backup_verified'
+              : 'ready'
+
+  const step2StatusBadge: StepVisualState = isDriveFolderCheckPending
+    ? 'checking_folder'
+    : isDriveFolderCheckFailed || keyFailedForBackup
+      ? 'action_needed'
+      : isNewEncryptedSetup
+        ? keyConfirmedSaved || (useOwnKeyPhrase && backupRecoverySecret.trim())
+          ? useOwnKeyPhrase
+            ? 'key_entered'
             : 'done'
+          : 'action_needed'
+        : driveExistingKeyChoice === 'separate'
+          ? 'action_needed'
+          : backupRecoverySecret.trim()
+            ? 'key_entered'
+            : 'action_needed'
 
-  const verifiedBatchEntries = Object.values(batchOutcomes).filter((o) => o.status === 'verified')
-  const anyVerifiedSuccess = Boolean(latestVerifiedInfo || verifiedBatchEntries.length > 0)
-
-  const canActuallyRunBackup = Boolean(
-    isStep1DestinationDone &&
-    hasUsableRecoveryKey &&
-    !keyFailedForBackup &&
-    !step3BlockedByMissingCopies &&
-    !isImportingCopies
+  const combinedEstimatedBytes = backupSummary
+    ? backupSummary.estimatedTotalBytes + (backupSummary.unimportedLogicalBytes ?? 0)
+    : 0
+  const isEstimatePendingPreparation = Boolean(
+    backupSummary && copyableMissingCount > 0 && backupSummary.unimportedLogicalBytes === undefined
   )
 
-  const step4State: StepVisualState =
-    !isStep1DestinationDone ||
-    (needsRecoveryKey && (!hasUsableRecoveryKey || keyFailedForBackup)) ||
-    step3BlockedByMissingCopies
-      ? 'upcoming'
-      : anyVerifiedSuccess && !isLatestRunning && !isCheckingBackup && !verificationFailure
-        ? 'done'
-        : isLatestResumable || isLatestFailed || Boolean(verificationFailure)
-          ? 'action_needed'
-          : canActuallyRunBackup
-            ? 'ready'
-            : 'upcoming'
+  // Primary button label reflecting exact saveable counts vs partial/catalog-only backup
+  const primaryActionLabel = useMemo(() => {
+    if (unavailableCount > 0) {
+      if (saveableMediaCount > 0) {
+        const noun = getMediaNoun(backupSummary, saveableMediaCount)
+        return `Back up ${saveableMediaCount} available ${noun}`
+      }
+      return 'Back up library information only'
+    }
+    if (saveableMediaCount > 0) {
+      return `Back up ${typedIncludedAllLabel}`
+    }
+    return 'Back up library information'
+  }, [unavailableCount, saveableMediaCount, backupSummary, typedIncludedAllLabel])
 
-  // Recover Flow Step States
-  const isRecoverStep1Done = Boolean(isRestoreSourceSynced && selectedRestoreChoice)
-  const recoverStep1State: StepVisualState = isRecoverStep1Done ? 'done' : 'action_needed'
-  const recoverStep2State: StepVisualState = !isRecoverStep1Done
-    ? 'upcoming'
-    : restoreResult || !restoreRequiresKey
-      ? 'done'
-      : restoreKeyError
-        ? 'action_needed'
-        : restoreRecoverySecret.trim()
-          ? 'ready'
-          : 'action_needed'
-  const recoverStep3State: StepVisualState = !isRecoverStep1Done
-    ? 'upcoming'
-    : restoreResult
-      ? 'done'
-      : isRecovering
-        ? 'ready'
-        : restoreRequiresKey && !restoreRecoverySecret.trim()
-          ? 'upcoming'
-          : 'ready'
+  const activeDriveDestination =
+    destinations.find((d) => d.kind === 'google_drive' && d.id === selectedDestId) ??
+    destinations.find((d) => d.kind === 'google_drive') ??
+    null
 
   const historyItems = useMemo(() => {
     const bySnapshot = new Map<
@@ -2507,43 +3142,214 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
     return Array.from(bySnapshot.values()).sort((a, b) => b.timestampMs - a.timestampMs)
   }, [destJobs, destinations, recoveryPoints, repoDir, selectedDestination])
 
-  const primaryActionCount =
-    totalMediaCount > 0 && !allowMetadataOnlyBackup
-      ? totalMediaCount - unavailableCount
-      : readyCopyCount
-  const typedAllLabel =
-    backupSummary?.photoCount !== undefined
-      ? formatTypedCountList(
-          backupSummary.photoCount ?? 0,
-          backupSummary.videoCount ?? 0,
-          backupSummary.documentCount ?? 0
-        )
-      : `${totalMediaCount || readyCopyCount} ${mediaNounAll}`
-  const primaryActionLabel =
-    primaryActionCount > 0
-      ? backupSummary?.photoCount !== undefined &&
-        unavailableCount === 0 &&
-        !allowMetadataOnlyBackup
-        ? `Back up ${typedAllLabel}`
-        : `Back up ${primaryActionCount} ${getMediaNoun(backupSummary, primaryActionCount)}`
-      : 'Back up library information'
-  const combinedEstimatedBytes = backupSummary
-    ? backupSummary.estimatedTotalBytes + (backupSummary.unimportedLogicalBytes ?? 0)
-    : 0
-  const isEstimatePendingPreparation = Boolean(
-    backupSummary && copyableMissingCount > 0 && backupSummary.unimportedLogicalBytes === undefined
-  )
+  const handleContinueFromStep1 = (): void => {
+    if (!canContinueFromStep1) return
+    const nextStep: BackupWizardStep = needsRecoveryKey ? 'recovery_key' : 'review_backup'
+    setBackupWizardStep(nextStep)
+    focusBackupStepHeading(nextStep)
+  }
 
-  const activeDriveDestination =
-    destinations.find((d) => d.kind === 'google_drive' && d.id === selectedDestId) ??
-    destinations.find((d) => d.kind === 'google_drive') ??
-    null
-  const driveHasCompletedBackup = Boolean(
-    activeDriveDestination &&
-    (activeDriveDestination.lastVerifiedSnapshotId !== null ||
-      jobs.some((j) => j.destinationId === activeDriveDestination.id && j.status === 'completed') ||
-      (selectedDestId === activeDriveDestination.id && recoveryPoints.length > 0))
-  )
+  const handleContinueFromStep2 = (): void => {
+    if (!hasUsableRecoveryKey || keyFailedForBackup) {
+      setKeyStepError(
+        driveExistingKeyChoice === 'separate'
+          ? 'Create your new Google Drive folder and save your new key before continuing.'
+          : 'Save or enter your recovery key first.'
+      )
+      return
+    }
+    setKeyStepError(null)
+    setBackupWizardStep('review_backup')
+    focusBackupStepHeading('review_backup')
+  }
+
+  const handleSwitchToRecoverMode = (): void => {
+    setActiveMode('recover')
+    setRecoverWizardStep('choose_backup')
+    setRestoreResult(null)
+    setRestoreError(null)
+    setRestoreKeyError(null)
+    setOpenLibraryConfirm(null)
+    setOpenLibraryError(null)
+    focusRecoverStepHeading('choose_backup')
+  }
+
+  // Reusable backup history drawer (kept collapsed by default so focus stays on the current decision)
+  const renderHistoryDrawer = () =>
+    selectedDestination && (
+      <div className="backup-secondary-actions-box">
+        <div>
+          <button
+            type="button"
+            className="backup-link-btn"
+            aria-expanded={backupHistoryExpanded}
+            onClick={() => setBackupHistoryExpanded((prev) => !prev)}
+          >
+            {backupHistoryExpanded
+              ? `Hide backup history (${historyItems.length})`
+              : `View backup history (${historyItems.length})`}
+          </button>
+        </div>
+        {backupHistoryExpanded && (
+          <article className="backup-card" aria-labelledby="backup-history-heading">
+            <div className="backup-card-header">
+              <div>
+                <h3 id="backup-history-heading">Backup History</h3>
+                <p className="backup-card-subtitle">
+                  Past backups saved to {selectedDestination.name}
+                </p>
+              </div>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                disabled={repoLoadState === 'loading'}
+                onClick={() => {
+                  void refreshState()
+                  if (
+                    selectedDestination.kind === 'google_drive' &&
+                    selectedDestination.targetPath
+                  ) {
+                    void loadRecoveryPointsForTarget({
+                      destinationKind: 'google_drive',
+                      driveFolderId: selectedDestination.targetPath
+                    })
+                  } else if (repoDir.trim()) {
+                    void loadRecoveryPointsForDir(repoDir)
+                  }
+                }}
+                aria-label="Refresh backup history"
+              >
+                <RefreshCw size={14} aria-hidden="true" /> Refresh
+              </button>
+            </div>
+
+            {repoLoadState === 'error' && repoLoadError && (
+              <div className="backup-callout backup-callout-warning">
+                <AlertTriangle size={16} aria-hidden="true" />
+                <span>
+                  {isRateLimitedJobOrError(null, repoLoadError)
+                    ? getRateLimitUserMessage(repoLoadError)
+                    : `This backup location is currently disconnected (${repoLoadError}). Reconnect it to check past backups.`}
+                </span>
+              </div>
+            )}
+
+            {historyItems.length === 0 ? (
+              <p className="backup-muted-note">No backups saved here yet.</p>
+            ) : (
+              <ul className="backup-history-list">
+                {historyItems.map((item) => {
+                  const { job, rp, snapshotId } = item
+                  const isExpanded = Boolean(expandedDetails[item.key])
+                  const verifiedInfo = currentTargetKey
+                    ? (verifiedByKey[`${currentTargetKey}::${snapshotId}`] ?? null)
+                    : null
+
+                  return (
+                    <li key={item.key} className="backup-history-item">
+                      <div className="backup-history-row">
+                        <div className="backup-history-primary">
+                          <div className="backup-history-title">
+                            <span>{formatTimestamp(item.timestampMs)}</span>
+                            {job ? (
+                              <span
+                                className={`${getStatusPillClass(job.status)} backup-status-pill-cap`}
+                                data-testid={`backup-job-status-${job.id}`}
+                              >
+                                {job.status}
+                              </span>
+                            ) : (
+                              <span
+                                className={
+                                  rp?.isComplete
+                                    ? 'backup-status-pill backup-status-pill-success'
+                                    : 'backup-status-pill backup-status-pill-warn'
+                                }
+                              >
+                                {rp?.isComplete ? 'Saved' : 'Incomplete'}
+                              </span>
+                            )}
+                            {verifiedInfo && (
+                              <span className="backup-verified-pill">
+                                <ShieldCheck size={12} aria-hidden="true" />
+                                Backup verified on {formatTimestamp(verifiedInfo.verifiedAtMs)}
+                              </span>
+                            )}
+                          </div>
+                          <div className="backup-history-meta">
+                            {item.destinationName} •{' '}
+                            {rp
+                              ? formatSavedCopyCount(rp.vaultCopyCount, {
+                                  isLockedEncrypted: isLockedEncryptedSnapshot(rp),
+                                  hasVaultName: rp.vaultName !== null
+                                })
+                              : 'Connect this location to view saved copies'}
+                          </div>
+                        </div>
+
+                        <div className="backup-history-actions">
+                          <button
+                            type="button"
+                            className="btn btn-secondary"
+                            aria-expanded={isExpanded}
+                            onClick={() =>
+                              setExpandedDetails((prev) => ({
+                                ...prev,
+                                [item.key]: !prev[item.key]
+                              }))
+                            }
+                          >
+                            {isExpanded ? (
+                              <ChevronDown size={14} aria-hidden="true" />
+                            ) : (
+                              <ChevronRight size={14} aria-hidden="true" />
+                            )}
+                            Show details
+                          </button>
+                        </div>
+                      </div>
+
+                      {isExpanded && (
+                        <div className="backup-details-drawer">
+                          <div>
+                            <span>Backup ID: </span>
+                            <code>{snapshotId}</code>
+                          </div>
+                          <div>
+                            <span>Backup parts: </span>
+                            <code>
+                              {job
+                                ? `${job.completedObjectCount}/${job.totalObjectCount}`
+                                : (rp?.totalObjectCount ?? '—')}
+                            </code>
+                          </div>
+                          {job && (
+                            <div>
+                              <span>New / Reused: </span>
+                              <code>
+                                new: {job.writtenChunkCount}, reused: {job.reusedChunkCount}
+                              </code>
+                            </div>
+                          )}
+                          <div>
+                            <span>Total size: </span>
+                            <code>
+                              {formatSizeMbGb(
+                                job?.totalLogicalBytes ?? rp?.totalLogicalBytes ?? null
+                              )}
+                            </code>
+                          </div>
+                        </div>
+                      )}
+                    </li>
+                  )
+                })}
+              </ul>
+            )}
+          </article>
+        )}
+      </div>
+    )
 
   return (
     <div className="backup-restore-scroll">
@@ -2583,7 +3389,7 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
             type="button"
             className={`backup-mode-btn${activeMode === 'recover' ? ' backup-mode-btn-active' : ''}`}
             aria-pressed={activeMode === 'recover'}
-            onClick={() => setActiveMode('recover')}
+            onClick={handleSwitchToRecoverMode}
           >
             <RotateCcw size={18} aria-hidden="true" />
             <span>
@@ -2598,614 +3404,403 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
         {/* ================================================================ */}
         {activeMode === 'backup' && (
           <div className="backup-flow-steps">
-            {/* Step 1: Choose where to save your backup */}
-            <article className="backup-step-card" aria-labelledby="backup-step-1-title">
-              <div className="backup-step-header">
-                <div className="backup-step-title-group">
-                  <span
-                    className={`backup-step-badge${step1State === 'done' ? ' backup-step-badge-done' : ''}`}
-                  >
-                    {step1State === 'done' ? <CheckCircle2 size={14} aria-hidden="true" /> : '1'}
-                  </span>
-                  <h3 id="backup-step-1-title">Choose where to save your backup</h3>
-                  <StepBadge state={step1State} />
+            {!hasLoadedInitialState && (
+              <div className="backup-step-card">
+                <div className="backup-inline-confirm" role="status">
+                  <Loader2 size={16} className="spin-icon" aria-hidden="true" />
+                  <span>Loading your backup status…</span>
+                </div>
+              </div>
+            )}
+
+            {/* Return-visit overview when a verified backup already exists cleanly */}
+            {hasLoadedInitialState && backupWizardStep === 'overview' && selectedDestination && (
+              <article className="backup-overview-card" aria-labelledby="backup-overview-heading">
+                <div className="backup-step-header">
+                  <div className="backup-step-title-group">
+                    <h3
+                      id="backup-overview-heading"
+                      className="backup-step-heading-focus"
+                      tabIndex={-1}
+                    >
+                      Your library backup
+                    </h3>
+                    <StepBadge state="backup_verified" />
+                  </div>
                 </div>
 
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  aria-expanded={showBackupSettings}
-                  onClick={() => setShowBackupSettings((prev) => !prev)}
-                >
-                  <Settings size={14} aria-hidden="true" />{' '}
-                  {showBackupSettings ? 'Hide backup settings' : 'Backup settings'}
-                </button>
-              </div>
-
-              <div className="backup-step-body">
-                {/* Saved destinations checklist for single or multi-destination backup */}
-                {destinations.length > 0 && (
-                  <>
-                    <div>
-                      <strong className="backup-settings-heading">This backup will save to:</strong>
-                      <ul className="backup-dest-checklist">
-                        {destinations.map((dest) => {
-                          const isIncluded = includedDestIds.includes(dest.id)
-                          const isFocused = selectedDestId === dest.id
-                          return (
-                            <li key={dest.id} className="backup-dest-check-row">
-                              <label className="backup-dest-check-label">
-                                <input
-                                  type="checkbox"
-                                  checked={isIncluded}
-                                  onChange={() => handleToggleIncludedDestination(dest.id)}
-                                />
-                                <span className="backup-dest-meta-col">
-                                  <span>
-                                    <strong>{dest.name}</strong> —{' '}
-                                    <code>{getDestinationLocationLabel(dest)}</code>
-                                  </span>
-                                  <span className="backup-metric-sub">
-                                    {getDestinationEncryptionLabel(dest)}
-                                  </span>
-                                </span>
-                              </label>
-                              {destinations.length > 1 && (
-                                <button
-                                  type="button"
-                                  className="backup-link-btn"
-                                  onClick={() => handleSelectPrimaryDestination(dest)}
-                                >
-                                  {isFocused ? 'Viewing history' : 'View history'}
-                                </button>
-                              )}
-                            </li>
-                          )
-                        })}
-                      </ul>
-                    </div>
-
-                    {driveAvailable &&
-                      isDriveConnected &&
-                      activeDriveDestination &&
-                      includedDestIds.includes(activeDriveDestination.id) && (
-                        <div className="backup-muted-note">
-                          Next: set up or enter your recovery key in Step 2 below.
-                        </div>
-                      )}
-                  </>
-                )}
-
-                {/* Google Drive connected summary when Drive is available and connected */}
-                {driveAvailable && isDriveConnected && (
-                  <div className="backup-inline-confirm" role="status">
-                    <CheckCircle2 size={16} aria-hidden="true" />
-                    <div className="backup-callout-content">
-                      <div className="backup-drive-account-row">
-                        <strong>Connected</strong>
-                        <span>
-                          {gdriveAuth.accountEmail ??
-                            gdriveAuth.accountDisplayName ??
-                            'Google Account'}
-                        </span>
-                        <button
-                          type="button"
-                          className="backup-link-btn"
-                          disabled={isBusy}
-                          onClick={() => void handleDisconnectGoogleDrive()}
-                        >
-                          Disconnect
-                        </button>
-                      </div>
-                      {activeDriveDestination && !driveHasCompletedBackup && (
-                        <span>
-                          Nothing has been backed up yet. Finish the steps below to start. We’ll
-                          save your backup in a folder called ‘{activeDriveDestination.name}’ in
-                          your Google Drive.
-                        </span>
-                      )}
-                      {activeDriveDestination && driveHasCompletedBackup && (
-                        <span>
-                          We’ll save your backup in a folder called ‘{activeDriveDestination.name}’
-                          in your Google Drive.
-                        </span>
-                      )}
-                    </div>
+                <div className="backup-inline-confirm" role="status">
+                  <ShieldCheck size={18} aria-hidden="true" />
+                  <div className="backup-callout-content">
+                    <span>
+                      Latest verified backup saved to <strong>{selectedDestination.name}</strong> (
+                      {getDestinationLocationLabel(selectedDestination)})
+                      {previousVerifiedAtMs ? ` on ${formatTimestamp(previousVerifiedAtMs)}` : ''}.
+                    </span>
+                    {backupSummary && totalMediaCount > 0 && (
+                      <span className="backup-muted-note">
+                        In your library today: {typedIncludedAllLabel}.
+                      </span>
+                    )}
                   </div>
-                )}
+                </div>
 
-                {/* Destination action choices: prominent on first setup, secondary once a destination exists */}
-                {destinations.length === 0 ? (
-                  <div className="backup-dest-choice-grid">
-                    <div className="backup-dest-choice-card">
-                      <span className="backup-tag-pill backup-tag-recommended">Recommended</span>
-                      <button
-                        type="button"
-                        className="btn btn-primary"
-                        disabled={isBusy}
-                        onClick={() => {
-                          setStorageMode('local')
-                          setDestName('USB drive or folder')
-                          setShowLocalSetupForm(true)
-                          setSettingsError(null)
-                          setSettingsConfirm(null)
-                          queueMicrotask(() => destPathInputRef.current?.focus())
-                        }}
-                      >
-                        <HardDrive size={14} aria-hidden="true" /> Back up to a USB drive or folder
-                      </button>
-                      <p className="backup-muted-note">
-                        One verified local drive or folder is enough to count as backed up.
-                      </p>
-                    </div>
+                <div className="backup-action-cluster">
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={() => {
+                      const nextStep: BackupWizardStep = needsRecoveryKey
+                        ? 'recovery_key'
+                        : 'review_backup'
+                      setBackupWizardStep(nextStep)
+                      focusBackupStepHeading(nextStep)
+                    }}
+                  >
+                    <Play size={14} aria-hidden="true" /> Back up now
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    onClick={handleSwitchToRecoverMode}
+                  >
+                    <RotateCcw size={14} aria-hidden="true" /> Restore a backup
+                  </button>
+                  <button
+                    type="button"
+                    className="backup-link-btn"
+                    onClick={() => {
+                      setBackupWizardStep('choose_destination')
+                      focusBackupStepHeading('choose_destination')
+                    }}
+                  >
+                    Change backup location
+                  </button>
+                </div>
 
-                    {driveAvailable && !isDriveConnected && (
-                      <div className="backup-dest-choice-card">
-                        <span className="backup-tag-pill backup-tag-optional">Optional</span>
+                {renderHistoryDrawer()}
+              </article>
+            )}
+
+            {/* Completed choice summary bar above expanded step */}
+            {hasLoadedInitialState &&
+              backupWizardStep !== 'overview' &&
+              backupWizardStep !== 'choose_destination' &&
+              selectedDestination && (
+                <div className="backup-completed-summary" aria-label="Completed steps">
+                  <CompletedStepBar
+                    label="1. Save to"
+                    summary={`${includedDestinations.map((d) => `${d.name} (${getDestinationLocationLabel(d)})`).join(' and ')}`}
+                    badge={savedLocalOverlapError ? 'action_needed' : 'done'}
+                    onChange={() => {
+                      setBackupWizardStep('choose_destination')
+                      focusBackupStepHeading('choose_destination')
+                    }}
+                  />
+
+                  {backupWizardStep !== 'recovery_key' && (
+                    <CompletedStepBar
+                      label="2. Recovery key"
+                      summary={
+                        !needsRecoveryKey
+                          ? 'Skipped (not needed for USB drive or folder)'
+                          : isNewEncryptedSetup
+                            ? 'New recovery key saved'
+                            : 'Key entered — will be checked when backup starts'
+                      }
+                      badge={
+                        !needsRecoveryKey ? 'done' : isNewEncryptedSetup ? 'done' : 'key_entered'
+                      }
+                      onChange={
+                        needsRecoveryKey
+                          ? () => {
+                              setBackupWizardStep('recovery_key')
+                              focusBackupStepHeading('recovery_key')
+                            }
+                          : undefined
+                      }
+                    />
+                  )}
+
+                  {backupWizardStep === 'verified' && (
+                    <CompletedStepBar
+                      label="3. Included items"
+                      summary={
+                        latestVerifiedInfo?.wasPartial
+                          ? `${latestVerifiedInfo.result.verifiedFileCount} copies verified (partial backup)`
+                          : latestVerifiedInfo?.isCatalogOnly
+                            ? 'Library information backed up'
+                            : `${typedIncludedAllLabel}`
+                      }
+                      badge="done"
+                    />
+                  )}
+                </div>
+              )}
+
+            {/* STEP 1: Choose where to save */}
+            {hasLoadedInitialState && backupWizardStep === 'choose_destination' && (
+              <article className="backup-step-card" aria-labelledby="backup-step-1-title">
+                <div className="backup-step-header">
+                  <div className="backup-step-title-group">
+                    <span
+                      className={`backup-step-badge${
+                        canContinueFromStep1 ? ' backup-step-badge-done' : ''
+                      }`}
+                    >
+                      {canContinueFromStep1 ? <CheckCircle2 size={14} aria-hidden="true" /> : '1'}
+                    </span>
+                    <h3
+                      id="backup-step-1-title"
+                      ref={step1HeadingRef}
+                      className="backup-step-heading-focus"
+                      tabIndex={-1}
+                    >
+                      Choose where to save your backup
+                    </h3>
+                    <StepBadge state={canContinueFromStep1 ? 'ready' : 'action_needed'} />
+                  </div>
+
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    aria-expanded={showBackupSettings}
+                    onClick={() => setShowBackupSettings((prev) => !prev)}
+                  >
+                    <Settings size={14} aria-hidden="true" />{' '}
+                    {showBackupSettings ? 'Hide settings' : 'Backup settings'}
+                  </button>
+                </div>
+
+                <div className="backup-step-body">
+                  {/* Conflict banner if a saved local destination overlaps the active photo-copy folder */}
+                  {savedLocalOverlapError && conflictingSavedLocalDest && (
+                    <div className="backup-callout backup-callout-error" role="alert">
+                      <XCircle size={16} aria-hidden="true" />
+                      <div className="backup-callout-content">
+                        <span>
+                          <strong>{conflictingSavedLocalDest.name}:</strong>{' '}
+                          {savedLocalOverlapError}
+                        </span>
                         <button
                           type="button"
                           className="btn btn-secondary"
-                          disabled={isBusy}
-                          onClick={() => void handleConnectGoogleDrive()}
+                          onClick={() => {
+                            setStorageMode('local')
+                            setDestName(conflictingSavedLocalDest.name)
+                            setDestPath('')
+                            setShowLocalSetupForm(true)
+                            setSettingsError(null)
+                            queueMicrotask(() => destPathInputRef.current?.focus())
+                          }}
                         >
-                          <Cloud size={14} aria-hidden="true" /> Add Google Drive as an extra copy
+                          <FolderOpen size={14} aria-hidden="true" /> Choose another folder
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Selected / Saved destinations */}
+                  {destinations.length > 0 && !savedLocalOverlapError && (
+                    <div className="backup-inline-confirm" role="status">
+                      <CheckCircle2 size={16} aria-hidden="true" />
+                      <div className="backup-callout-content">
+                        <span>
+                          <strong>Saving to:</strong>{' '}
+                          {includedDestinations
+                            .map((d) => `${d.name} (${getDestinationLocationLabel(d)})`)
+                            .join(', ')}
+                        </span>
+                        {selectedDestination && (
+                          <span className="backup-muted-note">
+                            {getDestinationEncryptionLabel(selectedDestination)}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Google Drive connected account notice when connected */}
+                  {driveAvailable && isDriveConnected && (
+                    <div className="backup-inline-confirm" role="status">
+                      <CheckCircle2 size={16} aria-hidden="true" />
+                      <div className="backup-callout-content">
+                        <div className="backup-drive-account-row">
+                          <strong>Connected to Google Drive</strong>
+                          <span>
+                            {gdriveAuth.accountEmail ??
+                              gdriveAuth.accountDisplayName ??
+                              'Google Account'}
+                          </span>
+                          <button
+                            type="button"
+                            className="backup-link-btn"
+                            disabled={isBusy}
+                            onClick={() => void handleDisconnectGoogleDrive()}
+                          >
+                            Disconnect
+                          </button>
+                        </div>
+                        {activeDriveDestination && (
+                          <span>
+                            Your encrypted backup goes into a folder called ‘
+                            {activeDriveDestination.name}’ in your Google Drive.
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Destination selection cards when no valid saved destination or user clicks Add another */}
+                  {destinations.length === 0 ? (
+                    <div className="backup-dest-choice-grid">
+                      <div className="backup-dest-choice-card">
+                        <span className="backup-tag-pill backup-tag-recommended">Recommended</span>
+                        <button
+                          type="button"
+                          className="btn btn-primary"
+                          disabled={isBusy}
+                          onClick={() => {
+                            setStorageMode('local')
+                            setDestName('USB drive or folder')
+                            setShowLocalSetupForm(true)
+                            setSettingsError(null)
+                            setSettingsConfirm(null)
+                            queueMicrotask(() => destPathInputRef.current?.focus())
+                          }}
+                        >
+                          <HardDrive size={14} aria-hidden="true" /> USB drive or folder
                         </button>
                         <p className="backup-muted-note">
-                          We’ll save your backup in a folder called ‘Personal Vault Backup’ in your
-                          Google Drive.
+                          Save unencrypted copies directly to a USB drive or another folder on this
+                          computer.
                         </p>
                       </div>
-                    )}
-                  </div>
-                ) : (
-                  <div className="backup-secondary-actions-box">
-                    <div className="backup-drive-account-row">
-                      <span className="backup-muted-note">
-                        {driveAvailable
-                          ? 'Want extra safety? Add another drive or Google Drive.'
-                          : 'Want extra safety? Add another drive or folder.'}
-                      </span>
-                      <button
-                        type="button"
-                        className="backup-link-btn"
-                        aria-expanded={showAddAnotherDest}
-                        onClick={() => setShowAddAnotherDest((prev) => !prev)}
-                      >
-                        {showAddAnotherDest
-                          ? 'Hide extra destination options'
-                          : 'Add another backup location'}
-                      </button>
-                    </div>
 
-                    {(showAddAnotherDest || (driveAvailable && !isDriveConnected)) && (
-                      <div className="backup-dest-choice-grid">
-                        {showAddAnotherDest && (
+                      {driveAvailable && !isDriveConnected && (
+                        <div className="backup-dest-choice-card">
+                          <span className="backup-tag-pill backup-tag-optional">Cloud copy</span>
+                          <button
+                            type="button"
+                            className="btn btn-secondary"
+                            disabled={isBusy}
+                            onClick={() => void handleConnectGoogleDrive()}
+                          >
+                            <Cloud size={14} aria-hidden="true" /> Google Drive
+                          </button>
+                          <p className="backup-muted-note">
+                            Opens Google sign-in in your browser. Personal Vault creates an
+                            encrypted ‘Personal Vault Backup’ folder in your Google Drive and checks
+                            that it can save there.
+                          </p>
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="backup-secondary-actions-box">
+                      {destinations.length > 1 && (
+                        <div>
+                          <strong className="backup-settings-heading">
+                            Choose which saved locations to back up to:
+                          </strong>
+                          <ul className="backup-dest-checklist">
+                            {destinations.map((dest) => {
+                              const isIncluded = includedDestIds.includes(dest.id)
+                              return (
+                                <li key={dest.id} className="backup-dest-check-row">
+                                  <label className="backup-dest-check-label">
+                                    <input
+                                      type="checkbox"
+                                      checked={isIncluded}
+                                      onChange={() => handleToggleIncludedDestination(dest.id)}
+                                    />
+                                    <span className="backup-dest-meta-col">
+                                      <span>
+                                        <strong>{dest.name}</strong> —{' '}
+                                        <code>{getDestinationLocationLabel(dest)}</code>
+                                      </span>
+                                      <span className="backup-metric-sub">
+                                        {getDestinationEncryptionLabel(dest)}
+                                      </span>
+                                    </span>
+                                  </label>
+                                  <button
+                                    type="button"
+                                    className="backup-link-btn"
+                                    onClick={() => handleSelectPrimaryDestination(dest)}
+                                  >
+                                    {selectedDestId === dest.id ? 'Selected' : 'Use this'}
+                                  </button>
+                                </li>
+                              )
+                            })}
+                          </ul>
+                        </div>
+                      )}
+
+                      <div className="backup-action-cluster">
+                        <button
+                          type="button"
+                          className="backup-link-btn"
+                          aria-expanded={showAddAnotherDest}
+                          onClick={() => setShowAddAnotherDest((prev) => !prev)}
+                        >
+                          {showAddAnotherDest
+                            ? 'Hide extra backup locations'
+                            : 'Use a different or extra backup location'}
+                        </button>
+                      </div>
+
+                      {showAddAnotherDest && (
+                        <div className="backup-dest-choice-grid">
                           <div className="backup-dest-choice-card">
-                            <span className="backup-tag-pill backup-tag-recommended">
-                              Recommended
-                            </span>
                             <button
                               type="button"
                               className="btn btn-secondary"
                               disabled={isBusy}
                               onClick={() => {
                                 setStorageMode('local')
-                                setDestName('Extra USB drive or folder')
+                                setDestName('USB drive or folder')
                                 setShowLocalSetupForm(true)
                                 setSettingsError(null)
                                 setSettingsConfirm(null)
                                 queueMicrotask(() => destPathInputRef.current?.focus())
                               }}
                             >
-                              <HardDrive size={14} aria-hidden="true" /> Back up to a USB drive or
-                              folder
+                              <HardDrive size={14} aria-hidden="true" /> USB drive or folder
                             </button>
                             <p className="backup-muted-note">
-                              One verified local drive or folder is enough to count as backed up.
+                              Save copies to an external USB drive or separate local folder.
                             </p>
                           </div>
-                        )}
 
-                        {driveAvailable && !isDriveConnected && (
-                          <div className="backup-dest-choice-card">
-                            <span className="backup-tag-pill backup-tag-optional">Optional</span>
-                            <button
-                              type="button"
-                              className="btn btn-secondary"
-                              disabled={isBusy}
-                              onClick={() => void handleConnectGoogleDrive()}
-                            >
-                              <Cloud size={14} aria-hidden="true" /> Add Google Drive as an extra
-                              copy
-                            </button>
-                            <p className="backup-muted-note">
-                              We’ll save your backup in a folder called ‘Personal Vault Backup’ in
-                              your Google Drive.
-                            </p>
-                          </div>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {driveError && (
-                  <div className="backup-callout backup-callout-error" role="alert">
-                    <XCircle size={16} aria-hidden="true" />
-                    <div className="backup-callout-content">
-                      <span>{driveError}</span>
-                      <button
-                        type="button"
-                        className="btn btn-secondary"
-                        disabled={isBusy}
-                        onClick={() => void handleConnectGoogleDrive()}
-                      >
-                        Retry
-                      </button>
-                    </div>
-                  </div>
-                )}
-
-                {/* Add local folder inline panel OR Advanced Backup settings */}
-                {(showLocalSetupForm || showBackupSettings) && (
-                  <div className="backup-location-panel" aria-label="Backup settings">
-                    <div className="backup-form-grid">
-                      <strong className="backup-settings-heading">
-                        {storageMode === 'google_drive'
-                          ? 'Google Drive folder settings'
-                          : 'Choose a USB drive or folder'}
-                      </strong>
-
-                      {driveAvailable && showBackupSettings && (
-                        <div className="backup-radio-group">
-                          <label className="backup-radio-option">
-                            <input
-                              type="radio"
-                              name="backup-storage-type"
-                              checked={storageMode === 'local'}
-                              onChange={() => {
-                                setStorageMode('local')
-                                if (destName === 'Google Drive Backup') {
-                                  setDestName('USB drive or folder')
-                                }
-                              }}
-                            />
-                            USB drive or folder
-                          </label>
-                          <label className="backup-radio-option">
-                            <input
-                              type="radio"
-                              name="backup-storage-type"
-                              checked={storageMode === 'google_drive'}
-                              onChange={() => {
-                                setStorageMode('google_drive')
-                                if (destName === 'USB drive or folder') {
-                                  setDestName('Google Drive Backup')
-                                }
-                                if (isDriveConnected && gdriveFolders.length === 0) {
-                                  void loadGoogleDriveFolders()
-                                }
-                              }}
-                            />
-                            <Cloud size={14} aria-hidden="true" /> Custom Google Drive folder
-                          </label>
-                        </div>
-                      )}
-
-                      <label>
-                        Location name
-                        <input
-                          type="text"
-                          value={destName}
-                          onChange={(e) => setDestName(e.target.value)}
-                          placeholder="e.g. USB drive or folder"
-                          style={{ width: '100%' }}
-                        />
-                      </label>
-
-                      {storageMode === 'google_drive' ? (
-                        <div className="backup-gdrive-panel">
-                          {!isDriveConnected ? (
-                            <p className="backup-muted-note">
-                              Connect Google Drive above to choose or create a folder.
-                            </p>
-                          ) : (
-                            <>
-                              <div className="backup-field-row">
-                                <label style={{ flex: 1, minWidth: '220px' }}>
-                                  Google Drive folder
-                                  <select
-                                    value={selectedDriveFolderId}
-                                    onChange={(e) => setSelectedDriveFolderId(e.target.value)}
-                                    style={{ width: '100%' }}
-                                  >
-                                    {gdriveFolders.length === 0 ? (
-                                      <option value="">No folders loaded</option>
-                                    ) : (
-                                      gdriveFolders.map((folder) => (
-                                        <option key={folder.id} value={folder.id}>
-                                          {folder.name}
-                                        </option>
-                                      ))
-                                    )}
-                                  </select>
-                                </label>
-                                <button
-                                  type="button"
-                                  className="btn btn-secondary"
-                                  disabled={isBusy || isLoadingDriveFolders}
-                                  onClick={() => void loadGoogleDriveFolders()}
-                                >
-                                  <RefreshCw size={14} aria-hidden="true" /> Refresh folders
-                                </button>
-                              </div>
-
-                              <div className="backup-field-row">
-                                <label style={{ flex: 1, minWidth: '220px' }}>
-                                  Or create a new folder
-                                  <input
-                                    type="text"
-                                    value={newDriveFolderName}
-                                    onChange={(e) => setNewDriveFolderName(e.target.value)}
-                                    placeholder="Personal Vault Backup"
-                                    style={{ width: '100%' }}
-                                  />
-                                </label>
-                                <button
-                                  type="button"
-                                  className="btn btn-secondary"
-                                  disabled={isBusy || !newDriveFolderName.trim()}
-                                  onClick={() => void handleCreateDriveFolder()}
-                                >
-                                  <FolderPlus size={14} aria-hidden="true" /> Create folder
-                                </button>
-                              </div>
-
-                              <div className="backup-field-row">
-                                <label style={{ flex: 1, minWidth: '180px' }}>
-                                  Upload speed limit (MB/s, optional)
-                                  <input
-                                    type="number"
-                                    min="0.1"
-                                    step="0.5"
-                                    value={driveRateCapMB}
-                                    onChange={(e) => setDriveRateCapMB(e.target.value)}
-                                    placeholder="Unlimited"
-                                    style={{ width: '100%' }}
-                                  />
-                                </label>
-                                <label style={{ flex: 1, minWidth: '180px' }}>
-                                  Daily upload limit (MB, min 16)
-                                  <input
-                                    type="number"
-                                    min="16"
-                                    step="64"
-                                    value={driveDailyBudgetMB}
-                                    onChange={(e) => setDriveDailyBudgetMB(e.target.value)}
-                                    style={{ width: '100%' }}
-                                  />
-                                </label>
-                              </div>
-                            </>
-                          )}
-                        </div>
-                      ) : (
-                        <>
-                          <div className="backup-field-row">
-                            <label style={{ flex: 1, minWidth: '220px' }}>
-                              Folder path (USB drive, external drive, or shared folder)
-                              <input
-                                ref={destPathInputRef}
-                                type="text"
-                                value={destPath}
-                                onChange={(e) => setDestPath(e.target.value)}
-                                placeholder="E:\PersonalVaultBackup"
-                                style={{ width: '100%' }}
-                              />
-                            </label>
-                            <button
-                              type="button"
-                              className="btn btn-secondary"
-                              onClick={() =>
-                                void handleBrowseFolder('Choose a USB drive or folder', setDestPath)
-                              }
-                            >
-                              <FolderOpen size={14} aria-hidden="true" /> Browse…
-                            </button>
-                          </div>
-
-                          <div>
-                            <button
-                              type="button"
-                              className="backup-link-btn"
-                              aria-expanded={showDestinationSpeedAdvanced}
-                              onClick={() => setShowDestinationSpeedAdvanced((prev) => !prev)}
-                            >
-                              {showDestinationSpeedAdvanced
-                                ? 'Hide speed option'
-                                : 'Advanced: limit transfer speed'}
-                            </button>
-                            {showDestinationSpeedAdvanced && (
-                              <label style={{ display: 'block', marginTop: '8px' }}>
-                                Transfer speed limit (MB/s, optional)
-                                <input
-                                  type="number"
-                                  min="0.1"
-                                  step="0.5"
-                                  value={localRateCapMB}
-                                  onChange={(e) => setLocalRateCapMB(e.target.value)}
-                                  placeholder="Full speed"
-                                  style={{ width: '180px', display: 'block', marginTop: '4px' }}
-                                />
-                              </label>
-                            )}
-                          </div>
-                        </>
-                      )}
-
-                      <div className="backup-action-cluster">
-                        <button
-                          type="button"
-                          className="btn btn-primary"
-                          disabled={isBusy}
-                          onClick={() => void handleSaveDestination()}
-                        >
-                          Save location
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-secondary"
-                          onClick={() => {
-                            setShowLocalSetupForm(false)
-                            setShowBackupSettings(false)
-                          }}
-                        >
-                          Close
-                        </button>
-                      </div>
-
-                      {settingsError && (
-                        <div className="backup-callout backup-callout-error" role="alert">
-                          <XCircle size={16} aria-hidden="true" />
-                          <span>{settingsError}</span>
-                        </div>
-                      )}
-                      {settingsConfirm && (
-                        <div className="backup-inline-confirm" role="status">
-                          <CheckCircle2 size={16} aria-hidden="true" />
-                          <span>{settingsConfirm}</span>
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                )}
-              </div>
-            </article>
-
-            {/* Step 2: Recovery key */}
-            <article className="backup-step-card" aria-labelledby="backup-step-2-title">
-              <div className="backup-step-header">
-                <div className="backup-step-title-group">
-                  <span
-                    className={`backup-step-badge${step2State === 'done' ? ' backup-step-badge-done' : ''}`}
-                  >
-                    {step2State === 'done' ? <CheckCircle2 size={14} aria-hidden="true" /> : '2'}
-                  </span>
-                  <h3 id="backup-step-2-title">
-                    Recovery key{' '}
-                    <HelpPill
-                      term="Recovery key"
-                      explanation="A recovery key locks your encrypted backup so only you can open it. Keep a copy off this computer so you can still restore if something happens to your PC."
-                    />
-                  </h3>
-                  <StepBadge state={step2State} />
-                </div>
-              </div>
-
-              {!isStep1DestinationDone ? (
-                <p className="backup-step-compact-note">
-                  Waiting for Step 1. We’ll check whether you need a recovery key once you choose a
-                  backup location.
-                </p>
-              ) : !needsRecoveryKey ? (
-                <div className="backup-inline-confirm" role="status">
-                  <CheckCircle2 size={16} aria-hidden="true" />
-                  <span>
-                    No recovery key needed. Your selected USB drive or folder stores unencrypted
-                    copies directly.
-                  </span>
-                </div>
-              ) : (
-                <div className="backup-step-body">
-                  <p className="backup-step-guidance">
-                    <strong>
-                      Without this key, your backup can’t be opened, and we can’t recover it for
-                      you.
-                    </strong>{' '}
-                    Store it somewhere other than this computer, like a password manager or a
-                    printed copy in a safe place.
-                  </p>
-
-                  {hasExistingEncryptedBackup && selectedEncryptedDest && (
-                    <div className="backup-new-folder-box">
-                      <span>
-                        <strong>{selectedEncryptedDest.name}</strong> already has an encrypted
-                        backup
-                        {(() => {
-                          const existingDateMs =
-                            recoveryPoints[0]?.completedAtMs ??
-                            recoveryPoints[0]?.createdAtMs ??
-                            selectedEncryptedDest.lastVerifiedAtMs
-                          return existingDateMs ? ` from ${formatTimestamp(existingDateMs)}` : ''
-                        })()}
-                        . Enter the recovery key you originally saved for that backup, or start a
-                        separate backup in a new folder with its own new key.
-                      </span>
-                      <div className="backup-action-cluster">
-                        <button
-                          type="button"
-                          className="btn btn-secondary"
-                          onClick={() => {
-                            setShowStartNewFolderForm(false)
-                            setSeparateFolderError(null)
-                            queueMicrotask(() => backupSecretInputRef.current?.focus())
-                          }}
-                        >
-                          Use my existing recovery key
-                        </button>
-                        {selectedEncryptedDest.kind === 'google_drive' &&
-                          typeof window.api?.createGoogleDriveFolder === 'function' && (
-                            <button
-                              type="button"
-                              className="btn btn-secondary"
-                              onClick={() => {
-                                setShowStartNewFolderForm((prev) => !prev)
-                                setSeparateFolderError(null)
-                                setNewSeparateFolderName((curr) =>
-                                  curr.trim()
-                                    ? curr
-                                    : suggestUniqueDriveFolderName(destinations, gdriveFolders)
-                                )
-                              }}
-                            >
-                              <FolderPlus size={14} aria-hidden="true" /> Start a new backup in a
-                              new folder
-                            </button>
-                          )}
-                      </div>
-
-                      {showStartNewFolderForm && (
-                        <div className="backup-step-body">
-                          <div className="backup-field-row">
-                            <label style={{ flex: 1, minWidth: '220px' }}>
-                              New Google Drive folder name
-                              <input
-                                type="text"
-                                data-testid="new-drive-folder-name-input"
-                                value={newSeparateFolderName}
-                                onChange={(e) => {
-                                  setNewSeparateFolderName(e.target.value)
-                                  if (separateFolderError) setSeparateFolderError(null)
+                          {driveAvailable && (
+                            <div className="backup-dest-choice-card">
+                              <button
+                                type="button"
+                                className="btn btn-secondary"
+                                disabled={isBusy}
+                                onClick={() => {
+                                  if (!isDriveConnected) {
+                                    void handleConnectGoogleDrive()
+                                  } else {
+                                    setStorageMode('google_drive')
+                                    setDestName('Google Drive Backup')
+                                    setShowBackupSettings(true)
+                                    if (gdriveFolders.length === 0) {
+                                      void loadGoogleDriveFolders()
+                                    }
+                                  }
                                 }}
-                                placeholder="Personal Vault Backup 2"
-                                style={{ width: '100%' }}
-                              />
-                            </label>
-                            <button
-                              type="button"
-                              className="btn btn-primary"
-                              disabled={isCreatingSeparateFolder || !newSeparateFolderName.trim()}
-                              onClick={() => void handleStartNewSeparateDriveBackup()}
-                            >
-                              {isCreatingSeparateFolder
-                                ? 'Creating folder…'
-                                : 'Create folder & new key'}
-                            </button>
-                          </div>
-                          {separateFolderError && (
-                            <div className="backup-callout backup-callout-error" role="alert">
-                              <XCircle size={16} aria-hidden="true" />
-                              <span>{separateFolderError}</span>
+                              >
+                                <Cloud size={14} aria-hidden="true" />{' '}
+                                {isDriveConnected ? 'Choose Google Drive folder' : 'Google Drive'}
+                              </button>
+                              <p className="backup-muted-note">
+                                {isDriveConnected
+                                  ? 'Pick or create a Google Drive folder for your encrypted backup.'
+                                  : 'Opens Google sign-in in your browser and sets up an encrypted Google Drive folder.'}
+                              </p>
                             </div>
                           )}
                         </div>
@@ -3213,170 +3808,651 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
                     </div>
                   )}
 
-                  {isNewEncryptedSetup && !useOwnKeyPhrase ? (
-                    <div className="backup-recovery-key-box">
-                      <div className="backup-recovery-key-row">
-                        <KeyRound size={16} aria-hidden="true" />
-                        <code
-                          className="backup-recovery-key-code"
-                          data-testid="generated-recovery-key-display"
-                        >
-                          {generatedRecoveryKey}
-                        </code>
-                      </div>
-
-                      <div className="backup-action-cluster">
-                        <button
-                          type="button"
-                          className="btn btn-primary"
-                          onClick={() => void handleSaveRecoveryKeyToFile()}
-                        >
-                          <Save size={14} aria-hidden="true" /> Save as a file
-                        </button>
+                  {driveError && (
+                    <div className="backup-callout backup-callout-error" role="alert">
+                      <XCircle size={16} aria-hidden="true" />
+                      <div className="backup-callout-content">
+                        <span>{driveError}</span>
                         <button
                           type="button"
                           className="btn btn-secondary"
-                          onClick={handlePrintRecoveryKey}
+                          disabled={isBusy}
+                          onClick={() => void handleConnectGoogleDrive()}
                         >
-                          <Printer size={14} aria-hidden="true" /> Print
+                          Try again
                         </button>
-                        <button
-                          type="button"
-                          className="btn btn-secondary"
-                          onClick={() => void handleCopyRecoveryKey()}
-                        >
-                          <Copy size={14} aria-hidden="true" /> {keyCopied ? 'Copied' : 'Copy'}
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-secondary"
-                          disabled={!hasExportedGeneratedKey}
-                          onClick={() => {
-                            setKeyConfirmedSaved(true)
-                            setKeyFailedForBackup(false)
-                            setKeyStepError(null)
-                          }}
-                        >
-                          {keyConfirmedSaved ? 'Key saved' : 'I’ve saved this key'}
-                        </button>
-                      </div>
-
-                      {!hasExportedGeneratedKey && (
-                        <p className="backup-muted-note">
-                          First save, print, or copy this key so you have a backup copy before
-                          continuing.
-                        </p>
-                      )}
-
-                      {keySavedFilePath && (
-                        <div className="backup-inline-confirm" role="status">
-                          <CheckCircle2 size={15} aria-hidden="true" />
-                          <div className="backup-callout-content">
-                            <span>Saved to {getShortFileLocation(keySavedFilePath)}</span>
-                            <button
-                              type="button"
-                              className="btn btn-secondary"
-                              onClick={() => void handleShowSavedKeyFile()}
-                            >
-                              <FolderOpen size={14} aria-hidden="true" /> Show me the file
-                            </button>
-                          </div>
-                        </div>
-                      )}
-
-                      {keySaveWarnings.length > 0 && (
-                        <div className="backup-callout backup-callout-warning" role="note">
-                          <AlertTriangle size={16} aria-hidden="true" />
-                          <div className="backup-callout-content">
-                            {keySaveWarnings.map((w) => (
-                              <span key={w}>{getRecoveryKeySaveWarningMessage(w)}</span>
-                            ))}
-                          </div>
-                        </div>
-                      )}
-
-                      {!keySavedFilePath && keyPrintRequested && (
-                        <div className="backup-inline-confirm" role="status">
-                          <CheckCircle2 size={15} aria-hidden="true" />
-                          <span>Print request sent. Keep that copy in a safe place.</span>
-                        </div>
-                      )}
-
-                      {showFileError && (
-                        <div className="backup-callout backup-callout-error" role="alert">
-                          <XCircle size={16} aria-hidden="true" />
-                          <span>{showFileError}</span>
-                        </div>
-                      )}
-                    </div>
-                  ) : (
-                    <div className="backup-key-entry">
-                      <div className="backup-field-row">
-                        <label style={{ flex: 1, minWidth: '240px' }}>
-                          <span className="backup-field-label-inline">
-                            <KeyRound size={14} aria-hidden="true" /> Recovery key or phrase
-                          </span>
-                          <div className="backup-password-wrap">
-                            <input
-                              ref={backupSecretInputRef}
-                              type={showEnteredBackupKey ? 'text' : 'password'}
-                              autoComplete="new-password"
-                              data-testid="backup-recovery-secret-input"
-                              value={backupRecoverySecret}
-                              onChange={(e) => {
-                                setBackupRecoverySecret(e.target.value)
-                                if (keyStepError) setKeyStepError(null)
-                                if (keyFailedForBackup) setKeyFailedForBackup(false)
-                              }}
-                              placeholder="Enter your recovery key or phrase"
-                              style={{ width: '100%' }}
-                            />
-                            <button
-                              type="button"
-                              className="btn btn-secondary backup-show-key-btn"
-                              aria-label={
-                                showEnteredBackupKey ? 'Hide recovery key' : 'Show recovery key'
-                              }
-                              onClick={() => setShowEnteredBackupKey((prev) => !prev)}
-                            >
-                              {showEnteredBackupKey ? (
-                                <EyeOff size={14} aria-hidden="true" />
-                              ) : (
-                                <Eye size={14} aria-hidden="true" />
-                              )}
-                            </button>
-                          </div>
-                        </label>
                       </div>
                     </div>
                   )}
 
-                  {keyStepError && (
+                  {/* Folder form & advanced backup settings */}
+                  {(showLocalSetupForm || showBackupSettings) && (
+                    <div className="backup-location-panel" aria-label="Backup settings">
+                      <div className="backup-form-grid">
+                        <strong className="backup-settings-heading">
+                          {storageMode === 'google_drive'
+                            ? 'Google Drive folder settings'
+                            : 'Choose a USB drive or folder'}
+                        </strong>
+
+                        {driveAvailable && showBackupSettings && (
+                          <div className="backup-radio-group">
+                            <label className="backup-radio-option">
+                              <input
+                                type="radio"
+                                name="backup-storage-type"
+                                checked={storageMode === 'local'}
+                                onChange={() => {
+                                  setStorageMode('local')
+                                  setSettingsError(null)
+                                  if (destName === 'Google Drive Backup') {
+                                    setDestName('USB drive or folder')
+                                  }
+                                }}
+                              />
+                              USB drive or folder
+                            </label>
+                            <label className="backup-radio-option">
+                              <input
+                                type="radio"
+                                name="backup-storage-type"
+                                checked={storageMode === 'google_drive'}
+                                onChange={() => {
+                                  setStorageMode('google_drive')
+                                  setSettingsError(null)
+                                  if (destName === 'USB drive or folder') {
+                                    setDestName('Google Drive Backup')
+                                  }
+                                  if (isDriveConnected && gdriveFolders.length === 0) {
+                                    void loadGoogleDriveFolders()
+                                  }
+                                }}
+                              />
+                              <Cloud size={14} aria-hidden="true" /> Google Drive folder
+                            </label>
+                          </div>
+                        )}
+
+                        <label>
+                          Location name
+                          <input
+                            type="text"
+                            value={destName}
+                            onChange={(e) => setDestName(e.target.value)}
+                            placeholder="e.g. USB drive or folder"
+                            style={{ width: '100%' }}
+                          />
+                        </label>
+
+                        {storageMode === 'google_drive' ? (
+                          <div className="backup-gdrive-panel">
+                            {!isDriveConnected ? (
+                              <p className="backup-muted-note">
+                                Sign in to Google Drive above before choosing or creating a folder.
+                              </p>
+                            ) : (
+                              <>
+                                <div className="backup-field-row">
+                                  <label style={{ flex: 1, minWidth: '220px' }}>
+                                    Google Drive folder
+                                    <select
+                                      value={selectedDriveFolderId}
+                                      onChange={(e) => setSelectedDriveFolderId(e.target.value)}
+                                      style={{ width: '100%' }}
+                                    >
+                                      {gdriveFolders.length === 0 ? (
+                                        <option value="">No folders loaded</option>
+                                      ) : (
+                                        gdriveFolders.map((folder) => (
+                                          <option key={folder.id} value={folder.id}>
+                                            {folder.name}
+                                          </option>
+                                        ))
+                                      )}
+                                    </select>
+                                  </label>
+                                  <button
+                                    type="button"
+                                    className="btn btn-secondary"
+                                    disabled={isBusy || isLoadingDriveFolders}
+                                    onClick={() => void loadGoogleDriveFolders()}
+                                  >
+                                    <RefreshCw size={14} aria-hidden="true" /> Refresh folders
+                                  </button>
+                                </div>
+
+                                <div className="backup-field-row">
+                                  <label style={{ flex: 1, minWidth: '220px' }}>
+                                    Or create a new folder
+                                    <input
+                                      type="text"
+                                      value={newDriveFolderName}
+                                      onChange={(e) => setNewDriveFolderName(e.target.value)}
+                                      placeholder="Personal Vault Backup"
+                                      style={{ width: '100%' }}
+                                    />
+                                  </label>
+                                  <button
+                                    type="button"
+                                    className="btn btn-secondary"
+                                    disabled={isBusy || !newDriveFolderName.trim()}
+                                    onClick={() => void handleCreateDriveFolder()}
+                                  >
+                                    <FolderPlus size={14} aria-hidden="true" /> Create folder
+                                  </button>
+                                </div>
+
+                                <div className="backup-field-row">
+                                  <label style={{ flex: 1, minWidth: '180px' }}>
+                                    Upload speed limit (MB/s, optional)
+                                    <input
+                                      type="number"
+                                      min="0.1"
+                                      step="0.5"
+                                      value={driveRateCapMB}
+                                      onChange={(e) => setDriveRateCapMB(e.target.value)}
+                                      placeholder="Unlimited"
+                                      style={{ width: '100%' }}
+                                    />
+                                  </label>
+                                  <label style={{ flex: 1, minWidth: '180px' }}>
+                                    Daily upload limit (MB, min 16)
+                                    <input
+                                      type="number"
+                                      min="16"
+                                      step="64"
+                                      value={driveDailyBudgetMB}
+                                      onChange={(e) => setDriveDailyBudgetMB(e.target.value)}
+                                      style={{ width: '100%' }}
+                                    />
+                                  </label>
+                                </div>
+                              </>
+                            )}
+                          </div>
+                        ) : (
+                          <>
+                            <div className="backup-field-row">
+                              <label style={{ flex: 1, minWidth: '220px' }}>
+                                Folder path (USB drive, external drive, or shared folder)
+                                <input
+                                  ref={destPathInputRef}
+                                  type="text"
+                                  value={destPath}
+                                  onChange={(e) => {
+                                    setDestPath(e.target.value)
+                                    if (settingsError) setSettingsError(null)
+                                  }}
+                                  placeholder="E:\PersonalVaultBackup"
+                                  style={{ width: '100%' }}
+                                />
+                              </label>
+                              <button
+                                type="button"
+                                className="btn btn-secondary"
+                                onClick={() =>
+                                  void handleBrowseFolder(
+                                    'Choose a USB drive or folder',
+                                    setDestPath,
+                                    {
+                                      validateLocalBackupOverlap: true
+                                    }
+                                  )
+                                }
+                              >
+                                <FolderOpen size={14} aria-hidden="true" /> Browse…
+                              </button>
+                            </div>
+
+                            {(liveLocalInputOverlapError || settingsError) && (
+                              <div className="backup-callout backup-callout-error" role="alert">
+                                <XCircle size={16} aria-hidden="true" />
+                                <div className="backup-callout-content">
+                                  <span>{liveLocalInputOverlapError ?? settingsError}</span>
+                                  <button
+                                    type="button"
+                                    className="btn btn-secondary"
+                                    onClick={() =>
+                                      void handleBrowseFolder(
+                                        'Choose a USB drive or folder',
+                                        setDestPath,
+                                        { validateLocalBackupOverlap: true }
+                                      )
+                                    }
+                                  >
+                                    <FolderOpen size={14} aria-hidden="true" /> Choose another
+                                    folder
+                                  </button>
+                                </div>
+                              </div>
+                            )}
+
+                            <div>
+                              <button
+                                type="button"
+                                className="backup-link-btn"
+                                aria-expanded={showDestinationSpeedAdvanced}
+                                onClick={() => setShowDestinationSpeedAdvanced((prev) => !prev)}
+                              >
+                                {showDestinationSpeedAdvanced
+                                  ? 'Hide speed option'
+                                  : 'Advanced: limit transfer speed'}
+                              </button>
+                              {showDestinationSpeedAdvanced && (
+                                <label style={{ display: 'block', marginTop: '8px' }}>
+                                  Transfer speed limit (MB/s, optional)
+                                  <input
+                                    type="number"
+                                    min="0.1"
+                                    step="0.5"
+                                    value={localRateCapMB}
+                                    onChange={(e) => setLocalRateCapMB(e.target.value)}
+                                    placeholder="Full speed"
+                                    style={{ width: '180px', display: 'block', marginTop: '4px' }}
+                                  />
+                                </label>
+                              )}
+                            </div>
+                          </>
+                        )}
+
+                        {storageMode === 'google_drive' && settingsError && (
+                          <div className="backup-callout backup-callout-error" role="alert">
+                            <XCircle size={16} aria-hidden="true" />
+                            <span>{settingsError}</span>
+                          </div>
+                        )}
+
+                        <div className="backup-action-cluster">
+                          <button
+                            type="button"
+                            className="btn btn-primary"
+                            disabled={isBusy || Boolean(liveLocalInputOverlapError)}
+                            onClick={() => void handleSaveDestination()}
+                          >
+                            Save location
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-secondary"
+                            onClick={() => {
+                              setShowLocalSetupForm(false)
+                              setShowBackupSettings(false)
+                            }}
+                          >
+                            Close
+                          </button>
+                        </div>
+
+                        {settingsConfirm && (
+                          <div className="backup-inline-confirm" role="status">
+                            <CheckCircle2 size={16} aria-hidden="true" />
+                            <span>{settingsConfirm}</span>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Primary Step 1 Continue button */}
+                  {canContinueFromStep1 && !showLocalSetupForm && !showBackupSettings && (
+                    <div className="backup-action-cluster">
+                      <button
+                        type="button"
+                        className="btn btn-primary"
+                        onClick={handleContinueFromStep1}
+                      >
+                        Continue
+                      </button>
+                      <span className="backup-inline-hint">
+                        {needsRecoveryKey
+                          ? 'Next: set up or enter your recovery key.'
+                          : 'Next: review what will be backed up.'}
+                      </span>
+                    </div>
+                  )}
+                </div>
+              </article>
+            )}
+
+            {/* STEP 2: Recovery key (only shown when destination is encrypted) */}
+            {hasLoadedInitialState && backupWizardStep === 'recovery_key' && needsRecoveryKey && (
+              <article className="backup-step-card" aria-labelledby="backup-step-2-title">
+                <div className="backup-step-header">
+                  <div className="backup-step-title-group">
+                    <span
+                      className={`backup-step-badge${
+                        hasUsableRecoveryKey && !keyFailedForBackup ? ' backup-step-badge-done' : ''
+                      }`}
+                    >
+                      2
+                    </span>
+                    <h3
+                      id="backup-step-2-title"
+                      ref={step2HeadingRef}
+                      className="backup-step-heading-focus"
+                      tabIndex={-1}
+                    >
+                      Recovery key{' '}
+                      <HelpPill
+                        term="Recovery key"
+                        explanation="A recovery key locks your encrypted backup so only you can open it. Keep a copy off this computer so you can still restore if something happens to your PC."
+                      />
+                    </h3>
+                    <StepBadge state={step2StatusBadge} />
+                  </div>
+                </div>
+
+                <div className="backup-step-body">
+                  {/* State A: Checking Drive folder */}
+                  {isDriveFolderCheckPending ? (
+                    <div className="backup-quiet-note" role="status" aria-live="polite">
+                      <Loader2 size={16} className="spin-icon" aria-hidden="true" />
+                      <span>
+                        Checking{' '}
+                        <strong>{selectedEncryptedDest?.name ?? 'your Google Drive folder'}</strong>{' '}
+                        for an existing backup…
+                      </span>
+                    </div>
+                  ) : isDriveFolderCheckFailed ? (
+                    /* State B: Folder check failed */
                     <div className="backup-callout backup-callout-error" role="alert">
                       <XCircle size={16} aria-hidden="true" />
                       <div className="backup-callout-content">
-                        <span>{keyStepError}</span>
-                        {keyFailedForBackup && (
-                          <div className="backup-action-cluster">
-                            <button
-                              type="button"
-                              className="btn btn-secondary"
-                              onClick={() => {
-                                setBackupRecoverySecret('')
-                                setKeyFailedForBackup(false)
-                                setKeyStepError(null)
+                        <span>
+                          {isRateLimitedJobOrError(null, repoLoadError)
+                            ? getRateLimitUserMessage(repoLoadError)
+                            : `Could not check ${selectedEncryptedDest?.name ?? 'your backup folder'}: ${repoLoadError}`}
+                        </span>
+                        <div className="backup-action-cluster">
+                          <button
+                            type="button"
+                            className="btn btn-secondary"
+                            onClick={() => {
+                              if (
+                                selectedDestination?.kind === 'google_drive' &&
+                                selectedDestination.targetPath
+                              ) {
+                                void loadRecoveryPointsForTarget({
+                                  destinationKind: 'google_drive',
+                                  driveFolderId: selectedDestination.targetPath
+                                })
+                              }
+                            }}
+                          >
+                            Try again
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-secondary"
+                            onClick={() => {
+                              setBackupWizardStep('choose_destination')
+                              focusBackupStepHeading('choose_destination')
+                            }}
+                          >
+                            Choose another folder
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  ) : hasExistingEncryptedBackup && selectedEncryptedDest ? (
+                    /* State C: Existing encrypted backup found */
+                    <div className="backup-step-body">
+                      <p className="backup-step-guidance">
+                        We found a Personal Vault backup in{' '}
+                        <strong>{selectedEncryptedDest.name}</strong>
+                        {(() => {
+                          const existingDateMs =
+                            recoveryPoints[0]?.completedAtMs ??
+                            recoveryPoints[0]?.createdAtMs ??
+                            selectedEncryptedDest.lastVerifiedAtMs
+                          return existingDateMs ? ` from ${formatTimestamp(existingDateMs)}` : ''
+                        })()}
+                        .
+                      </p>
+
+                      <div
+                        className="backup-choice-panel-group"
+                        role="radiogroup"
+                        aria-label="Recovery key option"
+                      >
+                        {/* Primary Choice: Continue with this backup */}
+                        <div
+                          className={`backup-choice-option-card${
+                            driveExistingKeyChoice === 'continue'
+                              ? ' backup-choice-option-card-selected'
+                              : ''
+                          }`}
+                        >
+                          <label className="backup-choice-option-header">
+                            <input
+                              type="radio"
+                              name="drive-existing-key-choice"
+                              checked={driveExistingKeyChoice === 'continue'}
+                              onChange={() => {
+                                setDriveExistingKeyChoice('continue')
+                                setSeparateFolderError(null)
                                 queueMicrotask(() => backupSecretInputRef.current?.focus())
                               }}
+                            />
+                            <div>
+                              <strong>Continue with this backup</strong>
+                              <p className="backup-muted-note">
+                                Enter the recovery key you originally saved for this folder.
+                              </p>
+                            </div>
+                          </label>
+
+                          {driveExistingKeyChoice === 'continue' && (
+                            <div className="backup-key-entry">
+                              <div className="backup-field-row">
+                                <label style={{ flex: 1, minWidth: '240px' }}>
+                                  <span className="backup-field-label-inline">
+                                    <KeyRound size={14} aria-hidden="true" /> Recovery key or phrase
+                                  </span>
+                                  <div className="backup-password-wrap">
+                                    <input
+                                      ref={backupSecretInputRef}
+                                      type={showEnteredBackupKey ? 'text' : 'password'}
+                                      autoComplete="new-password"
+                                      data-testid="backup-recovery-secret-input"
+                                      value={backupRecoverySecret}
+                                      onChange={(e) => {
+                                        setBackupRecoverySecret(e.target.value)
+                                        if (keyStepError) setKeyStepError(null)
+                                        if (keyFailedForBackup) setKeyFailedForBackup(false)
+                                      }}
+                                      placeholder="Enter your recovery key or phrase"
+                                      style={{ width: '100%' }}
+                                    />
+                                    <button
+                                      type="button"
+                                      className="btn btn-secondary backup-show-key-btn"
+                                      aria-label={
+                                        showEnteredBackupKey
+                                          ? 'Hide recovery key'
+                                          : 'Show recovery key'
+                                      }
+                                      onClick={() => setShowEnteredBackupKey((prev) => !prev)}
+                                    >
+                                      {showEnteredBackupKey ? (
+                                        <EyeOff size={14} aria-hidden="true" />
+                                      ) : (
+                                        <Eye size={14} aria-hidden="true" />
+                                      )}
+                                    </button>
+                                  </div>
+                                </label>
+                              </div>
+
+                              {backupRecoverySecret.trim() &&
+                                !keyFailedForBackup &&
+                                !keyStepError && (
+                                  <div className="backup-quiet-note" role="status">
+                                    <KeyRound size={14} aria-hidden="true" />
+                                    <span>
+                                      Personal Vault will check it when your backup starts.
+                                    </span>
+                                  </div>
+                                )}
+
+                              {keyStepError && (
+                                <div className="backup-callout backup-callout-error" role="alert">
+                                  <XCircle size={16} aria-hidden="true" />
+                                  <div className="backup-callout-content">
+                                    <span>{keyStepError}</span>
+                                    {keyFailedForBackup && (
+                                      <div className="backup-action-cluster">
+                                        <button
+                                          type="button"
+                                          className="btn btn-secondary"
+                                          onClick={() => {
+                                            setBackupRecoverySecret('')
+                                            setKeyFailedForBackup(false)
+                                            setKeyStepError(null)
+                                            queueMicrotask(() =>
+                                              backupSecretInputRef.current?.focus()
+                                            )
+                                          }}
+                                        >
+                                          Try another key
+                                        </button>
+                                        {selectedEncryptedDest.kind === 'google_drive' &&
+                                          typeof window.api?.createGoogleDriveFolder ===
+                                            'function' && (
+                                            <button
+                                              type="button"
+                                              className="btn btn-secondary"
+                                              onClick={() => {
+                                                setDriveExistingKeyChoice('separate')
+                                                setNewSeparateFolderName((curr) =>
+                                                  curr.trim()
+                                                    ? curr
+                                                    : suggestUniqueDriveFolderName(
+                                                        destinations,
+                                                        gdriveFolders
+                                                      )
+                                                )
+                                              }}
+                                            >
+                                              Start a separate backup
+                                            </button>
+                                          )}
+                                      </div>
+                                    )}
+                                  </div>
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Secondary Choice: Start a separate backup */}
+                        {selectedEncryptedDest.kind === 'google_drive' &&
+                          typeof window.api?.createGoogleDriveFolder === 'function' && (
+                            <div
+                              className={`backup-choice-option-card${
+                                driveExistingKeyChoice === 'separate'
+                                  ? ' backup-choice-option-card-selected'
+                                  : ''
+                              }`}
                             >
-                              Try another key
-                            </button>
-                            {selectedEncryptedDest?.kind === 'google_drive' &&
+                              <label className="backup-choice-option-header">
+                                <input
+                                  type="radio"
+                                  name="drive-existing-key-choice"
+                                  checked={driveExistingKeyChoice === 'separate'}
+                                  onChange={() => {
+                                    setDriveExistingKeyChoice('separate')
+                                    setKeyStepError(null)
+                                    setSeparateFolderError(null)
+                                    setNewSeparateFolderName((curr) =>
+                                      curr.trim()
+                                        ? curr
+                                        : suggestUniqueDriveFolderName(destinations, gdriveFolders)
+                                    )
+                                  }}
+                                />
+                                <div>
+                                  <strong>Start a separate backup</strong>
+                                  <p className="backup-muted-note">
+                                    Create a new Google Drive folder with a brand-new recovery key.
+                                    Your older backup stays intact.
+                                  </p>
+                                </div>
+                              </label>
+
+                              {driveExistingKeyChoice === 'separate' && (
+                                <div className="backup-step-body">
+                                  <div className="backup-field-row">
+                                    <label style={{ flex: 1, minWidth: '220px' }}>
+                                      New Google Drive folder name
+                                      <input
+                                        type="text"
+                                        data-testid="new-drive-folder-name-input"
+                                        value={newSeparateFolderName}
+                                        onChange={(e) => {
+                                          setNewSeparateFolderName(e.target.value)
+                                          if (separateFolderError) setSeparateFolderError(null)
+                                        }}
+                                        placeholder="Personal Vault Backup 2"
+                                        style={{ width: '100%' }}
+                                      />
+                                    </label>
+                                    <button
+                                      type="button"
+                                      className="btn btn-primary"
+                                      disabled={
+                                        isCreatingSeparateFolder || !newSeparateFolderName.trim()
+                                      }
+                                      onClick={() => void handleStartNewSeparateDriveBackup()}
+                                    >
+                                      {isCreatingSeparateFolder
+                                        ? 'Creating folder…'
+                                        : 'Create folder & new key'}
+                                    </button>
+                                  </div>
+                                  {separateFolderError && (
+                                    <div
+                                      className="backup-callout backup-callout-error"
+                                      role="alert"
+                                    >
+                                      <XCircle size={16} aria-hidden="true" />
+                                      <span>{separateFolderError}</span>
+                                    </div>
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                          )}
+                      </div>
+
+                      {/* Forgot my key? disclosure */}
+                      <div>
+                        <button
+                          type="button"
+                          className="backup-link-btn"
+                          aria-expanded={showForgotKeyInfo}
+                          onClick={() => setShowForgotKeyInfo((prev) => !prev)}
+                        >
+                          Forgot my key?
+                        </button>
+                        {showForgotKeyInfo && (
+                          <div className="backup-new-folder-box" style={{ marginTop: '8px' }}>
+                            <p className="backup-step-guidance">
+                              Your earlier backup in <strong>{selectedEncryptedDest.name}</strong>{' '}
+                              still needs its original recovery key to be unlocked, and Personal
+                              Vault will keep that old backup intact. All photos and documents
+                              available on this computer today can still be saved into a new Google
+                              Drive folder protected by a new recovery key.
+                            </p>
+                            {selectedEncryptedDest.kind === 'google_drive' &&
                               typeof window.api?.createGoogleDriveFolder === 'function' && (
                                 <button
                                   type="button"
                                   className="btn btn-secondary"
                                   onClick={() => {
-                                    setShowStartNewFolderForm(true)
+                                    setDriveExistingKeyChoice('separate')
                                     setNewSeparateFolderName((curr) =>
                                       curr.trim()
                                         ? curr
@@ -3384,215 +4460,434 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
                                     )
                                   }}
                                 >
-                                  Start a new backup in a new folder
+                                  <FolderPlus size={14} aria-hidden="true" /> Switch to Start a
+                                  separate backup
                                 </button>
                               )}
                           </div>
                         )}
                       </div>
                     </div>
-                  )}
-
-                  {isNewEncryptedSetup && (
-                    <div>
-                      <button
-                        type="button"
-                        className="btn btn-secondary"
-                        aria-expanded={showKeyAdvanced}
-                        onClick={() => setShowKeyAdvanced((prev) => !prev)}
-                      >
-                        {showKeyAdvanced ? (
-                          <ChevronDown size={14} aria-hidden="true" />
-                        ) : (
-                          <ChevronRight size={14} aria-hidden="true" />
-                        )}
-                        Advanced
-                      </button>
-                      {showKeyAdvanced && (
-                        <div style={{ marginTop: '8px' }}>
-                          <button
-                            type="button"
-                            className="backup-link-btn"
-                            onClick={() => {
-                              setUseOwnKeyPhrase((prev) => !prev)
-                              setKeyStepError(null)
-                            }}
-                          >
-                            {useOwnKeyPhrase
-                              ? 'Use generated recovery key instead'
-                              : 'Use my own recovery phrase instead'}
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </div>
-              )}
-            </article>
-
-            {/* Step 3: Review what's included */}
-            <article className="backup-step-card" aria-labelledby="backup-step-3-title">
-              <div className="backup-step-header">
-                <div className="backup-step-title-group">
-                  <span
-                    className={`backup-step-badge${step3State === 'done' ? ' backup-step-badge-done' : ''}`}
-                  >
-                    {step3State === 'done' ? <CheckCircle2 size={14} aria-hidden="true" /> : '3'}
-                  </span>
-                  <h3 id="backup-step-3-title">
-                    Review what’s included{' '}
-                    <HelpPill
-                      term="What’s included"
-                      explanation="Backups save verified local copies of your media along with your tags, ratings, and notes. Your original files stay untouched where they are."
-                    />
-                  </h3>
-                  <StepBadge state={step3State} />
-                </div>
-
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  aria-expanded={showLatestDetails}
-                  onClick={() => setShowLatestDetails((prev) => !prev)}
-                >
-                  {showLatestDetails ? (
-                    <ChevronDown size={14} aria-hidden="true" />
                   ) : (
-                    <ChevronRight size={14} aria-hidden="true" />
-                  )}
-                  Show details
-                </button>
-              </div>
-
-              {backupSummary && (
-                <div
-                  className="backup-step-body"
-                  style={{ marginBottom: isStep1DestinationDone ? 0 : '8px' }}
-                >
-                  <div className="backup-inline-confirm" data-testid="backup-prestart-files">
-                    <CheckCircle2 size={16} aria-hidden="true" />
-                    <span>
-                      {totalMediaCount === 0 && readyCopyCount === 0
-                        ? 'No photos have been added yet. Only your empty library information would be saved.'
-                        : totalUnimportedCount === 0 && unavailableCount === 0
-                          ? `${typedAllLabel} are ready to back up. Your originals won’t be moved or changed.`
-                          : `${typedAllLabel} found: ${readyCopyCount} ready to back up, ${copyableMissingCount} need local copies first${unavailableCount > 0 ? `, ${unavailableCount} currently unavailable because their original folder is unreachable` : ''}.`}
-                    </span>
-                  </div>
-
-                  {backupSummary.flaggedRecoveryKeyFiles &&
-                    backupSummary.flaggedRecoveryKeyFiles.length > 0 && (
-                      <div className="backup-callout backup-callout-warning" role="alert">
-                        <AlertTriangle size={16} aria-hidden="true" />
-                        <span>
-                          <strong>Recovery key file found in your library:</strong>{' '}
-                          {backupSummary.flaggedRecoveryKeyFiles.map((f) => f.fileName).join(', ')}.
-                          Move recovery key files out of your photo folders before backing up so
-                          your key isn’t saved inside the same backup.
-                        </span>
-                      </div>
-                    )}
-
-                  <div className="backup-summary-grid" data-testid="backup-prestart-summary">
-                    {isStep1DestinationDone && (
-                      <div className="backup-metric" data-testid="backup-prestart-destination">
-                        <span className="backup-metric-label">Saving to</span>
-                        <span className="backup-metric-value">
-                          {includedDestinations.map((d) => d.name).join(', ')}
-                        </span>
-                      </div>
-                    )}
-                    <div className="backup-metric" data-testid="backup-prestart-size">
-                      <span className="backup-metric-label">Estimated backup size</span>
-                      <span className="backup-metric-value">
-                        {formatSizeMbGb(combinedEstimatedBytes)}
-                        {isEstimatePendingPreparation
-                          ? ' (full estimate pending copy preparation)'
-                          : ''}
-                      </span>
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              {showLatestDetails && (backupSummary || latestJob || latestVerifiedInfo) && (
-                <div className="backup-details-drawer" style={{ marginBottom: '8px' }}>
-                  {backupSummary && (
-                    <>
-                      <div>
-                        <span>Copies ready: </span>
-                        <code>{backupSummary.vaultFileCount}</code>
-                      </div>
-                      <div>
-                        <span>Waiting for local copy: </span>
-                        <code>{backupSummary.excludedScannedOnlyCount}</code>
-                      </div>
-                      <div>
-                        <span>Media size: </span>
-                        <code>{formatSizeMbGb(backupSummary.vaultLogicalBytes)}</code>
-                      </div>
-                      {backupSummary.unimportedLogicalBytes !== undefined && (
-                        <div>
-                          <span>Files waiting to be prepared: </span>
-                          <code>{formatSizeMbGb(backupSummary.unimportedLogicalBytes)}</code>
+                    /* State D: Confirmed empty encrypted folder — create & save new key */
+                    <div className="backup-step-body">
+                      {separateFolderConfirm && (
+                        <div className="backup-inline-confirm" role="status">
+                          <CheckCircle2 size={16} aria-hidden="true" />
+                          <span>{separateFolderConfirm}</span>
                         </div>
                       )}
-                      <div>
-                        <span>Library info &amp; notes: </span>
-                        <code>
-                          {formatSizeMbGb(
-                            backupSummary.catalogApproxBytes + backupSummary.annotationsApproxBytes
-                          )}
-                        </code>
-                      </div>
-                    </>
-                  )}
-                  {latestJob && (
-                    <>
-                      <div>
-                        <span>Backup ID: </span>
-                        <code>{latestJob.snapshotId}</code>
-                      </div>
-                      <div>
-                        <span>Items processed: </span>
-                        <code>
-                          {latestJob.completedObjectCount}/{latestJob.totalObjectCount} (new:{' '}
-                          {latestJob.writtenChunkCount}, reused: {latestJob.reusedChunkCount})
-                        </code>
-                      </div>
-                    </>
-                  )}
-                  {latestVerifiedInfo && (
-                    <div>
-                      <span>Checked items: </span>
-                      <code>{latestVerifiedInfo.result.verifiedFileCount}</code>
-                    </div>
-                  )}
-                </div>
-              )}
 
-              {!isStep1DestinationDone ? (
-                <p className="backup-step-compact-note">
-                  Waiting for Step 1. Choose where to save your backup first.
-                </p>
-              ) : (
-                <div className="backup-step-body">
-                  {/* First-time photo-copy folder flow */}
-                  {step3NeedsFirstTimeFolder && (
-                    <div className="backup-copy-folder-box" ref={copyFolderBoxRef}>
-                      <strong>How Personal Vault prepares your copies</strong>
                       <p className="backup-step-guidance">
-                        Personal Vault prepares local copies in the recommended folder on your
-                        computer first, and saves your encrypted backup to{' '}
-                        {includedDestinations.map((d) => d.name).join(', ')}. Your originals stay
-                        untouched where they are.
+                        <strong>
+                          Without this key, your backup can’t be opened, and we can’t recover it for
+                          you.
+                        </strong>{' '}
+                        Store it somewhere other than this computer, like a separate folder,
+                        password manager, or a printed copy in a safe place.
                       </p>
 
-                      {copyFolderInspection?.physicalDriveDetail && (
-                        <div className="backup-quiet-note" role="note">
-                          <span>{copyFolderInspection.physicalDriveDetail}</span>
+                      {!useOwnKeyPhrase ? (
+                        <div className="backup-recovery-key-box">
+                          <div className="backup-recovery-key-row">
+                            <KeyRound size={16} aria-hidden="true" />
+                            <code
+                              className="backup-recovery-key-code"
+                              data-testid="generated-recovery-key-display"
+                            >
+                              {generatedRecoveryKey}
+                            </code>
+                          </div>
+
+                          <div className="backup-action-cluster">
+                            <button
+                              type="button"
+                              className="btn btn-primary"
+                              onClick={() => void handleSaveRecoveryKeyToFile()}
+                            >
+                              <Save size={14} aria-hidden="true" /> Save as a file
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-secondary"
+                              onClick={handlePrintRecoveryKey}
+                            >
+                              <Printer size={14} aria-hidden="true" /> Print
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-secondary"
+                              onClick={() => void handleCopyRecoveryKey()}
+                            >
+                              <Copy size={14} aria-hidden="true" /> {keyCopied ? 'Copied' : 'Copy'}
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-secondary"
+                              disabled={!hasExportedGeneratedKey}
+                              onClick={() => {
+                                setKeyConfirmedSaved(true)
+                                setKeyFailedForBackup(false)
+                                setKeyStepError(null)
+                              }}
+                            >
+                              {keyConfirmedSaved ? 'Key saved' : 'I’ve saved this key'}
+                            </button>
+                          </div>
+
+                          {!hasExportedGeneratedKey && (
+                            <p className="backup-muted-note">
+                              First save, print, or copy this key so you have a backup copy before
+                              continuing.
+                            </p>
+                          )}
+
+                          {keySavedFilePath && (
+                            <div className="backup-inline-confirm" role="status">
+                              <CheckCircle2 size={15} aria-hidden="true" />
+                              <div className="backup-callout-content">
+                                <span>Saved to {getShortFileLocation(keySavedFilePath)}</span>
+                                <button
+                                  type="button"
+                                  className="btn btn-secondary"
+                                  onClick={() => void handleShowItemInFolder(keySavedFilePath)}
+                                >
+                                  <FolderOpen size={14} aria-hidden="true" /> Show me the file
+                                </button>
+                              </div>
+                            </div>
+                          )}
+
+                          {keySaveWarnings.length > 0 && (
+                            <div className="backup-callout backup-callout-warning" role="note">
+                              <AlertTriangle size={16} aria-hidden="true" />
+                              <div className="backup-callout-content">
+                                {keySaveWarnings.map((w) => (
+                                  <span key={w}>{getRecoveryKeySaveWarningMessage(w)}</span>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+
+                          {!keySavedFilePath && keyPrintRequested && (
+                            <div className="backup-inline-confirm" role="status">
+                              <CheckCircle2 size={15} aria-hidden="true" />
+                              <span>Print request sent. Keep that copy in a safe place.</span>
+                            </div>
+                          )}
+
+                          {showFileError && (
+                            <div className="backup-callout backup-callout-error" role="alert">
+                              <XCircle size={16} aria-hidden="true" />
+                              <span>{showFileError}</span>
+                            </div>
+                          )}
+                        </div>
+                      ) : (
+                        <div className="backup-key-entry">
+                          <div className="backup-field-row">
+                            <label style={{ flex: 1, minWidth: '240px' }}>
+                              <span className="backup-field-label-inline">
+                                <KeyRound size={14} aria-hidden="true" /> Custom recovery phrase
+                              </span>
+                              <div className="backup-password-wrap">
+                                <input
+                                  ref={backupSecretInputRef}
+                                  type={showEnteredBackupKey ? 'text' : 'password'}
+                                  autoComplete="new-password"
+                                  data-testid="backup-recovery-secret-input"
+                                  value={backupRecoverySecret}
+                                  onChange={(e) => {
+                                    setBackupRecoverySecret(e.target.value)
+                                    if (keyStepError) setKeyStepError(null)
+                                    if (keyFailedForBackup) setKeyFailedForBackup(false)
+                                  }}
+                                  placeholder="Enter your recovery key or phrase"
+                                  style={{ width: '100%' }}
+                                />
+                                <button
+                                  type="button"
+                                  className="btn btn-secondary backup-show-key-btn"
+                                  aria-label={
+                                    showEnteredBackupKey ? 'Hide recovery key' : 'Show recovery key'
+                                  }
+                                  onClick={() => setShowEnteredBackupKey((prev) => !prev)}
+                                >
+                                  {showEnteredBackupKey ? (
+                                    <EyeOff size={14} aria-hidden="true" />
+                                  ) : (
+                                    <Eye size={14} aria-hidden="true" />
+                                  )}
+                                </button>
+                              </div>
+                            </label>
+                          </div>
+                          {backupRecoverySecret.trim() && (
+                            <div className="backup-quiet-note" role="status">
+                              <KeyRound size={14} aria-hidden="true" />
+                              <span>Keep a safe copy off this computer.</span>
+                            </div>
+                          )}
                         </div>
                       )}
+
+                      {keyStepError && (
+                        <div className="backup-callout backup-callout-error" role="alert">
+                          <XCircle size={16} aria-hidden="true" />
+                          <span>{keyStepError}</span>
+                        </div>
+                      )}
+
+                      <div>
+                        <button
+                          type="button"
+                          className="btn btn-secondary"
+                          aria-expanded={showKeyAdvanced}
+                          onClick={() => setShowKeyAdvanced((prev) => !prev)}
+                        >
+                          {showKeyAdvanced ? (
+                            <ChevronDown size={14} aria-hidden="true" />
+                          ) : (
+                            <ChevronRight size={14} aria-hidden="true" />
+                          )}
+                          Advanced
+                        </button>
+                        {showKeyAdvanced && (
+                          <div style={{ marginTop: '8px' }}>
+                            <button
+                              type="button"
+                              className="backup-link-btn"
+                              onClick={() => {
+                                setUseOwnKeyPhrase((prev) => !prev)
+                                setKeyStepError(null)
+                              }}
+                            >
+                              {useOwnKeyPhrase
+                                ? 'Use generated recovery key instead'
+                                : 'Use my own recovery phrase instead'}
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Step 2 Footer navigation */}
+                  <div className="backup-action-cluster">
+                    {!isDriveFolderCheckPending && !isDriveFolderCheckFailed && (
+                      <button
+                        type="button"
+                        className="btn btn-primary"
+                        disabled={!hasUsableRecoveryKey || keyFailedForBackup}
+                        onClick={handleContinueFromStep2}
+                      >
+                        Continue
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      onClick={() => {
+                        setBackupWizardStep('choose_destination')
+                        focusBackupStepHeading('choose_destination')
+                      }}
+                    >
+                      Back
+                    </button>
+                  </div>
+                </div>
+              </article>
+            )}
+
+            {/* STEP 3: Review and back up */}
+            {hasLoadedInitialState && backupWizardStep === 'review_backup' && (
+              <article className="backup-step-card" aria-labelledby="backup-step-3-title">
+                <div className="backup-step-header">
+                  <div className="backup-step-title-group">
+                    <span className="backup-step-badge">3</span>
+                    <h3
+                      id="backup-step-3-title"
+                      ref={step3HeadingRef}
+                      className="backup-step-heading-focus"
+                      tabIndex={-1}
+                    >
+                      Review and back up{' '}
+                      <HelpPill
+                        term="What’s included"
+                        explanation="Backups save verified local copies of your media along with your tags, ratings, and notes. Your original files stay untouched where they are."
+                      />
+                    </h3>
+                    <StepBadge state={step3StatusBadge} />
+                  </div>
+
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    aria-expanded={showLatestDetails}
+                    onClick={() => setShowLatestDetails((prev) => !prev)}
+                  >
+                    {showLatestDetails ? (
+                      <ChevronDown size={14} aria-hidden="true" />
+                    ) : (
+                      <ChevronRight size={14} aria-hidden="true" />
+                    )}
+                    Show details
+                  </button>
+                </div>
+
+                <div className="backup-step-body">
+                  {/* Counts by type + Destination + Estimated size */}
+                  {backupSummary && (
+                    <>
+                      <div className="backup-inline-confirm" data-testid="backup-prestart-files">
+                        <CheckCircle2 size={16} aria-hidden="true" />
+                        <span>
+                          {totalMediaCount === 0 && readyCopyCount === 0
+                            ? 'No photos have been added yet. Only your empty library information would be saved.'
+                            : totalUnimportedCount === 0 && unavailableCount === 0
+                              ? `${typedIncludedAllLabel} ready to back up. Your originals stay untouched.`
+                              : unavailableCount === 0 && copyableMissingCount > 0
+                                ? `Personal Vault will prepare these ${typedIncludedAllLabel} when you start the backup.`
+                                : `${saveableMediaCount} ${getMediaNoun(backupSummary, saveableMediaCount)} can be saved${unavailableCount > 0 ? `, ${unavailableCount} currently unreachable` : ''}.`}
+                        </span>
+                      </div>
+
+                      {/* Flagged recovery-key document actionable warning */}
+                      {flaggedFiles.length > 0 && (
+                        <div className="backup-callout backup-callout-warning" role="alert">
+                          <AlertTriangle size={16} aria-hidden="true" />
+                          <div className="backup-callout-content">
+                            <span>
+                              <strong>Recovery key file found in your library:</strong> Storing your
+                              recovery key inside the same backup could weaken encryption safety.
+                              Your original file stays untouched.
+                            </span>
+                            <ul className="backup-flagged-key-list">
+                              {flaggedFiles.map((f) => {
+                                const isExcluded = Boolean(
+                                  !f.isInVault &&
+                                  f.fileLocationId &&
+                                  excludedFlaggedKeyIds.includes(f.fileLocationId)
+                                )
+                                return (
+                                  <li
+                                    key={`${f.filePath}:${f.isInVault ? 'v' : 's'}`}
+                                    className="backup-flagged-key-item"
+                                  >
+                                    <div>
+                                      <strong>{f.fileName}</strong>
+                                      {isExcluded && ' — Excluded from this backup'}
+                                    </div>
+                                    <div className="backup-action-cluster">
+                                      <button
+                                        type="button"
+                                        className="btn btn-secondary"
+                                        onClick={() => void handleShowItemInFolder(f.filePath)}
+                                      >
+                                        <FolderOpen size={14} aria-hidden="true" /> Show me the file
+                                      </button>
+                                      {!f.isInVault && f.fileLocationId && (
+                                        <button
+                                          type="button"
+                                          className="btn btn-secondary"
+                                          onClick={() => {
+                                            const id = f.fileLocationId!
+                                            setExcludedFlaggedKeyIds((prev) =>
+                                              prev.includes(id)
+                                                ? prev.filter((item) => item !== id)
+                                                : [...prev, id]
+                                            )
+                                          }}
+                                        >
+                                          {isExcluded
+                                            ? 'Include anyway'
+                                            : 'Exclude from this backup'}
+                                        </button>
+                                      )}
+                                      {f.isInVault && (
+                                        <span className="backup-muted-note">
+                                          Already copied into your library folder. Move or remove it
+                                          from your source folder to keep it out of future backups.
+                                        </span>
+                                      )}
+                                    </div>
+                                  </li>
+                                )
+                              })}
+                            </ul>
+                            {showFileError && (
+                              <span className="backup-inline-hint">{showFileError}</span>
+                            )}
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Missing / unreachable originals: explicit choice required */}
+                      {unavailableCount > 0 && (
+                        <div className="backup-callout backup-callout-warning" role="alert">
+                          <AlertTriangle size={16} aria-hidden="true" />
+                          <div className="backup-callout-content">
+                            <span>
+                              {saveableMediaCount > 0
+                                ? `${saveableMediaCount} ${getMediaNoun(backupSummary, saveableMediaCount)} can be saved now. ${unavailableCount} ${unavailableCount === 1 ? 'file is' : 'files are'} missing or unreachable and would be left out.`
+                                : `None of your ${totalMediaCount} ${getMediaNoun(backupSummary, totalMediaCount)} can be reached right now (${unavailableCount} missing or unreachable).`}
+                            </span>
+                            <div className="backup-action-cluster">
+                              <button
+                                type="button"
+                                className="btn btn-secondary"
+                                disabled={isBusy}
+                                onClick={() => void refreshState()}
+                              >
+                                <RefreshCw size={14} aria-hidden="true" /> Check again
+                              </button>
+                            </div>
+                            <label className="backup-partial-consent-label">
+                              <input
+                                type="checkbox"
+                                checked={confirmPartialBackup}
+                                onChange={(e) => setConfirmPartialBackup(e.target.checked)}
+                              />
+                              <span>
+                                {saveableMediaCount > 0
+                                  ? `Back up only the ${saveableMediaCount} available ${getMediaNoun(backupSummary, saveableMediaCount)} and leave out the ${unavailableCount} missing ${unavailableCount === 1 ? 'file' : 'files'}.`
+                                  : 'Back up library information only without the missing files.'}
+                              </span>
+                            </label>
+                          </div>
+                        </div>
+                      )}
+
+                      <div className="backup-summary-grid" data-testid="backup-prestart-summary">
+                        <div className="backup-metric" data-testid="backup-prestart-destination">
+                          <span className="backup-metric-label">Saving to</span>
+                          <span className="backup-metric-value">
+                            {includedDestinations.map((d) => d.name).join(', ')}
+                          </span>
+                        </div>
+                        <div className="backup-metric" data-testid="backup-prestart-size">
+                          <span className="backup-metric-label">Estimated backup size</span>
+                          <span className="backup-metric-value">
+                            {formatSizeMbGb(combinedEstimatedBytes)}
+                            {isEstimatePendingPreparation
+                              ? ' (full estimate pending copy preparation)'
+                              : ''}
+                          </span>
+                        </div>
+                      </div>
+                    </>
+                  )}
+
+                  {/* First-time photo-copy folder notice / blocked picker */}
+                  {step3NeedsFirstTimeFolder && (
+                    <div className="backup-copy-folder-box" ref={copyFolderBoxRef}>
+                      <strong>Choose where Personal Vault should keep its photo copies</strong>
+                      <p className="backup-step-guidance">
+                        Personal Vault prepares local copies on your computer first, and saves your
+                        backup to{' '}
+                        <strong>{includedDestinations.map((d) => d.name).join(', ')}</strong>. Your
+                        original files stay untouched where they are.
+                      </p>
 
                       <div>
                         <button
@@ -3605,7 +4900,7 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
                         >
                           {showCopyFolderDetails
                             ? 'Hide copy folder details'
-                            : 'Advanced: copy folder details & location'}
+                            : 'Copy folder location & details'}
                         </button>
                       </div>
 
@@ -3614,18 +4909,24 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
                           {copyFolderInspection && (
                             <div className="backup-summary-grid">
                               <div className="backup-metric">
-                                <span className="backup-metric-label">Recommended folder</span>
+                                <span className="backup-metric-label">Photo copies folder</span>
                                 <span className="backup-metric-sub">
                                   <code>{copyFolderInspection.recommendedFolderPath}</code>
                                 </span>
                               </div>
                               <div className="backup-metric">
-                                <span className="backup-metric-label">Space check</span>
+                                <span className="backup-metric-label">Free space</span>
                                 <span className="backup-metric-sub">
-                                  Free space: {formatSizeMbGb(copyFolderInspection.availableBytes)}{' '}
-                                  • Needed: {formatSizeMbGb(copyFolderInspection.estimatedBytes)}
+                                  Available: {formatSizeMbGb(copyFolderInspection.availableBytes)} •
+                                  Needed: {formatSizeMbGb(copyFolderInspection.estimatedBytes)}
                                 </span>
                               </div>
+                            </div>
+                          )}
+
+                          {copyFolderInspection?.physicalDriveDetail && (
+                            <div className="backup-quiet-note" role="note">
+                              <span>{copyFolderInspection.physicalDriveDetail}</span>
                             </div>
                           )}
 
@@ -3670,30 +4971,74 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
                     </div>
                   )}
 
+                  {/* Details drawer (metrics, older completed note when current attempt failed, etc.) */}
+                  {showLatestDetails && (
+                    <div className="backup-details-drawer">
+                      {backupSummary && (
+                        <>
+                          <div>
+                            <span>Copies ready: </span>
+                            <code>{backupSummary.vaultFileCount}</code>
+                          </div>
+                          <div>
+                            <span>Waiting for local copy: </span>
+                            <code>{totalUnimportedCount}</code>
+                          </div>
+                          <div>
+                            <span>Media size: </span>
+                            <code>{formatSizeMbGb(backupSummary.vaultLogicalBytes)}</code>
+                          </div>
+                          {backupSummary.unimportedLogicalBytes !== undefined && (
+                            <div>
+                              <span>Files waiting to be prepared: </span>
+                              <code>{formatSizeMbGb(backupSummary.unimportedLogicalBytes)}</code>
+                            </div>
+                          )}
+                          <div>
+                            <span>Library info &amp; notes: </span>
+                            <code>
+                              {formatSizeMbGb(
+                                backupSummary.catalogApproxBytes +
+                                  backupSummary.annotationsApproxBytes
+                              )}
+                            </code>
+                          </div>
+                        </>
+                      )}
+                      {hasPreviousVerifiedBackup && hasCurrentAttemptIssue && (
+                        <div>
+                          <span>Earlier backup on record: </span>
+                          <code>
+                            {previousVerifiedAtMs
+                              ? formatTimestamp(previousVerifiedAtMs)
+                              : 'Completed earlier'}
+                          </code>
+                        </div>
+                      )}
+                      {latestJob && (
+                        <div>
+                          <span>Latest attempt ID: </span>
+                          <code>{latestJob.snapshotId}</code>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Copying progress */}
                   {isImportingCopies && importProgress && (
                     <div className="backup-inline-confirm" role="status">
                       <Loader2 size={15} className="spin-icon" aria-hidden="true" />
                       <span>
-                        Copying {importProgress.copiedFiles} of {importProgress.totalFiles}… Your
-                        originals stay untouched.
+                        Copying photos ({importProgress.copiedFiles} of {importProgress.totalFiles}
+                        )… Your originals stay untouched.
                       </span>
                     </div>
                   )}
 
-                  {importReadyNote && (
+                  {importReadyNote && !isImportingCopies && (
                     <div className="backup-inline-confirm" role="status">
                       <CheckCircle2 size={15} aria-hidden="true" />
-                      <div className="backup-callout-content">
-                        {importOutcomeNote && <span>{importOutcomeNote}</span>}
-                        <span>{importReadyNote}</span>
-                      </div>
-                    </div>
-                  )}
-
-                  {!importReadyNote && importOutcomeNote && (
-                    <div className="backup-callout backup-callout-warning" role="status">
-                      <AlertTriangle size={16} aria-hidden="true" />
-                      <span>{importOutcomeNote}</span>
+                      <span>{importReadyNote}</span>
                     </div>
                   )}
 
@@ -3702,6 +5047,7 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
                       <XCircle size={16} aria-hidden="true" />
                       <div className="backup-callout-content">
                         <span>{importError}</span>
+                        {importOutcomeNote && <span>{importOutcomeNote}</span>}
                         {activeVault && (
                           <button
                             type="button"
@@ -3716,77 +5062,7 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
                     </div>
                   )}
 
-                  {activeVault &&
-                    copyableMissingCount > 0 &&
-                    !step3NeedsFirstTimeFolder &&
-                    !isImportingCopies &&
-                    !allowMetadataOnlyBackup && (
-                      <div className="backup-action-cluster">
-                        <button
-                          type="button"
-                          className="btn btn-secondary"
-                          disabled={isBusy || isImportingCopies}
-                          onClick={() => void runCopyToFolder(activeVault.vaultPath)}
-                        >
-                          Copy {copyableMissingCount}{' '}
-                          {getMediaNoun(backupSummary, copyableMissingCount)} first
-                        </button>
-                      </div>
-                    )}
-
-                  {missingItemsPrompt && (
-                    <div className="backup-callout backup-callout-warning" role="alert">
-                      <AlertTriangle size={16} aria-hidden="true" />
-                      <div className="backup-callout-content">
-                        <span>{missingItemsPrompt}</span>
-                        <button
-                          type="button"
-                          className="backup-link-btn"
-                          onClick={() => {
-                            setAllowMetadataOnlyBackup(true)
-                            setMissingItemsPrompt(null)
-                          }}
-                        >
-                          Back up only library information instead
-                        </button>
-                      </div>
-                    </div>
-                  )}
-                </div>
-              )}
-            </article>
-
-            {/* Step 4: Back up and verify */}
-            <article className="backup-step-card" aria-labelledby="backup-step-4-title">
-              <div className="backup-step-header">
-                <div className="backup-step-title-group">
-                  <span
-                    className={`backup-step-badge${step4State === 'done' ? ' backup-step-badge-done' : ''}`}
-                  >
-                    {step4State === 'done' ? <CheckCircle2 size={14} aria-hidden="true" /> : '4'}
-                  </span>
-                  <h3 id="backup-step-4-title">
-                    Back up and verify{' '}
-                    <HelpPill
-                      term="Backup verified"
-                      explanation="After saving your backup, Personal Vault checks each piece so you know it can be opened and restored cleanly."
-                    />
-                  </h3>
-                  <StepBadge state={step4State} />
-                </div>
-              </div>
-
-              {step4State === 'upcoming' &&
-              !isLatestRunning &&
-              !isLatestResumable &&
-              !latestJob &&
-              !verificationFailure ? (
-                <p className="backup-step-compact-note">
-                  Waiting for the steps above before your backup can start.
-                </p>
-              ) : (
-                <div className="backup-step-body">
-                  {/* Live stages indicator */}
+                  {/* Active progress stages */}
                   {(isLatestRunning || isCheckingBackup || isImportingCopies) && (
                     <div className="backup-stage-strip" role="status" aria-live="polite">
                       <div className="backup-stage-pills">
@@ -3797,7 +5073,7 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
                               : ' backup-stage-pill-done'
                           }`}
                         >
-                          1. {isImportingCopies ? 'Copying' : 'Preparing'}
+                          1. Copying photos
                         </span>
                         <span
                           className={`backup-stage-pill${
@@ -3808,14 +5084,14 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
                                 : ''
                           }`}
                         >
-                          2. {selectedDestination?.kind === 'google_drive' ? 'Uploading' : 'Saving'}
+                          2. Backing up
                         </span>
                         <span
                           className={`backup-stage-pill${
                             isCheckingBackup ? ' backup-stage-pill-active' : ''
                           }`}
                         >
-                          3. Checking your backup
+                          3. Checking backup
                         </span>
                       </div>
 
@@ -3843,106 +5119,7 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
                     </div>
                   )}
 
-                  {/* Primary & job controls */}
-                  <div className="backup-action-cluster">
-                    {isLatestRunning && latestJob ? (
-                      <>
-                        <button
-                          type="button"
-                          className="btn btn-secondary"
-                          onClick={() => void handlePauseJob(latestJob.id)}
-                        >
-                          <Pause size={14} aria-hidden="true" /> Pause
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-secondary"
-                          onClick={() => void handleCancelJob(latestJob.id)}
-                        >
-                          Cancel
-                        </button>
-                      </>
-                    ) : isLatestResumable && latestJob ? (
-                      <>
-                        <button
-                          type="button"
-                          className="btn btn-primary"
-                          disabled={isBusy || Boolean(activeJob)}
-                          onClick={() => void handleResumeJob(latestJob.id)}
-                        >
-                          <Play size={14} aria-hidden="true" /> Resume
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-secondary"
-                          onClick={() => void handleCancelJob(latestJob.id)}
-                        >
-                          Cancel
-                        </button>
-                      </>
-                    ) : (
-                      <>
-                        <button
-                          type="button"
-                          className="btn btn-primary"
-                          disabled={
-                            isBusy ||
-                            isImportingCopies ||
-                            !hasSavedDestination ||
-                            Boolean(activeJob) ||
-                            (needsRecoveryKey && (!hasUsableRecoveryKey || keyFailedForBackup))
-                          }
-                          onClick={() => void handlePrimaryBackupAction()}
-                        >
-                          <Play size={14} aria-hidden="true" /> {primaryActionLabel}
-                        </button>
-
-                        {latestSnapshotId && (
-                          <button
-                            type="button"
-                            className="btn btn-secondary"
-                            disabled={
-                              isBusy ||
-                              isCheckingBackup ||
-                              !currentTargetKey ||
-                              isDestinationDisconnected ||
-                              (needsRecoveryKey && !hasUsableRecoveryKey)
-                            }
-                            onClick={() => void handleVerifyRecoveryPoint(latestSnapshotId)}
-                          >
-                            <ShieldCheck size={14} aria-hidden="true" /> Verify backup
-                          </button>
-                        )}
-                      </>
-                    )}
-                  </div>
-
-                  {!isLatestRunning &&
-                    !isLatestResumable &&
-                    needsRecoveryKey &&
-                    !hasUsableRecoveryKey && (
-                      <div className="backup-inline-hint">
-                        Save or enter your recovery key in Step 2 above first.
-                      </div>
-                    )}
-
-                  {backupRunError && (
-                    <div className="backup-callout backup-callout-error" role="alert">
-                      <XCircle size={16} aria-hidden="true" />
-                      <div className="backup-callout-content">
-                        <span>{backupRunError}</span>
-                        <button
-                          type="button"
-                          className="btn btn-secondary"
-                          disabled={isBusy}
-                          onClick={() => void handlePrimaryBackupAction()}
-                        >
-                          Retry
-                        </button>
-                      </div>
-                    </div>
-                  )}
-
+                  {/* Reconnected notice / Paused or Failed notice (never green if current attempt has issues!) */}
                   {latestJob &&
                   driveReconnectedReady &&
                   isLatestResumable &&
@@ -3991,295 +5168,388 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
                     )
                   )}
 
-                  {/* Per-destination multi-copy outcomes */}
-                  {Object.keys(batchOutcomes).length > 0 && (
-                    <div className="backup-step-body">
-                      {verifiedBatchEntries.length > 0 && (
-                        <div className="backup-inline-confirm" role="status">
-                          <ShieldCheck size={18} aria-hidden="true" />
-                          <div className="backup-callout-content">
-                            <strong>Saved to</strong>
-                            {verifiedBatchEntries.map((entry) => {
-                              const verifiedCount = entry.verifiedFileCount ?? readyCopyCount
-                              const nWord = getMediaNoun(backupSummary, verifiedCount)
-                              const includedLabel =
-                                backupSummary?.photoCount !== undefined &&
-                                unavailableCount === 0 &&
-                                verifiedCount === totalMediaCount
-                                  ? typedAllLabel
-                                  : `${verifiedCount} ${nWord}`
-                              return (
-                                <span key={entry.destinationId}>
-                                  {verifiedCount > 0 && !entry.isCatalogOnly
-                                    ? `${includedLabel} backed up to ${entry.destinationName}. We checked each copy and all ${verifiedCount} match your originals.`
-                                    : `Library information backed up to ${entry.destinationName}.`}
-                                </span>
-                              )
-                            })}
-                          </div>
+                  {driveError && (
+                    <div className="backup-callout backup-callout-error" role="alert">
+                      <XCircle size={16} aria-hidden="true" />
+                      <div className="backup-callout-content">
+                        <span>{driveError}</span>
+                        <div className="backup-action-cluster">
+                          <button
+                            type="button"
+                            className="btn btn-secondary"
+                            disabled={isBusy}
+                            onClick={() => void handleConnectGoogleDrive()}
+                          >
+                            <LogIn size={14} aria-hidden="true" /> Sign in with another Google
+                            account
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-secondary"
+                            onClick={() => {
+                              setDriveExistingKeyChoice('separate')
+                              setBackupWizardStep('recovery_key')
+                              focusBackupStepHeading('recovery_key')
+                            }}
+                          >
+                            Start a separate backup
+                          </button>
                         </div>
-                      )}
-
-                      {Object.values(batchOutcomes).some((o) => o.status !== 'verified') && (
-                        <ul className="backup-dest-outcome-list">
-                          {Object.values(batchOutcomes)
-                            .filter((o) => o.status !== 'verified')
-                            .map((o) => (
-                              <li key={o.destinationId} className="backup-dest-outcome-item">
-                                <span>
-                                  <strong>{o.destinationName}:</strong>{' '}
-                                  {o.message ??
-                                    (o.status === 'running'
-                                      ? 'Saving…'
-                                      : o.status === 'checking'
-                                        ? 'Checking backup…'
-                                        : 'Did not finish')}
-                                </span>
-                                {(o.status === 'failed' || o.status === 'paused') && (
-                                  <button
-                                    type="button"
-                                    className="btn btn-secondary"
-                                    disabled={isBusy}
-                                    onClick={() => {
-                                      const destObj = destinations.find(
-                                        (d) => d.id === o.destinationId
-                                      )
-                                      if (destObj) {
-                                        void executeBackupForDestinations(
-                                          [destObj],
-                                          activeRecoveryKeyForBackup.trim()
-                                        )
-                                      }
-                                    }}
-                                  >
-                                    Retry
-                                  </button>
-                                )}
-                              </li>
-                            ))}
-                        </ul>
-                      )}
+                      </div>
                     </div>
                   )}
 
-                  {/* Single-destination / persisted outcome */}
-                  {Object.keys(batchOutcomes).length === 0 && (
-                    <>
-                      {verificationFailure ? (
-                        <div className="backup-split-outcome">
-                          <div className="backup-callout backup-callout-success" role="status">
-                            <CheckCircle2 size={16} aria-hidden="true" />
-                            <span>Save finished — your backup was written.</span>
-                          </div>
-                          <div className="backup-callout backup-callout-error" role="alert">
-                            <XCircle size={16} aria-hidden="true" />
-                            <div className="backup-callout-content">
-                              <span>Verification check failed: {verificationFailure.message}</span>
+                  {backupRunError && (
+                    <div className="backup-callout backup-callout-error" role="alert">
+                      <XCircle size={16} aria-hidden="true" />
+                      <div className="backup-callout-content">
+                        <span>{backupRunError}</span>
+                        {savedLocalOverlapError ? (
+                          <button
+                            type="button"
+                            className="btn btn-secondary"
+                            onClick={() => {
+                              setBackupWizardStep('choose_destination')
+                              focusBackupStepHeading('choose_destination')
+                            }}
+                          >
+                            Choose another folder
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            className="btn btn-secondary"
+                            disabled={isBusy}
+                            onClick={() => void handlePrimaryBackupAction()}
+                          >
+                            Retry
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {verificationFailure && (
+                    <div className="backup-callout backup-callout-error" role="alert">
+                      <XCircle size={16} aria-hidden="true" />
+                      <div className="backup-callout-content">
+                        <span>Verification check failed: {verificationFailure.message}</span>
+                        <button
+                          type="button"
+                          className="btn btn-secondary"
+                          disabled={isBusy || isCheckingBackup}
+                          onClick={() =>
+                            void handleVerifyRecoveryPoint(verificationFailure.snapshotId)
+                          }
+                        >
+                          Retry check
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Batch failure retry outcomes */}
+                  {Object.values(batchOutcomes).some(
+                    (o) => o.status === 'failed' || o.status === 'paused'
+                  ) && (
+                    <ul className="backup-dest-outcome-list">
+                      {Object.values(batchOutcomes)
+                        .filter((o) => o.status !== 'verified')
+                        .map((o) => (
+                          <li key={o.destinationId} className="backup-dest-outcome-item">
+                            <span>
+                              <strong>{o.destinationName}:</strong> {o.message ?? 'Did not finish'}
+                            </span>
+                            {(o.status === 'failed' || o.status === 'paused') && (
                               <button
                                 type="button"
                                 className="btn btn-secondary"
-                                disabled={isBusy || isCheckingBackup}
-                                onClick={() =>
-                                  void handleVerifyRecoveryPoint(verificationFailure.snapshotId)
-                                }
+                                disabled={isBusy}
+                                onClick={() => {
+                                  const destObj = destinations.find((d) => d.id === o.destinationId)
+                                  if (destObj) {
+                                    void executeBackupForDestinations(
+                                      [destObj],
+                                      activeRecoveryKeyForBackup.trim()
+                                    )
+                                  }
+                                }}
                               >
-                                Retry check
+                                Retry
                               </button>
-                            </div>
-                          </div>
-                        </div>
-                      ) : (
-                        (latestJob?.status === 'completed' || isLatestCompleted) && (
-                          <div
-                            className="backup-summary-headline backup-summary-headline-success backup-job-notice backup-job-notice-success"
-                            role="status"
-                          >
-                            <CheckCircle2 size={18} aria-hidden="true" />
-                            <span>
-                              {latestVerifiedInfo &&
-                              selectedDestination &&
-                              readyCopyCount > 0 &&
-                              !backupSummary?.isCatalogOnly
-                                ? `${backupSummary?.photoCount !== undefined && unavailableCount === 0 && readyCopyCount === totalMediaCount ? typedAllLabel : `${readyCopyCount} ${getMediaNoun(backupSummary, readyCopyCount)}`} backed up to ${selectedDestination.name}. We checked each copy and all ${readyCopyCount} match your originals.`
-                                : latestJob
-                                  ? getPlainJobHeadline(latestJob)
-                                  : 'Backup saved'}
-                            </span>
-                            {latestVerifiedInfo && (
-                              <span className="backup-verified-pill">
-                                <ShieldCheck size={14} aria-hidden="true" />
-                                Backup verified on{' '}
-                                {formatTimestamp(latestVerifiedInfo.verifiedAtMs)}
-                              </span>
                             )}
-                          </div>
-                        )
-                      )}
-                    </>
+                          </li>
+                        ))}
+                    </ul>
                   )}
-                </div>
-              )}
-            </article>
 
-            {/* Backup History (compact, technical details under Show details) */}
-            {selectedDestination && (
-              <article className="backup-card" aria-labelledby="backup-history-heading">
-                <div className="backup-card-header">
-                  <div>
-                    <h3 id="backup-history-heading">Backup History</h3>
-                    <p className="backup-card-subtitle">
-                      Past backups saved to {selectedDestination.name}
-                    </p>
+                  {/* Primary & job controls */}
+                  <div className="backup-action-cluster">
+                    {isLatestRunning && latestJob ? (
+                      <>
+                        <button
+                          type="button"
+                          className="btn btn-secondary"
+                          onClick={() => void handlePauseJob(latestJob.id)}
+                        >
+                          <Pause size={14} aria-hidden="true" /> Pause
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-secondary"
+                          onClick={() => void handleCancelJob(latestJob.id)}
+                        >
+                          Cancel
+                        </button>
+                      </>
+                    ) : isLatestResumable && latestJob ? (
+                      <>
+                        <button
+                          type="button"
+                          className="btn btn-primary"
+                          disabled={isBusy || Boolean(activeJob)}
+                          onClick={() => void handleResumeJob(latestJob.id)}
+                        >
+                          <Play size={14} aria-hidden="true" /> Resume
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-secondary"
+                          onClick={() => void handleCancelJob(latestJob.id)}
+                        >
+                          Cancel
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          className="btn btn-primary"
+                          disabled={
+                            isBusy ||
+                            isImportingCopies ||
+                            !hasSavedDestination ||
+                            Boolean(savedLocalOverlapError) ||
+                            Boolean(activeJob) ||
+                            step3BlockedByMissingCopies ||
+                            (unavailableCount > 0 && !confirmPartialBackup) ||
+                            (needsRecoveryKey && (!hasUsableRecoveryKey || keyFailedForBackup))
+                          }
+                          onClick={() => void handlePrimaryBackupAction()}
+                        >
+                          <Play size={14} aria-hidden="true" /> {primaryActionLabel}
+                        </button>
+
+                        {latestCompletedSnapshotId && !hasCurrentAttemptIssue && (
+                          <button
+                            type="button"
+                            className="btn btn-secondary"
+                            disabled={
+                              isBusy ||
+                              isCheckingBackup ||
+                              !currentTargetKey ||
+                              isDestinationDisconnected ||
+                              (needsRecoveryKey && !hasUsableRecoveryKey)
+                            }
+                            onClick={() =>
+                              void handleVerifyRecoveryPoint(latestCompletedSnapshotId)
+                            }
+                          >
+                            <ShieldCheck size={14} aria-hidden="true" /> Verify backup
+                          </button>
+                        )}
+                      </>
+                    )}
+                  </div>
+
+                  {renderHistoryDrawer()}
+                </div>
+              </article>
+            )}
+
+            {/* STEP 4: Backup verified */}
+            {hasLoadedInitialState && backupWizardStep === 'verified' && (
+              <article className="backup-step-card" aria-labelledby="backup-step-4-title">
+                <div className="backup-step-header">
+                  <div className="backup-step-title-group">
+                    <span className="backup-step-badge backup-step-badge-done">
+                      <CheckCircle2 size={14} aria-hidden="true" />
+                    </span>
+                    <h3
+                      id="backup-step-4-title"
+                      ref={step4HeadingRef}
+                      className="backup-step-heading-focus"
+                      tabIndex={-1}
+                    >
+                      Backup verified{' '}
+                      <HelpPill
+                        term="Backup verified"
+                        explanation="After saving your backup, Personal Vault checks each piece so you know it can be opened and restored cleanly."
+                      />
+                    </h3>
+                    <StepBadge state="backup_verified" />
                   </div>
                   <button
                     type="button"
                     className="btn btn-secondary"
-                    disabled={repoLoadState === 'loading'}
-                    onClick={() => {
-                      void refreshState()
-                      if (
-                        selectedDestination.kind === 'google_drive' &&
-                        selectedDestination.targetPath
-                      ) {
-                        void loadRecoveryPointsForTarget({
-                          destinationKind: 'google_drive',
-                          driveFolderId: selectedDestination.targetPath
-                        })
-                      } else if (repoDir.trim()) {
-                        void loadRecoveryPointsForDir(repoDir)
-                      }
-                    }}
-                    aria-label="Refresh backup history"
+                    aria-expanded={showLatestDetails}
+                    onClick={() => setShowLatestDetails((prev) => !prev)}
                   >
-                    <RefreshCw size={14} aria-hidden="true" /> Refresh
+                    {showLatestDetails ? (
+                      <ChevronDown size={14} aria-hidden="true" />
+                    ) : (
+                      <ChevronRight size={14} aria-hidden="true" />
+                    )}
+                    Show details
                   </button>
                 </div>
 
-                {repoLoadState === 'error' && repoLoadError && (
-                  <div className="backup-callout backup-callout-warning">
-                    <AlertTriangle size={16} aria-hidden="true" />
-                    <span>
-                      {isRateLimitedJobOrError(null, repoLoadError)
-                        ? getRateLimitUserMessage(repoLoadError)
-                        : `This backup location is currently disconnected (${repoLoadError}). Reconnect it to check past backups.`}
-                    </span>
+                <div className="backup-step-body">
+                  {verifiedBatchEntries.length > 0 ? (
+                    <div
+                      className="backup-summary-headline backup-summary-headline-success backup-job-notice backup-job-notice-success"
+                      role="status"
+                    >
+                      <CheckCircle2 size={18} aria-hidden="true" />
+                      <div className="backup-callout-content">
+                        {verifiedBatchEntries.map((entry) => {
+                          const vCount = entry.verifiedFileCount ?? readyCopyCount
+                          const nWord = getMediaNoun(backupSummary, vCount)
+                          return (
+                            <span key={entry.destinationId}>
+                              {vCount > 0 && !entry.isCatalogOnly
+                                ? `${vCount} ${nWord} backed up and checked in ${entry.destinationName}.`
+                                : `Library information backed up to ${entry.destinationName}.`}
+                            </span>
+                          )
+                        })}
+                      </div>
+                      <span className="backup-verified-pill">
+                        <ShieldCheck size={14} aria-hidden="true" />
+                        Backup verified
+                      </span>
+                    </div>
+                  ) : (
+                    <div
+                      className="backup-summary-headline backup-summary-headline-success backup-job-notice backup-job-notice-success"
+                      role="status"
+                    >
+                      <CheckCircle2 size={18} aria-hidden="true" />
+                      <span>
+                        {(() => {
+                          const vCount =
+                            latestVerifiedInfo?.result.verifiedFileCount ?? readyCopyCount
+                          const destNameLabel = selectedDestination?.name ?? 'your backup location'
+                          if (latestVerifiedInfo?.isCatalogOnly || vCount === 0) {
+                            return `Library information backed up to ${destNameLabel}. (0 photo copies included.)`
+                          }
+                          if (latestVerifiedInfo?.wasPartial) {
+                            const leftOut = latestVerifiedInfo.missingCount ?? unavailableCount
+                            return `${vCount} ${getMediaNoun(backupSummary, vCount)} backed up to ${destNameLabel} (${leftOut} unreachable ${leftOut === 1 ? 'file was' : 'files were'} not included). We checked every saved copy.`
+                          }
+                          return `${vCount} ${getMediaNoun(backupSummary, vCount)} backed up to ${destNameLabel}. We checked every saved copy and all ${vCount} match.`
+                        })()}
+                      </span>
+                      {latestVerifiedInfo && (
+                        <span className="backup-verified-pill">
+                          <ShieldCheck size={14} aria-hidden="true" />
+                          Backup verified on {formatTimestamp(latestVerifiedInfo.verifiedAtMs)}
+                        </span>
+                      )}
+                    </div>
+                  )}
+
+                  {showLatestDetails && latestVerifiedInfo && (
+                    <div className="backup-details-drawer">
+                      <div>
+                        <span>Checked items: </span>
+                        <code>{latestVerifiedInfo.result.verifiedFileCount}</code>
+                      </div>
+                      {latestCompletedSnapshotId && (
+                        <div>
+                          <span>Backup ID: </span>
+                          <code>{latestCompletedSnapshotId}</code>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  <div className="backup-action-cluster">
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      onClick={() => {
+                        setBackupWizardStep('review_backup')
+                        focusBackupStepHeading('review_backup')
+                      }}
+                    >
+                      Back up again
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      onClick={handleSwitchToRecoverMode}
+                    >
+                      <RotateCcw size={14} aria-hidden="true" /> Restore a backup
+                    </button>
                   </div>
-                )}
 
-                {historyItems.length === 0 ? (
-                  <p className="backup-muted-note">No backups saved here yet.</p>
-                ) : (
-                  <ul className="backup-history-list">
-                    {historyItems.map((item) => {
-                      const { job, rp, snapshotId } = item
-                      const isExpanded = Boolean(expandedDetails[item.key])
-                      const verifiedInfo = currentTargetKey
-                        ? (verifiedByKey[`${currentTargetKey}::${snapshotId}`] ?? null)
-                        : null
-
-                      return (
-                        <li key={item.key} className="backup-history-item">
-                          <div className="backup-history-row">
-                            <div className="backup-history-primary">
-                              <div className="backup-history-title">
-                                <span>{formatTimestamp(item.timestampMs)}</span>
-                                {job ? (
-                                  <span
-                                    className={`${getStatusPillClass(job.status)} backup-status-pill-cap`}
-                                    data-testid={`backup-job-status-${job.id}`}
-                                  >
-                                    {job.status}
-                                  </span>
-                                ) : (
-                                  <span
-                                    className={
-                                      rp?.isComplete
-                                        ? 'backup-status-pill backup-status-pill-success'
-                                        : 'backup-status-pill backup-status-pill-warn'
-                                    }
-                                  >
-                                    {rp?.isComplete ? 'Saved' : 'Incomplete'}
-                                  </span>
-                                )}
-                                {verifiedInfo && (
-                                  <span className="backup-verified-pill">
-                                    <ShieldCheck size={12} aria-hidden="true" />
-                                    Backup verified on {formatTimestamp(verifiedInfo.verifiedAtMs)}
-                                  </span>
-                                )}
-                              </div>
-                              <div className="backup-history-meta">
-                                {item.destinationName} •{' '}
-                                {rp
-                                  ? formatSavedCopyCount(rp.vaultCopyCount, {
-                                      isLockedEncrypted: isLockedEncryptedSnapshot(rp),
-                                      hasVaultName: rp.vaultName !== null
-                                    })
-                                  : 'Connect this location to view saved copies'}
-                              </div>
-                            </div>
-
-                            <div className="backup-history-actions">
-                              <button
-                                type="button"
-                                className="btn btn-secondary"
-                                aria-expanded={isExpanded}
-                                onClick={() =>
-                                  setExpandedDetails((prev) => ({
-                                    ...prev,
-                                    [item.key]: !prev[item.key]
-                                  }))
-                                }
-                              >
-                                {isExpanded ? (
-                                  <ChevronDown size={14} aria-hidden="true" />
-                                ) : (
-                                  <ChevronRight size={14} aria-hidden="true" />
-                                )}
-                                Show details
-                              </button>
-                            </div>
-                          </div>
-
-                          {isExpanded && (
-                            <div className="backup-details-drawer">
-                              <div>
-                                <span>Backup ID: </span>
-                                <code>{snapshotId}</code>
-                              </div>
-                              <div>
-                                <span>Backup parts: </span>
-                                <code>
-                                  {job
-                                    ? `${job.completedObjectCount}/${job.totalObjectCount}`
-                                    : (rp?.totalObjectCount ?? '—')}
-                                </code>
-                              </div>
-                              {job && (
-                                <div>
-                                  <span>New / Reused: </span>
-                                  <code>
-                                    new: {job.writtenChunkCount}, reused: {job.reusedChunkCount}
-                                  </code>
-                                </div>
-                              )}
-                              <div>
-                                <span>Total size: </span>
-                                <code>
-                                  {formatSizeMbGb(
-                                    job?.totalLogicalBytes ?? rp?.totalLogicalBytes ?? null
-                                  )}
-                                </code>
-                              </div>
-                            </div>
-                          )}
-                        </li>
-                      )
-                    })}
-                  </ul>
-                )}
+                  {renderHistoryDrawer()}
+                </div>
               </article>
             )}
+
+            {/* Compact upcoming steps below the active Backup step */}
+            {hasLoadedInitialState &&
+              backupWizardStep !== 'overview' &&
+              backupWizardStep !== 'verified' && (
+                <div className="backup-completed-summary" aria-label="Upcoming steps">
+                  {backupWizardStep === 'choose_destination' &&
+                    (!hasSavedDestination || needsRecoveryKey) && (
+                      <div className="backup-summary-chip">
+                        <div className="backup-summary-chip-main">
+                          <span>
+                            <strong>2. Recovery key (when required)</strong>{' '}
+                            <HelpPill
+                              term="Recovery key"
+                              explanation="A recovery key locks your encrypted backup so only you can open it. Keep a copy off this computer so you can still restore if something happens to your PC."
+                            />
+                          </span>
+                        </div>
+                        <StepBadge state="upcoming" />
+                      </div>
+                    )}
+
+                  {(backupWizardStep === 'choose_destination' ||
+                    backupWizardStep === 'recovery_key') && (
+                    <div className="backup-summary-chip">
+                      <div className="backup-summary-chip-main">
+                        <span>
+                          <strong>3. Review and back up</strong>{' '}
+                          <HelpPill
+                            term="What’s included"
+                            explanation="Backups save verified local copies of your media along with your tags, ratings, and notes. Your original files stay untouched where they are."
+                          />
+                        </span>
+                      </div>
+                      <StepBadge state="upcoming" />
+                    </div>
+                  )}
+
+                  <div className="backup-summary-chip">
+                    <div className="backup-summary-chip-main">
+                      <span>
+                        <strong>4. Backup verified</strong>{' '}
+                        <HelpPill
+                          term="Backup verified"
+                          explanation="After saving your backup, Personal Vault checks each piece so you know it can be opened and restored cleanly."
+                        />
+                      </span>
+                    </div>
+                    <StepBadge state="upcoming" />
+                  </div>
+                </div>
+              )}
           </div>
         )}
 
@@ -4296,284 +5566,352 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
               </span>
             </div>
 
-            {/* Step 1: Choose a backup */}
-            <article className="backup-step-card" aria-labelledby="recover-step-1-title">
-              <div className="backup-step-header">
-                <div className="backup-step-title-group">
-                  <span
-                    className={`backup-step-badge${
-                      recoverStep1State === 'done' ? ' backup-step-badge-done' : ''
-                    }`}
-                  >
-                    {recoverStep1State === 'done' ? (
-                      <CheckCircle2 size={14} aria-hidden="true" />
-                    ) : (
-                      '1'
-                    )}
-                  </span>
-                  <h3 id="recover-step-1-title">Choose a backup</h3>
-                  <StepBadge state={recoverStep1State} />
-                </div>
+            {/* Completed Restore summary bars above expanded step */}
+            {recoverWizardStep !== 'choose_backup' && selectedRestoreChoice && (
+              <div className="backup-completed-summary" aria-label="Completed restore steps">
+                <CompletedStepBar
+                  label="1. Backup"
+                  summary={`${formatTimestamp(selectedRestoreChoice.completedAtMs ?? selectedRestoreChoice.createdAtMs)} from ${
+                    useCustomRestoreSource
+                      ? restoreRepoDir
+                      : (selectedDestination?.name ?? restoreLoadedRepoDir)
+                  }`}
+                  badge="done"
+                  onChange={
+                    recoverWizardStep === 'recovered'
+                      ? undefined
+                      : () => {
+                          setRecoverWizardStep('choose_backup')
+                          focusRecoverStepHeading('choose_backup')
+                        }
+                  }
+                />
 
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  onClick={() => {
-                    setUseCustomRestoreSource((prev) => {
-                      const next = !prev
-                      restoreLoadSeqRef.current += 1
-                      if (!next) {
-                        setRestoreRepoDir(repoDir)
-                        if (repoLoadState === 'loaded' && currentTargetKey) {
-                          setRestoreRecoveryPoints(recoveryPoints)
-                          setRestoreLoadedRepoDir(currentTargetKey)
-                          setSelectedRestoreSnapshotId(
-                            recoveryPoints.find((rp) => rp.isComplete)?.snapshotId ?? ''
-                          )
-                        } else {
+                {(recoverWizardStep === 'confirm_restore' || recoverWizardStep === 'recovered') && (
+                  <CompletedStepBar
+                    label="2. Recovery key"
+                    summary={
+                      recoverWizardStep === 'recovered'
+                        ? 'Key accepted'
+                        : !restoreRequiresKey
+                          ? 'Skipped (unencrypted backup)'
+                          : 'Key entered — will check when restoring'
+                    }
+                    badge={
+                      recoverWizardStep === 'recovered' || !restoreRequiresKey
+                        ? 'done'
+                        : 'key_entered'
+                    }
+                    onChange={
+                      recoverWizardStep !== 'recovered' && restoreRequiresKey
+                        ? () => {
+                            setRecoverWizardStep('enter_key')
+                            focusRecoverStepHeading('enter_key')
+                          }
+                        : undefined
+                    }
+                  />
+                )}
+              </div>
+            )}
+
+            {/* RECOVER STEP 1: Choose a backup */}
+            {recoverWizardStep === 'choose_backup' && (
+              <article className="backup-step-card" aria-labelledby="recover-step-1-title">
+                <div className="backup-step-header">
+                  <div className="backup-step-title-group">
+                    <span className="backup-step-badge">1</span>
+                    <h3
+                      id="recover-step-1-title"
+                      ref={recoverStep1HeadingRef}
+                      className="backup-step-heading-focus"
+                      tabIndex={-1}
+                    >
+                      Choose a backup
+                    </h3>
+                    <StepBadge
+                      state={
+                        isRestoreSourceSynced && selectedRestoreChoice ? 'ready' : 'action_needed'
+                      }
+                    />
+                  </div>
+
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    onClick={() => {
+                      setUseCustomRestoreSource((prev) => {
+                        const next = !prev
+                        restoreLoadSeqRef.current += 1
+                        if (!next) {
+                          setRestoreRepoDir(repoDir)
+                          if (repoLoadState === 'loaded' && currentTargetKey) {
+                            setRestoreRecoveryPoints(recoveryPoints)
+                            setRestoreLoadedRepoDir(currentTargetKey)
+                            setSelectedRestoreSnapshotId(
+                              recoveryPoints.find((rp) => rp.isComplete)?.snapshotId ?? ''
+                            )
+                          } else {
+                            setRestoreRecoveryPoints([])
+                            setRestoreLoadedRepoDir('')
+                            setSelectedRestoreSnapshotId('')
+                          }
+                        } else if (
+                          (restoreRepoDir.trim() ? `dir:${restoreRepoDir.trim()}` : '') !==
+                          restoreLoadedRepoDir.trim()
+                        ) {
                           setRestoreRecoveryPoints([])
                           setRestoreLoadedRepoDir('')
                           setSelectedRestoreSnapshotId('')
                         }
-                      } else if (
-                        (restoreRepoDir.trim() ? `dir:${restoreRepoDir.trim()}` : '') !==
-                        restoreLoadedRepoDir.trim()
-                      ) {
-                        setRestoreRecoveryPoints([])
-                        setRestoreLoadedRepoDir('')
-                        setSelectedRestoreSnapshotId('')
-                      }
-                      return next
-                    })
-                  }}
-                >
-                  {useCustomRestoreSource
-                    ? 'Use saved backup location'
-                    : 'Choose another backup folder'}
-                </button>
-              </div>
+                        return next
+                      })
+                    }}
+                  >
+                    {useCustomRestoreSource
+                      ? 'Use saved backup location'
+                      : 'Choose another backup folder'}
+                  </button>
+                </div>
 
-              <div className="backup-step-body">
-                {useCustomRestoreSource ? (
-                  <div className="backup-field-row">
-                    <label style={{ flex: 1, minWidth: '240px' }}>
-                      Backup folder
-                      <input
-                        type="text"
-                        value={restoreRepoDir}
-                        onChange={(e) => {
-                          setRestoreRepoDir(e.target.value)
-                          restoreLoadSeqRef.current += 1
-                          setRestoreRecoveryPoints([])
-                          setRestoreLoadedRepoDir('')
-                          setSelectedRestoreSnapshotId('')
-                          setRestoreError(null)
-                        }}
-                        placeholder="E:\PersonalVaultBackup"
-                        style={{ width: '100%' }}
-                      />
-                    </label>
-                    <button
-                      type="button"
-                      className="btn btn-secondary"
-                      onClick={() =>
-                        void handleBrowseFolder('Choose your backup folder', (dir) => {
-                          setRestoreRepoDir(dir)
-                          void loadRecoveryPointsForDir(dir, true)
-                        })
-                      }
-                    >
-                      <FolderOpen size={14} aria-hidden="true" /> Browse…
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-primary"
-                      disabled={!restoreRepoDir.trim() || isBusy}
-                      onClick={() => void loadRecoveryPointsForDir(restoreRepoDir, true)}
-                    >
-                      <RefreshCw size={14} aria-hidden="true" /> Load backups
-                    </button>
-                  </div>
-                ) : selectedDestination ? (
-                  <div className="backup-inline-confirm" role="status">
-                    <CheckCircle2 size={15} aria-hidden="true" />
-                    <span>
-                      Checking backups in <strong>{selectedDestination.name}</strong> (
-                      {getDestinationLocationLabel(selectedDestination)})
-                    </span>
-                  </div>
-                ) : (
-                  <div className="backup-action-cluster">
-                    {driveAvailable && !isDriveConnected && (
-                      <button
-                        type="button"
-                        className="btn btn-primary"
-                        disabled={isBusy}
-                        onClick={() => void handleConnectGoogleDrive()}
-                      >
-                        <LogIn size={14} aria-hidden="true" /> Connect Google Drive to find backups
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      className="btn btn-secondary"
-                      onClick={() => setUseCustomRestoreSource(true)}
-                    >
-                      <FolderOpen size={14} aria-hidden="true" /> Choose a backup folder on this
-                      computer
-                    </button>
-                  </div>
-                )}
-
-                {isRestoreSourceDisconnected && (
-                  <div className="backup-callout backup-callout-error" role="alert">
-                    <XCircle size={16} aria-hidden="true" />
-                    <div className="backup-callout-content">
-                      <span>
-                        {isRateLimitedJobOrError(null, repoLoadError)
-                          ? getRateLimitUserMessage(repoLoadError)
-                          : `Backup location is disconnected (${repoLoadError}).`}
-                      </span>
+                <div className="backup-step-body">
+                  {useCustomRestoreSource ? (
+                    <div className="backup-field-row">
+                      <label style={{ flex: 1, minWidth: '240px' }}>
+                        Backup folder
+                        <input
+                          type="text"
+                          value={restoreRepoDir}
+                          onChange={(e) => {
+                            setRestoreRepoDir(e.target.value)
+                            restoreLoadSeqRef.current += 1
+                            setRestoreRecoveryPoints([])
+                            setRestoreLoadedRepoDir('')
+                            setSelectedRestoreSnapshotId('')
+                            setRestoreError(null)
+                          }}
+                          placeholder="E:\PersonalVaultBackup"
+                          style={{ width: '100%' }}
+                        />
+                      </label>
                       <button
                         type="button"
                         className="btn btn-secondary"
+                        onClick={() =>
+                          void handleBrowseFolder('Choose your backup folder', (dir) => {
+                            setRestoreRepoDir(dir)
+                            desiredRestoreKeyRef.current = `dir:${dir}`
+                            void loadRecoveryPointsForDir(dir, true)
+                          })
+                        }
+                      >
+                        <FolderOpen size={14} aria-hidden="true" /> Browse…
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        disabled={!restoreRepoDir.trim() || isBusy}
                         onClick={() => {
-                          if (
-                            selectedDestination?.kind === 'google_drive' &&
-                            selectedDestination.targetPath
-                          ) {
-                            void loadRecoveryPointsForTarget({
-                              destinationKind: 'google_drive',
-                              driveFolderId: selectedDestination.targetPath
-                            })
-                          } else if (repoDir.trim()) {
-                            void loadRecoveryPointsForDir(repoDir)
-                          }
+                          desiredRestoreKeyRef.current = `dir:${restoreRepoDir.trim()}`
+                          void loadRecoveryPointsForDir(restoreRepoDir, true)
                         }}
                       >
-                        Retry
+                        <RefreshCw size={14} aria-hidden="true" /> Load backups
                       </button>
                     </div>
-                  </div>
-                )}
-
-                {restoreSourceNeedsReload && (
-                  <div className="backup-callout backup-callout-warning" role="status">
-                    <AlertTriangle size={16} aria-hidden="true" />
-                    <span>Click Load backups to view backups in this folder.</span>
-                  </div>
-                )}
-
-                {isRestoreSourceSynced && restoreRecoveryPoints.length === 0 ? (
-                  <p className="backup-muted-note">No backups found in this location yet.</p>
-                ) : (
-                  <div
-                    className="backup-restore-choice-list"
-                    role="radiogroup"
-                    aria-label="Backups"
-                  >
-                    {restoreRecoveryPoints.map((rp, index) => {
-                      const isSelected = rp.snapshotId === selectedRestoreSnapshotId
-                      const verifiedInfo = desiredRestoreKey
-                        ? (verifiedByKey[`${desiredRestoreKey}::${rp.snapshotId}`] ?? null)
-                        : null
-                      return (
-                        <label
-                          key={rp.snapshotId}
-                          className={`backup-restore-choice${
-                            isSelected ? ' backup-restore-choice-selected' : ''
-                          }`}
+                  ) : selectedDestination ? (
+                    <div className="backup-inline-confirm" role="status">
+                      <CheckCircle2 size={15} aria-hidden="true" />
+                      <span>
+                        Looking for backups in <strong>{selectedDestination.name}</strong> (
+                        {getDestinationLocationLabel(selectedDestination)})
+                      </span>
+                    </div>
+                  ) : (
+                    <div className="backup-action-cluster">
+                      {driveAvailable && !isDriveConnected && (
+                        <button
+                          type="button"
+                          className="btn btn-primary"
+                          disabled={isBusy}
+                          onClick={() => void handleConnectGoogleDrive()}
                         >
-                          <div className="backup-restore-choice-main">
-                            <input
-                              type="radio"
-                              name="restore-snapshot"
-                              disabled={!rp.isComplete}
-                              checked={isSelected}
-                              onChange={() => {
-                                setSelectedRestoreSnapshotId(rp.snapshotId)
-                                setRestoreKeyError(null)
-                                setRestoreError(null)
-                              }}
-                            />
-                            <div>
-                              <div className="backup-restore-choice-title">
-                                <strong>
-                                  {formatTimestamp(rp.completedAtMs ?? rp.createdAtMs)}
-                                </strong>
-                                {index === 0 && rp.isComplete && (
-                                  <span className="backup-latest-pill">Latest backup</span>
-                                )}
-                              </div>
-                              <div className="backup-restore-choice-sub">
-                                {formatSavedCopyCount(rp.vaultCopyCount, {
-                                  isLockedEncrypted: isLockedEncryptedSnapshot(rp),
-                                  hasVaultName: rp.vaultName !== null
-                                })}
-                                {rp.vaultName ? ` (${rp.vaultName})` : ''} •{' '}
-                                {formatSizeMbGb(rp.totalLogicalBytes)}
+                          <LogIn size={14} aria-hidden="true" /> Connect Google Drive to find
+                          backups
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        onClick={() => setUseCustomRestoreSource(true)}
+                      >
+                        <FolderOpen size={14} aria-hidden="true" /> Choose a backup folder on this
+                        computer
+                      </button>
+                    </div>
+                  )}
+
+                  {isRestoreSourceDisconnected && (
+                    <div className="backup-callout backup-callout-error" role="alert">
+                      <XCircle size={16} aria-hidden="true" />
+                      <div className="backup-callout-content">
+                        <span>
+                          {isRateLimitedJobOrError(null, repoLoadError)
+                            ? getRateLimitUserMessage(repoLoadError)
+                            : `Backup location is disconnected (${repoLoadError}).`}
+                        </span>
+                        <button
+                          type="button"
+                          className="btn btn-secondary"
+                          onClick={() => {
+                            if (
+                              selectedDestination?.kind === 'google_drive' &&
+                              selectedDestination.targetPath
+                            ) {
+                              void loadRecoveryPointsForTarget({
+                                destinationKind: 'google_drive',
+                                driveFolderId: selectedDestination.targetPath
+                              })
+                            } else if (repoDir.trim()) {
+                              void loadRecoveryPointsForDir(repoDir)
+                            }
+                          }}
+                        >
+                          Retry
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {restoreSourceNeedsReload && (
+                    <div className="backup-callout backup-callout-warning" role="status">
+                      <AlertTriangle size={16} aria-hidden="true" />
+                      <span>Click Load backups to view backups in this folder.</span>
+                    </div>
+                  )}
+
+                  {isRestoreSourceSynced && restoreRecoveryPoints.length === 0 ? (
+                    <p className="backup-muted-note">No backups found in this location yet.</p>
+                  ) : (
+                    <div
+                      className="backup-restore-choice-list"
+                      role="radiogroup"
+                      aria-label="Backups"
+                    >
+                      {restoreRecoveryPoints.map((rp, index) => {
+                        const isSelected = rp.snapshotId === selectedRestoreSnapshotId
+                        const verifiedInfo = desiredRestoreKey
+                          ? (verifiedByKey[`${desiredRestoreKey}::${rp.snapshotId}`] ?? null)
+                          : null
+                        return (
+                          <label
+                            key={rp.snapshotId}
+                            className={`backup-restore-choice${
+                              isSelected ? ' backup-restore-choice-selected' : ''
+                            }`}
+                          >
+                            <div className="backup-restore-choice-main">
+                              <input
+                                type="radio"
+                                name="restore-snapshot"
+                                disabled={!rp.isComplete}
+                                checked={isSelected}
+                                onChange={() => {
+                                  setSelectedRestoreSnapshotId(rp.snapshotId)
+                                  setRestoreKeyError(null)
+                                  setRestoreError(null)
+                                }}
+                              />
+                              <div>
+                                <div className="backup-restore-choice-title">
+                                  <strong>
+                                    {formatTimestamp(rp.completedAtMs ?? rp.createdAtMs)}
+                                  </strong>
+                                  {index === 0 && rp.isComplete && (
+                                    <span className="backup-latest-pill">Latest backup</span>
+                                  )}
+                                </div>
+                                <div className="backup-restore-choice-sub">
+                                  {formatSavedCopyCount(rp.vaultCopyCount, {
+                                    isLockedEncrypted: isLockedEncryptedSnapshot(rp),
+                                    hasVaultName: rp.vaultName !== null
+                                  })}
+                                  {rp.vaultName ? ` (${rp.vaultName})` : ''} •{' '}
+                                  {formatSizeMbGb(rp.totalLogicalBytes)}
+                                </div>
                               </div>
                             </div>
-                          </div>
-                          {verifiedInfo && (
-                            <span className="backup-verified-pill">
-                              <ShieldCheck size={12} aria-hidden="true" />
-                              Backup verified
-                            </span>
-                          )}
-                        </label>
-                      )
-                    })}
+                            {verifiedInfo && (
+                              <span className="backup-verified-pill">
+                                <ShieldCheck size={12} aria-hidden="true" />
+                                Backup verified
+                              </span>
+                            )}
+                          </label>
+                        )
+                      })}
+                    </div>
+                  )}
+
+                  <div className="backup-action-cluster">
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      disabled={!isRestoreSourceSynced || !selectedRestoreChoice}
+                      onClick={() => {
+                        const nextStep: RecoverWizardStep = restoreRequiresKey
+                          ? 'enter_key'
+                          : 'confirm_restore'
+                        setRecoverWizardStep(nextStep)
+                        focusRecoverStepHeading(nextStep)
+                      }}
+                    >
+                      Continue
+                    </button>
+                    <span className="backup-inline-hint">
+                      {restoreRequiresKey
+                        ? 'Next: enter your recovery key to unlock this backup.'
+                        : 'Next: choose where to restore and open your recovered library.'}
+                    </span>
                   </div>
-                )}
-              </div>
-            </article>
+                </div>
+              </article>
+            )}
 
-            {/* Step 2: Enter your recovery key */}
-            <article className="backup-step-card" aria-labelledby="recover-step-2-title">
-              <div className="backup-step-header">
-                <div className="backup-step-title-group">
-                  <span
-                    className={`backup-step-badge${
-                      recoverStep2State === 'done' ? ' backup-step-badge-done' : ''
-                    }`}
-                  >
-                    {recoverStep2State === 'done' ? (
-                      <CheckCircle2 size={14} aria-hidden="true" />
-                    ) : (
-                      '2'
-                    )}
-                  </span>
-                  <h3 id="recover-step-2-title">
-                    Enter your recovery key{' '}
-                    <HelpPill
-                      term="Recovery key"
-                      explanation="Encrypted backups require the recovery key or phrase created when backing up. Personal Vault checks it once and keeps it out of logs and settings."
+            {/* RECOVER STEP 2: Enter recovery key (only when encrypted) */}
+            {recoverWizardStep === 'enter_key' && restoreRequiresKey && (
+              <article className="backup-step-card" aria-labelledby="recover-step-2-title">
+                <div className="backup-step-header">
+                  <div className="backup-step-title-group">
+                    <span className="backup-step-badge">2</span>
+                    <h3
+                      id="recover-step-2-title"
+                      ref={recoverStep2HeadingRef}
+                      className="backup-step-heading-focus"
+                      tabIndex={-1}
+                    >
+                      Enter your recovery key{' '}
+                      <HelpPill
+                        term="Recovery key"
+                        explanation="Encrypted backups require the recovery key or phrase created when backing up. Personal Vault checks it once and keeps it out of logs and settings."
+                      />
+                    </h3>
+                    <StepBadge
+                      state={
+                        restoreKeyError
+                          ? 'action_needed'
+                          : restoreRecoverySecret.trim()
+                            ? 'key_entered'
+                            : 'action_needed'
+                      }
                     />
-                  </h3>
-                  <StepBadge state={recoverStep2State} />
+                  </div>
                 </div>
-              </div>
 
-              {!isRecoverStep1Done ? (
-                <p className="backup-step-compact-note">Choose a backup in Step 1 first.</p>
-              ) : restoreResult ? (
-                <div className="backup-inline-confirm" role="status">
-                  <CheckCircle2 size={16} aria-hidden="true" />
-                  <span>
-                    <strong>Key accepted</strong>
-                  </span>
-                </div>
-              ) : !restoreRequiresKey ? (
-                <div className="backup-inline-confirm" role="status">
-                  <CheckCircle2 size={16} aria-hidden="true" />
-                  <span>No recovery key needed for this unencrypted local backup.</span>
-                </div>
-              ) : (
                 <div className="backup-step-body">
                   <p className="backup-step-guidance">
-                    Enter your recovery key or original recovery phrase once to unlock and verify
-                    your backup.
+                    Enter your recovery key or original phrase. Personal Vault will verify it when
+                    you restore.
                   </p>
                   <div className="backup-field-row">
                     <label style={{ flex: 1, minWidth: '240px' }}>
@@ -4611,9 +5949,9 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
                   </div>
 
                   {restoreRecoverySecret.trim() && !restoreKeyError && !isRecovering && (
-                    <div className="backup-inline-confirm" role="status">
-                      <CheckCircle2 size={15} aria-hidden="true" />
-                      <span>Click Recover my library to check your key and open your backup.</span>
+                    <div className="backup-quiet-note" role="status">
+                      <KeyRound size={14} aria-hidden="true" />
+                      <span>Click Continue, then Recover my library to check your key.</span>
                     </div>
                   )}
 
@@ -4623,148 +5961,139 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
                       <span>{restoreKeyError}</span>
                     </div>
                   )}
-                </div>
-              )}
-            </article>
 
-            {/* Step 3: Recover & open recovered library */}
-            <article className="backup-step-card" aria-labelledby="recover-step-3-title">
-              <div className="backup-step-header">
-                <div className="backup-step-title-group">
-                  <span
-                    className={`backup-step-badge${
-                      recoverStep3State === 'done' ? ' backup-step-badge-done' : ''
-                    }`}
-                  >
-                    {recoverStep3State === 'done' ? (
-                      <CheckCircle2 size={14} aria-hidden="true" />
-                    ) : (
-                      '3'
-                    )}
-                  </span>
-                  <h3 id="recover-step-3-title">
-                    Recover &amp; open recovered library{' '}
-                    <HelpPill
-                      term="Open recovered library"
-                      explanation="Launches a separate Personal Vault window showing your recovered photos and library without changing or replacing your active library."
-                    />
-                  </h3>
-                  <StepBadge state={recoverStep3State} />
+                  <div className="backup-action-cluster">
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      disabled={!restoreRecoverySecret.trim() || Boolean(restoreKeyError)}
+                      onClick={() => {
+                        setRecoverWizardStep('confirm_restore')
+                        focusRecoverStepHeading('confirm_restore')
+                      }}
+                    >
+                      Continue
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      onClick={() => {
+                        setRecoverWizardStep('choose_backup')
+                        focusRecoverStepHeading('choose_backup')
+                      }}
+                    >
+                      Back
+                    </button>
+                  </div>
                 </div>
-              </div>
+              </article>
+            )}
 
-              {!isRecoverStep1Done ? (
-                <p className="backup-step-compact-note">Choose a backup in Step 1 first.</p>
-              ) : (
+            {/* RECOVER STEP 3: Restore backup */}
+            {recoverWizardStep === 'confirm_restore' && (
+              <article className="backup-step-card" aria-labelledby="recover-step-3-title">
+                <div className="backup-step-header">
+                  <div className="backup-step-title-group">
+                    <span className="backup-step-badge">{restoreRequiresKey ? '3' : '2'}</span>
+                    <h3
+                      id="recover-step-3-title"
+                      ref={recoverStep3HeadingRef}
+                      className="backup-step-heading-focus"
+                      tabIndex={-1}
+                    >
+                      Restore backup{' '}
+                      <HelpPill
+                        term="Open recovered library"
+                        explanation="Launches a separate Personal Vault window showing your recovered photos and library without changing or replacing your active library."
+                      />
+                    </h3>
+                    <StepBadge state={isRecovering ? 'copying_photos' : 'ready'} />
+                  </div>
+                </div>
+
                 <div className="backup-step-body">
-                  {!restoreResult && (
-                    <>
-                      <div className="backup-inline-confirm" role="status">
-                        <CheckCircle2 size={15} aria-hidden="true" />
-                        <span>
-                          {useCustomRestorePath
-                            ? 'Saving recovered library to your custom folder below.'
-                            : 'Personal Vault will place the recovered library in a separate app-managed folder automatically.'}
-                        </span>
-                      </div>
+                  <div className="backup-inline-confirm" role="status">
+                    <CheckCircle2 size={15} aria-hidden="true" />
+                    <span>
+                      {useCustomRestorePath
+                        ? 'Saving recovered library to your custom folder below.'
+                        : 'Personal Vault will restore into a separate automatic folder so your current library stays untouched.'}
+                    </span>
+                  </div>
 
-                      <div>
+                  <div>
+                    <button
+                      type="button"
+                      className="backup-link-btn"
+                      aria-expanded={useCustomRestorePath}
+                      onClick={() => setUseCustomRestorePath((prev) => !prev)}
+                    >
+                      {useCustomRestorePath
+                        ? 'Use automatic restore location'
+                        : 'Advanced: Choose a custom restore location'}
+                    </button>
+                  </div>
+
+                  {useCustomRestorePath && (
+                    <div className="backup-step-body">
+                      <div className="backup-field-row">
+                        <label style={{ flex: 1, minWidth: '240px' }}>
+                          Restore Location
+                          <input
+                            type="text"
+                            value={restoreLocationDir}
+                            onChange={(e) => setRestoreLocationDir(e.target.value)}
+                            placeholder="D:\PersonalVaultRestored"
+                            style={{ width: '100%' }}
+                          />
+                        </label>
                         <button
                           type="button"
-                          className="backup-link-btn"
-                          aria-expanded={useCustomRestorePath}
-                          onClick={() => setUseCustomRestorePath((prev) => !prev)}
+                          className="btn btn-secondary"
+                          onClick={() =>
+                            void handleBrowseFolder(
+                              'Choose an empty restore folder',
+                              setRestoreLocationDir
+                            )
+                          }
                         >
-                          {useCustomRestorePath
-                            ? 'Use automatic restore location'
-                            : 'Advanced: Choose a custom restore location'}
+                          <FolderOpen size={14} aria-hidden="true" /> Browse…
                         </button>
                       </div>
 
-                      {useCustomRestorePath && (
-                        <div className="backup-step-body">
-                          <div className="backup-field-row">
-                            <label style={{ flex: 1, minWidth: '240px' }}>
-                              Restore Location
-                              <input
-                                type="text"
-                                value={restoreLocationDir}
-                                onChange={(e) => setRestoreLocationDir(e.target.value)}
-                                placeholder="D:\PersonalVaultRestored"
-                                style={{ width: '100%' }}
-                              />
-                            </label>
-                            <button
-                              type="button"
-                              className="btn btn-secondary"
-                              onClick={() =>
-                                void handleBrowseFolder(
-                                  'Choose an empty restore folder',
-                                  setRestoreLocationDir
-                                )
-                              }
-                            >
-                              <FolderOpen size={14} aria-hidden="true" /> Browse…
-                            </button>
+                      {restoreLocationDir.trim() && (
+                        <div className="backup-restore-subfolders">
+                          <div>
+                            <span>Profile: </span>
+                            <code>{joinChildPath(restoreLocationDir, 'profile')}</code>
                           </div>
-
-                          {restoreLocationDir.trim() && (
-                            <div className="backup-restore-subfolders">
-                              <div>
-                                <span>Profile: </span>
-                                <code>{joinChildPath(restoreLocationDir, 'profile')}</code>
-                              </div>
-                              {getSnapshotVaultState(selectedRestoreChoice) !== 'metadata_only' && (
-                                <div>
-                                  <span>Photo copies: </span>
-                                  <code>{joinChildPath(restoreLocationDir, 'vault')}</code>
-                                </div>
-                              )}
+                          {getSnapshotVaultState(selectedRestoreChoice) !== 'metadata_only' && (
+                            <div>
+                              <span>Photo copies: </span>
+                              <code>{joinChildPath(restoreLocationDir, 'vault')}</code>
                             </div>
                           )}
                         </div>
                       )}
+                    </div>
+                  )}
 
-                      <div className="backup-action-cluster">
-                        <button
-                          type="button"
-                          className="btn btn-primary"
-                          disabled={
-                            isBusy ||
-                            isRecovering ||
-                            !isRestoreSourceSynced ||
-                            !selectedRestoreSnapshotId ||
-                            (restoreRequiresKey && !restoreRecoverySecret.trim()) ||
-                            (useCustomRestorePath && !restoreLocationDir.trim())
-                          }
-                          onClick={() => void handleRestoreFiles()}
-                        >
-                          {isRecovering ? (
-                            <>
-                              <Loader2 size={14} className="spin-icon" aria-hidden="true" />{' '}
-                              Checking your key and recovering…
-                            </>
-                          ) : (
-                            <>
-                              <RotateCcw size={14} aria-hidden="true" /> Recover my library
-                            </>
-                          )}
-                        </button>
-                      </div>
+                  <p className="backup-step-guidance">
+                    Clicking <strong>Recover my library</strong>{' '}
+                    {restoreRequiresKey
+                      ? 'checks your recovery key and restores your backed-up library into a new window.'
+                      : 'restores your backed-up library into a new window.'}
+                  </p>
 
-                      {isRecovering && (
-                        <div className="backup-inline-confirm" role="status">
-                          <Loader2 size={15} className="spin-icon" aria-hidden="true" />
-                          <span>Checking your recovery key and restoring your library…</span>
-                        </div>
-                      )}
-
-                      {restoreRequiresKey && !restoreRecoverySecret.trim() && !isRecovering && (
-                        <div className="backup-inline-hint">
-                          Enter your recovery key in Step 2 above to recover this backup.
-                        </div>
-                      )}
-                    </>
+                  {isRecovering && (
+                    <div className="backup-inline-confirm" role="status">
+                      <Loader2 size={15} className="spin-icon" aria-hidden="true" />
+                      <span>
+                        {restoreRequiresKey
+                          ? 'Checking your recovery key and restoring your library…'
+                          : 'Restoring your library…'}
+                      </span>
+                    </div>
                   )}
 
                   {restoreError && (
@@ -4784,110 +6113,199 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
                     </div>
                   )}
 
-                  {restoreResult && (
-                    <div className="backup-restore-result-box" role="status">
-                      <div className="backup-restore-step-header">
-                        <CheckCircle2
-                          size={18}
-                          style={{ color: 'var(--success-text)' }}
-                          aria-hidden="true"
-                        />
-                        <span>
-                          <strong>{formatRecoveredSummaryHeadline(restoreResult)}</strong>
-                        </span>
-                      </div>
+                  <div className="backup-action-cluster">
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      disabled={
+                        isBusy ||
+                        isRecovering ||
+                        !isRestoreSourceSynced ||
+                        !selectedRestoreSnapshotId ||
+                        (restoreRequiresKey && !restoreRecoverySecret.trim()) ||
+                        (useCustomRestorePath && !restoreLocationDir.trim())
+                      }
+                      onClick={() => void handleRestoreFiles()}
+                    >
+                      <RotateCcw size={14} aria-hidden="true" /> Recover my library
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      disabled={isRecovering}
+                      onClick={() => {
+                        const prevStep: RecoverWizardStep = restoreRequiresKey
+                          ? 'enter_key'
+                          : 'choose_backup'
+                        setRecoverWizardStep(prevStep)
+                        focusRecoverStepHeading(prevStep)
+                      }}
+                    >
+                      Back
+                    </button>
+                  </div>
+                </div>
+              </article>
+            )}
 
-                      <p className="backup-muted-note">
-                        Opens your recovered photos in a separate Personal Vault window. Your
-                        original library stays intact.
-                      </p>
+            {/* RECOVER STEP 4: Recovered & Open in separate window */}
+            {recoverWizardStep === 'recovered' && restoreResult && (
+              <article className="backup-step-card" aria-labelledby="recover-step-4-title">
+                <div className="backup-step-header">
+                  <div className="backup-step-title-group">
+                    <span className="backup-step-badge backup-step-badge-done">
+                      <CheckCircle2 size={14} aria-hidden="true" />
+                    </span>
+                    <h3
+                      id="recover-step-4-title"
+                      ref={recoverStep4HeadingRef}
+                      className="backup-step-heading-focus"
+                      tabIndex={-1}
+                    >
+                      Library recovered
+                    </h3>
+                    <StepBadge state="done" />
+                  </div>
+                </div>
 
-                      <div className="backup-action-cluster">
-                        <button
-                          ref={openRecoveredBtnRef}
-                          type="button"
-                          className="btn btn-primary"
-                          disabled={isBusy}
-                          onClick={() => void handleOpenRecoveredLibrary()}
-                        >
-                          <ExternalLink size={14} aria-hidden="true" /> Open recovered library
-                        </button>
-                        <button
-                          type="button"
-                          className="backup-link-btn"
-                          onClick={() => {
-                            setRestoreResult(null)
-                            setOpenLibraryConfirm(null)
-                            setOpenLibraryError(null)
-                            setRestoreKeyError(null)
-                            setShowRestoreDetails(false)
-                          }}
-                        >
-                          Recover another backup
-                        </button>
-                      </div>
+                <div className="backup-restore-result-box" role="status">
+                  <div className="backup-restore-step-header">
+                    <CheckCircle2
+                      size={18}
+                      style={{ color: 'var(--success-text)' }}
+                      aria-hidden="true"
+                    />
+                    <span>
+                      <strong>{formatRecoveredSummaryHeadline(restoreResult)}</strong>
+                    </span>
+                  </div>
 
-                      {openLibraryConfirm && (
-                        <div className="backup-inline-confirm" role="status">
-                          <CheckCircle2 size={15} aria-hidden="true" />
-                          <span>{openLibraryConfirm}</span>
-                        </div>
-                      )}
+                  <p className="backup-muted-note">
+                    Click <strong>Open recovered library</strong> to open these recovered files in a
+                    separate Personal Vault window. Your current library stays untouched.
+                  </p>
 
-                      {openLibraryError && (
-                        <div className="backup-callout backup-callout-error" role="alert">
-                          <XCircle size={16} aria-hidden="true" />
-                          <div className="backup-callout-content">
-                            <span>{openLibraryError}</span>
-                            <button
-                              type="button"
-                              className="btn btn-secondary"
-                              onClick={() => void handleOpenRecoveredLibrary()}
-                            >
-                              Retry
-                            </button>
-                          </div>
-                        </div>
-                      )}
+                  <div className="backup-action-cluster">
+                    <button
+                      ref={openRecoveredBtnRef}
+                      type="button"
+                      className="btn btn-primary"
+                      disabled={isBusy}
+                      onClick={() => void handleOpenRecoveredLibrary()}
+                    >
+                      <ExternalLink size={14} aria-hidden="true" /> Open recovered library
+                    </button>
+                    <button
+                      type="button"
+                      className="backup-link-btn"
+                      onClick={() => {
+                        setRestoreResult(null)
+                        setOpenLibraryConfirm(null)
+                        setOpenLibraryError(null)
+                        setRestoreKeyError(null)
+                        setShowRestoreDetails(false)
+                        setRecoverWizardStep('choose_backup')
+                        focusRecoverStepHeading('choose_backup')
+                      }}
+                    >
+                      Recover another backup
+                    </button>
+                  </div>
 
-                      <div>
+                  {openLibraryConfirm && (
+                    <div className="backup-inline-confirm" role="status">
+                      <CheckCircle2 size={15} aria-hidden="true" />
+                      <span>{openLibraryConfirm}</span>
+                    </div>
+                  )}
+
+                  {openLibraryError && (
+                    <div className="backup-callout backup-callout-error" role="alert">
+                      <XCircle size={16} aria-hidden="true" />
+                      <div className="backup-callout-content">
+                        <span>{openLibraryError}</span>
                         <button
                           type="button"
                           className="btn btn-secondary"
-                          aria-expanded={showRestoreDetails}
-                          onClick={() => setShowRestoreDetails((prev) => !prev)}
+                          onClick={() => void handleOpenRecoveredLibrary()}
                         >
-                          {showRestoreDetails ? (
-                            <ChevronDown size={14} aria-hidden="true" />
-                          ) : (
-                            <ChevronRight size={14} aria-hidden="true" />
-                          )}
-                          Show details
+                          Retry
                         </button>
-                        {showRestoreDetails && (
-                          <div className="backup-details-drawer" style={{ marginTop: '8px' }}>
-                            <div>
-                              <span>Files restored: </span>
-                              <code>{restoreResult.verifiedFileCount} files restored</code>
-                            </div>
-                            <div>
-                              <span>Restored profile: </span>
-                              <code>{restoreResult.restoredProfilePath}</code>
-                            </div>
-                            {restoreResult.restoredVaultPath && (
-                              <div>
-                                <span>Restored folder: </span>
-                                <code>{restoreResult.restoredVaultPath}</code>
-                              </div>
-                            )}
-                          </div>
-                        )}
                       </div>
                     </div>
                   )}
+
+                  <div>
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      aria-expanded={showRestoreDetails}
+                      onClick={() => setShowRestoreDetails((prev) => !prev)}
+                    >
+                      {showRestoreDetails ? (
+                        <ChevronDown size={14} aria-hidden="true" />
+                      ) : (
+                        <ChevronRight size={14} aria-hidden="true" />
+                      )}
+                      Show details
+                    </button>
+                    {showRestoreDetails && (
+                      <div className="backup-details-drawer" style={{ marginTop: '8px' }}>
+                        <div>
+                          <span>Files restored: </span>
+                          <code>{restoreResult.verifiedFileCount} files restored</code>
+                        </div>
+                        <div>
+                          <span>Restored profile: </span>
+                          <code>{restoreResult.restoredProfilePath}</code>
+                        </div>
+                        {restoreResult.restoredVaultPath && (
+                          <div>
+                            <span>Restored folder: </span>
+                            <code>{restoreResult.restoredVaultPath}</code>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
                 </div>
-              )}
-            </article>
+              </article>
+            )}
+
+            {/* Compact upcoming steps below the active Recover step */}
+            {recoverWizardStep !== 'recovered' && (
+              <div className="backup-completed-summary" aria-label="Upcoming recovery steps">
+                {recoverWizardStep === 'choose_backup' && restoreRequiresKey && (
+                  <div className="backup-summary-chip">
+                    <div className="backup-summary-chip-main">
+                      <span>
+                        <strong>2. Enter your recovery key</strong>{' '}
+                        <HelpPill
+                          term="Recovery key"
+                          explanation="Encrypted backups require the recovery key or phrase created when backing up. Personal Vault checks it once and keeps it out of logs and settings."
+                        />
+                      </span>
+                    </div>
+                    <StepBadge state="upcoming" />
+                  </div>
+                )}
+
+                {(recoverWizardStep === 'choose_backup' || recoverWizardStep === 'enter_key') && (
+                  <div className="backup-summary-chip">
+                    <div className="backup-summary-chip-main">
+                      <span>
+                        <strong>Restore &amp; open recovered library</strong>{' '}
+                        <HelpPill
+                          term="Open recovered library"
+                          explanation="Launches a separate Personal Vault window showing your recovered photos and library without changing or replacing your active library."
+                        />
+                      </span>
+                    </div>
+                    <StepBadge state="upcoming" />
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* Collapsible More recovery options (existing photo-copy folder rebuild) */}
             <article className="backup-card" data-testid="recover-from-vault-section">

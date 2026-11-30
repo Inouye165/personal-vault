@@ -48,7 +48,7 @@ import type { CatalogDatabase } from '../catalog/database'
 import type { VaultImportCoordinator } from '../vault/coordinator'
 import { AsyncCaptureGuard, type BackupCaptureGuard } from './capture-guard'
 import { Aes256GcmObjectCodec } from './codec'
-import { validateBackupDestinationPath } from './containment'
+import { computeRecommendedCopyFolderPath, validateBackupDestinationPath } from './containment'
 import {
   resumeBackupWithTransport,
   resumeLocalBackupFromStaging,
@@ -151,6 +151,8 @@ export interface BackupSummary {
   readonly excludedCount?: number
   readonly flaggedRecoveryKeyFiles?: ReadonlyArray<{
     readonly fileName: string
+    readonly filePath: string
+    readonly fileLocationId?: string
     readonly isInVault: boolean
   }>
 }
@@ -336,11 +338,13 @@ export class BackupCoordinator {
         throw new BackupContainmentError('Local backup destination requires a non-empty targetPath')
       }
       const { sourceRoots, vaultRoots } = this.getSourceAndVaultRoots()
+      const effectiveVaultRoots =
+        vaultRoots.length > 0 ? vaultRoots : [computeRecommendedCopyFolderPath(this.userDataDir)]
       try {
         validateBackupDestinationPath({
           destinationDir: trimmedTarget,
           sourceRoots,
-          vaultRoots,
+          vaultRoots: effectiveVaultRoots,
           userDataDir: this.userDataDir,
           allowUnavailableDestination: true
         })
@@ -434,6 +438,7 @@ export class BackupCoordinator {
     const mediaRows = db
       .prepare(
         `SELECT
+           fl.id AS file_location_id,
            COALESCE(fl.media_kind, fl.category) AS effective_kind,
            fl.original_path AS original_path,
            d.byte_size AS byte_size,
@@ -455,6 +460,7 @@ export class BackupCoordinator {
          }`
       )
       .all(...(vaultRow ? [vaultRow.vault_id] : [])) as Array<{
+      file_location_id: string
       effective_kind: string
       original_path: string
       byte_size: number
@@ -471,7 +477,12 @@ export class BackupCoordinator {
     let unimportedLogicalBytes = 0
     let unavailableCount = 0
     const seenKeyFiles = new Set<string>()
-    const flaggedRecoveryKeyFiles: Array<{ fileName: string; isInVault: boolean }> = []
+    const flaggedRecoveryKeyFiles: Array<{
+      fileName: string
+      filePath: string
+      fileLocationId?: string
+      isInVault: boolean
+    }> = []
 
     const isAppGeneratedRecoveryKeyFile = (candidatePath: string, byteSize: number): boolean => {
       if (byteSize <= 0 || byteSize > 8192) return false
@@ -508,6 +519,8 @@ export class BackupCoordinator {
             seenKeyFiles.add(dedupeKey)
             flaggedRecoveryKeyFiles.push({
               fileName,
+              filePath: candidatePath,
+              fileLocationId: String(row.file_location_id),
               isInVault: Boolean(row.is_imported)
             })
           }

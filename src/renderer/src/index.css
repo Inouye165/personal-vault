@@ -6242,6 +6242,124 @@ select:focus-visible {
   color: var(--text-muted);
 }
 
+.backup-step-status-neutral {
+  background-color: var(--bg-surface);
+  border-color: var(--border-strong);
+  color: var(--text-main);
+}
+
+.backup-step-status-error {
+  background-color: var(--error-bg, rgba(201, 42, 42, 0.1));
+  border-color: var(--error-border, rgba(201, 42, 42, 0.45));
+  color: var(--error-text, #e03131);
+}
+
+.backup-completed-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.backup-summary-chip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background-color: var(--bg-surface);
+  font-size: 13px;
+}
+
+.backup-summary-chip-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 200px;
+  flex-wrap: wrap;
+}
+
+.backup-summary-chip-icon {
+  color: var(--success-text);
+  flex-shrink: 0;
+}
+
+.backup-choice-panel-group {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.backup-choice-option-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background-color: var(--bg-surface);
+}
+
+.backup-choice-option-card-selected {
+  border-color: var(--accent-primary);
+  background-color: var(--accent-glow);
+}
+
+.backup-choice-option-header {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.backup-overview-card {
+  background-color: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  padding: 18px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.backup-step-heading-focus:focus {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 4px;
+  border-radius: var(--radius-sm);
+}
+
+.backup-flagged-key-list {
+  list-style: none;
+  margin: 4px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+}
+
+.backup-flagged-key-item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background-color: var(--bg-card);
+}
+
+.backup-partial-consent-label {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--text-main);
+  cursor: pointer;
+}
+
 .backup-step-body {
   display: flex;
   flex-direction: column;
@@ -6727,8 +6845,13 @@ select:focus-visible {
   }
 
   .backup-step-card,
+  .backup-overview-card,
   .backup-card {
     padding: 14px;
+  }
+
+  .backup-summary-chip {
+    padding: 10px 12px;
   }
 
   .help-pill-popover {

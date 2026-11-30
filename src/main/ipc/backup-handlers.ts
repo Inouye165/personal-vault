@@ -17,10 +17,11 @@ import {
   statfsSync,
   writeFileSync
 } from 'node:fs'
-import { homedir, tmpdir } from 'node:os'
+import { tmpdir } from 'node:os'
 import { dirname, join, parse, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { app, dialog, shell, type BrowserWindow } from 'electron'
+import { computeRecommendedCopyFolderPath } from '../services/backup/containment'
 import { IPC_CHANNELS } from '../../shared/contracts/channels'
 import {
   BackupConfigureDestinationRequestSchema,
@@ -108,30 +109,14 @@ export interface BackupIpcHandlerDeps {
   readonly showItemInFolder?: (filePath: string) => void
 }
 
-function isIsolatedTestProfile(userDataDir: string | undefined): boolean {
-  if (!userDataDir) return false
-  if (process.env.PV_RESTORED_LIBRARIES_ROOT?.trim()) return true
-  const resolved = resolve(userDataDir).toLowerCase()
-  const appData = process.env.APPDATA?.trim().toLowerCase()
-  const localAppData = process.env.LOCALAPPDATA?.trim().toLowerCase()
-  if (appData && resolved.startsWith(appData)) return false
-  if (localAppData && resolved.startsWith(localAppData)) return false
-  return true
-}
-
-function computeRecommendedCopyFolderPath(userDataDir: string | undefined): string {
-  if (userDataDir && isIsolatedTestProfile(userDataDir)) {
-    return join(dirname(resolve(userDataDir)), 'vault')
-  }
+function getRecommendedCopyFolderForEnv(userDataDir: string | undefined): string {
+  let docsDir: string | null
   try {
-    const docs = app?.getPath?.('documents')
-    if (docs && docs.trim().length > 0) {
-      return join(docs, 'Personal Vault')
-    }
+    docsDir = app?.getPath?.('documents') ?? null
   } catch {
-    // Fallback when running outside Electron app (e.g. unit tests)
+    docsDir = null
   }
-  return join(homedir(), 'Documents', 'Personal Vault')
+  return computeRecommendedCopyFolderPath(userDataDir, docsDir)
 }
 
 function findNearestExistingDir(targetPath: string): string | null {
@@ -383,7 +368,7 @@ export function registerBackupIpcHandlers(deps: BackupIpcHandlerDeps): void {
     const fallbackDefault =
       existingActive && existingActive.trim().length > 0
         ? existingActive
-        : computeRecommendedCopyFolderPath(userDataDir)
+        : getRecommendedCopyFolderForEnv(userDataDir)
     const targetFolderPath = resolve(req.folderPath?.trim() || fallbackDefault)
     const recommendedFolderPath = fallbackDefault
     const sourceRoots = catalog && !catalog.isClosed() ? catalog.getAllSourceRoots() : []

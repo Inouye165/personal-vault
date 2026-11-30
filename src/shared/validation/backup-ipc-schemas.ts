@@ -145,6 +145,8 @@ export const BackupSummarySchema = z
         z
           .object({
             fileName: z.string().min(1),
+            filePath: z.string().min(1),
+            fileLocationId: z.string().min(1).optional(),
             isInVault: z.boolean()
           })
           .strict()
