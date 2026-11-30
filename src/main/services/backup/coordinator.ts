@@ -26,7 +26,7 @@ import {
   rmSync,
   statSync
 } from 'node:fs'
-import { basename, dirname, join } from 'node:path'
+import { dirname, join } from 'node:path'
 import {
   BackupSnapshotCompleteMarkerV1Schema,
   BackupSnapshotManifestV1Schema,
@@ -76,6 +76,7 @@ import {
 } from './location-info'
 import { TransferRateLimiter } from './rate-limiter'
 import { verifyRecoveryPoint, verifyRemoteRecoveryPoint } from './restore'
+import { findBackupRecoveryKeyFiles } from './recovery-key-files'
 import type { CaptureConsistentBackupSnapshotResult } from './snapshot-capture'
 import {
   BACKUP_SNAPSHOT_COMPLETE_FILE,
@@ -409,13 +410,20 @@ export class BackupCoordinator {
       )
       .get() as { vault_id: string; vault_path: string; name: string } | undefined
 
+    const recoveryKeyFiles = findBackupRecoveryKeyFiles(db, vaultRow)
+    const recoveryKeyIds = new Set(recoveryKeyFiles.map((file) => file.fileLocationId))
+    const recoveryKeyCopyShas = recoveryKeyFiles.flatMap((file) =>
+      file.sha256 ? [file.sha256] : []
+    )
+
     let vaultFileCount = 0
     let vaultLogicalBytes = 0
     let excludedShaSet = new Set<string>()
     if (vaultRow) {
-      excludedShaSet = new Set(
-        this.catalog.getBackupRepository().listExcludedVaultCopySha256s(vaultRow.vault_id)
-      )
+      excludedShaSet = new Set([
+        ...this.catalog.getBackupRepository().listExcludedVaultCopySha256s(vaultRow.vault_id),
+        ...recoveryKeyCopyShas
+      ])
       const vaultCopyRows = db
         .prepare('SELECT lower(sha256) AS sha256, byte_size FROM vault_copies WHERE vault_id = ?')
         .all(vaultRow.vault_id) as Array<{ sha256: string; byte_size: number }>
@@ -480,7 +488,6 @@ export class BackupCoordinator {
            fl.original_path AS original_path,
            d.byte_size AS byte_size,
            ${vaultRow ? "LOWER(COALESCE(h.sha256, vc.sha256, ''))" : "LOWER(COALESCE(h.sha256, ''))"} AS file_sha256,
-           ${vaultRow ? 'vc.relative_path' : 'NULL'} AS vault_relative_path,
            ${vaultRow ? 'CASE WHEN vc.id IS NOT NULL THEN 1 ELSE 0 END' : '0'} AS is_imported
          FROM file_locations fl
          JOIN discovery_observations d ON d.file_location_id = fl.id AND d.is_current = 1
@@ -503,7 +510,6 @@ export class BackupCoordinator {
       original_path: string
       byte_size: number
       file_sha256: string
-      vault_relative_path: string | null
       is_imported: number
     }>
 
@@ -515,64 +521,13 @@ export class BackupCoordinator {
     let unimportedDocumentCount = 0
     let unimportedLogicalBytes = 0
     let unavailableCount = 0
-    const seenKeyFiles = new Set<string>()
-    const flaggedRecoveryKeyFiles: Array<{
-      fileName: string
-      filePath: string
-      fileLocationId?: string
-      sha256?: string
-      isInVault: boolean
-      isExcludedFromBackup?: boolean
-    }> = []
-
-    const isAppGeneratedRecoveryKeyFile = (candidatePath: string, byteSize: number): boolean => {
-      if (byteSize <= 0 || byteSize > 8192) return false
-      if (!candidatePath.toLowerCase().endsWith('.txt')) return false
-      try {
-        if (!existsSync(candidatePath)) return false
-        const text = readFileSync(candidatePath, 'utf8')
-        return (
-          text.includes('Personal Vault — Backup Recovery Key') &&
-          /^Recovery key:\s+\S+/m.test(text)
-        )
-      } catch {
-        return false
-      }
-    }
-
     for (const row of mediaRows) {
       const fileSha = row.file_sha256 ? row.file_sha256.toLowerCase() : ''
-      const isExcludedVaultCopy = Boolean(
-        row.is_imported && fileSha.length === 64 && excludedShaSet.has(fileSha)
-      )
-
-      if (row.effective_kind === 'document') {
-        const candidatePath =
-          row.is_imported && row.vault_relative_path && vaultRow
-            ? existsSync(join(vaultRow.vault_path, row.vault_relative_path))
-              ? join(vaultRow.vault_path, row.vault_relative_path)
-              : row.original_path
-            : row.original_path
-        if (isAppGeneratedRecoveryKeyFile(candidatePath, Number(row.byte_size ?? 0))) {
-          const fileName = basename(row.original_path)
-          const dedupeKey = `${fileName}:${row.is_imported ? '1' : '0'}`
-          if (!seenKeyFiles.has(dedupeKey)) {
-            seenKeyFiles.add(dedupeKey)
-            flaggedRecoveryKeyFiles.push({
-              fileName,
-              filePath: candidatePath,
-              fileLocationId: String(row.file_location_id),
-              ...(fileSha.length === 64 ? { sha256: fileSha } : {}),
-              isInVault: Boolean(row.is_imported),
-              isExcludedFromBackup: isExcludedVaultCopy
-            })
-          }
-        }
-      }
-
-      if (isExcludedVaultCopy) {
+      if (recoveryKeyIds.has(String(row.file_location_id))) {
+        if (!row.is_imported) excludedScannedOnlyCount -= 1
         continue
       }
+      if (row.is_imported && excludedShaSet.has(fileSha)) continue
 
       if (row.effective_kind === 'video') {
         videoCount += 1
@@ -614,7 +569,10 @@ export class BackupCoordinator {
       unimportedLogicalBytes,
       unavailableCount,
       excludedCount: excludedScannedOnlyCount,
-      flaggedRecoveryKeyFiles
+      flaggedRecoveryKeyFiles: recoveryKeyFiles.map((file) => ({
+        ...file,
+        isExcludedFromBackup: true
+      }))
     }
   }
 
@@ -646,9 +604,16 @@ export class BackupCoordinator {
       )
       .get() as { vault_id: string; vault_path: string; name: string } | undefined
 
-    const excludedShas = vaultRow
-      ? this.catalog.getBackupRepository().listExcludedVaultCopySha256s(vaultRow.vault_id)
-      : []
+    const recoveryKeyFiles = findBackupRecoveryKeyFiles(db, vaultRow)
+    const recoveryKeyIds = new Set(recoveryKeyFiles.map((file) => file.fileLocationId))
+    const excludedShas = Array.from(
+      new Set([
+        ...(vaultRow
+          ? this.catalog.getBackupRepository().listExcludedVaultCopySha256s(vaultRow.vault_id)
+          : []),
+        ...recoveryKeyFiles.flatMap((file) => (file.sha256 ? [file.sha256] : []))
+      ])
+    ).sort()
     const excludedSet = new Set(excludedShas)
 
     const vaultCopies = vaultRow
@@ -696,7 +661,9 @@ export class BackupCoordinator {
         filesystem_mtime_ms: number | null
         sha256: string
       }>
-    ).filter((row) => !row.sha256 || !excludedSet.has(row.sha256))
+    ).filter(
+      (row) => !recoveryKeyIds.has(String(row.file_location_id)) && !excludedSet.has(row.sha256)
+    )
 
     const existingTables = new Set(
       (

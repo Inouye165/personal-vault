@@ -2035,7 +2035,7 @@ describe('Backup & Restore nontechnical guided UX', () => {
       /Personal Vault will prepare these 13 photos and 1 document when you start the backup\./i
     )
     expect(screen.getByTestId('backup-prestart-size')).toHaveTextContent(/20\.6 MB/i)
-    expect(screen.getByText(/Recovery key file found in your library:/i)).toBeInTheDocument()
+    expect(screen.getByText(/Recovery keys stay separate from backups/i)).toBeInTheDocument()
     expect(screen.getByText(/personal-vault-recovery-key\.txt/i)).toBeInTheDocument()
   })
 
@@ -2732,7 +2732,7 @@ describe('Backup & Restore nontechnical guided UX', () => {
     ).toBeInTheDocument()
   })
 
-  it('wires Show me the file and safe Exclude from this backup for dummy key documents while keeping normal documents backed up', async () => {
+  it('automatically leaves recovery-key files out of copy preparation while keeping ordinary documents backed up', async () => {
     const localDest = {
       id: 'dest-doc-exclude',
       name: 'USB Drive',
@@ -2824,20 +2824,20 @@ describe('Backup & Restore nontechnical guided UX', () => {
           vaultFileCount: 0,
           vaultLogicalBytes: 0,
           catalogedFileCount: 3,
-          excludedScannedOnlyCount: 3,
+          excludedScannedOnlyCount: 2,
           catalogApproxBytes: 1024,
           annotationsApproxBytes: 256,
           estimatedTotalBytes: 1280,
           isCatalogOnly: true,
           photoCount: 1,
           videoCount: 0,
-          documentCount: 2,
+          documentCount: 1,
           unimportedPhotoCount: 1,
           unimportedVideoCount: 0,
-          unimportedDocumentCount: 2,
-          unimportedLogicalBytes: 3072,
+          unimportedDocumentCount: 1,
+          unimportedLogicalBytes: 2048,
           unavailableCount: 0,
-          excludedCount: 3,
+          excludedCount: 2,
           flaggedRecoveryKeyFiles: [
             {
               fileName: 'personal-vault-recovery-key.txt',
@@ -2871,7 +2871,7 @@ describe('Backup & Restore nontechnical guided UX', () => {
 
     render(<BackupRestorePanel />)
 
-    // Shows warning + Show me the file + Exclude from this backup
+    // Explains the default exclusion and lets the user find the saved key.
     expect(await screen.findByText(/personal-vault-recovery-key\.txt/i)).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: /Show me the file/i }))
     await waitFor(() => {
@@ -2881,7 +2881,6 @@ describe('Backup & Restore nontechnical guided UX', () => {
     })
 
     // Exclude only the recovery-key document -> normal document stays included ("1 photo and 1 document")
-    fireEvent.click(screen.getByRole('button', { name: /Exclude from this backup/i }))
     expect(
       screen.getByRole('button', { name: /Back up 1 photo and 1 document/i })
     ).toBeInTheDocument()
@@ -3450,14 +3449,6 @@ describe('Backup & Restore nontechnical guided UX', () => {
       updatedAtMs: 1000
     }
     const dummySha = 'd'.repeat(64)
-    let isVaultCopyExcluded = false
-    const setBackupVaultCopyExclusion = vi
-      .fn()
-      .mockImplementation(async (req: { excluded: boolean }) => {
-        isVaultCopyExcluded = req.excluded
-        return { excluded: req.excluded, sha256: dummySha }
-      })
-
     const writeTextMock = vi
       .fn()
       .mockResolvedValueOnce(undefined)
@@ -3489,7 +3480,7 @@ describe('Backup & Restore nontechnical guided UX', () => {
           hasActiveVault: true,
           activeVaultName: 'Personal Vault',
           activeVaultPath: 'D:\\Vault',
-          vaultFileCount: isVaultCopyExcluded ? 1 : 2,
+          vaultFileCount: 1,
           vaultLogicalBytes: 1024,
           catalogedFileCount: 2,
           excludedScannedOnlyCount: 0,
@@ -3499,7 +3490,7 @@ describe('Backup & Restore nontechnical guided UX', () => {
           isCatalogOnly: false,
           photoCount: 1,
           videoCount: 0,
-          documentCount: isVaultCopyExcluded ? 0 : 1,
+          documentCount: 0,
           unavailableCount: 0,
           flaggedRecoveryKeyFiles: [
             {
@@ -3508,11 +3499,10 @@ describe('Backup & Restore nontechnical guided UX', () => {
               fileLocationId: '501',
               sha256: dummySha,
               isInVault: true,
-              isExcludedFromBackup: isVaultCopyExcluded
+              isExcludedFromBackup: true
             }
           ]
         })),
-        setBackupVaultCopyExclusion,
         showItemInFolder: vi.fn().mockResolvedValue({ shown: true }),
         listRecoveryPoints: vi.fn().mockResolvedValue({
           backupRepoDir: 'google-drive://folder-help-1',
@@ -3549,25 +3539,12 @@ describe('Backup & Restore nontechnical guided UX', () => {
       screen.getAllByRole('button', { name: /Save as a file/i }).length
     ).toBeGreaterThanOrEqual(2)
 
-    // Proceed to Step 3 -> already-copied dummy key offers Show me the file + Exclude from next backup
-    fireEvent.click(screen.getByRole('button', { name: /I’ve saved this key/i }))
+    // Proceed to Step 3 and confirm an already-copied key stays out without a separate click.
+    fireEvent.click(screen.getByRole('button', { name: /I.ve saved this key/i }))
     fireEvent.click(screen.getByRole('button', { name: /^Continue$/i }))
 
-    expect(
-      await screen.findByText(
-        /Moving your original file alone will not remove it from backups or recovered libraries/i
-      )
-    ).toBeInTheDocument()
-    expect(screen.queryByText(/Move or remove it from your source folder/i)).not.toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: /Exclude from next backup/i }))
-
-    await waitFor(() => {
-      expect(setBackupVaultCopyExclusion).toHaveBeenCalledWith({
-        sha256: dummySha,
-        excluded: true,
-        fileName: 'personal-vault-recovery-key.txt'
-      })
-    })
-    expect(await screen.findByText(/Excluded from next backup/i)).toBeInTheDocument()
+    expect(await screen.findByText(/Recovery keys stay separate from backups/i)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Back up 1 photo/i })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Show me the file/i })).toBeInTheDocument()
   })
 })

@@ -12,15 +12,17 @@ import {
   accessSync,
   constants,
   existsSync,
+  lstatSync,
   mkdirSync,
   rmSync,
   statfsSync,
   writeFileSync
 } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { dirname, join, parse, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { app, dialog, shell, type BrowserWindow } from 'electron'
+import { canonicalizeWithAncestorPolicySync } from '../services/annotations/journal'
 import { computeRecommendedCopyFolderPath } from '../services/backup/containment'
 import { IPC_CHANNELS } from '../../shared/contracts/channels'
 import {
@@ -104,6 +106,7 @@ export interface BackupIpcHandlerDeps {
   readonly saveRecoveryKeyFile?: (input: {
     readonly recoveryKey: string
     readonly destinationName?: string
+    readonly defaultPath?: string
   }) => Promise<{
     canceled: boolean
     filePath: string | null
@@ -169,10 +172,65 @@ function isProtectedSystemFolderPath(targetPath: string): boolean {
   )
 }
 
-function computeRecoveryKeySaveWarnings(
+function getRecoveryKeyProtectedRoots(catalog?: CatalogDatabase): string[] {
+  return [
+    ...(catalog && !catalog.isClosed() ? catalog.getAllSourceRoots() : []),
+    ...getAllRegisteredVaultRoots(catalog)
+  ]
+}
+
+function isRecoveryKeySaveLocationSafe(
   filePath: string,
-  catalog?: CatalogDatabase
-): BackupRecoveryKeySaveWarning[] {
+  protectedRoots: readonly string[]
+): boolean {
+  try {
+    const resolved = resolve(filePath)
+    if (lstatSync(resolved, { throwIfNoEntry: false })?.isSymbolicLink()) return false
+
+    const canonical = canonicalizeWithAncestorPolicySync(resolved)
+    return protectedRoots.every((rootPath) => {
+      if (isSameOrDescendantPath(rootPath, resolved)) return false
+      try {
+        const canonicalRoot = canonicalizeWithAncestorPolicySync(rootPath)
+        return !isSameOrDescendantPath(canonicalRoot, canonical)
+      } catch {
+        // An offline source still has a protected original path, checked above.
+        return true
+      }
+    })
+  } catch {
+    return false
+  }
+}
+
+function getDefaultRecoveryKeySavePath(
+  userDataDir: string | undefined,
+  protectedRoots: readonly string[]
+): string | undefined {
+  const defaultDirectories = [
+    ...(userDataDir ? [join(dirname(resolve(userDataDir)), 'recovery-keys')] : []),
+    ...(['documents', 'desktop', 'downloads'] as const).flatMap((name) => {
+      try {
+        const path = app?.getPath?.(name)
+        return path ? [path] : []
+      } catch {
+        return []
+      }
+    }),
+    homedir()
+  ]
+  for (const directory of defaultDirectories) {
+    if (!existsSync(directory)) continue
+    const defaultPath = join(directory, 'personal-vault-recovery-key.txt')
+    const candidate = existsSync(defaultPath)
+      ? join(directory, `personal-vault-recovery-key-${randomUUID().slice(0, 8)}.txt`)
+      : defaultPath
+    if (isRecoveryKeySaveLocationSafe(candidate, protectedRoots)) return candidate
+  }
+  return undefined
+}
+
+function computeRecoveryKeySaveWarnings(filePath: string): BackupRecoveryKeySaveWarning[] {
   const warnings: BackupRecoveryKeySaveWarning[] = []
   const resolved = resolve(filePath)
   const resolvedLower = resolved.toLowerCase()
@@ -183,14 +241,6 @@ function computeRecoveryKeySaveWarnings(
     resolvedLower.includes('/tmp/')
   ) {
     warnings.push('temporary_location')
-  }
-
-  const protectedRoots = [
-    ...(catalog && !catalog.isClosed() ? catalog.getAllSourceRoots() : []),
-    ...getAllRegisteredVaultRoots(catalog)
-  ]
-  if (protectedRoots.some((rootPath) => isSameOrDescendantPath(rootPath, resolved))) {
-    warnings.push('scanned_folder')
   }
 
   // Always remind the user if saved to this computer (local or unverified drive)
@@ -790,50 +840,52 @@ export function registerBackupIpcHandlers(deps: BackupIpcHandlerDeps): void {
 
   handle(IPC_CHANNELS.BACKUP_SAVE_RECOVERY_KEY_FILE, async (rawPayload) => {
     const req = BackupSaveRecoveryKeyFileRequestSchema.parse(rawPayload)
-    if (saveRecoveryKeyFile) {
-      const customRes = await saveRecoveryKeyFile({
-        recoveryKey: req.recoveryKey,
-        destinationName: req.destinationName
-      })
-      if (!customRes.canceled && customRes.filePath) {
-        mkdirSync(dirname(customRes.filePath), { recursive: true })
-        writeFileSync(
-          customRes.filePath,
-          buildRecoveryKeyDocumentText(req.recoveryKey, req.destinationName),
-          'utf8'
-        )
-        return BackupSaveRecoveryKeyFileResponseSchema.parse({
-          ...customRes,
-          warnings: computeRecoveryKeySaveWarnings(customRes.filePath, catalog)
-        })
-      }
-      return BackupSaveRecoveryKeyFileResponseSchema.parse(customRes)
-    }
-
     const win = getMainWindow?.() ?? null
     const options: Electron.SaveDialogOptions = {
-      title: 'Save recovery key',
-      defaultPath: 'personal-vault-recovery-key.txt',
+      title: 'Save recovery key outside your photo and document folders',
+      defaultPath: getDefaultRecoveryKeySavePath(
+        userDataDir,
+        getRecoveryKeyProtectedRoots(catalog)
+      ),
       filters: [{ name: 'Text files', extensions: ['txt'] }]
     }
-    const dialogRes = win
-      ? await dialog.showSaveDialog(win, options)
-      : await dialog.showSaveDialog(options)
-    if (dialogRes.canceled || !dialogRes.filePath) {
+    const selection = saveRecoveryKeyFile
+      ? await saveRecoveryKeyFile({ ...req, defaultPath: options.defaultPath })
+      : win
+        ? await dialog.showSaveDialog(win, options)
+        : await dialog.showSaveDialog(options)
+    if (selection.canceled || !selection.filePath) {
       return BackupSaveRecoveryKeyFileResponseSchema.parse({
         canceled: true,
         filePath: null
       })
     }
-    writeFileSync(
-      dialogRes.filePath,
-      buildRecoveryKeyDocumentText(req.recoveryKey, req.destinationName),
-      'utf8'
-    )
+    if (!isRecoveryKeySaveLocationSafe(selection.filePath, getRecoveryKeyProtectedRoots(catalog))) {
+      return BackupSaveRecoveryKeyFileResponseSchema.parse({
+        canceled: true,
+        filePath: null,
+        warnings: ['scanned_folder']
+      })
+    }
+    mkdirSync(dirname(selection.filePath), { recursive: true })
+    try {
+      writeFileSync(
+        selection.filePath,
+        buildRecoveryKeyDocumentText(req.recoveryKey, req.destinationName),
+        { encoding: 'utf8', flag: 'wx' }
+      )
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+      return BackupSaveRecoveryKeyFileResponseSchema.parse({
+        canceled: true,
+        filePath: null,
+        warnings: ['file_already_exists']
+      })
+    }
     return BackupSaveRecoveryKeyFileResponseSchema.parse({
       canceled: false,
-      filePath: dialogRes.filePath,
-      warnings: computeRecoveryKeySaveWarnings(dialogRes.filePath, catalog)
+      filePath: selection.filePath,
+      warnings: computeRecoveryKeySaveWarnings(selection.filePath)
     })
   })
 

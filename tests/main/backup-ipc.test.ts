@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -1214,7 +1214,7 @@ describe('Stage 8B Sub-slice 1C — Backup & Restore IPC handlers', () => {
 
   it('reports media-type summary counts, Drive feature-flag gating, copy-folder validation warnings, recovery key save warnings, and Show me the file', async () => {
     const baseDir = makeTempDir('pv-backup-ux-v2-ipc-')
-    const { userDataDir, catalog } = await createPopulatedProfile(baseDir)
+    const { userDataDir, catalog, vaultDir } = await createPopulatedProfile(baseDir)
     const sourceDir = catalog.getAllSourceRoots()[0]!
 
     // Add one unimported video and one unimported document to catalog
@@ -1257,6 +1257,16 @@ describe('Stage 8B Sub-slice 1C — Backup & Restore IPC handlers', () => {
 
     const shownPaths: string[] = []
     const scannedKeyPath = join(sourceDir, 'key-inside-scanned.txt')
+    const vaultedKeyPath = join(vaultDir, 'key-inside-library.txt')
+    const safeKeyPath = join(baseDir, 'recovery-keys', 'recovery-key.txt')
+    const defaultKeyDirectory = join(baseDir, 'recovery-keys')
+    mkdirSync(defaultKeyDirectory)
+    const selectedKeyPaths = [scannedKeyPath, vaultedKeyPath, safeKeyPath, safeKeyPath]
+    const selectKeyFile = vi.fn(async (input: { defaultPath?: string }) => {
+      expect(input.defaultPath).toBeDefined()
+      return { canceled: false, filePath: selectedKeyPaths.shift()! }
+    })
+    writeFileSync(scannedKeyPath, 'previous recovery document', 'utf8')
     const authConfigured = new GoogleDriveAuthService({
       clientId: 'test-client-id'
     })
@@ -1268,7 +1278,7 @@ describe('Stage 8B Sub-slice 1C — Backup & Restore IPC handlers', () => {
       googleDriveAuth: authConfigured,
       catalog,
       userDataDir,
-      saveRecoveryKeyFile: async () => ({ canceled: false, filePath: scannedKeyPath }),
+      saveRecoveryKeyFile: selectKeyFile,
       showItemInFolder: (filePath) => {
         shownPaths.push(filePath)
       }
@@ -1338,22 +1348,40 @@ describe('Stage 8B Sub-slice 1C — Backup & Restore IPC handlers', () => {
       expect(okRes.blockingReason).toBeNull()
       expect(['yes', 'no', 'unknown']).toContain(okRes.samePhysicalDriveAsOriginals)
 
-      // Saving key inside temporary + scanned folder reports warnings & Show me the file works
       const saveKeyFn = handlers.get(IPC_CHANNELS.BACKUP_SAVE_RECOVERY_KEY_FILE)!
-      const saveRes = (await saveKeyFn({
+      const keyRequest = {
         recoveryKey: 'PVK-DUMMY-ABCD-1234',
         destinationName: 'Google Drive Backup'
-      })) as { canceled: boolean; filePath: string | null; warnings?: string[] }
-      expect(saveRes.warnings).toEqual(
-        expect.arrayContaining(['temporary_location', 'scanned_folder', 'same_computer'])
+      }
+      const scannedResult = await saveKeyFn(keyRequest)
+      expect(scannedResult).toEqual({
+        canceled: true,
+        filePath: null,
+        warnings: ['scanned_folder']
+      })
+      expect(readFileSync(scannedKeyPath, 'utf8')).toBe('previous recovery document')
+      expect(selectKeyFile.mock.calls[0]?.[0].defaultPath).toBe(
+        join(defaultKeyDirectory, 'personal-vault-recovery-key.txt')
       )
+      expect(await saveKeyFn(keyRequest)).toEqual(scannedResult)
+      expect(existsSync(vaultedKeyPath)).toBe(false)
 
+      expect(await saveKeyFn(keyRequest)).toEqual({
+        canceled: false,
+        filePath: safeKeyPath,
+        warnings: expect.arrayContaining(['temporary_location', 'same_computer'])
+      })
+      expect(await saveKeyFn({ ...keyRequest, recoveryKey: 'PVK-OTHER-TEST' })).toEqual({
+        canceled: true,
+        filePath: null,
+        warnings: ['file_already_exists']
+      })
+      expect(readFileSync(safeKeyPath, 'utf8')).toContain(keyRequest.recoveryKey)
       const showItemFn = handlers.get(
         (IPC_CHANNELS as Record<string, string>).BACKUP_SHOW_ITEM_IN_FOLDER!
       )!
-      const showRes = (await showItemFn({ filePath: scannedKeyPath })) as { shown: boolean }
-      expect(showRes.shown).toBe(true)
-      expect(shownPaths).toEqual([scannedKeyPath])
+      expect(await showItemFn({ filePath: safeKeyPath })).toEqual({ shown: true })
+      expect(shownPaths).toEqual([safeKeyPath])
 
       // Verify paused Google Drive destination access distinguishes not_connected vs ok vs access_denied vs rate_limited
       const verifyAccessFn = handlers.get(

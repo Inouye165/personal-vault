@@ -12,6 +12,7 @@ import { createReadStream, statSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import { parentPort, workerData } from 'node:worker_threads'
 import { CURRENT_SCHEMA_VERSION } from '../catalog/migrations'
+import { findBackupRecoveryKeyFiles } from './recovery-key-files'
 
 export interface BackupSnapshotWorkerData {
   readonly catalogPath: string
@@ -121,51 +122,59 @@ async function run(): Promise<void> {
         .get() as { 1: number } | undefined
       const stagedVaultRow = stagedWritableDb
         .prepare(
-          'SELECT vault_id FROM vaults WHERE is_active = 1 ORDER BY updated_at_ms DESC LIMIT 1;'
+          'SELECT vault_id, vault_path FROM vaults WHERE is_active = 1 ORDER BY updated_at_ms DESC LIMIT 1;'
         )
-        .get() as { vault_id: string } | undefined
-
-      if (exclTable && stagedVaultRow) {
-        const excludedRows = stagedWritableDb
-          .prepare(
-            'SELECT lower(sha256) AS sha256 FROM backup_excluded_vault_copies WHERE vault_id = ?;'
+        .get() as { vault_id: string; vault_path: string } | undefined
+      const recoveryKeyFiles = findBackupRecoveryKeyFiles(stagedWritableDb, stagedVaultRow)
+      const excludedRows =
+        exclTable && stagedVaultRow
+          ? (stagedWritableDb
+              .prepare(
+                'SELECT lower(sha256) AS sha256 FROM backup_excluded_vault_copies WHERE vault_id = ?;'
+              )
+              .all(stagedVaultRow.vault_id) as Array<{ sha256: string }>)
+          : []
+      const excludedShas = new Set([
+        ...excludedRows.map((row) => row.sha256),
+        ...recoveryKeyFiles.flatMap((file) => (file.sha256 ? [file.sha256] : []))
+      ])
+      if (excludedShas.size > 0 || recoveryKeyFiles.length > 0) {
+        stagedWritableDb.exec('PRAGMA secure_delete = ON; BEGIN IMMEDIATE;')
+        try {
+          const deleteLocation = stagedWritableDb.prepare(
+            'DELETE FROM file_locations WHERE id = ?;'
           )
-          .all(stagedVaultRow.vault_id) as Array<{ sha256: string }>
-        const excludedShas = excludedRows.map((r) => r.sha256)
-        if (excludedShas.length > 0) {
-          const placeholders = excludedShas.map(() => '?').join(', ')
-          stagedWritableDb.exec('BEGIN IMMEDIATE;')
-          try {
-            stagedWritableDb
-              .prepare(
-                `DELETE FROM file_locations
-                 WHERE id IN (
-                   SELECT DISTINCT fl.id
-                   FROM file_locations fl
-                   JOIN discovery_observations d ON d.file_location_id = fl.id AND d.is_current = 1
-                   JOIN hash_observations h ON h.discovery_observation_id = d.id AND h.is_active = 1
-                   WHERE lower(h.sha256) IN (${placeholders})
-                 );`
-              )
-              .run(...excludedShas)
-            stagedWritableDb
-              .prepare(`DELETE FROM vault_import_items WHERE lower(sha256) IN (${placeholders});`)
-              .run(...excludedShas)
-            stagedWritableDb
-              .prepare(
-                `DELETE FROM vault_copies WHERE vault_id = ? AND lower(sha256) IN (${placeholders});`
-              )
-              .run(stagedVaultRow.vault_id, ...excludedShas)
-            stagedWritableDb.exec('COMMIT;')
-          } catch (exclErr) {
-            try {
-              stagedWritableDb.exec('ROLLBACK;')
-            } catch {
-              // ignore rollback error
-            }
-            throw exclErr
+          for (const file of recoveryKeyFiles) {
+            if (file.fileLocationId) deleteLocation.run(Number(file.fileLocationId))
           }
+          if (stagedVaultRow && excludedShas.size > 0) {
+            const deleteLocationsByHash = stagedWritableDb.prepare(
+              `DELETE FROM file_locations
+               WHERE id IN (
+                 SELECT d.file_location_id
+                 FROM discovery_observations d
+                 JOIN hash_observations h ON h.discovery_observation_id = d.id AND h.is_active = 1
+                 WHERE d.is_current = 1 AND lower(h.sha256) = ?
+               );`
+            )
+            const deleteImportItems = stagedWritableDb.prepare(
+              'DELETE FROM vault_import_items WHERE lower(sha256) = ?;'
+            )
+            const deleteVaultCopy = stagedWritableDb.prepare(
+              'DELETE FROM vault_copies WHERE vault_id = ? AND lower(sha256) = ?;'
+            )
+            for (const sha256 of excludedShas) {
+              deleteLocationsByHash.run(sha256)
+              deleteImportItems.run(sha256)
+              deleteVaultCopy.run(stagedVaultRow.vault_id, sha256)
+            }
+          }
+          stagedWritableDb.exec('COMMIT;')
+        } catch (err) {
+          stagedWritableDb.exec('ROLLBACK;')
+          throw err
         }
+        stagedWritableDb.exec('VACUUM;')
       }
     } finally {
       stagedWritableDb.close()

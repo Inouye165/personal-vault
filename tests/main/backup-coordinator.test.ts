@@ -1718,17 +1718,15 @@ describe('Stage 8B Sub-slice 1B — Migration 17, BackupRepository & BackupCoord
 
       const summary = coord.getBackupSummary()
       expect(summary.photoCount).toBe(1)
-      expect(summary.documentCount).toBe(2)
-      expect(summary.unimportedLogicalBytes).toBe(
-        photoBytes.length + normalBytes.length + dummyKeyBytes.length
-      )
+      expect(summary.documentCount).toBe(1)
+      expect(summary.unimportedLogicalBytes).toBe(photoBytes.length + normalBytes.length)
       expect(summary.flaggedRecoveryKeyFiles).toHaveLength(1)
       expect(summary.flaggedRecoveryKeyFiles?.[0]).toEqual({
         fileName: 'personal-vault-recovery-key.txt',
         filePath: keyDocPath,
         fileLocationId: expect.any(String),
         isInVault: false,
-        isExcludedFromBackup: false
+        isExcludedFromBackup: true
       })
     } finally {
       await coord.shutdown()
@@ -2204,6 +2202,24 @@ describe('Stage 8B Sub-slice 1B — Migration 17, BackupRepository & BackupCoord
     })
     f.catalog.updateVaultImportStatus(keyImportJob.id, 'completed')
 
+    const scannedKeyName = 'another-recovery-key.txt'
+    const scannedKeyPath = join(f.sourceDir, scannedKeyName)
+    writeFileSync(scannedKeyPath, dummyKeyBytes)
+    f.catalog.persistDiscoveryBatch(f.sourceDir, [
+      {
+        originalPath: scannedKeyPath,
+        fileName: scannedKeyName,
+        extension: '.txt',
+        category: 'document',
+        byteSize: dummyKeyBytes.length,
+        birthtimeMs: now,
+        mtimeMs: now,
+        discoveredAtMs: now
+      }
+    ])
+    // The export changed after scanning, just as resaving a key can change its byte count.
+    writeFileSync(scannedKeyPath, Buffer.concat([dummyKeyBytes, Buffer.from(' ')]))
+
     const coord = new BackupCoordinator({
       catalog: f.catalog,
       userDataDir: f.userDataDir,
@@ -2213,27 +2229,18 @@ describe('Stage 8B Sub-slice 1B — Migration 17, BackupRepository & BackupCoord
 
     try {
       const beforeSummary = coord.getBackupSummary()
-      expect(beforeSummary.vaultFileCount).toBe(2)
+      expect(beforeSummary.vaultFileCount).toBe(1)
       const flaggedBefore = beforeSummary.flaggedRecoveryKeyFiles?.find(
         (item) => item.fileName === dummyKeyName
       )
       expect(flaggedBefore?.isInVault).toBe(true)
       expect(flaggedBefore?.sha256).toBe(dummyKeySha)
-      expect(flaggedBefore?.isExcludedFromBackup).toBe(false)
-
-      // User excludes the already-copied dummy recovery-key file
-      coord.setVaultCopyExclusion({
-        sha256: dummyKeySha,
-        excluded: true,
-        fileName: dummyKeyName
-      })
-
-      const afterSummary = coord.getBackupSummary()
-      expect(afterSummary.vaultFileCount).toBe(1)
+      expect(flaggedBefore?.isExcludedFromBackup).toBe(true)
       expect(
-        afterSummary.flaggedRecoveryKeyFiles?.find((item) => item.fileName === dummyKeyName)
-          ?.isExcludedFromBackup
-      ).toBe(true)
+        beforeSummary.flaggedRecoveryKeyFiles?.find((file) => file.fileName === scannedKeyName)
+      ).toMatchObject({ isInVault: false, isExcludedFromBackup: true })
+      expect(beforeSummary.documentCount).toBe(0)
+      expect(beforeSummary.excludedScannedOnlyCount).toBe(0)
 
       const dest = coord.configureDestination({
         name: 'Clean USB Backup',
@@ -2243,6 +2250,9 @@ describe('Stage 8B Sub-slice 1B — Migration 17, BackupRepository & BackupCoord
       await coord.startBackup(dest.id)
       const completed = await coord.waitForCompletion()
       expect(completed?.status).toBe('completed')
+      expect(
+        coord.getDestinationStatuses().find((status) => status.destinationId === dest.id)
+      ).toMatchObject({ freshnessStatus: 'up_to_date' })
 
       // 1. Original source file stayed completely untouched
       expect(readFileSync(dummyKeySourcePath)).toEqual(dummyKeyBytes)

@@ -725,8 +725,6 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
   const [keyStepError, setKeyStepError] = useState<string | null>(null)
   const [keyFailedForBackup, setKeyFailedForBackup] = useState<boolean>(false)
   const [showFileError, setShowFileError] = useState<string | null>(null)
-  const [togglingExcludedSha, setTogglingExcludedSha] = useState<string | null>(null)
-  const [exclusionError, setExclusionError] = useState<string | null>(null)
   const [newSeparateFolderName, setNewSeparateFolderName] = useState<string>('')
   const [isCreatingSeparateFolder, setIsCreatingSeparateFolder] = useState<boolean>(false)
   const [separateFolderError, setSeparateFolderError] = useState<string | null>(null)
@@ -767,7 +765,6 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
   const [importReadyNote, setImportReadyNote] = useState<string | null>(null)
   const [importError, setImportError] = useState<string | null>(null)
   const [confirmPartialBackup, setConfirmPartialBackup] = useState<boolean>(false)
-  const [excludedFlaggedKeyIds, setExcludedFlaggedKeyIds] = useState<readonly string[]>([])
   const [backupHistoryExpanded, setBackupHistoryExpanded] = useState<boolean>(false)
 
   // Recovery points & verification state
@@ -1012,7 +1009,6 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
     setKeyStepError(null)
     setKeyFailedForBackup(false)
     setShowFileError(null)
-    setExclusionError(null)
     setDriveExistingKeyChoice('continue')
     setShowForgotKeyInfo(false)
     setSeparateFolderError(null)
@@ -1642,15 +1638,7 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
   }, [backupSummary])
 
   const flaggedFiles = backupSummary?.flaggedRecoveryKeyFiles ?? []
-  const excludedUnimportedFlaggedCount = flaggedFiles.filter(
-    (f) => !f.isInVault && f.fileLocationId && excludedFlaggedKeyIds.includes(f.fileLocationId)
-  ).length
-
-  const totalUnimportedCount = useMemo(() => {
-    if (!backupSummary) return 0
-    return Math.max(0, backupSummary.excludedScannedOnlyCount - excludedUnimportedFlaggedCount)
-  }, [backupSummary, excludedUnimportedFlaggedCount])
-
+  const totalUnimportedCount = backupSummary?.excludedScannedOnlyCount ?? 0
   const unavailableCount = backupSummary?.unavailableCount ?? 0
   const copyableMissingCount = Math.max(0, totalUnimportedCount - unavailableCount)
   const readyCopyCount = backupSummary?.vaultFileCount ?? 0
@@ -1658,15 +1646,12 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
 
   const includedPhotoCount = backupSummary?.photoCount ?? 0
   const includedVideoCount = backupSummary?.videoCount ?? 0
-  const includedDocCount = Math.max(
-    0,
-    (backupSummary?.documentCount ?? 0) - excludedUnimportedFlaggedCount
-  )
+  const includedDocCount = backupSummary?.documentCount ?? 0
 
   const typedIncludedAllLabel =
     backupSummary?.photoCount !== undefined
       ? formatTypedCountList(includedPhotoCount, includedVideoCount, includedDocCount)
-      : `${Math.max(0, totalMediaCount - excludedUnimportedFlaggedCount)} ${getMediaNoun(backupSummary, totalMediaCount)}`
+      : `${totalMediaCount} ${getMediaNoun(backupSummary, totalMediaCount)}`
 
   // Auto-inspect default copy folder when user has no copy folder yet and items need copies
   useEffect(() => {
@@ -2264,6 +2249,15 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
         recoveryKey: generatedRecoveryKey,
         destinationName: selectedEncryptedDest?.name ?? 'Google Drive Backup'
       })
+      if (res.warnings?.includes('scanned_folder') && !res.filePath) {
+        setKeyStepError(
+          'Your key was not saved. Choose a folder outside your scanned folders and library copies. Select Save as a file to choose another folder.'
+        )
+      } else if (res.warnings?.includes('file_already_exists') && !res.filePath) {
+        setKeyStepError(
+          'There is already a file with that name. Select Save as a file and give this key a different name.'
+        )
+      }
       if (!res.canceled && res.filePath) {
         setKeySavedFilePath(res.filePath)
         setKeySaveWarnings(res.warnings ?? [])
@@ -2312,26 +2306,6 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
     } catch {
       setKeyCopied(false)
       setKeyCopyError('Could not copy to your clipboard here. Use “Save as a file” to keep a copy.')
-    }
-  }
-
-  const handleToggleVaultCopyExclusion = async (
-    sha256: string,
-    fileName: string,
-    excluded: boolean
-  ): Promise<void> => {
-    if (typeof window.api?.setBackupVaultCopyExclusion !== 'function') return
-    setExclusionError(null)
-    setTogglingExcludedSha(sha256)
-    try {
-      await window.api.setBackupVaultCopyExclusion({ sha256, excluded, fileName })
-      await refreshState()
-    } catch (err) {
-      setExclusionError(
-        err instanceof Error ? err.message : 'Could not update exclusion for that file.'
-      )
-    } finally {
-      setTogglingExcludedSha(null)
     }
   }
 
@@ -2393,9 +2367,17 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
       selection: 'all_unimported'
     }
 
-    // Filter out flagged recovery-key files explicitly excluded by the user (originals stay untouched)
-    if (excludedFlaggedKeyIds.length > 0 && typeof window.api?.getImportCandidates === 'function') {
-      const excludedSet = new Set(excludedFlaggedKeyIds)
+    // The backup summary omits recognized recovery-key files. Keep them out of copy preparation too.
+    const excludedSet = new Set(
+      flaggedFiles.flatMap((file) => (file.fileLocationId ? [file.fileLocationId] : []))
+    )
+    if (excludedSet.size > 0) {
+      if (typeof window.api?.getImportCandidates !== 'function') {
+        setImportError(
+          'Personal Vault could not leave recovery-key files out. Reopen Backup & Restore and try again.'
+        )
+        return false
+      }
       const selectedIds: number[] = []
       let offset = 0
       const pageLimit = 500
@@ -2505,10 +2487,7 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
     setIsBatchRunning(targets.length > 1)
 
     const currentMissingCount = unavailableCount
-    const currentTotalLibraryCount = Math.max(
-      totalMediaCount - excludedUnimportedFlaggedCount,
-      saveableMediaCount
-    )
+    const currentTotalLibraryCount = Math.max(totalMediaCount, saveableMediaCount)
     const currentWasPartial = currentMissingCount > 0 && confirmPartialBackup
     const currentCatalogOnly = saveableMediaCount === 0
 
@@ -2891,10 +2870,7 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
         secret,
         wasPartial: unavailableCount > 0,
         missingCount: unavailableCount,
-        totalLibraryCount: Math.max(
-          totalMediaCount - excludedUnimportedFlaggedCount,
-          saveableMediaCount
-        ),
+        totalLibraryCount: Math.max(totalMediaCount, saveableMediaCount),
         isCatalogOnly: saveableMediaCount === 0
       }
       setRequestedJob(job)
@@ -3266,8 +3242,7 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
     selectedDestStatus?.freshnessStatus === 'up_to_date' &&
     !hasCurrentAttemptIssue &&
     !isLatestRunning &&
-    !isCheckingBackup &&
-    excludedUnimportedFlaggedCount === 0
+    !isCheckingBackup
   )
 
   const isSelectedDestDisconnected = Boolean(
@@ -5165,91 +5140,27 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
                           <AlertTriangle size={16} aria-hidden="true" />
                           <div className="backup-callout-content">
                             <span>
-                              <strong>Recovery key file found in your library:</strong> Storing your
-                              recovery key inside the same backup could weaken encryption safety.
-                              Your original file stays untouched.
+                              <strong>Recovery keys stay separate from backups.</strong> Personal
+                              Vault will leave these key files out of this backup. Your saved files
+                              stay where they are.
                             </span>
                             <ul className="backup-flagged-key-list">
-                              {flaggedFiles.map((f) => {
-                                const isExcluded = f.isInVault
-                                  ? Boolean(f.isExcludedFromBackup)
-                                  : Boolean(
-                                      f.fileLocationId &&
-                                      excludedFlaggedKeyIds.includes(f.fileLocationId)
-                                    )
-                                return (
-                                  <li
-                                    key={`${f.filePath}:${f.isInVault ? 'v' : 's'}`}
-                                    className="backup-flagged-key-item"
+                              {flaggedFiles.map((file) => (
+                                <li
+                                  key={file.fileLocationId ?? file.filePath}
+                                  className="backup-flagged-key-item"
+                                >
+                                  <strong>{file.fileName}</strong>
+                                  <button
+                                    type="button"
+                                    className="btn btn-secondary"
+                                    onClick={() => void handleShowItemInFolder(file.filePath)}
                                   >
-                                    <div>
-                                      <strong>{f.fileName}</strong>
-                                      {isExcluded &&
-                                        (f.isInVault
-                                          ? ' — Excluded from next backup'
-                                          : ' — Excluded from this backup')}
-                                    </div>
-                                    <div className="backup-action-cluster">
-                                      <button
-                                        type="button"
-                                        className="btn btn-secondary"
-                                        onClick={() => void handleShowItemInFolder(f.filePath)}
-                                      >
-                                        <FolderOpen size={14} aria-hidden="true" /> Show me the file
-                                      </button>
-                                      {!f.isInVault && f.fileLocationId && (
-                                        <button
-                                          type="button"
-                                          className="btn btn-secondary"
-                                          onClick={() => {
-                                            const id = f.fileLocationId!
-                                            setExcludedFlaggedKeyIds((prev) =>
-                                              prev.includes(id)
-                                                ? prev.filter((item) => item !== id)
-                                                : [...prev, id]
-                                            )
-                                          }}
-                                        >
-                                          {isExcluded
-                                            ? 'Include anyway'
-                                            : 'Exclude from this backup'}
-                                        </button>
-                                      )}
-                                      {f.isInVault && f.sha256 && (
-                                        <button
-                                          type="button"
-                                          className="btn btn-secondary"
-                                          disabled={togglingExcludedSha === f.sha256}
-                                          onClick={() =>
-                                            void handleToggleVaultCopyExclusion(
-                                              f.sha256!,
-                                              f.fileName,
-                                              !isExcluded
-                                            )
-                                          }
-                                        >
-                                          {isExcluded
-                                            ? 'Include in next backup'
-                                            : 'Exclude from next backup'}
-                                        </button>
-                                      )}
-                                      {f.isInVault && (
-                                        <span className="backup-muted-note">
-                                          Already copied into your library folder. Moving your
-                                          original file alone will not remove it from backups or
-                                          recovered libraries. Excluding it keeps your original file
-                                          untouched and omits it from your next backup and restored
-                                          libraries.
-                                        </span>
-                                      )}
-                                    </div>
-                                  </li>
-                                )
-                              })}
+                                    <FolderOpen size={14} aria-hidden="true" /> Show me the file
+                                  </button>
+                                </li>
+                              ))}
                             </ul>
-                            {exclusionError && (
-                              <span className="backup-inline-hint">{exclusionError}</span>
-                            )}
                             {showFileError && (
                               <span className="backup-inline-hint">{showFileError}</span>
                             )}

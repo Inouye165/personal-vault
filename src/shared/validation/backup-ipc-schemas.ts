@@ -375,6 +375,7 @@ export type BackupSaveRecoveryKeyFileRequest = z.infer<
 export const BackupRecoveryKeySaveWarningSchema = z.enum([
   'temporary_location',
   'scanned_folder',
+  'file_already_exists',
   'same_computer'
 ])
 export type BackupRecoveryKeySaveWarning = z.infer<typeof BackupRecoveryKeySaveWarningSchema>
