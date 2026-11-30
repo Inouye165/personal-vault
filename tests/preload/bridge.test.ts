@@ -191,6 +191,8 @@ describe('preload bridge', () => {
         'selectBackupDirectory',
         'configureBackupDestination',
         'listBackupDestinations',
+        'getBackupDestinationStatuses',
+        'setBackupVaultCopyExclusion',
         'getBackupSummary',
         'startBackup',
         'pauseBackup',

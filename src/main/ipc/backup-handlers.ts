@@ -26,6 +26,7 @@ import { IPC_CHANNELS } from '../../shared/contracts/channels'
 import {
   BackupConfigureDestinationRequestSchema,
   BackupDestinationRecordSchema,
+  BackupGetDestinationStatusesResponseSchema,
   BackupGoogleDriveAuthStatusSchema,
   BackupGoogleDriveCreateFolderRequestSchema,
   BackupGoogleDriveFolderSchema,
@@ -56,6 +57,8 @@ import {
   BackupSaveRecoveryKeyFileResponseSchema,
   BackupSelectDirectoryRequestSchema,
   BackupSelectDirectoryResponseSchema,
+  BackupSetVaultCopyExclusionRequestSchema,
+  BackupSetVaultCopyExclusionResponseSchema,
   BackupShowItemInFolderRequestSchema,
   BackupShowItemInFolderResponseSchema,
   BackupStartRequestSchema,
@@ -358,6 +361,28 @@ export function registerBackupIpcHandlers(deps: BackupIpcHandlerDeps): void {
       rawPayload === undefined ? {} : BackupListDestinationsRequestSchema.parse(rawPayload)
     const list = backupCoordinator.listDestinations({ enabledOnly: req.enabledOnly })
     return BackupListDestinationsResponseSchema.parse(list)
+  })
+
+  handle(IPC_CHANNELS.BACKUP_GET_DESTINATION_STATUSES, () => {
+    if (!backupCoordinator) {
+      return BackupGetDestinationStatusesResponseSchema.parse([])
+    }
+    return BackupGetDestinationStatusesResponseSchema.parse(
+      backupCoordinator.getDestinationStatuses()
+    )
+  })
+
+  handle(IPC_CHANNELS.BACKUP_SET_VAULT_COPY_EXCLUSION, (rawPayload) => {
+    if (!backupCoordinator) {
+      throw new Error('BackupCoordinator is not initialized')
+    }
+    const req = BackupSetVaultCopyExclusionRequestSchema.parse(rawPayload)
+    const result = backupCoordinator.setVaultCopyExclusion({
+      sha256: req.sha256,
+      excluded: req.excluded,
+      fileName: req.fileName
+    })
+    return BackupSetVaultCopyExclusionResponseSchema.parse(result)
   })
 
   handle(IPC_CHANNELS.BACKUP_INSPECT_COPY_FOLDER, (rawPayload) => {

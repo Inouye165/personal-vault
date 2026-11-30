@@ -27,6 +27,8 @@ import {
 } from 'lucide-react'
 import type {
   BackupDestinationRecordDto,
+  BackupDestinationStatusDto,
+  BackupFreshnessStatusDto,
   BackupGoogleDriveAuthStatusDto,
   BackupGoogleDriveFolderDto,
   BackupInspectCopyFolderResponse,
@@ -232,11 +234,50 @@ function getShortFileLocation(filePath: string): string {
 
 function getDestinationLocationLabel(dest: BackupDestinationRecordDto): string {
   if (dest.kind === 'google_drive') {
-    return dest.name === 'Personal Vault Backup'
-      ? 'Google Drive — Personal Vault Backup'
-      : `Google Drive (${dest.name})`
+    return `Google Drive · ${dest.name}`
   }
-  return dest.targetPath ?? '—'
+  return dest.targetPath ? `${dest.name} (${dest.targetPath})` : dest.name
+}
+
+const RECOVERY_KEY_HELP_TEXT =
+  'A recovery key or phrase unlocks your encrypted Personal Vault backup and library database so you can restore photos and notes on a new PC. You created or entered it when setting up that encrypted backup folder (check saved files named personal-vault-recovery-key.txt, your password manager, or a printed copy). Example format: PVK-XXXX-XXXX-XXXX-XXXX-XXXX.'
+
+function getConcreteVerifyExplanation(locationLabel: string): string {
+  return `Personal Vault reads back the saved backup from ${locationLabel} (unlocking it with your recovery key if encrypted), compares every saved photo, document, and sidecar file against its recorded SHA-256 checksum and byte size, and opens the library database read-only to confirm its structure is intact. Restoring into a separate recovered library is a separate step.`
+}
+
+function getFreshnessBadgeMeta(freshness: BackupFreshnessStatusDto): {
+  readonly label: string
+  readonly className: string
+} {
+  switch (freshness) {
+    case 'up_to_date':
+      return {
+        label: 'Up to date',
+        className: 'backup-step-status backup-step-status-done'
+      }
+    case 'changes_to_back_up':
+      return {
+        label: 'Changes to back up',
+        className: 'backup-step-status backup-step-status-action'
+      }
+    case 'disconnected':
+      return {
+        label: 'Connect this drive to check',
+        className: 'backup-step-status backup-step-status-error'
+      }
+    case 'unknown':
+      return {
+        label: 'Freshness unknown',
+        className: 'backup-step-status backup-step-status-neutral'
+      }
+    case 'never_backed_up':
+    default:
+      return {
+        label: 'No backup here yet',
+        className: 'backup-step-status backup-step-status-upcoming'
+      }
+  }
 }
 
 function getDestinationEncryptionLabel(dest: BackupDestinationRecordDto): string {
@@ -642,7 +683,8 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
   const [showBackupSettings, setShowBackupSettings] = useState<boolean>(false)
   const [showDestinationSpeedAdvanced, setShowDestinationSpeedAdvanced] = useState<boolean>(false)
   const [storageMode, setStorageMode] = useState<'local' | 'google_drive'>('local')
-  const [destName, setDestName] = useState<string>('USB drive or folder')
+  const [localAddKind, setLocalAddKind] = useState<'usb' | 'another'>('usb')
+  const [destName, setDestName] = useState<string>('Personal Vault Backup')
   const [destPath, setDestPath] = useState<string>('')
   const [localRateCapMB, setLocalRateCapMB] = useState<string>('')
   const [driveRateCapMB, setDriveRateCapMB] = useState<string>('')
@@ -663,6 +705,7 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
   const [generatedRecoveryKey, setGeneratedRecoveryKey] = useState<string>(() =>
     generateReadableRecoveryKey()
   )
+  const [generatedKeyCreatedAtMs, setGeneratedKeyCreatedAtMs] = useState<number>(() => Date.now())
   const [useOwnKeyPhrase, setUseOwnKeyPhrase] = useState<boolean>(false)
   const [showKeyAdvanced, setShowKeyAdvanced] = useState<boolean>(false)
   const [driveExistingKeyChoice, setDriveExistingKeyChoice] =
@@ -678,10 +721,12 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
   const [keyPrintRequested, setKeyPrintRequested] = useState<boolean>(false)
   const [keyConfirmedSaved, setKeyConfirmedSaved] = useState<boolean>(false)
   const [keyCopied, setKeyCopied] = useState<boolean>(false)
+  const [keyCopyError, setKeyCopyError] = useState<string | null>(null)
   const [keyStepError, setKeyStepError] = useState<string | null>(null)
   const [keyFailedForBackup, setKeyFailedForBackup] = useState<boolean>(false)
   const [showFileError, setShowFileError] = useState<string | null>(null)
-  const [showAddAnotherDest, setShowAddAnotherDest] = useState<boolean>(false)
+  const [togglingExcludedSha, setTogglingExcludedSha] = useState<string | null>(null)
+  const [exclusionError, setExclusionError] = useState<string | null>(null)
   const [newSeparateFolderName, setNewSeparateFolderName] = useState<string>('')
   const [isCreatingSeparateFolder, setIsCreatingSeparateFolder] = useState<boolean>(false)
   const [separateFolderError, setSeparateFolderError] = useState<string | null>(null)
@@ -696,7 +741,11 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
 
   // Destinations, multi-destination selection, summary, jobs
   const [destinations, setDestinations] = useState<readonly BackupDestinationRecordDto[]>([])
+  const [destinationStatuses, setDestinationStatuses] = useState<
+    readonly BackupDestinationStatusDto[]
+  >([])
   const [selectedDestId, setSelectedDestId] = useState<string>('')
+  const [selectedRestoreDestId, setSelectedRestoreDestId] = useState<string>('')
   const [includedDestIds, setIncludedDestIds] = useState<readonly string[]>([])
   const [backupSummary, setBackupSummary] = useState<BackupSummaryDto | null>(null)
   const [activeVault, setActiveVault] = useState<VaultRecord | null>(null)
@@ -841,6 +890,28 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
     [destinations, selectedDestId]
   )
 
+  const selectedRestoreDest = useMemo(
+    () => destinations.find((d) => d.id === selectedRestoreDestId) ?? selectedDestination,
+    [destinations, selectedRestoreDestId, selectedDestination]
+  )
+
+  const destinationStatusById = useMemo(
+    () => new Map(destinationStatuses.map((s) => [s.destinationId, s])),
+    [destinationStatuses]
+  )
+
+  const getDestDisplayLabel = useCallback(
+    (dest: BackupDestinationRecordDto | null | undefined): string => {
+      if (!dest) return 'your backup location'
+      return destinationStatusById.get(dest.id)?.displayLabel ?? getDestinationLocationLabel(dest)
+    },
+    [destinationStatusById]
+  )
+
+  const selectedDestStatus = selectedDestination
+    ? (destinationStatusById.get(selectedDestination.id) ?? null)
+    : null
+
   const includedDestinations = useMemo(() => {
     const picked = destinations.filter((d) => includedDestIds.includes(d.id))
     if (picked.length > 0) return picked
@@ -852,10 +923,11 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
     ? restoreRepoDir.trim()
       ? `dir:${restoreRepoDir.trim()}`
       : ''
-    : currentTargetKey
+    : getDestinationTargetKey(selectedRestoreDest, selectedRestoreDest?.targetPath ?? '')
 
   const destinationsRef = useRef(destinations)
   const selectedDestIdRef = useRef(selectedDestId)
+  const selectedRestoreDestIdRef = useRef(selectedRestoreDestId)
   const selectedDestinationRef = useRef(selectedDestination)
   const includedDestIdsRef = useRef(includedDestIds)
   const repoDirRef = useRef(repoDir)
@@ -868,6 +940,7 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
   useEffect(() => {
     destinationsRef.current = destinations
     selectedDestIdRef.current = selectedDestId
+    selectedRestoreDestIdRef.current = selectedRestoreDestId
     selectedDestinationRef.current = selectedDestination
     includedDestIdsRef.current = includedDestIds
     repoDirRef.current = repoDir
@@ -879,6 +952,7 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
   }, [
     destinations,
     selectedDestId,
+    selectedRestoreDestId,
     selectedDestination,
     includedDestIds,
     repoDir,
@@ -927,15 +1001,18 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
     pendingVerifyRef.current = null
     setBackupRecoverySecret('')
     setGeneratedRecoveryKey(generateReadableRecoveryKey())
+    setGeneratedKeyCreatedAtMs(Date.now())
     setHasExportedGeneratedKey(false)
     setKeySavedFilePath(null)
     setKeySaveWarnings([])
     setKeyPrintRequested(false)
     setKeyConfirmedSaved(false)
     setKeyCopied(false)
+    setKeyCopyError(null)
     setKeyStepError(null)
     setKeyFailedForBackup(false)
     setShowFileError(null)
+    setExclusionError(null)
     setDriveExistingKeyChoice('continue')
     setShowForgotKeyInfo(false)
     setSeparateFolderError(null)
@@ -1120,9 +1197,12 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
       }
       const version = ++refreshVersion.current
       try {
-        const [destList, jobPage, currentActive, authStatus, summary, vaultRes] = await Promise.all(
-          [
+        const [destList, destStatusList, jobPage, currentActive, authStatus, summary, vaultRes] =
+          await Promise.all([
             window.api.listBackupDestinations(),
+            typeof window.api?.getBackupDestinationStatuses === 'function'
+              ? window.api.getBackupDestinationStatuses()
+              : Promise.resolve([]),
             window.api.listBackupJobs({ limit: 25, offset: 0 }),
             typeof window.api?.getActiveBackupJob === 'function'
               ? window.api.getActiveBackupJob()
@@ -1136,12 +1216,13 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
             typeof window.api?.getActiveVault === 'function'
               ? window.api.getActiveVault()
               : Promise.resolve({ vault: null })
-          ]
-        )
+          ])
         if (signal?.aborted || version !== refreshVersion.current) return
         const safeDests = Array.isArray(destList) ? destList : []
+        const safeStatuses = Array.isArray(destStatusList) ? destStatusList : []
         const safeJobs = jobPage?.items ?? []
         setDestinations(safeDests)
+        setDestinationStatuses(safeStatuses)
         setJobs(safeJobs)
         setActiveJob(currentActive ?? null)
         backupSummaryRef.current = summary ?? null
@@ -1169,13 +1250,19 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
           }
         }
 
-        // Initialize included destinations cleanly without dropping newly added destinations
+        // Initialize included destinations cleanly to the active primary selection by default
         if (safeDests.length > 0) {
           const validIds = new Set(safeDests.map((d) => d.id))
           const currentIncluded = includedDestIdsRef.current.filter((id) => validIds.has(id))
           if (currentIncluded.length === 0) {
             const stored = readStoredIncludedDestinations()?.filter((id) => validIds.has(id)) ?? []
-            const initialIncluded = stored.length > 0 ? stored : safeDests.map((d) => d.id)
+            const savedSel = readStoredDestinationSelection()
+            const savedSelMatch = savedSel ? safeDests.find((d) => d.id === savedSel.id) : null
+            const hasNewerDest = savedSel
+              ? safeDests.some((d) => d.createdAtMs > savedSel.selectedAtMs)
+              : false
+            const defaultPrimary = savedSelMatch && !hasNewerDest ? savedSelMatch : safeDests[0]!
+            const initialIncluded = stored.length > 0 ? stored : [defaultPrimary.id]
             includedDestIdsRef.current = initialIncluded
             setIncludedDestIds(initialIncluded)
           } else if (currentIncluded.length !== includedDestIdsRef.current.length) {
@@ -1201,11 +1288,15 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
           activeDestId = chosen.id
           selectedDestIdRef.current = chosen.id
           setSelectedDestId(chosen.id)
+          if (!selectedRestoreDestIdRef.current) {
+            selectedRestoreDestIdRef.current = chosen.id
+            setSelectedRestoreDestId(chosen.id)
+          }
           if (chosen.kind !== 'google_drive' && chosen.targetPath) {
             nextRepo = chosen.targetPath
             repoDirRef.current = chosen.targetPath
             setRepoDir(chosen.targetPath)
-            if (!useCustomRestoreSourceRef.current) {
+            if (!useCustomRestoreSourceRef.current && !selectedRestoreDestIdRef.current) {
               setRestoreRepoDir(chosen.targetPath)
             }
           } else {
@@ -1215,7 +1306,12 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
           }
           currentTargetKeyRef.current = getDestinationTargetKey(chosen, nextRepo)
           if (!useCustomRestoreSourceRef.current) {
-            desiredRestoreKeyRef.current = currentTargetKeyRef.current
+            const restoreDestObj =
+              safeDests.find((d) => d.id === selectedRestoreDestIdRef.current) ?? chosen
+            desiredRestoreKeyRef.current = getDestinationTargetKey(
+              restoreDestObj,
+              restoreDestObj.targetPath ?? ''
+            )
           }
         } else if (currentSelectedId) {
           if (activeDest?.kind === 'google_drive') {
@@ -1231,7 +1327,12 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
           }
           currentTargetKeyRef.current = getDestinationTargetKey(activeDest, nextRepo)
           if (!useCustomRestoreSourceRef.current) {
-            desiredRestoreKeyRef.current = currentTargetKeyRef.current
+            const restoreDestObj =
+              safeDests.find((d) => d.id === selectedRestoreDestIdRef.current) ?? activeDest
+            desiredRestoreKeyRef.current = getDestinationTargetKey(
+              restoreDestObj,
+              restoreDestObj?.targetPath ?? nextRepo
+            )
           }
         }
 
@@ -1709,7 +1810,7 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
           selectedDestIdRef.current = prep.destination.id
           setSelectedDestId(prep.destination.id)
           writeStoredDestinationSelection(prep.destination.id)
-          const nextInc = Array.from(new Set([...includedDestIdsRef.current, prep.destination.id]))
+          const nextInc = [prep.destination.id]
           includedDestIdsRef.current = nextInc
           setIncludedDestIds(nextInc)
           writeStoredIncludedDestinations(nextInc)
@@ -1843,12 +1944,23 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
     }
   }
 
-  const handleSelectPrimaryDestination = (dest: BackupDestinationRecordDto): void => {
+  const handleSelectPrimaryDestination = (
+    dest: BackupDestinationRecordDto,
+    options?: { readonly preserveMultiSelection?: boolean }
+  ): void => {
     selectedDestIdRef.current = dest.id
     setSelectedDestId(dest.id)
     writeStoredDestinationSelection(dest.id)
+    if (!options?.preserveMultiSelection) {
+      const nextInc = [dest.id]
+      includedDestIdsRef.current = nextInc
+      setIncludedDestIds(nextInc)
+      writeStoredIncludedDestinations(nextInc)
+    }
     setBackupRunError(null)
     setVerificationFailure(null)
+    setBatchOutcomes({})
+    setRequestedJob(null)
     setDriveReconnectedReady(false)
     setDriveError(null)
     clearDestinationScopedSecrets()
@@ -1870,7 +1982,12 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
       }
     }
     if (!useCustomRestoreSource) {
-      desiredRestoreKeyRef.current = currentTargetKeyRef.current
+      const restoreDestObj =
+        destinationsRef.current.find((d) => d.id === selectedRestoreDestIdRef.current) ?? dest
+      desiredRestoreKeyRef.current = getDestinationTargetKey(
+        restoreDestObj,
+        restoreDestObj.targetPath ?? ''
+      )
     }
   }
 
@@ -1884,7 +2001,74 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
       return next
     })
     if (!currentlyIncluded && dest) {
-      handleSelectPrimaryDestination(dest)
+      handleSelectPrimaryDestination(dest, { preserveMultiSelection: true })
+    }
+  }
+
+  const handleStartFreshBackupFlow = (): void => {
+    clearDestinationScopedSecrets()
+    setBackupRunError(null)
+    setBatchOutcomes({})
+    setShowLocalSetupForm(false)
+    setSettingsError(null)
+    setSettingsConfirm(null)
+    setBackupWizardStep('choose_destination')
+    focusBackupStepHeading('choose_destination')
+  }
+
+  const handleOpenFreshAddLocation = (mode: 'google_drive' | 'usb' | 'another'): void => {
+    setSettingsError(null)
+    setSettingsConfirm(null)
+    setBackupRunError(null)
+    setBatchOutcomes({})
+    clearDestinationScopedSecrets()
+    setBackupWizardStep('choose_destination')
+    if (mode === 'google_drive') {
+      if (!isDriveConnected) {
+        void handleConnectGoogleDrive()
+        return
+      }
+      setStorageMode('google_drive')
+      setDestName(suggestUniqueDriveFolderName(destinationsRef.current, gdriveFolders))
+      setShowLocalSetupForm(true)
+      if (gdriveFolders.length === 0) {
+        void loadGoogleDriveFolders()
+      }
+      focusBackupStepHeading('choose_destination')
+      return
+    }
+    setStorageMode('local')
+    setLocalAddKind(mode)
+    setDestName(mode === 'usb' ? 'Personal Vault Backup' : 'Another location')
+    setDestPath('')
+    setShowLocalSetupForm(true)
+    focusBackupStepHeading('choose_destination')
+    queueMicrotask(() => destPathInputRef.current?.focus())
+  }
+
+  const handleSelectRestoreDestination = (dest: BackupDestinationRecordDto): void => {
+    setUseCustomRestoreSource(false)
+    selectedRestoreDestIdRef.current = dest.id
+    setSelectedRestoreDestId(dest.id)
+    setRestoreRecoverySecret('')
+    setRestoreKeyError(null)
+    setRestoreError(null)
+    setRestoreResult(null)
+    setOpenLibraryConfirm(null)
+    setOpenLibraryError(null)
+    if (dest.kind !== 'google_drive' && dest.targetPath) {
+      setRestoreRepoDir(dest.targetPath)
+    }
+    const nextKey = getDestinationTargetKey(dest, dest.targetPath ?? '')
+    desiredRestoreKeyRef.current = nextKey
+    const forRestoreOnly = dest.id !== selectedDestIdRef.current
+    if (dest.kind === 'google_drive' && dest.targetPath) {
+      void loadRecoveryPointsForTarget(
+        { destinationKind: 'google_drive', driveFolderId: dest.targetPath },
+        forRestoreOnly
+      )
+    } else if (dest.targetPath) {
+      void loadRecoveryPointsForTarget({ backupRepoDir: dest.targetPath }, forRestoreOnly)
     }
   }
 
@@ -1943,7 +2127,9 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
         selectedDestIdRef.current = created.id
         setSelectedDestId(created.id)
         writeStoredDestinationSelection(created.id)
-        const nextInc = Array.from(new Set([...includedDestIdsRef.current, created.id]))
+        const nextInc = showBackupSettings
+          ? Array.from(new Set([...includedDestIdsRef.current, created.id]))
+          : [created.id]
         includedDestIdsRef.current = nextInc
         setIncludedDestIds(nextInc)
         writeStoredIncludedDestinations(nextInc)
@@ -1986,7 +2172,9 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
         selectedDestIdRef.current = created.id
         setSelectedDestId(created.id)
         writeStoredDestinationSelection(created.id)
-        const nextInc = Array.from(new Set([...includedDestIdsRef.current, created.id]))
+        const nextInc = showBackupSettings
+          ? Array.from(new Set([...includedDestIdsRef.current, created.id]))
+          : [created.id]
         includedDestIdsRef.current = nextInc
         setIncludedDestIds(nextInc)
         writeStoredIncludedDestinations(nextInc)
@@ -2113,6 +2301,7 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
 
   const handleCopyRecoveryKey = async (): Promise<void> => {
     setKeyStepError(null)
+    setKeyCopyError(null)
     try {
       if (typeof navigator === 'undefined' || !navigator.clipboard?.writeText) {
         throw new Error('Clipboard access is unavailable here.')
@@ -2120,8 +2309,29 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
       await navigator.clipboard.writeText(generatedRecoveryKey)
       setKeyCopied(true)
       setHasExportedGeneratedKey(true)
+    } catch {
+      setKeyCopied(false)
+      setKeyCopyError('Could not copy to your clipboard here. Use “Save as a file” to keep a copy.')
+    }
+  }
+
+  const handleToggleVaultCopyExclusion = async (
+    sha256: string,
+    fileName: string,
+    excluded: boolean
+  ): Promise<void> => {
+    if (typeof window.api?.setBackupVaultCopyExclusion !== 'function') return
+    setExclusionError(null)
+    setTogglingExcludedSha(sha256)
+    try {
+      await window.api.setBackupVaultCopyExclusion({ sha256, excluded, fileName })
+      await refreshState()
     } catch (err) {
-      setKeyStepError(err instanceof Error ? err.message : 'Could not copy recovery key.')
+      setExclusionError(
+        err instanceof Error ? err.message : 'Could not update exclusion for that file.'
+      )
+    } finally {
+      setTogglingExcludedSha(null)
     }
   }
 
@@ -2871,10 +3081,20 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
         : 0
 
   // Restore derived state
+  const selectedRestoreDestStatus = selectedRestoreDest
+    ? (destinationStatusById.get(selectedRestoreDest.id) ?? null)
+    : null
   const selectedRestoreChoice =
     restoreRecoveryPoints.find((rp) => rp.snapshotId === selectedRestoreSnapshotId) ?? null
-  const isRestoreSourceDisconnected =
-    !useCustomRestoreSource && repoLoadState === 'error' && Boolean(repoLoadError)
+  const isRestoreSourceDisconnected = Boolean(
+    !useCustomRestoreSource &&
+    ((selectedRestoreDestStatus &&
+      selectedRestoreDest?.kind !== 'google_drive' &&
+      !selectedRestoreDestStatus.isConnected) ||
+      (selectedRestoreDest?.id === selectedDestId &&
+        repoLoadState === 'error' &&
+        Boolean(repoLoadError)))
+  )
   const isRestoreSourceSynced = Boolean(
     desiredRestoreKey && restoreLoadedRepoDir === desiredRestoreKey
   )
@@ -2886,7 +3106,7 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
   const restoreRequiresKey = Boolean(
     desiredRestoreKey.startsWith('gdrive:') ||
     selectedRestoreChoice?.integrityStatus === 'sealed_unverified' ||
-    (!useCustomRestoreSource && selectedDestination?.encryptionMode === 'aes-256-gcm-v1')
+    (!useCustomRestoreSource && selectedRestoreDest?.encryptionMode === 'aes-256-gcm-v1')
   )
 
   const handleRestoreFiles = async (): Promise<void> => {
@@ -2913,7 +3133,7 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
     const isEncryptedRestore =
       activeRestoreTarget.startsWith('gdrive:') ||
       selectedRestoreChoice?.integrityStatus === 'sealed_unverified' ||
-      (!useCustomRestoreSource && selectedDestination?.encryptionMode === 'aes-256-gcm-v1')
+      (!useCustomRestoreSource && selectedRestoreDest?.encryptionMode === 'aes-256-gcm-v1')
 
     const secret = restoreRecoverySecret.trim()
     if (isEncryptedRestore && !secret) {
@@ -3039,6 +3259,21 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
   )
   const step3BlockedByMissingCopies = Boolean(
     step3NeedsFirstTimeFolder && !canUseRecommendedCopyFolder
+  )
+
+  const isSelectedDestUpToDate = Boolean(
+    includedDestinations.length === 1 &&
+    selectedDestStatus?.freshnessStatus === 'up_to_date' &&
+    !hasCurrentAttemptIssue &&
+    !isLatestRunning &&
+    !isCheckingBackup &&
+    excludedUnimportedFlaggedCount === 0
+  )
+
+  const isSelectedDestDisconnected = Boolean(
+    includedDestinations.length === 1 &&
+    selectedDestination?.kind !== 'google_drive' &&
+    (selectedDestStatus?.isConnected === false || isDestinationDisconnected)
   )
 
   const step3StatusBadge: StepVisualState = isImportingCopies
@@ -3171,6 +3406,30 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
     setRestoreKeyError(null)
     setOpenLibraryConfirm(null)
     setOpenLibraryError(null)
+    if (!useCustomRestoreSource && selectedRestoreDest) {
+      const targetKey = getDestinationTargetKey(
+        selectedRestoreDest,
+        selectedRestoreDest.targetPath ?? ''
+      )
+      desiredRestoreKeyRef.current = targetKey
+      if (targetKey && restoreLoadedRepoDir !== targetKey) {
+        const forRestoreOnly = selectedRestoreDest.id !== selectedDestId
+        if (selectedRestoreDest.kind === 'google_drive' && selectedRestoreDest.targetPath) {
+          void loadRecoveryPointsForTarget(
+            {
+              destinationKind: 'google_drive',
+              driveFolderId: selectedRestoreDest.targetPath
+            },
+            forRestoreOnly
+          )
+        } else if (selectedRestoreDest.targetPath) {
+          void loadRecoveryPointsForTarget(
+            { backupRepoDir: selectedRestoreDest.targetPath },
+            forRestoreOnly
+          )
+        }
+      }
+    }
     focusRecoverStepHeading('choose_backup')
   }
 
@@ -3351,6 +3610,201 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
       </div>
     )
 
+  const renderSavedAndFreshChooser = (context: 'step1' | 'receipt') => {
+    const isInitialEmpty = destinations.length === 0
+    return (
+      <div className="backup-step-body">
+        {destinations.length > 0 && (
+          <div className="backup-secondary-actions-box">
+            <strong className="backup-settings-heading">
+              {context === 'receipt' ? 'Back up to a saved location:' : 'Saved backup locations:'}
+            </strong>
+            <div className="backup-location-cards" role="list">
+              {destinations.map((dest) => {
+                const statusInfo = destinationStatusById.get(dest.id) ?? null
+                const friendlyLabel = statusInfo?.displayLabel ?? getDestinationLocationLabel(dest)
+                const freshness: BackupFreshnessStatusDto =
+                  statusInfo?.freshnessStatus ??
+                  (!dest.lastVerifiedSnapshotId || !dest.lastVerifiedAtMs
+                    ? 'never_backed_up'
+                    : 'unknown')
+                const freshnessBadge = getFreshnessBadgeMeta(freshness)
+                const latestDestJob = jobs.find((j) => j.destinationId === dest.id) ?? null
+                const jobStatus = statusInfo?.latestJobStatus ?? latestDestJob?.status ?? null
+                const jobId = statusInfo?.latestJobId ?? latestDestJob?.id ?? null
+                const isDestResumable =
+                  jobStatus === 'paused' ||
+                  jobStatus === 'interrupted' ||
+                  jobStatus === 'queued_destination_unavailable'
+                const isDestFailed = jobStatus === 'failed' || jobStatus === 'abandoned'
+                const isSelected = context === 'step1' && selectedDestId === dest.id
+
+                return (
+                  <div
+                    key={dest.id}
+                    role="listitem"
+                    className={`backup-location-card${
+                      isSelected ? ' backup-location-card-selected' : ''
+                    }`}
+                    data-testid={`backup-location-card-${dest.id}`}
+                  >
+                    <div className="backup-location-card-main">
+                      <div className="backup-location-card-title-row">
+                        {dest.kind === 'google_drive' ? (
+                          <Cloud size={16} aria-hidden="true" />
+                        ) : (
+                          <HardDrive size={16} aria-hidden="true" />
+                        )}
+                        <strong>{friendlyLabel}</strong>
+                        <span className={freshnessBadge.className}>{freshnessBadge.label}</span>
+                      </div>
+
+                      <div className="backup-location-card-meta">
+                        {dest.lastVerifiedAtMs ? (
+                          <span>Last verified: {formatTimestamp(dest.lastVerifiedAtMs)}</span>
+                        ) : (
+                          <span>No verified backup yet</span>
+                        )}
+                        {' • '}
+                        <span>{getDestinationEncryptionLabel(dest)}</span>
+                      </div>
+
+                      {dest.kind !== 'google_drive' && dest.targetPath && (
+                        <div className="backup-location-card-meta">
+                          <span>Folder: </span>
+                          <code>{dest.targetPath}</code>
+                        </div>
+                      )}
+
+                      {isDestResumable && (
+                        <div className="backup-location-card-meta">
+                          <strong>Paused backup in this location</strong>
+                          {statusInfo?.latestJobErrorMessage
+                            ? ` — ${statusInfo.latestJobErrorMessage}`
+                            : ''}
+                        </div>
+                      )}
+                      {isDestFailed && (
+                        <div className="backup-location-card-meta">
+                          <strong>Last attempt did not finish</strong>
+                          {statusInfo?.latestJobErrorMessage
+                            ? ` — ${statusInfo.latestJobErrorMessage}`
+                            : ''}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="backup-location-card-actions">
+                      {isDestResumable && jobId && (
+                        <button
+                          type="button"
+                          className="btn btn-secondary"
+                          disabled={isBusy}
+                          onClick={() => {
+                            handleSelectPrimaryDestination(dest)
+                            const nextStep: BackupWizardStep =
+                              dest.encryptionMode === 'aes-256-gcm-v1'
+                                ? 'recovery_key'
+                                : 'review_backup'
+                            setBackupWizardStep(nextStep)
+                            focusBackupStepHeading(nextStep)
+                          }}
+                        >
+                          <Play size={14} aria-hidden="true" /> Resume paused backup
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className={isSelected ? 'btn btn-primary' : 'btn btn-secondary'}
+                        onClick={() => {
+                          handleSelectPrimaryDestination(dest)
+                          if (context === 'receipt') {
+                            const nextStep: BackupWizardStep =
+                              dest.encryptionMode === 'aes-256-gcm-v1'
+                                ? 'recovery_key'
+                                : 'review_backup'
+                            setBackupWizardStep(nextStep)
+                            focusBackupStepHeading(nextStep)
+                          }
+                        }}
+                      >
+                        {isSelected
+                          ? 'Selected'
+                          : context === 'receipt'
+                            ? 'Back up here'
+                            : 'Use this location'}
+                      </button>
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+          </div>
+        )}
+
+        <div className="backup-secondary-actions-box">
+          <strong className="backup-settings-heading">
+            {isInitialEmpty
+              ? 'Choose where to save your first backup:'
+              : 'Add another backup location:'}
+          </strong>
+          <div className="backup-dest-choice-grid">
+            <div className="backup-dest-choice-card">
+              {isInitialEmpty && (
+                <span className="backup-tag-pill backup-tag-recommended">Recommended</span>
+              )}
+              <button
+                type="button"
+                className={isInitialEmpty ? 'btn btn-primary' : 'btn btn-secondary'}
+                disabled={isBusy}
+                onClick={() => handleOpenFreshAddLocation('usb')}
+              >
+                <HardDrive size={14} aria-hidden="true" /> USB drive
+              </button>
+              <p className="backup-muted-note">
+                Save unencrypted copies directly to a plugged-in USB flash drive or external USB
+                hard drive.
+              </p>
+            </div>
+
+            <div className="backup-dest-choice-card">
+              <button
+                type="button"
+                className="btn btn-secondary"
+                disabled={isBusy}
+                onClick={() => handleOpenFreshAddLocation('another')}
+              >
+                <FolderOpen size={14} aria-hidden="true" /> Another location
+              </button>
+              <p className="backup-muted-note">
+                Choose a folder on this PC, another drive, or a file server Windows can browse.
+              </p>
+            </div>
+
+            {driveAvailable && (
+              <div className="backup-dest-choice-card">
+                <span className="backup-tag-pill backup-tag-optional">Cloud copy</span>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  disabled={isBusy}
+                  onClick={() => handleOpenFreshAddLocation('google_drive')}
+                >
+                  <Cloud size={14} aria-hidden="true" /> Google Drive
+                </button>
+                <p className="backup-muted-note">
+                  {isDriveConnected
+                    ? 'Choose or create an encrypted folder in your Google Drive.'
+                    : 'Opens Google sign-in in your browser and sets up an encrypted folder in Google Drive.'}
+                </p>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    )
+  }
+
   return (
     <div className="backup-restore-scroll">
       <section className="backup-restore-panel" aria-labelledby="backup-restore-heading">
@@ -3425,7 +3879,19 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
                     >
                       Your library backup
                     </h3>
-                    <StepBadge state="backup_verified" />
+                    {selectedDestStatus?.freshnessStatus === 'up_to_date' ? (
+                      <span className="backup-step-status backup-step-status-done">
+                        <ShieldCheck size={14} aria-hidden="true" />
+                        Up to date
+                      </span>
+                    ) : selectedDestStatus?.freshnessStatus === 'changes_to_back_up' ? (
+                      <span className="backup-step-status backup-step-status-action">
+                        <AlertTriangle size={14} aria-hidden="true" />
+                        Changes to back up
+                      </span>
+                    ) : (
+                      <StepBadge state="backup_verified" />
+                    )}
                   </div>
                 </div>
 
@@ -3433,10 +3899,13 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
                   <ShieldCheck size={18} aria-hidden="true" />
                   <div className="backup-callout-content">
                     <span>
-                      Latest verified backup saved to <strong>{selectedDestination.name}</strong> (
-                      {getDestinationLocationLabel(selectedDestination)})
+                      Latest verified backup saved to{' '}
+                      <strong>{getDestDisplayLabel(selectedDestination)}</strong>
                       {previousVerifiedAtMs ? ` on ${formatTimestamp(previousVerifiedAtMs)}` : ''}.
                     </span>
+                    {selectedDestStatus?.freshnessStatus === 'up_to_date' && (
+                      <span>You’re up to date. Nothing new to back up here.</span>
+                    )}
                     {backupSummary && totalMediaCount > 0 && (
                       <span className="backup-muted-note">
                         In your library today: {typedIncludedAllLabel}.
@@ -3446,18 +3915,31 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
                 </div>
 
                 <div className="backup-action-cluster">
+                  {selectedDestStatus?.freshnessStatus !== 'up_to_date' && (
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      onClick={() => {
+                        const nextStep: BackupWizardStep = needsRecoveryKey
+                          ? 'recovery_key'
+                          : 'review_backup'
+                        setBackupWizardStep(nextStep)
+                        focusBackupStepHeading(nextStep)
+                      }}
+                    >
+                      <Play size={14} aria-hidden="true" /> Back up now
+                    </button>
+                  )}
                   <button
                     type="button"
-                    className="btn btn-primary"
-                    onClick={() => {
-                      const nextStep: BackupWizardStep = needsRecoveryKey
-                        ? 'recovery_key'
-                        : 'review_backup'
-                      setBackupWizardStep(nextStep)
-                      focusBackupStepHeading(nextStep)
-                    }}
+                    className={
+                      selectedDestStatus?.freshnessStatus === 'up_to_date'
+                        ? 'btn btn-primary'
+                        : 'btn btn-secondary'
+                    }
+                    onClick={handleStartFreshBackupFlow}
                   >
-                    <Play size={14} aria-hidden="true" /> Back up now
+                    Back up again
                   </button>
                   <button
                     type="button"
@@ -3469,10 +3951,7 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
                   <button
                     type="button"
                     className="backup-link-btn"
-                    onClick={() => {
-                      setBackupWizardStep('choose_destination')
-                      focusBackupStepHeading('choose_destination')
-                    }}
+                    onClick={handleStartFreshBackupFlow}
                   >
                     Change backup location
                   </button>
@@ -3490,12 +3969,9 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
                 <div className="backup-completed-summary" aria-label="Completed steps">
                   <CompletedStepBar
                     label="1. Save to"
-                    summary={`${includedDestinations.map((d) => `${d.name} (${getDestinationLocationLabel(d)})`).join(' and ')}`}
+                    summary={includedDestinations.map((d) => getDestDisplayLabel(d)).join(' and ')}
                     badge={savedLocalOverlapError ? 'action_needed' : 'done'}
-                    onChange={() => {
-                      setBackupWizardStep('choose_destination')
-                      focusBackupStepHeading('choose_destination')
-                    }}
+                    onChange={handleStartFreshBackupFlow}
                   />
 
                   {backupWizardStep !== 'recovery_key' && (
@@ -3606,10 +4082,8 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
                       <CheckCircle2 size={16} aria-hidden="true" />
                       <div className="backup-callout-content">
                         <span>
-                          <strong>Saving to:</strong>{' '}
-                          {includedDestinations
-                            .map((d) => `${d.name} (${getDestinationLocationLabel(d)})`)
-                            .join(', ')}
+                          <strong>Next backup will save to:</strong>{' '}
+                          {includedDestinations.map((d) => getDestDisplayLabel(d)).join(', ')}
                         </span>
                         {selectedDestination && (
                           <span className="backup-muted-note">
@@ -3651,160 +4125,38 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
                     </div>
                   )}
 
-                  {/* Destination selection cards when no valid saved destination or user clicks Add another */}
-                  {destinations.length === 0 ? (
-                    <div className="backup-dest-choice-grid">
-                      <div className="backup-dest-choice-card">
-                        <span className="backup-tag-pill backup-tag-recommended">Recommended</span>
-                        <button
-                          type="button"
-                          className="btn btn-primary"
-                          disabled={isBusy}
-                          onClick={() => {
-                            setStorageMode('local')
-                            setDestName('USB drive or folder')
-                            setShowLocalSetupForm(true)
-                            setSettingsError(null)
-                            setSettingsConfirm(null)
-                            queueMicrotask(() => destPathInputRef.current?.focus())
-                          }}
-                        >
-                          <HardDrive size={14} aria-hidden="true" /> USB drive or folder
-                        </button>
-                        <p className="backup-muted-note">
-                          Save unencrypted copies directly to a USB drive or another folder on this
-                          computer.
-                        </p>
-                      </div>
+                  {/* Saved locations quick chooser + fresh add buttons (USB drive, Another location, Google Drive) */}
+                  {renderSavedAndFreshChooser('step1')}
 
-                      {driveAvailable && !isDriveConnected && (
-                        <div className="backup-dest-choice-card">
-                          <span className="backup-tag-pill backup-tag-optional">Cloud copy</span>
-                          <button
-                            type="button"
-                            className="btn btn-secondary"
-                            disabled={isBusy}
-                            onClick={() => void handleConnectGoogleDrive()}
-                          >
-                            <Cloud size={14} aria-hidden="true" /> Google Drive
-                          </button>
-                          <p className="backup-muted-note">
-                            Opens Google sign-in in your browser. Personal Vault creates an
-                            encrypted ‘Personal Vault Backup’ folder in your Google Drive and checks
-                            that it can save there.
-                          </p>
-                        </div>
-                      )}
-                    </div>
-                  ) : (
+                  {showBackupSettings && destinations.length > 1 && (
                     <div className="backup-secondary-actions-box">
-                      {destinations.length > 1 && (
-                        <div>
-                          <strong className="backup-settings-heading">
-                            Choose which saved locations to back up to:
-                          </strong>
-                          <ul className="backup-dest-checklist">
-                            {destinations.map((dest) => {
-                              const isIncluded = includedDestIds.includes(dest.id)
-                              return (
-                                <li key={dest.id} className="backup-dest-check-row">
-                                  <label className="backup-dest-check-label">
-                                    <input
-                                      type="checkbox"
-                                      checked={isIncluded}
-                                      onChange={() => handleToggleIncludedDestination(dest.id)}
-                                    />
-                                    <span className="backup-dest-meta-col">
-                                      <span>
-                                        <strong>{dest.name}</strong> —{' '}
-                                        <code>{getDestinationLocationLabel(dest)}</code>
-                                      </span>
-                                      <span className="backup-metric-sub">
-                                        {getDestinationEncryptionLabel(dest)}
-                                      </span>
-                                    </span>
-                                  </label>
-                                  <button
-                                    type="button"
-                                    className="backup-link-btn"
-                                    onClick={() => handleSelectPrimaryDestination(dest)}
-                                  >
-                                    {selectedDestId === dest.id ? 'Selected' : 'Use this'}
-                                  </button>
-                                </li>
-                              )
-                            })}
-                          </ul>
-                        </div>
-                      )}
-
-                      <div className="backup-action-cluster">
-                        <button
-                          type="button"
-                          className="backup-link-btn"
-                          aria-expanded={showAddAnotherDest}
-                          onClick={() => setShowAddAnotherDest((prev) => !prev)}
-                        >
-                          {showAddAnotherDest
-                            ? 'Hide extra backup locations'
-                            : 'Use a different or extra backup location'}
-                        </button>
-                      </div>
-
-                      {showAddAnotherDest && (
-                        <div className="backup-dest-choice-grid">
-                          <div className="backup-dest-choice-card">
-                            <button
-                              type="button"
-                              className="btn btn-secondary"
-                              disabled={isBusy}
-                              onClick={() => {
-                                setStorageMode('local')
-                                setDestName('USB drive or folder')
-                                setShowLocalSetupForm(true)
-                                setSettingsError(null)
-                                setSettingsConfirm(null)
-                                queueMicrotask(() => destPathInputRef.current?.focus())
-                              }}
-                            >
-                              <HardDrive size={14} aria-hidden="true" /> USB drive or folder
-                            </button>
-                            <p className="backup-muted-note">
-                              Save copies to an external USB drive or separate local folder.
-                            </p>
-                          </div>
-
-                          {driveAvailable && (
-                            <div className="backup-dest-choice-card">
-                              <button
-                                type="button"
-                                className="btn btn-secondary"
-                                disabled={isBusy}
-                                onClick={() => {
-                                  if (!isDriveConnected) {
-                                    void handleConnectGoogleDrive()
-                                  } else {
-                                    setStorageMode('google_drive')
-                                    setDestName('Google Drive Backup')
-                                    setShowBackupSettings(true)
-                                    if (gdriveFolders.length === 0) {
-                                      void loadGoogleDriveFolders()
-                                    }
-                                  }
-                                }}
-                              >
-                                <Cloud size={14} aria-hidden="true" />{' '}
-                                {isDriveConnected ? 'Choose Google Drive folder' : 'Google Drive'}
-                              </button>
-                              <p className="backup-muted-note">
-                                {isDriveConnected
-                                  ? 'Pick or create a Google Drive folder for your encrypted backup.'
-                                  : 'Opens Google sign-in in your browser and sets up an encrypted Google Drive folder.'}
-                              </p>
-                            </div>
-                          )}
-                        </div>
-                      )}
+                      <strong className="backup-settings-heading">
+                        Advanced: back up to more than one location at the same time
+                      </strong>
+                      <ul className="backup-dest-checklist">
+                        {destinations.map((dest) => {
+                          const isIncluded = includedDestIds.includes(dest.id)
+                          return (
+                            <li key={dest.id} className="backup-dest-check-row">
+                              <label className="backup-dest-check-label">
+                                <input
+                                  type="checkbox"
+                                  checked={isIncluded}
+                                  onChange={() => handleToggleIncludedDestination(dest.id)}
+                                />
+                                <span className="backup-dest-meta-col">
+                                  <span>
+                                    <strong>{getDestDisplayLabel(dest)}</strong>
+                                  </span>
+                                  <span className="backup-metric-sub">
+                                    {getDestinationEncryptionLabel(dest)}
+                                  </span>
+                                </span>
+                              </label>
+                            </li>
+                          )
+                        })}
+                      </ul>
                     </div>
                   )}
 
@@ -3832,7 +4184,9 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
                         <strong className="backup-settings-heading">
                           {storageMode === 'google_drive'
                             ? 'Google Drive folder settings'
-                            : 'Choose a USB drive or folder'}
+                            : localAddKind === 'another'
+                              ? 'Choose a folder on this PC, another drive, or a file server'
+                              : 'Choose a USB drive'}
                         </strong>
 
                         {driveAvailable && showBackupSettings && (
@@ -3974,7 +4328,9 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
                           <>
                             <div className="backup-field-row">
                               <label style={{ flex: 1, minWidth: '220px' }}>
-                                Folder path (USB drive, external drive, or shared folder)
+                                {localAddKind === 'another'
+                                  ? 'Folder or file server path (PC folder, drive letter, or \\\\server\\share)'
+                                  : 'USB drive folder path'}
                                 <input
                                   ref={destPathInputRef}
                                   type="text"
@@ -3983,7 +4339,11 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
                                     setDestPath(e.target.value)
                                     if (settingsError) setSettingsError(null)
                                   }}
-                                  placeholder="E:\PersonalVaultBackup"
+                                  placeholder={
+                                    localAddKind === 'another'
+                                      ? 'D:\\Backups or \\\\FileServer\\PhotoBackups'
+                                      : 'E:\\PersonalVaultBackup'
+                                  }
                                   style={{ width: '100%' }}
                                 />
                               </label>
@@ -4200,13 +4560,15 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
                     <div className="backup-step-body">
                       <p className="backup-step-guidance">
                         We found a Personal Vault backup in{' '}
-                        <strong>{selectedEncryptedDest.name}</strong>
+                        <strong>{getDestDisplayLabel(selectedEncryptedDest)}</strong>
                         {(() => {
                           const existingDateMs =
                             recoveryPoints[0]?.completedAtMs ??
                             recoveryPoints[0]?.createdAtMs ??
                             selectedEncryptedDest.lastVerifiedAtMs
-                          return existingDateMs ? ` from ${formatTimestamp(existingDateMs)}` : ''
+                          return existingDateMs
+                            ? ` (backup date: ${formatTimestamp(existingDateMs)})`
+                            : ''
                         })()}
                         .
                       </p>
@@ -4248,7 +4610,11 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
                               <div className="backup-field-row">
                                 <label style={{ flex: 1, minWidth: '240px' }}>
                                   <span className="backup-field-label-inline">
-                                    <KeyRound size={14} aria-hidden="true" /> Recovery key or phrase
+                                    <KeyRound size={14} aria-hidden="true" /> Recovery key or phrase{' '}
+                                    <HelpPill
+                                      term="Recovery key or phrase"
+                                      explanation={RECOVERY_KEY_HELP_TEXT}
+                                    />
                                   </span>
                                   <div className="backup-password-wrap">
                                     <input
@@ -4489,6 +4855,13 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
 
                       {!useOwnKeyPhrase ? (
                         <div className="backup-recovery-key-box">
+                          <div className="backup-field-label-inline">
+                            <strong>Recovery key or phrase</strong>
+                            <HelpPill
+                              term="Recovery key or phrase"
+                              explanation={RECOVERY_KEY_HELP_TEXT}
+                            />
+                          </div>
                           <div className="backup-recovery-key-row">
                             <KeyRound size={16} aria-hidden="true" />
                             <code
@@ -4498,6 +4871,9 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
                               {generatedRecoveryKey}
                             </code>
                           </div>
+                          <span className="backup-muted-note">
+                            Key created: {formatTimestamp(generatedKeyCreatedAtMs)}
+                          </span>
 
                           <div className="backup-action-cluster">
                             <button
@@ -4534,6 +4910,33 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
                               {keyConfirmedSaved ? 'Key saved' : 'I’ve saved this key'}
                             </button>
                           </div>
+
+                          {keyCopied && (
+                            <div className="backup-inline-confirm" role="status">
+                              <CheckCircle2 size={15} aria-hidden="true" />
+                              <span>
+                                Copied to clipboard. Keep it in a safe place off this computer.
+                              </span>
+                            </div>
+                          )}
+
+                          {keyCopyError && (
+                            <div className="backup-callout backup-callout-error" role="alert">
+                              <XCircle size={16} aria-hidden="true" />
+                              <div className="backup-callout-content">
+                                <span>{keyCopyError}</span>
+                                <div className="backup-copy-feedback-row">
+                                  <button
+                                    type="button"
+                                    className="btn btn-secondary"
+                                    onClick={() => void handleSaveRecoveryKeyToFile()}
+                                  >
+                                    <Save size={14} aria-hidden="true" /> Save as a file
+                                  </button>
+                                </div>
+                              </div>
+                            </div>
+                          )}
 
                           {!hasExportedGeneratedKey && (
                             <p className="backup-muted-note">
@@ -4588,7 +4991,11 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
                           <div className="backup-field-row">
                             <label style={{ flex: 1, minWidth: '240px' }}>
                               <span className="backup-field-label-inline">
-                                <KeyRound size={14} aria-hidden="true" /> Custom recovery phrase
+                                <KeyRound size={14} aria-hidden="true" /> Recovery key or phrase{' '}
+                                <HelpPill
+                                  term="Recovery key or phrase"
+                                  explanation={RECOVERY_KEY_HELP_TEXT}
+                                />
                               </span>
                               <div className="backup-password-wrap">
                                 <input
@@ -4764,11 +5171,12 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
                             </span>
                             <ul className="backup-flagged-key-list">
                               {flaggedFiles.map((f) => {
-                                const isExcluded = Boolean(
-                                  !f.isInVault &&
-                                  f.fileLocationId &&
-                                  excludedFlaggedKeyIds.includes(f.fileLocationId)
-                                )
+                                const isExcluded = f.isInVault
+                                  ? Boolean(f.isExcludedFromBackup)
+                                  : Boolean(
+                                      f.fileLocationId &&
+                                      excludedFlaggedKeyIds.includes(f.fileLocationId)
+                                    )
                                 return (
                                   <li
                                     key={`${f.filePath}:${f.isInVault ? 'v' : 's'}`}
@@ -4776,7 +5184,10 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
                                   >
                                     <div>
                                       <strong>{f.fileName}</strong>
-                                      {isExcluded && ' — Excluded from this backup'}
+                                      {isExcluded &&
+                                        (f.isInVault
+                                          ? ' — Excluded from next backup'
+                                          : ' — Excluded from this backup')}
                                     </div>
                                     <div className="backup-action-cluster">
                                       <button
@@ -4804,10 +5215,31 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
                                             : 'Exclude from this backup'}
                                         </button>
                                       )}
+                                      {f.isInVault && f.sha256 && (
+                                        <button
+                                          type="button"
+                                          className="btn btn-secondary"
+                                          disabled={togglingExcludedSha === f.sha256}
+                                          onClick={() =>
+                                            void handleToggleVaultCopyExclusion(
+                                              f.sha256!,
+                                              f.fileName,
+                                              !isExcluded
+                                            )
+                                          }
+                                        >
+                                          {isExcluded
+                                            ? 'Include in next backup'
+                                            : 'Exclude from next backup'}
+                                        </button>
+                                      )}
                                       {f.isInVault && (
                                         <span className="backup-muted-note">
-                                          Already copied into your library folder. Move or remove it
-                                          from your source folder to keep it out of future backups.
+                                          Already copied into your library folder. Moving your
+                                          original file alone will not remove it from backups or
+                                          recovered libraries. Excluding it keeps your original file
+                                          untouched and omits it from your next backup and restored
+                                          libraries.
                                         </span>
                                       )}
                                     </div>
@@ -4815,6 +5247,9 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
                                 )
                               })}
                             </ul>
+                            {exclusionError && (
+                              <span className="backup-inline-hint">{exclusionError}</span>
+                            )}
                             {showFileError && (
                               <span className="backup-inline-hint">{showFileError}</span>
                             )}
@@ -4862,7 +5297,7 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
                         <div className="backup-metric" data-testid="backup-prestart-destination">
                           <span className="backup-metric-label">Saving to</span>
                           <span className="backup-metric-value">
-                            {includedDestinations.map((d) => d.name).join(', ')}
+                            {includedDestinations.map((d) => getDestDisplayLabel(d)).join(', ')}
                           </span>
                         </div>
                         <div className="backup-metric" data-testid="backup-prestart-size">
@@ -4875,6 +5310,67 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
                           </span>
                         </div>
                       </div>
+
+                      {isSelectedDestUpToDate && (
+                        <div className="backup-inline-confirm" role="status">
+                          <ShieldCheck size={16} aria-hidden="true" />
+                          <div className="backup-callout-content">
+                            <span>
+                              <strong>You’re up to date. Nothing new to back up.</strong>
+                            </span>
+                            {previousVerifiedAtMs && (
+                              <span className="backup-muted-note">
+                                Last verified in {getDestDisplayLabel(selectedDestination)} on{' '}
+                                {formatTimestamp(previousVerifiedAtMs)}.
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      )}
+
+                      {!isSelectedDestUpToDate &&
+                        !hasCurrentAttemptIssue &&
+                        selectedDestStatus?.freshnessStatus === 'unknown' &&
+                        hasPreviousVerifiedBackup && (
+                          <div className="backup-quiet-note" role="note">
+                            <AlertTriangle size={15} aria-hidden="true" />
+                            <span>
+                              Personal Vault cannot tell whether anything changed since the last
+                              backup in {getDestDisplayLabel(selectedDestination)}. You can verify
+                              the existing backup or save a new one.
+                            </span>
+                          </div>
+                        )}
+
+                      {isSelectedDestDisconnected && !isLatestResumable && (
+                        <div className="backup-callout backup-callout-warning" role="alert">
+                          <AlertTriangle size={16} aria-hidden="true" />
+                          <div className="backup-callout-content">
+                            <span>
+                              <strong>Connect this drive to check:</strong>{' '}
+                              {getDestDisplayLabel(selectedDestination)} is not reachable right now.
+                              Plug it in and check again, or choose another location.
+                            </span>
+                            <div className="backup-action-cluster">
+                              <button
+                                type="button"
+                                className="btn btn-secondary"
+                                disabled={isBusy}
+                                onClick={() => void refreshState()}
+                              >
+                                <RefreshCw size={14} aria-hidden="true" /> Check again
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-secondary"
+                                onClick={handleStartFreshBackupFlow}
+                              >
+                                Choose another location
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      )}
                     </>
                   )}
 
@@ -5114,7 +5610,11 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
                         </>
                       )}
                       {isCheckingBackup && (
-                        <div className="backup-metric-sub">Checking every copy in your backup…</div>
+                        <div className="backup-metric-sub">
+                          Checking {getDestDisplayLabel(selectedDestination)}: reading back the
+                          saved backup, comparing every file’s SHA-256 checksum and byte size, and
+                          opening the library database…
+                        </div>
                       )}
                     </div>
                   )}
@@ -5320,6 +5820,34 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
                           Cancel
                         </button>
                       </>
+                    ) : isSelectedDestUpToDate ? (
+                      <>
+                        {latestCompletedSnapshotId && (
+                          <button
+                            type="button"
+                            className="btn btn-primary"
+                            disabled={
+                              isBusy ||
+                              isCheckingBackup ||
+                              !currentTargetKey ||
+                              isDestinationDisconnected ||
+                              (needsRecoveryKey && !hasUsableRecoveryKey)
+                            }
+                            onClick={() =>
+                              void handleVerifyRecoveryPoint(latestCompletedSnapshotId)
+                            }
+                          >
+                            <ShieldCheck size={14} aria-hidden="true" /> Verify this backup
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="btn btn-secondary"
+                          onClick={handleStartFreshBackupFlow}
+                        >
+                          Choose another location
+                        </button>
+                      </>
                     ) : (
                       <>
                         <button
@@ -5331,6 +5859,7 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
                             !hasSavedDestination ||
                             Boolean(savedLocalOverlapError) ||
                             Boolean(activeJob) ||
+                            isSelectedDestDisconnected ||
                             step3BlockedByMissingCopies ||
                             (unavailableCount > 0 && !confirmPartialBackup) ||
                             (needsRecoveryKey && (!hasUsableRecoveryKey || keyFailedForBackup))
@@ -5384,7 +5913,9 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
                       Backup verified{' '}
                       <HelpPill
                         term="Backup verified"
-                        explanation="After saving your backup, Personal Vault checks each piece so you know it can be opened and restored cleanly."
+                        explanation={getConcreteVerifyExplanation(
+                          getDestDisplayLabel(selectedDestination)
+                        )}
                       />
                     </h3>
                     <StepBadge state="backup_verified" />
@@ -5413,13 +5944,20 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
                       <CheckCircle2 size={18} aria-hidden="true" />
                       <div className="backup-callout-content">
                         {verifiedBatchEntries.map((entry) => {
+                          const destObj = destinations.find((d) => d.id === entry.destinationId)
+                          const entryLabel = destObj
+                            ? getDestDisplayLabel(destObj)
+                            : entry.destinationName
                           const vCount = entry.verifiedFileCount ?? readyCopyCount
                           const nWord = getMediaNoun(backupSummary, vCount)
                           return (
                             <span key={entry.destinationId}>
                               {vCount > 0 && !entry.isCatalogOnly
-                                ? `${vCount} ${nWord} backed up and checked in ${entry.destinationName}.`
-                                : `Library information backed up to ${entry.destinationName}.`}
+                                ? `${vCount} ${nWord} saved to ${entryLabel}.`
+                                : `Library information saved to ${entryLabel}.`}{' '}
+                              {entry.verifiedAtMs
+                                ? `Verified ${formatTimestamp(entry.verifiedAtMs)}.`
+                                : ''}
                             </span>
                           )
                         })}
@@ -5435,21 +5973,23 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
                       role="status"
                     >
                       <CheckCircle2 size={18} aria-hidden="true" />
-                      <span>
-                        {(() => {
-                          const vCount =
-                            latestVerifiedInfo?.result.verifiedFileCount ?? readyCopyCount
-                          const destNameLabel = selectedDestination?.name ?? 'your backup location'
-                          if (latestVerifiedInfo?.isCatalogOnly || vCount === 0) {
-                            return `Library information backed up to ${destNameLabel}. (0 photo copies included.)`
-                          }
-                          if (latestVerifiedInfo?.wasPartial) {
-                            const leftOut = latestVerifiedInfo.missingCount ?? unavailableCount
-                            return `${vCount} ${getMediaNoun(backupSummary, vCount)} backed up to ${destNameLabel} (${leftOut} unreachable ${leftOut === 1 ? 'file was' : 'files were'} not included). We checked every saved copy.`
-                          }
-                          return `${vCount} ${getMediaNoun(backupSummary, vCount)} backed up to ${destNameLabel}. We checked every saved copy and all ${vCount} match.`
-                        })()}
-                      </span>
+                      <div className="backup-callout-content">
+                        <span>
+                          {(() => {
+                            const vCount =
+                              latestVerifiedInfo?.result.verifiedFileCount ?? readyCopyCount
+                            const destNameLabel = getDestDisplayLabel(selectedDestination)
+                            if (latestVerifiedInfo?.isCatalogOnly || vCount === 0) {
+                              return `Saved to ${destNameLabel} (library information only, 0 photo copies).`
+                            }
+                            if (latestVerifiedInfo?.wasPartial) {
+                              const leftOut = latestVerifiedInfo.missingCount ?? unavailableCount
+                              return `${vCount} ${getMediaNoun(backupSummary, vCount)} saved to ${destNameLabel} (${leftOut} unreachable ${leftOut === 1 ? 'file was' : 'files were'} not included).`
+                            }
+                            return `${vCount} ${getMediaNoun(backupSummary, vCount)} saved to ${destNameLabel}.`
+                          })()}
+                        </span>
+                      </div>
                       {latestVerifiedInfo && (
                         <span className="backup-verified-pill">
                           <ShieldCheck size={14} aria-hidden="true" />
@@ -5459,10 +5999,14 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
                     </div>
                   )}
 
+                  <p className="backup-muted-note">
+                    {getConcreteVerifyExplanation(getDestDisplayLabel(selectedDestination))}
+                  </p>
+
                   {showLatestDetails && latestVerifiedInfo && (
                     <div className="backup-details-drawer">
                       <div>
-                        <span>Checked items: </span>
+                        <span>Checked files: </span>
                         <code>{latestVerifiedInfo.result.verifiedFileCount}</code>
                       </div>
                       {latestCompletedSnapshotId && (
@@ -5478,10 +6022,7 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
                     <button
                       type="button"
                       className="btn btn-primary"
-                      onClick={() => {
-                        setBackupWizardStep('review_backup')
-                        focusBackupStepHeading('review_backup')
-                      }}
+                      onClick={handleStartFreshBackupFlow}
                     >
                       Back up again
                     </button>
@@ -5492,6 +6033,14 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
                     >
                       <RotateCcw size={14} aria-hidden="true" /> Restore a backup
                     </button>
+                  </div>
+
+                  {/* Fresh chooser directly on the receipt screen so the user can make another copy right away */}
+                  <div className="backup-receipt-next-box" data-testid="backup-receipt-chooser">
+                    <strong className="backup-settings-heading">
+                      Save another copy somewhere else
+                    </strong>
+                    {renderSavedAndFreshChooser('receipt')}
                   </div>
 
                   {renderHistoryDrawer()}
@@ -5510,10 +6059,7 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
                         <div className="backup-summary-chip-main">
                           <span>
                             <strong>2. Recovery key (when required)</strong>{' '}
-                            <HelpPill
-                              term="Recovery key"
-                              explanation="A recovery key locks your encrypted backup so only you can open it. Keep a copy off this computer so you can still restore if something happens to your PC."
-                            />
+                            <HelpPill term="Recovery key" explanation={RECOVERY_KEY_HELP_TEXT} />
                           </span>
                         </div>
                         <StepBadge state="upcoming" />
@@ -5542,7 +6088,9 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
                         <strong>4. Backup verified</strong>{' '}
                         <HelpPill
                           term="Backup verified"
-                          explanation="After saving your backup, Personal Vault checks each piece so you know it can be opened and restored cleanly."
+                          explanation={getConcreteVerifyExplanation(
+                            getDestDisplayLabel(selectedDestination)
+                          )}
                         />
                       </span>
                     </div>
@@ -5574,7 +6122,9 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
                   summary={`${formatTimestamp(selectedRestoreChoice.completedAtMs ?? selectedRestoreChoice.createdAtMs)} from ${
                     useCustomRestoreSource
                       ? restoreRepoDir
-                      : (selectedDestination?.name ?? restoreLoadedRepoDir)
+                      : selectedRestoreDest
+                        ? getDestDisplayLabel(selectedRestoreDest)
+                        : restoreLoadedRepoDir
                   }`}
                   badge="done"
                   onChange={
@@ -5644,17 +6194,21 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
                         const next = !prev
                         restoreLoadSeqRef.current += 1
                         if (!next) {
-                          setRestoreRepoDir(repoDir)
-                          if (repoLoadState === 'loaded' && currentTargetKey) {
-                            setRestoreRecoveryPoints(recoveryPoints)
-                            setRestoreLoadedRepoDir(currentTargetKey)
-                            setSelectedRestoreSnapshotId(
-                              recoveryPoints.find((rp) => rp.isComplete)?.snapshotId ?? ''
-                            )
+                          if (selectedRestoreDest) {
+                            handleSelectRestoreDestination(selectedRestoreDest)
                           } else {
-                            setRestoreRecoveryPoints([])
-                            setRestoreLoadedRepoDir('')
-                            setSelectedRestoreSnapshotId('')
+                            setRestoreRepoDir(repoDir)
+                            if (repoLoadState === 'loaded' && currentTargetKey) {
+                              setRestoreRecoveryPoints(recoveryPoints)
+                              setRestoreLoadedRepoDir(currentTargetKey)
+                              setSelectedRestoreSnapshotId(
+                                recoveryPoints.find((rp) => rp.isComplete)?.snapshotId ?? ''
+                              )
+                            } else {
+                              setRestoreRecoveryPoints([])
+                              setRestoreLoadedRepoDir('')
+                              setSelectedRestoreSnapshotId('')
+                            }
                           }
                         } else if (
                           (restoreRepoDir.trim() ? `dir:${restoreRepoDir.trim()}` : '') !==
@@ -5670,7 +6224,7 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
                   >
                     {useCustomRestoreSource
                       ? 'Use saved backup location'
-                      : 'Choose another backup folder'}
+                      : 'Browse for another backup folder'}
                   </button>
                 </div>
 
@@ -5719,13 +6273,84 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
                         <RefreshCw size={14} aria-hidden="true" /> Load backups
                       </button>
                     </div>
-                  ) : selectedDestination ? (
-                    <div className="backup-inline-confirm" role="status">
-                      <CheckCircle2 size={15} aria-hidden="true" />
-                      <span>
-                        Looking for backups in <strong>{selectedDestination.name}</strong> (
-                        {getDestinationLocationLabel(selectedDestination)})
-                      </span>
+                  ) : destinations.length > 0 ? (
+                    <div className="backup-step-body">
+                      <div className="backup-secondary-actions-box">
+                        <strong className="backup-settings-heading">Saved backup locations:</strong>
+                        <div className="backup-location-cards" role="list">
+                          {destinations.map((dest) => {
+                            const statusInfo = destinationStatusById.get(dest.id) ?? null
+                            const friendlyLabel =
+                              statusInfo?.displayLabel ?? getDestinationLocationLabel(dest)
+                            const isRestoreSelected = selectedRestoreDest?.id === dest.id
+                            const isOffline =
+                              dest.kind !== 'google_drive' && statusInfo?.isConnected === false
+                            return (
+                              <div
+                                key={dest.id}
+                                role="listitem"
+                                className={`backup-location-card${
+                                  isRestoreSelected ? ' backup-location-card-selected' : ''
+                                }`}
+                                data-testid={`restore-location-card-${dest.id}`}
+                              >
+                                <div className="backup-location-card-main">
+                                  <div className="backup-location-card-title-row">
+                                    {dest.kind === 'google_drive' ? (
+                                      <Cloud size={16} aria-hidden="true" />
+                                    ) : (
+                                      <HardDrive size={16} aria-hidden="true" />
+                                    )}
+                                    <strong>{friendlyLabel}</strong>
+                                    {isOffline && (
+                                      <span className="backup-step-status backup-step-status-error">
+                                        Connect this drive to check
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="backup-location-card-meta">
+                                    {dest.lastVerifiedAtMs ? (
+                                      <span>
+                                        Last verified backup:{' '}
+                                        {formatTimestamp(dest.lastVerifiedAtMs)}
+                                      </span>
+                                    ) : (
+                                      <span>No verified backup recorded yet</span>
+                                    )}
+                                  </div>
+                                  {dest.kind !== 'google_drive' && dest.targetPath && (
+                                    <div className="backup-location-card-meta">
+                                      <span>Folder: </span>
+                                      <code>{dest.targetPath}</code>
+                                    </div>
+                                  )}
+                                </div>
+                                <div className="backup-location-card-actions">
+                                  <button
+                                    type="button"
+                                    className={
+                                      isRestoreSelected ? 'btn btn-primary' : 'btn btn-secondary'
+                                    }
+                                    onClick={() => handleSelectRestoreDestination(dest)}
+                                  >
+                                    {isRestoreSelected ? 'Selected' : 'View backups'}
+                                  </button>
+                                </div>
+                              </div>
+                            )
+                          })}
+                        </div>
+                      </div>
+
+                      {selectedRestoreDest && (
+                        <div className="backup-inline-confirm" role="status">
+                          <CheckCircle2 size={15} aria-hidden="true" />
+                          <span>
+                            Looking for backups in{' '}
+                            <strong>{getDestDisplayLabel(selectedRestoreDest)}</strong>
+                          </span>
+                        </div>
+                      )}
                     </div>
                   ) : (
                     <div className="backup-action-cluster">
@@ -5758,22 +6383,30 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
                         <span>
                           {isRateLimitedJobOrError(null, repoLoadError)
                             ? getRateLimitUserMessage(repoLoadError)
-                            : `Backup location is disconnected (${repoLoadError}).`}
+                            : repoLoadError
+                              ? `Backup location is disconnected (${repoLoadError}).`
+                              : 'Connect this drive or folder to check its backups.'}
                         </span>
                         <button
                           type="button"
                           className="btn btn-secondary"
                           onClick={() => {
                             if (
-                              selectedDestination?.kind === 'google_drive' &&
-                              selectedDestination.targetPath
+                              selectedRestoreDest?.kind === 'google_drive' &&
+                              selectedRestoreDest.targetPath
                             ) {
-                              void loadRecoveryPointsForTarget({
-                                destinationKind: 'google_drive',
-                                driveFolderId: selectedDestination.targetPath
-                              })
-                            } else if (repoDir.trim()) {
-                              void loadRecoveryPointsForDir(repoDir)
+                              void loadRecoveryPointsForTarget(
+                                {
+                                  destinationKind: 'google_drive',
+                                  driveFolderId: selectedRestoreDest.targetPath
+                                },
+                                selectedRestoreDest.id !== selectedDestId
+                              )
+                            } else if (selectedRestoreDest?.targetPath) {
+                              void loadRecoveryPointsForTarget(
+                                { backupRepoDir: selectedRestoreDest.targetPath },
+                                selectedRestoreDest.id !== selectedDestId
+                              )
                             }
                           }}
                         >
@@ -5916,7 +6549,11 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
                   <div className="backup-field-row">
                     <label style={{ flex: 1, minWidth: '240px' }}>
                       <span className="backup-field-label-inline">
-                        <KeyRound size={14} aria-hidden="true" /> Recovery key or phrase
+                        <KeyRound size={14} aria-hidden="true" /> Recovery key or phrase{' '}
+                        <HelpPill
+                          term="Recovery key or phrase"
+                          explanation={RECOVERY_KEY_HELP_TEXT}
+                        />
                       </span>
                       <div className="backup-password-wrap">
                         <input

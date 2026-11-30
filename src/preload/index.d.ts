@@ -5,6 +5,7 @@ import type {
 import type {
   BackupConfigureDestinationRequest,
   BackupDestinationRecordDto,
+  BackupGetDestinationStatusesResponse,
   BackupGoogleDriveAuthStatusDto,
   BackupGoogleDriveCreateFolderRequest,
   BackupGoogleDriveFolderDto,
@@ -34,6 +35,8 @@ import type {
   BackupSaveRecoveryKeyFileResponse,
   BackupSelectDirectoryRequest,
   BackupSelectDirectoryResponse,
+  BackupSetVaultCopyExclusionRequest,
+  BackupSetVaultCopyExclusionResponse,
   BackupShowItemInFolderRequest,
   BackupShowItemInFolderResponse,
   BackupStartRequest,
@@ -416,6 +419,10 @@ export interface VaultApi {
   listBackupDestinations: (
     request?: BackupListDestinationsRequest
   ) => Promise<BackupListDestinationsResponse>
+  getBackupDestinationStatuses: () => Promise<BackupGetDestinationStatusesResponse>
+  setBackupVaultCopyExclusion: (
+    request: BackupSetVaultCopyExclusionRequest
+  ) => Promise<BackupSetVaultCopyExclusionResponse>
   getBackupSummary: () => Promise<BackupSummaryDto>
   startBackup: (request: BackupStartRequest) => Promise<BackupJobRecordDto>
   pauseBackup: (jobId: string) => Promise<BackupJobActionResponse>

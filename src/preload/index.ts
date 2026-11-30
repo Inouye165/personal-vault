@@ -9,6 +9,7 @@ import {
 import {
   BackupConfigureDestinationRequestSchema,
   BackupDestinationRecordSchema,
+  BackupGetDestinationStatusesResponseSchema,
   BackupGoogleDriveAuthStatusSchema,
   BackupGoogleDriveCreateFolderRequestSchema,
   BackupGoogleDriveFolderSchema,
@@ -39,6 +40,8 @@ import {
   BackupSaveRecoveryKeyFileResponseSchema,
   BackupSelectDirectoryRequestSchema,
   BackupSelectDirectoryResponseSchema,
+  BackupSetVaultCopyExclusionRequestSchema,
+  BackupSetVaultCopyExclusionResponseSchema,
   BackupShowItemInFolderRequestSchema,
   BackupShowItemInFolderResponseSchema,
   BackupStartRequestSchema,
@@ -47,6 +50,7 @@ import {
   BackupVerifyRecoveryPointResponseSchema,
   type BackupConfigureDestinationRequest,
   type BackupDestinationRecordDto,
+  type BackupGetDestinationStatusesResponse,
   type BackupGoogleDriveAuthStatusDto,
   type BackupGoogleDriveCreateFolderRequest,
   type BackupGoogleDriveFolderDto,
@@ -76,6 +80,8 @@ import {
   type BackupSaveRecoveryKeyFileResponse,
   type BackupSelectDirectoryRequest,
   type BackupSelectDirectoryResponse,
+  type BackupSetVaultCopyExclusionRequest,
+  type BackupSetVaultCopyExclusionResponse,
   type BackupShowItemInFolderRequest,
   type BackupShowItemInFolderResponse,
   type BackupStartRequest,
@@ -2244,6 +2250,30 @@ const api: VaultApi = {
     const result = validatePayload(BackupListDestinationsResponseSchema, raw)
     if (!result.success) {
       throw new Error(`Invalid listBackupDestinations response from main: ${result.error}`)
+    }
+    return result.data
+  },
+
+  async getBackupDestinationStatuses(): Promise<BackupGetDestinationStatusesResponse> {
+    const raw = await ipcRenderer.invoke(IPC_CHANNELS.BACKUP_GET_DESTINATION_STATUSES)
+    const result = validatePayload(BackupGetDestinationStatusesResponseSchema, raw)
+    if (!result.success) {
+      throw new Error(`Invalid getBackupDestinationStatuses response from main: ${result.error}`)
+    }
+    return result.data
+  },
+
+  async setBackupVaultCopyExclusion(
+    request: BackupSetVaultCopyExclusionRequest
+  ): Promise<BackupSetVaultCopyExclusionResponse> {
+    const parsed = validatePayload(BackupSetVaultCopyExclusionRequestSchema, request)
+    if (!parsed.success) {
+      throw new Error(`Invalid setBackupVaultCopyExclusion request: ${parsed.error}`)
+    }
+    const raw = await ipcRenderer.invoke(IPC_CHANNELS.BACKUP_SET_VAULT_COPY_EXCLUSION, parsed.data)
+    const result = validatePayload(BackupSetVaultCopyExclusionResponseSchema, raw)
+    if (!result.success) {
+      throw new Error(`Invalid setBackupVaultCopyExclusion response from main: ${result.error}`)
     }
     return result.data
   },

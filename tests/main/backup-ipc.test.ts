@@ -1405,6 +1405,39 @@ describe('Stage 8B Sub-slice 1C — Backup & Restore IPC handlers', () => {
       }
       expect(accessRateLimited.accessible).toBe(false)
       expect(accessRateLimited.reasonCode).toBe('rate_limited')
+
+      // Destination statuses & vault copy exclusion IPC round-trip
+      const localDir = join(baseDir, 'usb-backup')
+      mkdirSync(localDir, { recursive: true })
+      const configured = (await handlers.get(IPC_CHANNELS.BACKUP_CONFIGURE_DESTINATION)!({
+        name: 'USB Backup',
+        kind: 'local_fs',
+        targetPath: localDir
+      })) as { id: string }
+
+      const statusesFn = handlers.get(IPC_CHANNELS.BACKUP_GET_DESTINATION_STATUSES)!
+      const statuses = (await statusesFn()) as Array<{
+        destinationId: string
+        freshnessStatus: string
+        displayLabel: string
+      }>
+      expect(Array.isArray(statuses)).toBe(true)
+      expect(statuses.some((s) => s.destinationId === configured.id)).toBe(true)
+
+      const exclFn = handlers.get(IPC_CHANNELS.BACKUP_SET_VAULT_COPY_EXCLUSION)!
+      const dummySha = 'e'.repeat(64)
+      const exclOn = (await exclFn({
+        sha256: dummySha,
+        excluded: true,
+        fileName: 'personal-vault-recovery-key.txt'
+      })) as { excluded: boolean; sha256: string }
+      expect(exclOn).toEqual({ excluded: true, sha256: dummySha })
+
+      const exclOff = (await exclFn({
+        sha256: dummySha,
+        excluded: false
+      })) as { excluded: boolean; sha256: string }
+      expect(exclOff).toEqual({ excluded: false, sha256: dummySha })
     } finally {
       if (prevFlag === undefined) delete process.env.PV_ENABLE_GOOGLE_DRIVE_BACKUP
       else process.env.PV_ENABLE_GOOGLE_DRIVE_BACKUP = prevFlag

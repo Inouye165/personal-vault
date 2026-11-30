@@ -150,6 +150,8 @@ export const IPC_CHANNELS = {
   BACKUP_SELECT_DIRECTORY: 'backup:select-directory',
   BACKUP_CONFIGURE_DESTINATION: 'backup:configure-destination',
   BACKUP_LIST_DESTINATIONS: 'backup:list-destinations',
+  BACKUP_GET_DESTINATION_STATUSES: 'backup:get-destination-statuses',
+  BACKUP_SET_VAULT_COPY_EXCLUSION: 'backup:set-vault-copy-exclusion',
   BACKUP_GET_SUMMARY: 'backup:get-summary',
   BACKUP_START: 'backup:start',
   BACKUP_PAUSE: 'backup:pause',

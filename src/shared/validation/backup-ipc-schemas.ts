@@ -44,6 +44,7 @@ export const BackupDestinationRecordSchema = z
     isEnabled: z.boolean(),
     lastVerifiedSnapshotId: z.string().nullable(),
     lastVerifiedAtMs: z.number().int().nonnegative().nullable(),
+    lastVerifiedFingerprint: z.string().nullable().optional(),
     createdAtMs: z.number().int().nonnegative(),
     updatedAtMs: z.number().int().nonnegative()
   })
@@ -68,6 +69,7 @@ export const BackupJobRecordSchema = z
     totalStoredBytes: z.number().int().nonnegative(),
     transferredBytes: z.number().int().nonnegative(),
     manifestSha256: z.string().nullable(),
+    lastVerifiedFingerprint: z.string().nullable().optional(),
     abandonedFromJobId: z.string().nullable(),
     errorCode: z.string().nullable(),
     errorMessage: z.string().nullable(),
@@ -147,7 +149,9 @@ export const BackupSummarySchema = z
             fileName: z.string().min(1),
             filePath: z.string().min(1),
             fileLocationId: z.string().min(1).optional(),
-            isInVault: z.boolean()
+            sha256: z.string().min(1).optional(),
+            isInVault: z.boolean(),
+            isExcludedFromBackup: z.boolean().optional()
           })
           .strict()
       )
@@ -499,4 +503,72 @@ export const BackupGoogleDriveVerifyDestinationAccessResponseSchema = z
   .strict()
 export type BackupGoogleDriveVerifyDestinationAccessResponse = z.infer<
   typeof BackupGoogleDriveVerifyDestinationAccessResponseSchema
+>
+
+export const BackupLocationTypeSchema = z.enum([
+  'google_drive',
+  'usb_drive',
+  'file_server',
+  'local_folder',
+  'unknown'
+])
+export type BackupLocationTypeDto = z.infer<typeof BackupLocationTypeSchema>
+
+export const BackupFreshnessStatusSchema = z.enum([
+  'up_to_date',
+  'changes_to_back_up',
+  'never_backed_up',
+  'disconnected',
+  'unknown'
+])
+export type BackupFreshnessStatusDto = z.infer<typeof BackupFreshnessStatusSchema>
+
+export const BackupDestinationStatusSchema = z
+  .object({
+    destinationId: z.string().min(1),
+    name: z.string().min(1),
+    kind: BackupDestinationKindSchema,
+    targetPath: z.string().nullable(),
+    encryptionMode: BackupEncryptionModeSchema,
+    locationType: BackupLocationTypeSchema,
+    displayLabel: z.string().min(1),
+    folderName: z.string(),
+    driveLetter: z.string().nullable(),
+    driveLabel: z.string().nullable(),
+    isConnected: z.boolean(),
+    freshnessStatus: BackupFreshnessStatusSchema,
+    lastVerifiedSnapshotId: z.string().nullable(),
+    lastVerifiedAtMs: z.number().int().nonnegative().nullable(),
+    latestJobId: z.string().nullable(),
+    latestJobStatus: BackupJobStatusSchema.nullable(),
+    latestJobErrorCode: z.string().nullable(),
+    latestJobErrorMessage: z.string().nullable()
+  })
+  .strict()
+export type BackupDestinationStatusDto = z.infer<typeof BackupDestinationStatusSchema>
+
+export const BackupGetDestinationStatusesResponseSchema = z.array(BackupDestinationStatusSchema)
+export type BackupGetDestinationStatusesResponse = z.infer<
+  typeof BackupGetDestinationStatusesResponseSchema
+>
+
+export const BackupSetVaultCopyExclusionRequestSchema = z
+  .object({
+    sha256: BackupSha256HexSchema,
+    excluded: z.boolean(),
+    fileName: z.string().trim().min(1).max(260).optional()
+  })
+  .strict()
+export type BackupSetVaultCopyExclusionRequest = z.infer<
+  typeof BackupSetVaultCopyExclusionRequestSchema
+>
+
+export const BackupSetVaultCopyExclusionResponseSchema = z
+  .object({
+    excluded: z.boolean(),
+    sha256: BackupSha256HexSchema
+  })
+  .strict()
+export type BackupSetVaultCopyExclusionResponse = z.infer<
+  typeof BackupSetVaultCopyExclusionResponseSchema
 >

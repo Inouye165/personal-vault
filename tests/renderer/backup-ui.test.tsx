@@ -458,8 +458,10 @@ describe('BackupRestorePanel — Redesigned everyday view', () => {
     fireEvent.click(verifyBtn)
     expect(await screen.findAllByText(/Backup verified on /i)).not.toHaveLength(0)
 
-    // Go back to Review and re-verify when check fails -> returns to Step 3 with Action needed, NO Backup verified badge
+    // Clicking Back up again opens the fresh chooser directly; pick Continue -> Review -> Verify backup fails -> NO Backup verified badge
     fireEvent.click(screen.getByRole('button', { name: /Back up again/i }))
+    expect(await screen.findByText(/Choose where to save your backup/i)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /^Continue$/i }))
     fireEvent.click(await screen.findByRole('button', { name: /Verify backup/i }))
     expect(await screen.findByRole('alert')).toHaveTextContent(/Chunk SHA-256 mismatch/i)
     expect(screen.queryByText(/Backup verified on /i)).not.toBeInTheDocument()
@@ -538,7 +540,7 @@ describe('BackupRestorePanel — Redesigned everyday view', () => {
     await screen.findAllByText(/NAS Vault/i)
 
     // Switch to custom folder and edit path without clicking Load backups -> blocks Continue until loaded
-    fireEvent.click(screen.getByRole('button', { name: /Choose another backup folder/i }))
+    fireEvent.click(screen.getByRole('button', { name: /Browse for another backup folder/i }))
     fireEvent.change(screen.getByLabelText(/^Backup folder$/i), {
       target: { value: 'E:\\OtherBackup' }
     })
@@ -642,14 +644,16 @@ describe('BackupRestorePanel — Redesigned everyday view', () => {
     await screen.findAllByText(/Vault A/i)
     expect(screen.getByRole('button', { name: /^Continue$/i })).not.toBeDisabled()
 
-    // Switch back to Backup mode (Overview), change backup location -> refresh Drive A -> switch to Drive B before it resolves
+    // Switch to Backup mode -> Change backup location -> select Drive B in Backup -> switch back to Recover and View backups on Drive B while Drive B still loads
     fireEvent.click(screen.getByRole('button', { name: /Back up my library/i }))
     fireEvent.click(screen.getByRole('button', { name: /View backup history/i }))
     fireEvent.click(screen.getByRole('button', { name: /Refresh backup history/i }))
     fireEvent.click(screen.getByRole('button', { name: /Change backup location/i }))
-    const useThisBtns = await screen.findAllByRole('button', { name: /^Use this$/i })
+    const useThisBtns = await screen.findAllByRole('button', { name: /^Use this location$/i })
     fireEvent.click(useThisBtns[0]!)
     fireEvent.click(screen.getByRole('button', { name: /Recover my library/i }))
+    const viewBackupsBtns = await screen.findAllByRole('button', { name: /^View backups$/i })
+    fireEvent.click(viewBackupsBtns[0]!)
 
     // Stale Drive A restore choices must be hidden immediately and Continue must be disabled while Drive B loads
     expect(screen.queryByText(/\(Vault A\)/i)).not.toBeInTheDocument()
@@ -1360,10 +1364,10 @@ describe('BackupRestorePanel — Redesigned everyday view', () => {
     const { unmount } = render(<BackupRestorePanel />)
 
     fireEvent.click(await screen.findByRole('button', { name: /Backup settings/i }))
-    await screen.findByText(/Choose a USB drive or folder/i)
+    await screen.findByText(/Choose a USB drive/i)
     fireEvent.click(screen.getAllByRole('button', { name: /Browse…/i })[0]!)
     await waitFor(() => {
-      expect((screen.getByLabelText(/Folder path/i) as HTMLInputElement).value).toBe(
+      expect((screen.getByLabelText(/USB drive folder path/i) as HTMLInputElement).value).toBe(
         'C:\\Temp\\BackupC'
       )
     })
@@ -1371,13 +1375,13 @@ describe('BackupRestorePanel — Redesigned everyday view', () => {
       target: { value: 'C Drive Backup' }
     })
     fireEvent.click(screen.getByRole('button', { name: /Save location/i }))
-    await screen.findByText(/C Drive Backup \(C:\\Temp\\BackupC\)/i)
+    await screen.findAllByText(/C Drive Backup \(C:\\Temp\\BackupC\)/i)
 
     // Add D: destination, then explicitly switch selected location back to C: and confirm C: is remembered on restart
     fireEvent.click(screen.getByRole('button', { name: /Backup settings/i }))
     fireEvent.click(screen.getAllByRole('button', { name: /Browse…/i })[0]!)
     await waitFor(() => {
-      expect((screen.getByLabelText(/Folder path/i) as HTMLInputElement).value).toBe(
+      expect((screen.getByLabelText(/USB drive folder path/i) as HTMLInputElement).value).toBe(
         'D:\\Backups\\BackupD'
       )
     })
@@ -1385,9 +1389,9 @@ describe('BackupRestorePanel — Redesigned everyday view', () => {
       target: { value: 'D Drive Backup' }
     })
     fireEvent.click(screen.getByRole('button', { name: /Save location/i }))
-    await screen.findByText(/D Drive Backup \(D:\\Backups\\BackupD\)/i)
+    await screen.findAllByText(/D Drive Backup \(D:\\Backups\\BackupD\)/i)
 
-    const useThisBtns = screen.getAllByRole('button', { name: /^Use this$/i })
+    const useThisBtns = screen.getAllByRole('button', { name: /^Use this location$/i })
     fireEvent.click(useThisBtns[0]!)
     fireEvent.click(screen.getByRole('button', { name: /^Continue$/i }))
     await screen.findByTestId('backup-prestart-destination')

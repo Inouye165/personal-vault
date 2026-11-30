@@ -107,6 +107,70 @@ async function run(): Promise<void> {
     liveDb.close()
     liveDb = null
 
+    // Strip any excluded vault copies from the STAGED SQLite copy only (live catalog & originals stay untouched)
+    const stagedWritableDb = new DatabaseSync(data.stagingCatalogPath, {
+      readOnly: false,
+      timeout: 5000,
+      enableForeignKeyConstraints: true
+    })
+    try {
+      const exclTable = stagedWritableDb
+        .prepare(
+          "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'backup_excluded_vault_copies';"
+        )
+        .get() as { 1: number } | undefined
+      const stagedVaultRow = stagedWritableDb
+        .prepare(
+          'SELECT vault_id FROM vaults WHERE is_active = 1 ORDER BY updated_at_ms DESC LIMIT 1;'
+        )
+        .get() as { vault_id: string } | undefined
+
+      if (exclTable && stagedVaultRow) {
+        const excludedRows = stagedWritableDb
+          .prepare(
+            'SELECT lower(sha256) AS sha256 FROM backup_excluded_vault_copies WHERE vault_id = ?;'
+          )
+          .all(stagedVaultRow.vault_id) as Array<{ sha256: string }>
+        const excludedShas = excludedRows.map((r) => r.sha256)
+        if (excludedShas.length > 0) {
+          const placeholders = excludedShas.map(() => '?').join(', ')
+          stagedWritableDb.exec('BEGIN IMMEDIATE;')
+          try {
+            stagedWritableDb
+              .prepare(
+                `DELETE FROM file_locations
+                 WHERE id IN (
+                   SELECT DISTINCT fl.id
+                   FROM file_locations fl
+                   JOIN discovery_observations d ON d.file_location_id = fl.id AND d.is_current = 1
+                   JOIN hash_observations h ON h.discovery_observation_id = d.id AND h.is_active = 1
+                   WHERE lower(h.sha256) IN (${placeholders})
+                 );`
+              )
+              .run(...excludedShas)
+            stagedWritableDb
+              .prepare(`DELETE FROM vault_import_items WHERE lower(sha256) IN (${placeholders});`)
+              .run(...excludedShas)
+            stagedWritableDb
+              .prepare(
+                `DELETE FROM vault_copies WHERE vault_id = ? AND lower(sha256) IN (${placeholders});`
+              )
+              .run(stagedVaultRow.vault_id, ...excludedShas)
+            stagedWritableDb.exec('COMMIT;')
+          } catch (exclErr) {
+            try {
+              stagedWritableDb.exec('ROLLBACK;')
+            } catch {
+              // ignore rollback error
+            }
+            throw exclErr
+          }
+        }
+      }
+    } finally {
+      stagedWritableDb.close()
+    }
+
     stagedDb = new DatabaseSync(data.stagingCatalogPath, {
       readOnly: true,
       timeout: 5000,
