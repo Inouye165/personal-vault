@@ -451,6 +451,73 @@ function getRateLimitUserMessage(errorMessage: string | null | undefined): strin
   return 'Google Drive is temporarily limiting requests. Wait a moment, then click Resume.'
 }
 
+type DriveConnectionRetry = 'sign-in' | 'backup-location' | 'folder-list' | 'disconnect'
+
+type DriveConnectionNotice = {
+  readonly message: string
+  readonly action: 'retry' | 'local' | 'account'
+  readonly canceled?: boolean
+  readonly retry?: DriveConnectionRetry
+}
+
+function getDriveConnectionNotice(
+  error: unknown,
+  retry: DriveConnectionRetry = 'sign-in'
+): DriveConnectionNotice {
+  const detail = typeof error === 'string' ? error : error instanceof Error ? error.message : ''
+  if (
+    /\b(?:not configured|Google Drive sign-in is not available in this session|Google Drive auth service is not initialized|Google Drive backup is disabled)\b/i.test(
+      detail
+    )
+  ) {
+    return {
+      message:
+        'Google Drive is unavailable in this copy of Personal Vault. You can still use a USB drive or a folder.',
+      action: 'local'
+    }
+  }
+  if (
+    retry === 'sign-in' &&
+    /OAuth error:\s*access_denied\b|\b(?:user_cancelled|user_canceled|sign-in was cancel(?:l)?ed|canceled)\b/i.test(
+      detail
+    )
+  ) {
+    return {
+      message: 'Google sign-in was canceled. You can try again whenever you’re ready.',
+      action: 'retry',
+      canceled: true,
+      retry
+    }
+  }
+  if (isRateLimitedJobOrError(null, detail)) {
+    return {
+      message: 'Google Drive is busy. Wait a moment, then try again.',
+      action: 'retry',
+      retry
+    }
+  }
+  if (
+    /\b(?:fetch failed|network(?: error| request failed)?|ETIMEDOUT|ENETUNREACH|EHOSTUNREACH|ECONNRESET|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|timed out)\b/i.test(
+      detail
+    )
+  ) {
+    return {
+      message: 'Could not reach Google Drive. Check your internet connection, then try again.',
+      action: 'retry',
+      retry
+    }
+  }
+  const message = {
+    'sign-in':
+      'Could not connect to Google Drive. Try again. You can also use a USB drive or a folder.',
+    'backup-location':
+      'You signed in, but Personal Vault could not open your Google Drive backup location. Try again.',
+    'folder-list': 'Could not load your Google Drive folders. Try again.',
+    disconnect: 'Could not disconnect Google Drive. Try again.'
+  }[retry]
+  return { message, action: 'retry', retry }
+}
+
 function getPlainJobHeadline(job: BackupJobRecordDto): string {
   if (job.status === 'paused' && job.errorCode === 'wrong_recovery_secret') {
     return 'Backup paused — recovery key did not match'
@@ -696,7 +763,7 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
   const [selectedDriveFolderId, setSelectedDriveFolderId] = useState<string>('')
   const [newDriveFolderName, setNewDriveFolderName] = useState<string>('')
   const [isLoadingDriveFolders, setIsLoadingDriveFolders] = useState<boolean>(false)
-  const [driveError, setDriveError] = useState<string | null>(null)
+  const [driveError, setDriveError] = useState<DriveConnectionNotice | null>(null)
   const [driveReconnectedReady, setDriveReconnectedReady] = useState<boolean>(false)
   const [settingsError, setSettingsError] = useState<string | null>(null)
   const [settingsConfirm, setSettingsConfirm] = useState<string | null>(null)
@@ -1115,7 +1182,12 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
             })
           }
         } catch (err) {
-          const msg = err instanceof Error ? err.message : 'Backup location cannot be read'
+          const detail = err instanceof Error ? err.message : ''
+          const msg = isDrive
+            ? isRateLimitedJobOrError(null, detail)
+              ? 'Google Drive is temporarily limiting requests. Wait a moment, then try again.'
+              : 'Could not open this Google Drive backup location. Check that it is available, then try again.'
+            : detail || 'Backup location cannot be read'
           if (
             repoSeq !== null &&
             repoSeq === repoLoadSeqRef.current &&
@@ -1166,6 +1238,7 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
 
   const loadGoogleDriveFolders = useCallback(async () => {
     if (typeof window.api?.listGoogleDriveFolders !== 'function') return
+    setDriveError(null)
     setIsLoadingDriveFolders(true)
     try {
       const folders = await window.api.listGoogleDriveFolders({})
@@ -1175,7 +1248,7 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
         return folders[0]?.id ?? ''
       })
     } catch (err) {
-      setDriveError(err instanceof Error ? err.message : 'Could not load Google Drive folders.')
+      setDriveError(getDriveConnectionNotice(err, 'folder-list'))
     } finally {
       setIsLoadingDriveFolders(false)
     }
@@ -1707,16 +1780,20 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
     }
   }
 
-  const handleConnectGoogleDrive = async (): Promise<void> => {
-    if (typeof window.api?.connectGoogleDrive !== 'function') return
+  const handleConnectGoogleDrive = async (reuseConnection = false): Promise<void> => {
+    const connect = window.api?.connectGoogleDrive
+    if (!reuseConnection && typeof connect !== 'function') return
     setDriveError(null)
     setSettingsError(null)
     setDriveReconnectedReady(false)
     setIsBusy(true)
+    let signedIn = false
     try {
-      const status = await window.api.connectGoogleDrive()
+      const status = reuseConnection ? gdriveAuth : await connect()
+      if (!status) return
       setGdriveAuth(status)
-      if (status.status === 'connected') {
+      signedIn = status.status === 'connected'
+      if (signedIn) {
         const isResumableStatus = (s: BackupJobStatusDto): boolean =>
           s === 'paused' || s === 'interrupted' || s === 'queued_destination_unavailable'
 
@@ -1767,11 +1844,12 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
             if (!accessCheck.accessible) {
               setDriveReconnectedReady(false)
               if (accessCheck.reasonCode === 'rate_limited') {
-                setDriveError(getRateLimitUserMessage(accessCheck.message))
+                setDriveError(getDriveConnectionNotice('rate limit exceeded', 'backup-location'))
               } else {
-                setDriveError(
-                  `You signed in to Google Drive, but this Google account can’t open the paused backup folder (‘${pausedDriveDest.name}’). Sign in with the Google account that owns that folder, or start a separate backup in a new folder.`
-                )
+                setDriveError({
+                  message: `You signed in to Google Drive, but this Google account can’t open the paused backup folder (‘${pausedDriveDest.name}’). Sign in with the Google account that owns that folder, or start a separate backup in a new folder.`,
+                  action: 'account'
+                })
               }
               await refreshState()
               return
@@ -1818,10 +1896,16 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
           await loadGoogleDriveFolders()
           await refreshState()
         }
+      } else if (!isGoogleDriveFeatureAvailable(status)) {
+        setDriveError(getDriveConnectionNotice('not configured'))
+      } else if (status.status === 'disconnected' && !status.lastError) {
+        setDriveError(getDriveConnectionNotice('canceled'))
+      } else {
+        setDriveError(getDriveConnectionNotice(status.lastError))
       }
     } catch (err) {
       setDriveReconnectedReady(false)
-      setDriveError(err instanceof Error ? err.message : 'Could not connect Google Drive.')
+      setDriveError(getDriveConnectionNotice(err, signedIn ? 'backup-location' : 'sign-in'))
     } finally {
       setIsBusy(false)
     }
@@ -1900,7 +1984,7 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
       setGdriveFolders([])
       setSelectedDriveFolderId('')
     } catch (err) {
-      setDriveError(err instanceof Error ? err.message : 'Could not disconnect Google Drive.')
+      setDriveError(getDriveConnectionNotice(err, 'disconnect'))
     } finally {
       setIsBusy(false)
     }
@@ -2029,6 +2113,63 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
     setShowLocalSetupForm(true)
     focusBackupStepHeading('choose_destination')
     queueMicrotask(() => destPathInputRef.current?.focus())
+  }
+
+  const renderDriveConnectionNotice = (forRestore = false): React.JSX.Element | null => {
+    if (!driveError) return null
+    const { action, canceled, message, retry } = driveError
+    return (
+      <div
+        className={canceled ? 'backup-muted-note' : 'backup-callout backup-callout-error'}
+        role={canceled ? 'status' : 'alert'}
+      >
+        {!canceled && <XCircle size={16} aria-hidden="true" />}
+        <div className="backup-callout-content">
+          <span>{message}</span>
+          <div className="backup-action-cluster">
+            {action === 'local' ? (
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => {
+                  setDriveError(null)
+                  if (forRestore) setUseCustomRestoreSource(true)
+                  else handleOpenFreshAddLocation('another')
+                }}
+              >
+                Choose a local folder
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="btn btn-secondary"
+                disabled={isBusy}
+                onClick={() => {
+                  if (retry === 'folder-list') void loadGoogleDriveFolders()
+                  else if (retry === 'disconnect') void handleDisconnectGoogleDrive()
+                  else void handleConnectGoogleDrive(retry === 'backup-location')
+                }}
+              >
+                {action === 'account' ? 'Sign in with another Google account' : 'Try again'}
+              </button>
+            )}
+            {action === 'account' && !forRestore && (
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => {
+                  setDriveExistingKeyChoice('separate')
+                  setBackupWizardStep('recovery_key')
+                  focusBackupStepHeading('recovery_key')
+                }}
+              >
+                Start a separate backup
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    )
   }
 
   const handleSelectRestoreDestination = (dest: BackupDestinationRecordDto): void => {
@@ -4135,22 +4276,7 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
                     </div>
                   )}
 
-                  {driveError && (
-                    <div className="backup-callout backup-callout-error" role="alert">
-                      <XCircle size={16} aria-hidden="true" />
-                      <div className="backup-callout-content">
-                        <span>{driveError}</span>
-                        <button
-                          type="button"
-                          className="btn btn-secondary"
-                          disabled={isBusy}
-                          onClick={() => void handleConnectGoogleDrive()}
-                        >
-                          Try again
-                        </button>
-                      </div>
-                    </div>
-                  )}
+                  {renderDriveConnectionNotice()}
 
                   {/* Folder form & advanced backup settings */}
                   {(showLocalSetupForm || showBackupSettings) && (
@@ -5579,36 +5705,7 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
                     )
                   )}
 
-                  {driveError && (
-                    <div className="backup-callout backup-callout-error" role="alert">
-                      <XCircle size={16} aria-hidden="true" />
-                      <div className="backup-callout-content">
-                        <span>{driveError}</span>
-                        <div className="backup-action-cluster">
-                          <button
-                            type="button"
-                            className="btn btn-secondary"
-                            disabled={isBusy}
-                            onClick={() => void handleConnectGoogleDrive()}
-                          >
-                            <LogIn size={14} aria-hidden="true" /> Sign in with another Google
-                            account
-                          </button>
-                          <button
-                            type="button"
-                            className="btn btn-secondary"
-                            onClick={() => {
-                              setDriveExistingKeyChoice('separate')
-                              setBackupWizardStep('recovery_key')
-                              focusBackupStepHeading('recovery_key')
-                            }}
-                          >
-                            Start a separate backup
-                          </button>
-                        </div>
-                      </div>
-                    </div>
-                  )}
+                  {renderDriveConnectionNotice()}
 
                   {backupRunError && (
                     <div className="backup-callout backup-callout-error" role="alert">
@@ -6286,6 +6383,8 @@ export function BackupRestorePanel({ initialMode = 'backup' }: BackupRestorePane
                       </button>
                     </div>
                   )}
+
+                  {renderDriveConnectionNotice(true)}
 
                   {isRestoreSourceDisconnected && (
                     <div className="backup-callout backup-callout-error" role="alert">

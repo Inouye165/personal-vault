@@ -19,6 +19,116 @@ afterEach(() => {
 })
 
 describe('Backup & Restore nontechnical guided UX', () => {
+  it.each([
+    {
+      detail:
+        'Error invoking remote method backup:gdrive-connect: Google OAuth client ID is not configured (private-setting)',
+      message: 'Google Drive is unavailable in this copy of Personal Vault.',
+      action: 'Choose a local folder'
+    },
+    {
+      detail: 'OAuth error: access_denied',
+      message: 'Google sign-in was canceled.',
+      action: 'Try again'
+    },
+    {
+      detail: 'fetch failed: ECONNRESET private-network-detail',
+      message: 'Could not reach Google Drive.',
+      action: 'Try again'
+    },
+    {
+      detail: 'private-exception-details token=example-only',
+      message: 'Could not connect to Google Drive.',
+      action: 'Try again'
+    }
+  ])(
+    'explains a Drive connection failure without exposing its technical detail: $message',
+    async ({ detail, message, action }) => {
+      const connectGoogleDrive = vi.fn().mockRejectedValueOnce(new Error(detail))
+      Object.defineProperty(window, 'api', {
+        configurable: true,
+        writable: true,
+        value: {
+          listBackupDestinations: vi.fn().mockResolvedValue([]),
+          listBackupJobs: vi.fn().mockResolvedValue({ items: [], total: 0, limit: 25, offset: 0 }),
+          getActiveBackupJob: vi.fn().mockResolvedValue(null),
+          getGoogleDriveAuthStatus: vi.fn().mockResolvedValue({
+            status: 'disconnected',
+            accountEmail: null,
+            accountDisplayName: null,
+            lastError: null,
+            isConfigured: true
+          }),
+          getBackupSummary: vi.fn().mockResolvedValue(null),
+          onBackupProgress: vi.fn().mockReturnValue(() => {}),
+          connectGoogleDrive
+        }
+      })
+
+      render(<BackupRestorePanel />)
+      fireEvent.click(await screen.findByRole('button', { name: /^Google Drive$/i }))
+      expect(await screen.findByText((text) => text.startsWith(message))).toBeInTheDocument()
+      expect(screen.queryByText((text) => text.includes(detail))).not.toBeInTheDocument()
+
+      const nextAction = screen.getByRole('button', { name: action })
+      if (action === 'Choose a local folder') {
+        expect(screen.queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument()
+        fireEvent.click(nextAction)
+        expect(screen.getByRole('button', { name: 'Save location' })).toBeInTheDocument()
+      } else {
+        fireEvent.click(nextAction)
+        await waitFor(() => expect(connectGoogleDrive).toHaveBeenCalledTimes(2))
+      }
+    }
+  )
+
+  it('retries a failed Drive backup location setup without asking the user to sign in again', async () => {
+    const connectGoogleDrive = vi.fn().mockResolvedValue({
+      status: 'connected',
+      accountEmail: 'person@example.com',
+      accountDisplayName: null,
+      lastError: null,
+      isConfigured: true
+    })
+    const prepareDefaultGoogleDriveDestination = vi
+      .fn()
+      .mockRejectedValue(new Error('private location details'))
+
+    Object.defineProperty(window, 'api', {
+      configurable: true,
+      writable: true,
+      value: {
+        listBackupDestinations: vi.fn().mockResolvedValue([]),
+        listBackupJobs: vi.fn().mockResolvedValue({ items: [], total: 0, limit: 25, offset: 0 }),
+        getActiveBackupJob: vi.fn().mockResolvedValue(null),
+        getGoogleDriveAuthStatus: vi.fn().mockResolvedValue({
+          status: 'disconnected',
+          accountEmail: null,
+          accountDisplayName: null,
+          lastError: null,
+          isConfigured: true
+        }),
+        getBackupSummary: vi.fn().mockResolvedValue(null),
+        onBackupProgress: vi.fn().mockReturnValue(() => {}),
+        connectGoogleDrive,
+        prepareDefaultGoogleDriveDestination
+      }
+    })
+
+    render(<BackupRestorePanel />)
+    fireEvent.click(await screen.findByRole('button', { name: /^Google Drive$/i }))
+    expect(
+      await screen.findByText(
+        /You signed in, but Personal Vault could not open your Google Drive backup location/
+      )
+    ).toBeInTheDocument()
+    expect(screen.queryByText(/private location details/)).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    await waitFor(() => expect(prepareDefaultGoogleDriveDestination).toHaveBeenCalledTimes(2))
+    expect(connectGoogleDrive).toHaveBeenCalledTimes(1)
+  })
+
   it('presents two clear entry points, ordered steps with checkmarks and Action needed/Ready badges, and accessible ? help pills', async () => {
     Object.defineProperty(window, 'api', {
       configurable: true,
