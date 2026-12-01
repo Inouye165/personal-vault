@@ -10,7 +10,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { MigrationError, UnsupportedSchemaVersionError } from './errors'
 
-export const CURRENT_SCHEMA_VERSION = 23
+export const CURRENT_SCHEMA_VERSION = 24
 
 export interface Migration {
   readonly version: number
@@ -1923,6 +1923,32 @@ export const MIGRATIONS: readonly Migration[] = [
           is_playable_structure INTEGER NOT NULL DEFAULT 1 CHECK (is_playable_structure IN (0, 1)),
           structure_error TEXT,
           inspected_at_ms INTEGER NOT NULL
+        );
+      `)
+    }
+  },
+  {
+    version: 24,
+    name: 'backup_freshness_and_exclusions',
+    up: (db: DatabaseSync) => {
+      const destCols = getTableColumns(db, 'backup_destinations')
+      if (!destCols.includes('last_verified_fingerprint')) {
+        db.exec('ALTER TABLE backup_destinations ADD COLUMN last_verified_fingerprint TEXT;')
+      }
+
+      const jobCols = getTableColumns(db, 'backup_jobs')
+      if (!jobCols.includes('last_verified_fingerprint')) {
+        db.exec('ALTER TABLE backup_jobs ADD COLUMN last_verified_fingerprint TEXT;')
+      }
+
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS backup_excluded_vault_copies (
+          vault_id TEXT NOT NULL,
+          sha256 TEXT NOT NULL CHECK (length(sha256) = 64),
+          file_name TEXT,
+          reason TEXT NOT NULL DEFAULT 'user_excluded',
+          excluded_at_ms INTEGER NOT NULL,
+          PRIMARY KEY (vault_id, sha256)
         );
       `)
     }

@@ -217,10 +217,10 @@ async function main() {
       const backupBtn = buttons.find((b) => /Backup & Restore/i.test(b.textContent || ''));
       if (!backupBtn) throw new Error('Backup & Restore nav button not found');
       backupBtn.click();
-      await new Promise((r) => setTimeout(r, 150));
+      await new Promise((r) => setTimeout(r, 200));
       const text = document.body.innerText;
-      if (!/files outside the vault are excluded/i.test(text)) {
-        throw new Error('Missing exclusion notice on Backup & Restore screen');
+      if (!/Choose where to save your backup/i.test(text)) {
+        throw new Error('Missing guided Step 1 heading on Backup & Restore screen');
       }
       const page = await window.api.listBackupJobs({ limit: 20, offset: 0 });
       if (page.total !== 0 || page.limit !== 20 || page.offset !== 0) {
@@ -343,19 +343,29 @@ async function main() {
         .find((button) => /Backup & Restore/i.test(button.textContent || ''));
       if (!backupBtn) throw new Error('Backup & Restore nav button not found on restart');
       backupBtn.click();
-      const historyDeadline = Date.now() + 5000;
-      while (Date.now() < historyDeadline) {
+      const readyDeadline = Date.now() + 5000;
+      let expandedHistory = false;
+      while (Date.now() < readyDeadline) {
         const alert = document.querySelector('.backup-restore-panel [role="alert"]');
-        if (alert) throw new Error('Backup history failed to load: ' + alert.textContent);
+        if (alert) throw new Error('Backup screen failed to load: ' + alert.textContent);
+        if (!expandedHistory) {
+          const histBtn = Array.from(document.querySelectorAll('button')).find((b) =>
+            /View backup history/i.test(b.textContent || '')
+          );
+          if (histBtn) {
+            histBtn.click();
+            expandedHistory = true;
+          }
+        }
         const jobStatus = document.querySelector('[data-testid="backup-job-status-' + jobBefore.id + '"]');
         if (jobStatus?.textContent === 'completed') break;
         await new Promise((r) => setTimeout(r, 100));
       }
       const jobStatus = document.querySelector('[data-testid="backup-job-status-' + jobBefore.id + '"]');
-      if (jobStatus?.textContent !== 'completed') throw new Error('Completed job missing from Backup Jobs');
-      const banner = document.querySelector('.backup-job-notice[role="status"]');
-      if (!banner?.textContent.includes('Backup completed successfully')) {
-        throw new Error('Backup completion banner is missing');
+      if (jobStatus?.textContent !== 'completed') throw new Error('Completed job missing from Backup History');
+      const bodyText = document.body.innerText;
+      if (!/Latest verified backup saved|Backup verified|Backup saved/i.test(bodyText)) {
+        throw new Error('Backup completion notice is missing');
       }
       const rps = await window.api.listRecoveryPoints({ backupRepoDir: ${JSON.stringify(backupRepoDir)} });
       const completeRp = rps.recoveryPoints.find((r) => r.snapshotId === completedSnapshotId);

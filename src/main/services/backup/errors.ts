@@ -13,6 +13,7 @@ export type BackupSnapshotErrorCode =
   | 'destination_disk_full'
   | 'destination_read_only'
   | 'destination_access_denied'
+  | 'destination_rate_limited'
   | 'destination_write_failed'
   | 'destination_corrupt'
   | 'destination_collision'
@@ -102,11 +103,17 @@ export class BackupContainmentError extends Error {
 
 export class BackupSnapshotError extends Error {
   public readonly code: BackupSnapshotErrorCode
+  public readonly retryAfterSeconds: number | null
 
-  public constructor(code: BackupSnapshotErrorCode, message: string) {
+  public constructor(
+    code: BackupSnapshotErrorCode,
+    message: string,
+    retryAfterSeconds: number | null = null
+  ) {
     super(message)
     this.name = 'BackupSnapshotError'
     this.code = code
+    this.retryAfterSeconds = retryAfterSeconds
   }
 }
 

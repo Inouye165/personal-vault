@@ -4,7 +4,8 @@ export const AppInfoSchema = z.object({
   name: z.string().min(1),
   version: z.string().min(1),
   platform: z.string().min(1),
-  isPackaged: z.boolean()
+  isPackaged: z.boolean(),
+  isRecoveredLibrary: z.boolean().optional()
 })
 
 export type AppInfo = z.infer<typeof AppInfoSchema>
@@ -258,6 +259,14 @@ export const VaultIdentitySchema = z.object({
   appVersion: z.string().min(1)
 })
 export type VaultIdentity = z.infer<typeof VaultIdentitySchema>
+
+export const SelectVaultDirectoryRequestSchema = z
+  .object({
+    title: z.string().trim().min(1).max(128).optional(),
+    defaultPath: z.string().trim().min(1).optional()
+  })
+  .strict()
+export type SelectVaultDirectoryRequest = z.infer<typeof SelectVaultDirectoryRequestSchema>
 
 export const SelectVaultDirectoryResponseSchema = z.object({
   selectedDirectory: z.string().nullable()

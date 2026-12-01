@@ -29,9 +29,15 @@ import { writeVaultManifest } from '../../src/main/services/vault/manifest'
 import type { VaultManifest } from '../../src/main/services/vault/types'
 import { BackupCoordinator } from '../../src/main/services/backup/coordinator'
 import { inspectRecoveryPointStatus } from '../../src/main/services/backup/engine'
+import { describeBackupDestinationLocation } from '../../src/main/services/backup/location-info'
+import {
+  restoreRecoveryPointToIsolatedProfile,
+  verifyRecoveryPoint
+} from '../../src/main/services/backup/restore'
 import {
   BACKUP_OBJECTS_DIR,
   BACKUP_SNAPSHOT_IN_PROGRESS_FILE,
+  BACKUP_SNAPSHOT_MANIFEST_FILE,
   BACKUP_SNAPSHOTS_DIR
 } from '../../src/main/services/backup/transport'
 
@@ -1423,6 +1429,899 @@ describe('Stage 8B Sub-slice 1B — Migration 17, BackupRepository & BackupCoord
     } finally {
       await coord.shutdown()
       catalog.close()
+    }
+  })
+
+  it('pauses a Google Drive job on destination_rate_limited without discarding staging and resumes the exact same job', async () => {
+    const fixture = await createCoordinatorFixture()
+    tempDirs.push(fixture.rootDir)
+
+    let failListWithRateLimit = true
+    const mockDrive = {
+      files: new Map<
+        string,
+        { id: string; name: string; mimeType: string; parents: string[]; bytes: Buffer }
+      >()
+    }
+    mockDrive.files.set('root-rate-limit', {
+      id: 'root-rate-limit',
+      name: 'Personal Vault Backup',
+      mimeType: 'application/vnd.google-apps.folder',
+      parents: ['root'],
+      bytes: Buffer.alloc(0)
+    })
+
+    const coord = new BackupCoordinator({
+      catalog: fixture.catalog,
+      userDataDir: fixture.userDataDir,
+      appVersion: '0.1.0-test',
+      kdfParams: { N: 1024, r: 8, p: 1, keyLenBytes: 32 },
+      googleDrive: {
+        rootFolderId: 'root-rate-limit',
+        getAccessToken: () => 'mock-access-token',
+        apiBaseUrl: 'https://mock-drive.local/drive/v3',
+        uploadBaseUrl: 'https://mock-drive.local/upload/drive/v3',
+        resumableThresholdBytes: 10 * 1024 * 1024,
+        retryDelaysMs: [5],
+        fetchFn: async (input, init) => {
+          const url = new URL(typeof input === 'string' ? input : input.toString())
+          const method = init?.method ?? 'GET'
+          if (failListWithRateLimit && url.pathname === '/drive/v3/files' && method === 'GET') {
+            return new Response(
+              JSON.stringify({
+                error: {
+                  code: 403,
+                  message: 'Rate Limit Exceeded',
+                  errors: [{ domain: 'usageLimits', reason: 'rateLimitExceeded' }]
+                }
+              }),
+              {
+                status: 403,
+                headers: { 'Content-Type': 'application/json', 'Retry-After': '1' }
+              }
+            )
+          }
+          if (url.pathname === '/drive/v3/files/generateIds' && method === 'GET') {
+            const count = Number(url.searchParams.get('count') ?? '1')
+            return new Response(
+              JSON.stringify({ ids: Array.from({ length: count }, () => `id_${randomUUID()}`) }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } }
+            )
+          }
+          if (url.pathname === '/drive/v3/files' && method === 'GET') {
+            const q = url.searchParams.get('q') ?? ''
+            const parentMatch = /'([^']+)' in parents/.exec(q)
+            const nameMatch = /name = '([^']+)'/.exec(q)
+            const mimeMatch = /mimeType = '([^']+)'/.exec(q)
+            const matched = [...mockDrive.files.values()].filter((f) => {
+              if (parentMatch && !f.parents.includes(parentMatch[1]!)) return false
+              if (nameMatch && f.name !== nameMatch[1]) return false
+              if (mimeMatch && f.mimeType !== mimeMatch[1]) return false
+              return true
+            })
+            return new Response(
+              JSON.stringify({
+                files: matched.map((f) => ({
+                  id: f.id,
+                  name: f.name,
+                  mimeType: f.mimeType,
+                  size: String(f.bytes.length)
+                }))
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } }
+            )
+          }
+          if (url.pathname.startsWith('/drive/v3/files/') && method === 'GET') {
+            const id = decodeURIComponent(url.pathname.slice('/drive/v3/files/'.length))
+            const file = mockDrive.files.get(id)
+            if (!file) return new Response('Not found', { status: 404 })
+            if (url.searchParams.get('alt') === 'media') {
+              return new Response(new Uint8Array(file.bytes), { status: 200 })
+            }
+            return new Response(
+              JSON.stringify({
+                id: file.id,
+                name: file.name,
+                mimeType: file.mimeType,
+                size: String(file.bytes.length),
+                trashed: false
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } }
+            )
+          }
+          if (url.pathname.startsWith('/drive/v3/files/') && method === 'DELETE') {
+            const id = decodeURIComponent(url.pathname.slice('/drive/v3/files/'.length))
+            mockDrive.files.delete(id)
+            return new Response(null, { status: 204 })
+          }
+          if (url.pathname === '/drive/v3/files' && method === 'POST') {
+            const body = JSON.parse(String(init?.body ?? '{}')) as {
+              id?: string
+              name: string
+              mimeType: string
+              parents?: string[]
+            }
+            const id = body.id ?? `folder_${randomUUID()}`
+            mockDrive.files.set(id, {
+              id,
+              name: body.name,
+              mimeType: body.mimeType,
+              parents: body.parents ?? ['root-rate-limit'],
+              bytes: Buffer.alloc(0)
+            })
+            return new Response(
+              JSON.stringify({ id, name: body.name, mimeType: body.mimeType, size: '0' }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } }
+            )
+          }
+          if (url.pathname.startsWith('/upload/drive/v3/files')) {
+            const patchId = url.pathname.startsWith('/upload/drive/v3/files/')
+              ? decodeURIComponent(url.pathname.slice('/upload/drive/v3/files/'.length))
+              : undefined
+            const uploadType = url.searchParams.get('uploadType')
+            if (uploadType === 'multipart') {
+              const raw = Buffer.from(init?.body as Uint8Array)
+              const ct = new Headers(init?.headers).get('Content-Type') ?? ''
+              const bm = /boundary=([^;\s]+)/.exec(ct)
+              const boundary = bm![1]!
+              const marker = Buffer.from(`--${boundary}`)
+              const parts: Buffer[] = []
+              let pos = raw.indexOf(marker)
+              while (pos !== -1) {
+                const next = raw.indexOf(marker, pos + marker.length)
+                if (next === -1) break
+                parts.push(raw.subarray(pos + marker.length, next))
+                pos = next
+              }
+              const metaJson = JSON.parse(
+                parts[0]!.toString('utf8').split('\r\n\r\n')[1]!.trim()
+              ) as {
+                id?: string
+                name: string
+                parents?: string[]
+                mimeType?: string
+              }
+              const dataPart = parts[1]!
+              const headerEnd = dataPart.indexOf(Buffer.from('\r\n\r\n'))
+              const fileBytes = dataPart.subarray(headerEnd + 4, dataPart.length - 2)
+              const existing = patchId ? mockDrive.files.get(patchId) : undefined
+              const fileId = patchId ?? metaJson.id ?? `file_${randomUUID()}`
+              mockDrive.files.set(fileId, {
+                id: fileId,
+                name: metaJson.name ?? existing?.name ?? 'file',
+                mimeType: metaJson.mimeType ?? existing?.mimeType ?? 'application/octet-stream',
+                parents: metaJson.parents ?? existing?.parents ?? ['root-rate-limit'],
+                bytes: Buffer.from(fileBytes)
+              })
+              return new Response(
+                JSON.stringify({
+                  id: fileId,
+                  name: metaJson.name ?? existing?.name ?? 'file',
+                  mimeType: metaJson.mimeType ?? existing?.mimeType,
+                  size: String(fileBytes.length)
+                }),
+                { status: 200, headers: { 'Content-Type': 'application/json' } }
+              )
+            }
+          }
+          return new Response('Not Found', { status: 404 })
+        }
+      }
+    })
+    await coord.initialize()
+
+    try {
+      const dest = coord.configureDestination({
+        name: 'Google Drive Rate Limit Test',
+        kind: 'google_drive',
+        targetPath: 'root-rate-limit',
+        encryptionMode: 'aes-256-gcm-v1'
+      })
+
+      const started = await coord.startBackup(dest.id, { recoverySecret: 'dummy-test-key' })
+      const paused = await coord.waitForCompletion()
+
+      expect(paused?.id).toBe(started.id)
+      expect(paused?.status).toBe('paused')
+      expect(paused?.pauseReason).toBe('provider_quota')
+      expect(paused?.errorCode).toBe('destination_rate_limited')
+      expect(paused?.stagingDir).toBeTruthy()
+      expect(existsSync(paused!.stagingDir!)).toBe(true)
+
+      failListWithRateLimit = false
+      const resumed = await coord.resumeBackup(started.id, { recoverySecret: 'dummy-test-key' })
+      const completed = (await coord.waitForCompletion()) ?? resumed
+      expect(completed.id).toBe(started.id)
+      expect(completed.snapshotId).toBe(started.snapshotId)
+      expect(completed.status).toBe('completed')
+    } finally {
+      await coord.shutdown()
+      fixture.catalog.close()
+    }
+  })
+
+  it('flags app-generated recovery-key exports without flagging normal documents and reports unimportedLogicalBytes', async () => {
+    const tempDir = mkdtempSync(join(tmpdir(), 'pv-backup-key-flag-'))
+    tempDirs.push(tempDir)
+    const userDataDir = join(tempDir, 'profile')
+    const sourceDir = join(tempDir, 'sources')
+    const vaultDir = join(tempDir, 'vault')
+    mkdirSync(userDataDir, { recursive: true })
+    mkdirSync(sourceDir, { recursive: true })
+
+    const photoPath = join(sourceDir, 'sample.jpg')
+    const normalDocPath = join(sourceDir, 'notes.txt')
+    const keyDocPath = join(sourceDir, 'personal-vault-recovery-key.txt')
+    const photoBytes = Buffer.from('photo-bytes-123456')
+    const normalBytes = Buffer.from('Normal family trip itinerary notes.\nFlight departs 8am.')
+    const dummyKeyBytes = Buffer.from(
+      [
+        'Personal Vault — Backup Recovery Key',
+        '====================================',
+        '',
+        'Recovery key: PVK-DUMM-YKEY-TEST-1234',
+        ''
+      ].join('\r\n'),
+      'utf8'
+    )
+    writeFileSync(photoPath, photoBytes)
+    writeFileSync(normalDocPath, normalBytes)
+    writeFileSync(keyDocPath, dummyKeyBytes)
+
+    const journal = new AnnotationJournal({
+      storageDir: join(userDataDir, 'annotations'),
+      sourceRoots: () => [sourceDir],
+      vaultPath: () => vaultDir
+    })
+    await journal.initialize()
+    const catalog = CatalogDatabase.open({
+      catalogPath: join(userDataDir, 'vault-catalog.db'),
+      journal
+    })
+    const coord = new BackupCoordinator({ catalog, userDataDir, appVersion: '1.0.0' })
+    coord.initialize()
+
+    try {
+      const now = Date.now()
+      catalog.persistDiscoveryBatch(sourceDir, [
+        {
+          originalPath: photoPath,
+          fileName: 'sample.jpg',
+          extension: '.jpg',
+          category: 'photo',
+          byteSize: photoBytes.length,
+          birthtimeMs: now,
+          mtimeMs: now,
+          discoveredAtMs: now
+        },
+        {
+          originalPath: normalDocPath,
+          fileName: 'notes.txt',
+          extension: '.txt',
+          category: 'document',
+          byteSize: normalBytes.length,
+          birthtimeMs: now,
+          mtimeMs: now,
+          discoveredAtMs: now
+        },
+        {
+          originalPath: keyDocPath,
+          fileName: 'personal-vault-recovery-key.txt',
+          extension: '.txt',
+          category: 'document',
+          byteSize: dummyKeyBytes.length,
+          birthtimeMs: now,
+          mtimeMs: now,
+          discoveredAtMs: now
+        }
+      ])
+
+      const summary = coord.getBackupSummary()
+      expect(summary.photoCount).toBe(1)
+      expect(summary.documentCount).toBe(1)
+      expect(summary.unimportedLogicalBytes).toBe(photoBytes.length + normalBytes.length)
+      expect(summary.flaggedRecoveryKeyFiles).toHaveLength(1)
+      expect(summary.flaggedRecoveryKeyFiles?.[0]).toEqual({
+        fileName: 'personal-vault-recovery-key.txt',
+        filePath: keyDocPath,
+        fileLocationId: expect.any(String),
+        isInVault: false,
+        isExcludedFromBackup: true
+      })
+    } finally {
+      await coord.shutdown()
+      catalog.close()
+    }
+  })
+
+  it('rejects local backup folders overlapping the active copy folder or default copy folder before vault creation', async () => {
+    const tempDir = mkdtempSync(join(tmpdir(), 'pv-backup-overlap-'))
+    tempDirs.push(tempDir)
+    const userDataDir = join(tempDir, 'profile')
+    const defaultVaultDir = join(tempDir, 'vault')
+    const sourceDir = join(tempDir, 'sources')
+    mkdirSync(userDataDir, { recursive: true })
+    mkdirSync(defaultVaultDir, { recursive: true })
+    mkdirSync(sourceDir, { recursive: true })
+
+    const journal = new AnnotationJournal({
+      storageDir: join(userDataDir, 'annotations'),
+      sourceRoots: () => [sourceDir],
+      vaultPath: () => null
+    })
+    await journal.initialize()
+    const catalog = CatalogDatabase.open({
+      catalogPath: join(userDataDir, 'vault-catalog.db'),
+      journal
+    })
+    const coord = new BackupCoordinator({ catalog, userDataDir, appVersion: '1.0.0' })
+    coord.initialize()
+
+    const prevRestoredRoot = process.env.PV_RESTORED_LIBRARIES_ROOT
+    process.env.PV_RESTORED_LIBRARIES_ROOT = join(tempDir, 'restored')
+    try {
+      expect(() =>
+        coord.configureDestination({
+          name: 'Overlap Default Copy Folder',
+          kind: 'local_fs',
+          targetPath: join(defaultVaultDir, 'backup-sub')
+        })
+      ).toThrow(/overlaps/i)
+
+      catalog.registerVault({
+        vaultId: randomUUID(),
+        vaultPath: defaultVaultDir,
+        name: 'Overlap Test Vault',
+        createdAtMs: Date.now()
+      })
+      expect(() =>
+        coord.configureDestination({
+          name: 'Overlap Active Copy Folder',
+          kind: 'local_fs',
+          targetPath: defaultVaultDir
+        })
+      ).toThrow(/overlaps/i)
+
+      const safeDir = join(tempDir, 'safe-backup')
+      mkdirSync(safeDir, { recursive: true })
+      const created = coord.configureDestination({
+        name: 'Safe USB Backup',
+        kind: 'local_fs',
+        targetPath: safeDir
+      })
+      expect(created.targetPath).toBe(safeDir)
+    } finally {
+      if (prevRestoredRoot === undefined) {
+        delete process.env.PV_RESTORED_LIBRARIES_ROOT
+      } else {
+        process.env.PV_RESTORED_LIBRARIES_ROOT = prevRestoredRoot
+      }
+      await coord.shutdown()
+      catalog.close()
+    }
+  })
+
+  it('tracks per-location freshness across unchanged library, same-count changed document, new photo, unplugged USB, failed backup, and labels locations clearly', async () => {
+    const f = await createCoordinatorFixture()
+    tempDirs.push(f.rootDir)
+    const backupDir2 = join(f.rootDir, 'backup-usb-second')
+    mkdirSync(backupDir2, { recursive: true })
+
+    let usbConnected = true
+    const coord = new BackupCoordinator({
+      catalog: f.catalog,
+      userDataDir: f.userDataDir,
+      appVersion: '1.0.0',
+      detectDriveInfo: (targetPath) => {
+        if (targetPath === f.backupDir) {
+          return {
+            driveLetter: 'E:',
+            driveType: 'Removable',
+            volumeLabel: 'FAMILY_USB',
+            isReady: usbConnected
+          }
+        }
+        return {
+          driveLetter: 'F:',
+          driveType: 'Fixed',
+          volumeLabel: 'LocalDisk',
+          isReady: true
+        }
+      }
+    })
+    coord.initialize()
+
+    try {
+      // Friendly location labels
+      expect(
+        describeBackupDestinationLocation(
+          {
+            id: 'd-gd',
+            name: 'Personal Vault Backup 2',
+            kind: 'google_drive',
+            targetPath: 'gd-2',
+            maxBytesPerSecond: null,
+            dailyBudgetBytes: null,
+            encryptionMode: 'aes-256-gcm-v1',
+            repositoryId: null,
+            isEnabled: true,
+            lastVerifiedSnapshotId: null,
+            lastVerifiedAtMs: null,
+            createdAtMs: 1,
+            updatedAtMs: 1
+          },
+          { isConnected: true }
+        ).displayLabel
+      ).toBe('Google Drive · Personal Vault Backup 2')
+
+      expect(
+        describeBackupDestinationLocation(
+          {
+            id: 'd-usb',
+            name: 'My USB',
+            kind: 'local_fs',
+            targetPath: 'E:\\Personal Vault Backup',
+            maxBytesPerSecond: null,
+            dailyBudgetBytes: null,
+            encryptionMode: 'none',
+            repositoryId: null,
+            isEnabled: true,
+            lastVerifiedSnapshotId: null,
+            lastVerifiedAtMs: null,
+            createdAtMs: 1,
+            updatedAtMs: 1
+          },
+          {
+            isConnected: true,
+            detectDriveInfo: () => ({
+              driveLetter: 'E:',
+              driveType: 'Removable',
+              volumeLabel: null,
+              isReady: true
+            })
+          }
+        ).displayLabel
+      ).toBe('USB drive (E:) · Personal Vault Backup')
+
+      expect(
+        describeBackupDestinationLocation(
+          {
+            id: 'd-nas',
+            name: 'Photo Backups',
+            kind: 'local_fs',
+            targetPath: '\\\\NAS\\Photo Backups',
+            maxBytesPerSecond: null,
+            dailyBudgetBytes: null,
+            encryptionMode: 'none',
+            repositoryId: null,
+            isEnabled: true,
+            lastVerifiedSnapshotId: null,
+            lastVerifiedAtMs: null,
+            createdAtMs: 1,
+            updatedAtMs: 1
+          },
+          { isConnected: true }
+        ).displayLabel
+      ).toBe('File server · Photo Backups')
+
+      expect(
+        describeBackupDestinationLocation(
+          {
+            id: 'd-unk',
+            name: 'Custom Vault Store',
+            kind: 'local_fs',
+            targetPath: 'Z:\\Somewhere',
+            maxBytesPerSecond: null,
+            dailyBudgetBytes: null,
+            encryptionMode: 'none',
+            repositoryId: null,
+            isEnabled: true,
+            lastVerifiedSnapshotId: null,
+            lastVerifiedAtMs: null,
+            createdAtMs: 1,
+            updatedAtMs: 1
+          },
+          { isConnected: true, detectDriveInfo: () => null }
+        ).displayLabel
+      ).toBe('Custom Vault Store (Z:\\Somewhere)')
+
+      // Add a document to catalog alongside sample-photo.tif
+      const docPath = join(f.sourceDir, 'notes.txt')
+      const docV1 = Buffer.from('Tax receipt draft 2025')
+      const docV1Sha = sha256Hex(docV1)
+      writeFileSync(docPath, docV1)
+      const t0 = Date.now()
+      f.catalog.persistDiscoveryBatch(f.sourceDir, [
+        {
+          originalPath: docPath,
+          fileName: 'notes.txt',
+          extension: '.txt',
+          category: 'document',
+          byteSize: docV1.length,
+          birthtimeMs: t0,
+          mtimeMs: t0,
+          discoveredAtMs: t0
+        }
+      ])
+      f.catalog.recordHashObservationsBatch([
+        {
+          originalPath: docPath,
+          sha256: docV1Sha,
+          observedByteSize: docV1.length,
+          observedMtimeMs: t0,
+          hashedAtMs: t0
+        }
+      ])
+
+      const destA = coord.configureDestination({
+        name: 'USB A',
+        kind: 'local_fs',
+        targetPath: f.backupDir
+      })
+      const destB = coord.configureDestination({
+        name: 'Backup B',
+        kind: 'local_fs',
+        targetPath: backupDir2
+      })
+
+      // Initially both destinations report never_backed_up
+      const initialStatuses = coord.getDestinationStatuses()
+      expect(initialStatuses.find((s) => s.destinationId === destA.id)?.freshnessStatus).toBe(
+        'never_backed_up'
+      )
+      expect(initialStatuses.find((s) => s.destinationId === destB.id)?.freshnessStatus).toBe(
+        'never_backed_up'
+      )
+
+      // Complete backup to destA -> destA is up_to_date while destB stays never_backed_up
+      await coord.startBackup(destA.id)
+      const finishedA = await coord.waitForCompletion()
+      expect(finishedA?.status).toBe('completed')
+
+      const afterBackupA = coord.getDestinationStatuses()
+      const statusA1 = afterBackupA.find((s) => s.destinationId === destA.id)!
+      const statusB1 = afterBackupA.find((s) => s.destinationId === destB.id)!
+      expect(statusA1.freshnessStatus).toBe('up_to_date')
+      expect(statusA1.lastVerifiedAtMs).toBeTypeOf('number')
+      expect(statusB1.freshnessStatus).toBe('never_backed_up')
+      expect(statusB1.lastVerifiedAtMs).toBeNull()
+
+      // Changed document with the exact SAME item count -> changes_to_back_up
+      const docV2 = Buffer.from('Tax receipt FINAL 2025!!')
+      const docV2Sha = sha256Hex(docV2)
+      writeFileSync(docPath, docV2)
+      const t1 = t0 + 1000
+      f.catalog.persistDiscoveryBatch(f.sourceDir, [
+        {
+          originalPath: docPath,
+          fileName: 'notes.txt',
+          extension: '.txt',
+          category: 'document',
+          byteSize: docV2.length,
+          birthtimeMs: t0,
+          mtimeMs: t1,
+          discoveredAtMs: t1
+        }
+      ])
+      f.catalog.recordHashObservationsBatch([
+        {
+          originalPath: docPath,
+          sha256: docV2Sha,
+          observedByteSize: docV2.length,
+          observedMtimeMs: t1,
+          hashedAtMs: t1
+        }
+      ])
+
+      expect(
+        coord.getDestinationStatuses().find((s) => s.destinationId === destA.id)?.freshnessStatus
+      ).toBe('changes_to_back_up')
+
+      // Back up again -> up_to_date again
+      await coord.startBackup(destA.id)
+      const finishedA2 = await coord.waitForCompletion()
+      expect(finishedA2?.status).toBe('completed')
+      expect(
+        coord.getDestinationStatuses().find((s) => s.destinationId === destA.id)?.freshnessStatus
+      ).toBe('up_to_date')
+
+      // New photo added -> changes_to_back_up
+      const extraPhotoPath = join(f.sourceDir, 'new-photo.jpg')
+      const extraBytes = Buffer.from('extra-photo-bytes')
+      writeFileSync(extraPhotoPath, extraBytes)
+      const t2 = t1 + 1000
+      f.catalog.persistDiscoveryBatch(f.sourceDir, [
+        {
+          originalPath: extraPhotoPath,
+          fileName: 'new-photo.jpg',
+          extension: '.jpg',
+          category: 'photo',
+          byteSize: extraBytes.length,
+          birthtimeMs: t2,
+          mtimeMs: t2,
+          discoveredAtMs: t2
+        }
+      ])
+      expect(
+        coord.getDestinationStatuses().find((s) => s.destinationId === destA.id)?.freshnessStatus
+      ).toBe('changes_to_back_up')
+
+      // Failed job after an older verified backup keeps older lastVerifiedSnapshotId intact
+      f.catalog.getBackupRepository().createJob({
+        destinationId: destA.id,
+        snapshotId: 'snap-failed-later',
+        repositoryId: null,
+        status: 'failed',
+        createdAtMs: Date.now() + 5000
+      })
+      const statusAfterFail = coord
+        .getDestinationStatuses()
+        .find((s) => s.destinationId === destA.id)!
+      expect(statusAfterFail.latestJobStatus).toBe('failed')
+      expect(statusAfterFail.lastVerifiedSnapshotId).toBe(finishedA2!.snapshotId)
+
+      // Unplugged USB drive -> disconnected
+      usbConnected = false
+      rmSync(f.backupDir, { recursive: true, force: true })
+      const statusDisconnected = coord
+        .getDestinationStatuses()
+        .find((s) => s.destinationId === destA.id)!
+      expect(statusDisconnected.isConnected).toBe(false)
+      expect(statusDisconnected.freshnessStatus).toBe('disconnected')
+    } finally {
+      await coord.shutdown()
+      f.catalog.close()
+    }
+  })
+
+  it('excludes an already-copied dummy recovery-key file from both saved backup and restored library while leaving original untouched', async () => {
+    const f = await createCoordinatorFixture()
+    tempDirs.push(f.rootDir)
+
+    const dummyKeyText =
+      'Personal Vault — Backup Recovery Key\r\n' + 'Recovery key: PVK-TEST-0000-0000-0000-0000\r\n'
+    const dummyKeyBytes = Buffer.from(dummyKeyText, 'utf8')
+    const dummyKeySha = sha256Hex(dummyKeyBytes)
+    const dummyKeyName = 'personal-vault-recovery-key.txt'
+    const dummyKeySourcePath = join(f.sourceDir, dummyKeyName)
+    writeFileSync(dummyKeySourcePath, dummyKeyBytes)
+
+    const now = Date.now()
+    f.catalog.persistDiscoveryBatch(f.sourceDir, [
+      {
+        originalPath: dummyKeySourcePath,
+        fileName: dummyKeyName,
+        extension: '.txt',
+        category: 'document',
+        byteSize: dummyKeyBytes.length,
+        birthtimeMs: now,
+        mtimeMs: now,
+        discoveredAtMs: now
+      }
+    ])
+    const keyLoc = f.catalog
+      .queryFileLocations({ limit: 20 })
+      .items.find((it) => it.fileName === dummyKeyName)!
+    f.catalog.recordHashObservationsBatch([
+      {
+        originalPath: dummyKeySourcePath,
+        sha256: dummyKeySha,
+        observedByteSize: dummyKeyBytes.length,
+        observedMtimeMs: keyLoc.filesystemMtimeMs,
+        hashedAtMs: now
+      }
+    ])
+    const keyHashObs = f.catalog.getHashObservationsForFile(keyLoc.id).items[0]!
+
+    // Copy the dummy key into the vault so it is ALREADY copied in library (isInVault = true)
+    const prefix = dummyKeySha.slice(0, 2)
+    const keyPayloadRel = `files/${prefix}/${dummyKeySha}/${dummyKeyName}`
+    const keyManifestRel = `files/${prefix}/${dummyKeySha}/manifest.json`
+    mkdirSync(join(f.vaultDir, 'files', prefix, dummyKeySha), { recursive: true })
+    writeFileSync(join(f.vaultDir, keyPayloadRel), dummyKeyBytes)
+
+    const keyImportJob = f.catalog.createVaultImportJob({
+      jobId: randomUUID(),
+      vaultId: f.vaultId,
+      totalFiles: 1,
+      totalBytes: dummyKeyBytes.length,
+      items: [
+        {
+          fileLocationId: keyLoc.id,
+          discoveryObservationId: keyLoc.discoveryObservationId,
+          hashObservationId: keyHashObs.id,
+          sha256: dummyKeySha,
+          byteSize: dummyKeyBytes.length
+        }
+      ]
+    })
+    writeVaultManifest(
+      f.vaultDir,
+      {
+        formatVersion: 1,
+        vaultId: f.vaultId,
+        sha256: dummyKeySha,
+        byteSize: dummyKeyBytes.length,
+        managedCopy: {
+          relativePath: keyPayloadRel,
+          fileName: dummyKeyName,
+          publishedAtMs: now,
+          verifiedSha256: dummyKeySha,
+          verifiedByteSize: dummyKeyBytes.length
+        },
+        sources: [
+          {
+            fileLocationId: keyLoc.id,
+            originalPath: dummyKeySourcePath,
+            fileName: dummyKeyName,
+            extension: '.txt',
+            category: 'document',
+            recordedFacts: {
+              byteSize: dummyKeyBytes.length,
+              filesystemBirthtimeMs: keyLoc.filesystemBirthtimeMs,
+              filesystemMtimeMs: keyLoc.filesystemMtimeMs,
+              firstDiscoveredAtMs: keyLoc.firstDiscoveredAtMs,
+              lastSeenAtMs: keyLoc.lastSeenAtMs,
+              discoveryObservationId: keyLoc.discoveryObservationId,
+              hashObservationId: keyHashObs.id,
+              hashVerifiedAtMs: keyHashObs.hashedAtMs
+            },
+            inferredMetadata: { inferredCaptureTimeMs: null },
+            reviewDecisions: { isPreferred: true, duplicateReviewStatus: null },
+            importResult: {
+              importJobId: keyImportJob.id,
+              importedAtMs: now,
+              verifiedSourceSha256: dummyKeySha,
+              verifiedSourceByteSize: dummyKeyBytes.length,
+              sourceStability: {
+                preCopyMtimeMs: keyLoc.filesystemMtimeMs ?? 0,
+                postCopyMtimeMs: keyLoc.filesystemMtimeMs ?? 0,
+                preCopyByteSize: dummyKeyBytes.length,
+                postCopyByteSize: dummyKeyBytes.length
+              }
+            }
+          }
+        ]
+      },
+      keyImportJob.id
+    )
+    const keyVaultCopy = f.catalog.recordVaultCopy({
+      vaultId: f.vaultId,
+      sha256: dummyKeySha,
+      byteSize: dummyKeyBytes.length,
+      relativePath: keyPayloadRel,
+      manifestRelativePath: keyManifestRel,
+      verifiedAtMs: now
+    })
+    f.catalog.updateVaultImportItem({
+      jobId: keyImportJob.id,
+      fileLocationId: keyLoc.id,
+      status: 'completed',
+      vaultCopyId: keyVaultCopy.id,
+      completedAtMs: now
+    })
+    f.catalog.updateVaultImportStatus(keyImportJob.id, 'completed')
+
+    const scannedKeyName = 'another-recovery-key.txt'
+    const scannedKeyPath = join(f.sourceDir, scannedKeyName)
+    writeFileSync(scannedKeyPath, dummyKeyBytes)
+    f.catalog.persistDiscoveryBatch(f.sourceDir, [
+      {
+        originalPath: scannedKeyPath,
+        fileName: scannedKeyName,
+        extension: '.txt',
+        category: 'document',
+        byteSize: dummyKeyBytes.length,
+        birthtimeMs: now,
+        mtimeMs: now,
+        discoveredAtMs: now
+      }
+    ])
+    // The export changed after scanning, just as resaving a key can change its byte count.
+    writeFileSync(scannedKeyPath, Buffer.concat([dummyKeyBytes, Buffer.from(' ')]))
+
+    const coord = new BackupCoordinator({
+      catalog: f.catalog,
+      userDataDir: f.userDataDir,
+      appVersion: '1.0.0'
+    })
+    coord.initialize()
+
+    try {
+      const beforeSummary = coord.getBackupSummary()
+      expect(beforeSummary.vaultFileCount).toBe(1)
+      const flaggedBefore = beforeSummary.flaggedRecoveryKeyFiles?.find(
+        (item) => item.fileName === dummyKeyName
+      )
+      expect(flaggedBefore?.isInVault).toBe(true)
+      expect(flaggedBefore?.sha256).toBe(dummyKeySha)
+      expect(flaggedBefore?.isExcludedFromBackup).toBe(true)
+      expect(
+        beforeSummary.flaggedRecoveryKeyFiles?.find((file) => file.fileName === scannedKeyName)
+      ).toMatchObject({ isInVault: false, isExcludedFromBackup: true })
+      expect(beforeSummary.documentCount).toBe(0)
+      expect(beforeSummary.excludedScannedOnlyCount).toBe(0)
+
+      const dest = coord.configureDestination({
+        name: 'Clean USB Backup',
+        kind: 'local_fs',
+        targetPath: f.backupDir
+      })
+      await coord.startBackup(dest.id)
+      const completed = await coord.waitForCompletion()
+      expect(completed?.status).toBe('completed')
+      expect(
+        coord.getDestinationStatuses().find((status) => status.destinationId === dest.id)
+      ).toMatchObject({ freshnessStatus: 'up_to_date' })
+
+      // 1. Original source file stayed completely untouched
+      expect(readFileSync(dummyKeySourcePath)).toEqual(dummyKeyBytes)
+      expect(sha256Hex(readFileSync(dummyKeySourcePath))).toBe(dummyKeySha)
+
+      // 2. Live vault still untouched
+      expect(existsSync(join(f.vaultDir, keyPayloadRel))).toBe(true)
+
+      // 3. Saved backup snapshot.json excludes the dummy key copy completely
+      const manifestRaw = readFileSync(
+        join(
+          f.backupDir,
+          BACKUP_SNAPSHOTS_DIR,
+          completed!.snapshotId,
+          BACKUP_SNAPSHOT_MANIFEST_FILE
+        ),
+        'utf8'
+      )
+      const manifestJson = JSON.parse(manifestRaw) as {
+        vault: { copies: Array<{ sha256: string; payloadRelativePath: string }> }
+      }
+      expect(manifestJson.vault.copies).toHaveLength(1)
+      expect(manifestJson.vault.copies[0]!.sha256).toBe(f.fileSha256)
+      expect(manifestJson.vault.copies.some((c) => c.sha256 === dummyKeySha)).toBe(false)
+
+      const verified = await verifyRecoveryPoint({
+        backupRepoDir: f.backupDir,
+        snapshotId: completed!.snapshotId
+      })
+      expect(verified.verifiedFileCount).toBeGreaterThan(1)
+      expect(verified.verifiedPhotoCount).toBe(1)
+      expect(verified.verifiedVideoCount).toBe(0)
+      expect(verified.verifiedDocumentCount).toBe(0)
+
+      // 4. Restored library has ONLY sample-photo.tif and is completely free of the dummy key file
+      const restoredProfile = join(f.rootDir, 'restored-profile')
+      const restoredVault = join(f.rootDir, 'restored-vault')
+      await restoreRecoveryPointToIsolatedProfile({
+        backupRepoDir: f.backupDir,
+        snapshotId: completed!.snapshotId,
+        targetProfileDir: restoredProfile,
+        targetVaultDir: restoredVault
+      })
+
+      expect(existsSync(join(restoredVault, keyPayloadRel))).toBe(false)
+      expect(
+        existsSync(
+          join(restoredVault, `files/${f.fileSha256.slice(0, 2)}/${f.fileSha256}/sample-photo.tif`)
+        )
+      ).toBe(true)
+
+      const restoredDb = new DatabaseSync(join(restoredProfile, 'vault-catalog.db'), {
+        readOnly: true
+      })
+      try {
+        const restoredFiles = restoredDb
+          .prepare('SELECT file_name FROM file_locations')
+          .all() as Array<{ file_name: string }>
+        const restoredVaultCopies = restoredDb
+          .prepare('SELECT lower(sha256) AS sha256 FROM vault_copies')
+          .all() as Array<{ sha256: string }>
+        expect(restoredFiles.map((r) => r.file_name)).toEqual(['sample-photo.tif'])
+        expect(restoredVaultCopies.map((r) => r.sha256)).toEqual([f.fileSha256])
+      } finally {
+        restoredDb.close()
+      }
+    } finally {
+      await coord.shutdown()
+      f.catalog.close()
     }
   })
 })

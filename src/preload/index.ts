@@ -7,13 +7,21 @@ import {
   type UpdateStateDto
 } from '../shared/validation/update-ipc-schemas.js'
 import {
+  BackupCheckRecoveryKeyRequestSchema,
+  BackupCheckRecoveryKeyResponseSchema,
   BackupConfigureDestinationRequestSchema,
   BackupDestinationRecordSchema,
+  BackupGetDestinationStatusesResponseSchema,
   BackupGoogleDriveAuthStatusSchema,
   BackupGoogleDriveCreateFolderRequestSchema,
   BackupGoogleDriveFolderSchema,
   BackupGoogleDriveListFoldersRequestSchema,
   BackupGoogleDriveListFoldersResponseSchema,
+  BackupGoogleDrivePrepareDefaultDestinationResponseSchema,
+  BackupGoogleDriveVerifyDestinationAccessRequestSchema,
+  BackupGoogleDriveVerifyDestinationAccessResponseSchema,
+  BackupInspectCopyFolderRequestSchema,
+  BackupInspectCopyFolderResponseSchema,
   BackupJobActionRequestSchema,
   BackupJobActionResponseSchema,
   BackupJobRecordSchema,
@@ -23,24 +31,40 @@ import {
   BackupListJobsResponseSchema,
   BackupListRecoveryPointsRequestSchema,
   BackupListRecoveryPointsResponseSchema,
+  BackupOpenRecoveredLibraryRequestSchema,
+  BackupOpenRecoveredLibraryResponseSchema,
   BackupProgressEventSchema,
   BackupRecoverCatalogRequestSchema,
   BackupRecoverCatalogResponseSchema,
   BackupRestoreRequestSchema,
   BackupRestoreResponseSchema,
+  BackupSaveRecoveryKeyFileRequestSchema,
+  BackupSaveRecoveryKeyFileResponseSchema,
   BackupSelectDirectoryRequestSchema,
   BackupSelectDirectoryResponseSchema,
+  BackupSetVaultCopyExclusionRequestSchema,
+  BackupSetVaultCopyExclusionResponseSchema,
+  BackupShowItemInFolderRequestSchema,
+  BackupShowItemInFolderResponseSchema,
   BackupStartRequestSchema,
   BackupSummarySchema,
   BackupVerifyRecoveryPointRequestSchema,
   BackupVerifyRecoveryPointResponseSchema,
+  type BackupCheckRecoveryKeyRequest,
+  type BackupCheckRecoveryKeyResponse,
   type BackupConfigureDestinationRequest,
   type BackupDestinationRecordDto,
+  type BackupGetDestinationStatusesResponse,
   type BackupGoogleDriveAuthStatusDto,
   type BackupGoogleDriveCreateFolderRequest,
   type BackupGoogleDriveFolderDto,
   type BackupGoogleDriveListFoldersRequest,
   type BackupGoogleDriveListFoldersResponse,
+  type BackupGoogleDrivePrepareDefaultDestinationResponse,
+  type BackupGoogleDriveVerifyDestinationAccessRequest,
+  type BackupGoogleDriveVerifyDestinationAccessResponse,
+  type BackupInspectCopyFolderRequest,
+  type BackupInspectCopyFolderResponse,
   type BackupJobActionResponse,
   type BackupJobRecordDto,
   type BackupListDestinationsRequest,
@@ -49,13 +73,21 @@ import {
   type BackupListJobsResponse,
   type BackupListRecoveryPointsRequest,
   type BackupListRecoveryPointsResponse,
+  type BackupOpenRecoveredLibraryRequest,
+  type BackupOpenRecoveredLibraryResponse,
   type BackupProgressEvent,
   type BackupRecoverCatalogRequest,
   type BackupRecoverCatalogResponse,
   type BackupRestoreRequest,
   type BackupRestoreResponse,
+  type BackupSaveRecoveryKeyFileRequest,
+  type BackupSaveRecoveryKeyFileResponse,
   type BackupSelectDirectoryRequest,
   type BackupSelectDirectoryResponse,
+  type BackupSetVaultCopyExclusionRequest,
+  type BackupSetVaultCopyExclusionResponse,
+  type BackupShowItemInFolderRequest,
+  type BackupShowItemInFolderResponse,
   type BackupStartRequest,
   type BackupSummaryDto,
   type BackupVerifyRecoveryPointRequest,
@@ -104,6 +136,7 @@ import {
   GetDuplicateGroupMembersResponseSchema,
   SetDuplicateReviewRequestSchema,
   SetDuplicateReviewResponseSchema,
+  SelectVaultDirectoryRequestSchema,
   SelectVaultDirectoryResponseSchema,
   InitializeVaultRequestSchema,
   InitializeVaultResponseSchema,
@@ -250,6 +283,7 @@ import {
   type GetDuplicateGroupMembersResponse,
   type SetDuplicateReviewRequest,
   type SetDuplicateReviewResponse,
+  type SelectVaultDirectoryRequest,
   type SelectVaultDirectoryResponse,
   type InitializeVaultRequest,
   type InitializeVaultResponse,
@@ -563,8 +597,19 @@ const api: VaultApi = {
     return result.data
   },
 
-  async selectVaultDirectory(): Promise<SelectVaultDirectoryResponse> {
-    const raw = await ipcRenderer.invoke(IPC_CHANNELS.VAULT_SELECT_DIRECTORY)
+  async selectVaultDirectory(
+    request?: SelectVaultDirectoryRequest
+  ): Promise<SelectVaultDirectoryResponse> {
+    let raw: unknown
+    if (request !== undefined) {
+      const parsed = validatePayload(SelectVaultDirectoryRequestSchema, request)
+      if (!parsed.success) {
+        throw new Error(`Invalid selectVaultDirectory request: ${parsed.error}`)
+      }
+      raw = await ipcRenderer.invoke(IPC_CHANNELS.VAULT_SELECT_DIRECTORY, parsed.data)
+    } else {
+      raw = await ipcRenderer.invoke(IPC_CHANNELS.VAULT_SELECT_DIRECTORY)
+    }
     const result = validatePayload(SelectVaultDirectoryResponseSchema, raw)
     if (!result.success) {
       throw new Error(`Invalid selectVaultDirectory response from main: ${result.error}`)
@@ -2213,6 +2258,30 @@ const api: VaultApi = {
     return result.data
   },
 
+  async getBackupDestinationStatuses(): Promise<BackupGetDestinationStatusesResponse> {
+    const raw = await ipcRenderer.invoke(IPC_CHANNELS.BACKUP_GET_DESTINATION_STATUSES)
+    const result = validatePayload(BackupGetDestinationStatusesResponseSchema, raw)
+    if (!result.success) {
+      throw new Error(`Invalid getBackupDestinationStatuses response from main: ${result.error}`)
+    }
+    return result.data
+  },
+
+  async setBackupVaultCopyExclusion(
+    request: BackupSetVaultCopyExclusionRequest
+  ): Promise<BackupSetVaultCopyExclusionResponse> {
+    const parsed = validatePayload(BackupSetVaultCopyExclusionRequestSchema, request)
+    if (!parsed.success) {
+      throw new Error(`Invalid setBackupVaultCopyExclusion request: ${parsed.error}`)
+    }
+    const raw = await ipcRenderer.invoke(IPC_CHANNELS.BACKUP_SET_VAULT_COPY_EXCLUSION, parsed.data)
+    const result = validatePayload(BackupSetVaultCopyExclusionResponseSchema, raw)
+    if (!result.success) {
+      throw new Error(`Invalid setBackupVaultCopyExclusion response from main: ${result.error}`)
+    }
+    return result.data
+  },
+
   async getBackupSummary(): Promise<BackupSummaryDto> {
     const raw = await ipcRenderer.invoke(IPC_CHANNELS.BACKUP_GET_SUMMARY)
     const result = validatePayload(BackupSummarySchema, raw)
@@ -2344,6 +2413,21 @@ const api: VaultApi = {
     return result.data
   },
 
+  async checkBackupRecoveryKey(
+    request: BackupCheckRecoveryKeyRequest
+  ): Promise<BackupCheckRecoveryKeyResponse> {
+    const parsed = validatePayload(BackupCheckRecoveryKeyRequestSchema, request)
+    if (!parsed.success) {
+      throw new Error(`Invalid checkBackupRecoveryKey request: ${parsed.error}`)
+    }
+    const raw = await ipcRenderer.invoke(IPC_CHANNELS.BACKUP_CHECK_RECOVERY_KEY, parsed.data)
+    const result = validatePayload(BackupCheckRecoveryKeyResponseSchema, raw)
+    if (!result.success) {
+      throw new Error(`Invalid checkBackupRecoveryKey response from main: ${result.error}`)
+    }
+    return result.data
+  },
+
   async restoreRecoveryPoint(request: BackupRestoreRequest): Promise<BackupRestoreResponse> {
     const parsed = validatePayload(BackupRestoreRequestSchema, request)
     if (!parsed.success) {
@@ -2428,6 +2512,97 @@ const api: VaultApi = {
     const result = validatePayload(BackupGoogleDriveFolderSchema, raw)
     if (!result.success) {
       throw new Error(`Invalid createGoogleDriveFolder response from main: ${result.error}`)
+    }
+    return result.data
+  },
+
+  async prepareDefaultGoogleDriveDestination(): Promise<BackupGoogleDrivePrepareDefaultDestinationResponse> {
+    const raw = await ipcRenderer.invoke(IPC_CHANNELS.BACKUP_GDRIVE_PREPARE_DEFAULT_DESTINATION)
+    const result = validatePayload(BackupGoogleDrivePrepareDefaultDestinationResponseSchema, raw)
+    if (!result.success) {
+      throw new Error(
+        `Invalid prepareDefaultGoogleDriveDestination response from main: ${result.error}`
+      )
+    }
+    return result.data
+  },
+
+  async verifyGoogleDriveDestinationAccess(
+    request: BackupGoogleDriveVerifyDestinationAccessRequest
+  ): Promise<BackupGoogleDriveVerifyDestinationAccessResponse> {
+    const parsed = validatePayload(BackupGoogleDriveVerifyDestinationAccessRequestSchema, request)
+    if (!parsed.success) {
+      throw new Error(`Invalid verifyGoogleDriveDestinationAccess request: ${parsed.error}`)
+    }
+    const raw = await ipcRenderer.invoke(
+      IPC_CHANNELS.BACKUP_GDRIVE_VERIFY_DESTINATION_ACCESS,
+      parsed.data
+    )
+    const result = validatePayload(BackupGoogleDriveVerifyDestinationAccessResponseSchema, raw)
+    if (!result.success) {
+      throw new Error(
+        `Invalid verifyGoogleDriveDestinationAccess response from main: ${result.error}`
+      )
+    }
+    return result.data
+  },
+
+  async saveRecoveryKeyFile(
+    request: BackupSaveRecoveryKeyFileRequest
+  ): Promise<BackupSaveRecoveryKeyFileResponse> {
+    const parsed = validatePayload(BackupSaveRecoveryKeyFileRequestSchema, request)
+    if (!parsed.success) {
+      throw new Error(`Invalid saveRecoveryKeyFile request: ${parsed.error}`)
+    }
+    const raw = await ipcRenderer.invoke(IPC_CHANNELS.BACKUP_SAVE_RECOVERY_KEY_FILE, parsed.data)
+    const result = validatePayload(BackupSaveRecoveryKeyFileResponseSchema, raw)
+    if (!result.success) {
+      throw new Error(`Invalid saveRecoveryKeyFile response from main: ${result.error}`)
+    }
+    return result.data
+  },
+
+  async openRecoveredLibrary(
+    request: BackupOpenRecoveredLibraryRequest
+  ): Promise<BackupOpenRecoveredLibraryResponse> {
+    const parsed = validatePayload(BackupOpenRecoveredLibraryRequestSchema, request)
+    if (!parsed.success) {
+      throw new Error(`Invalid openRecoveredLibrary request: ${parsed.error}`)
+    }
+    const raw = await ipcRenderer.invoke(IPC_CHANNELS.BACKUP_OPEN_RECOVERED_LIBRARY, parsed.data)
+    const result = validatePayload(BackupOpenRecoveredLibraryResponseSchema, raw)
+    if (!result.success) {
+      throw new Error(`Invalid openRecoveredLibrary response from main: ${result.error}`)
+    }
+    return result.data
+  },
+
+  async inspectPhotoCopyFolder(
+    request?: BackupInspectCopyFolderRequest
+  ): Promise<BackupInspectCopyFolderResponse> {
+    const parsed = validatePayload(BackupInspectCopyFolderRequestSchema, request ?? {})
+    if (!parsed.success) {
+      throw new Error(`Invalid inspectPhotoCopyFolder request: ${parsed.error}`)
+    }
+    const raw = await ipcRenderer.invoke(IPC_CHANNELS.BACKUP_INSPECT_COPY_FOLDER, parsed.data)
+    const result = validatePayload(BackupInspectCopyFolderResponseSchema, raw)
+    if (!result.success) {
+      throw new Error(`Invalid inspectPhotoCopyFolder response from main: ${result.error}`)
+    }
+    return result.data
+  },
+
+  async showItemInFolder(
+    request: BackupShowItemInFolderRequest
+  ): Promise<BackupShowItemInFolderResponse> {
+    const parsed = validatePayload(BackupShowItemInFolderRequestSchema, request)
+    if (!parsed.success) {
+      throw new Error(`Invalid showItemInFolder request: ${parsed.error}`)
+    }
+    const raw = await ipcRenderer.invoke(IPC_CHANNELS.BACKUP_SHOW_ITEM_IN_FOLDER, parsed.data)
+    const result = validatePayload(BackupShowItemInFolderResponseSchema, raw)
+    if (!result.success) {
+      throw new Error(`Invalid showItemInFolder response from main: ${result.error}`)
     }
     return result.data
   },

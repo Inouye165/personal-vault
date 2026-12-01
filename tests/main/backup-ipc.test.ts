@@ -1,17 +1,27 @@
 // @vitest-environment node
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdtempSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { IPC_CHANNELS } from '../../src/shared/contracts/channels'
 import { registerBackupIpcHandlers } from '../../src/main/ipc/backup-handlers'
 import { registerIpcHandlers } from '../../src/main/ipc/handlers'
 import { AnnotationJournal } from '../../src/main/services/annotations/journal'
 import { BackupCoordinator } from '../../src/main/services/backup/coordinator'
+import { BackupSnapshotError } from '../../src/main/services/backup/errors'
 import { GoogleDriveAuthService } from '../../src/main/services/backup/google-drive-auth'
 import { GoogleDriveTransport } from '../../src/main/services/backup/google-drive-transport'
 import { inspectRestoredProfileStatus } from '../../src/main/services/backup/restore'
+import { BACKUP_SNAPSHOT_ENCRYPTED_MANIFEST_FILE } from '../../src/main/services/backup/transport'
 import { CatalogDatabase } from '../../src/main/services/catalog/database'
 import { initializeVault } from '../../src/main/services/vault/identity'
 import { writeVaultManifest } from '../../src/main/services/vault/manifest'
@@ -657,7 +667,9 @@ describe('Stage 8B Sub-slice 1C — Backup & Restore IPC handlers', () => {
         status: 'disconnected',
         accountEmail: null,
         accountDisplayName: null,
-        lastError: null
+        lastError: null,
+        isConfigured: true,
+        isFeatureEnabled: true
       })
 
       const connectedAuth = (await handlers.get(IPC_CHANNELS.BACKUP_GDRIVE_CONNECT)!()) as {
@@ -668,7 +680,9 @@ describe('Stage 8B Sub-slice 1C — Backup & Restore IPC handlers', () => {
         status: 'connected',
         accountEmail: 'vault-owner@example.com',
         accountDisplayName: 'Vault Owner',
-        lastError: null
+        lastError: null,
+        isConfigured: true,
+        isFeatureEnabled: true
       })
       expect(JSON.stringify(connectedAuth)).not.toContain('mock-access-token')
       expect(JSON.stringify(connectedAuth)).not.toContain('mock-refresh-token')
@@ -793,7 +807,9 @@ describe('Stage 8B Sub-slice 1C — Backup & Restore IPC handlers', () => {
         status: 'disconnected',
         accountEmail: null,
         accountDisplayName: null,
-        lastError: null
+        lastError: null,
+        isConfigured: true,
+        isFeatureEnabled: true
       })
     } finally {
       await backupCoordinator.shutdown()
@@ -863,7 +879,9 @@ describe('Stage 8B Sub-slice 1C — Backup & Restore IPC handlers', () => {
       status: 'disconnected',
       accountEmail: null,
       accountDisplayName: null,
-      lastError: null
+      lastError: null,
+      isConfigured: true,
+      isFeatureEnabled: true
     })
 
     // Re-instantiating from disk confirms no stale credentials were persisted
@@ -928,6 +946,689 @@ describe('Stage 8B Sub-slice 1C — Backup & Restore IPC handlers', () => {
       ).rejects.toThrow(/overlaps/i)
     } finally {
       await backupCoordinator.shutdown()
+      catalog.close()
+    }
+  })
+
+  it('prepares default Google Drive destination with write check, reuses on retry, preserves existing destinations, and reports unconfigured OAuth cleanly', async () => {
+    const baseDir = makeTempDir('pv-backup-gdrive-default-')
+    const { userDataDir, catalog } = await createPopulatedProfile(baseDir)
+
+    let backupCoordinator: BackupCoordinator | null = null
+    try {
+      const unconfiguredAuth = new GoogleDriveAuthService({
+        tokenFilePath: join(userDataDir, 'unconfigured-auth.enc'),
+        safeStorage: {
+          isEncryptionAvailable: () => true,
+          encryptString: (s: string) => Buffer.from(s, 'utf8'),
+          decryptString: (b: Buffer) => b.toString('utf8')
+        }
+      })
+      expect(unconfiguredAuth.getStatus()).toMatchObject({
+        status: 'disconnected',
+        isConfigured: false
+      })
+      await expect(unconfiguredAuth.connect()).rejects.toThrow(/not configured/i)
+      await expect(unconfiguredAuth.connect()).rejects.not.toThrow(/PV_GOOGLE_CLIENT_ID/)
+
+      const entries = new Map<
+        string,
+        { id: string; name: string; mimeType: string; parents: string[]; canAddChildren: boolean }
+      >([
+        [
+          'existing-folder-1',
+          {
+            id: 'existing-folder-1',
+            name: 'Personal Vault Backup',
+            mimeType: 'application/vnd.google-apps.folder',
+            parents: ['root'],
+            canAddChildren: true
+          }
+        ]
+      ])
+      let folderCreates = 0
+
+      const driveFetch: typeof fetch = async (input, init) => {
+        const urlStr =
+          typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+        const url = new URL(urlStr)
+        const method = (init?.method ?? 'GET').toUpperCase()
+        if (url.pathname === '/drive/v3/files' && method === 'GET') {
+          const files = Array.from(entries.values()).map((e) => ({
+            id: e.id,
+            name: e.name,
+            mimeType: e.mimeType
+          }))
+          return new Response(JSON.stringify({ files }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' }
+          })
+        }
+        if (url.pathname === '/drive/v3/files' && method === 'POST') {
+          folderCreates += 1
+          const body = JSON.parse(String(init?.body ?? '{}')) as { name: string }
+          const created = {
+            id: `created-folder-${folderCreates}`,
+            name: body.name,
+            mimeType: 'application/vnd.google-apps.folder',
+            parents: ['root'],
+            canAddChildren: true
+          }
+          entries.set(created.id, created)
+          return new Response(JSON.stringify({ id: created.id, name: created.name }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' }
+          })
+        }
+        const match = url.pathname.match(/^\/drive\/v3\/files\/([^/]+)$/)
+        if (match && method === 'GET') {
+          const entry = entries.get(decodeURIComponent(match[1]!))
+          if (!entry) return new Response(null, { status: 404 })
+          return new Response(
+            JSON.stringify({
+              id: entry.id,
+              name: entry.name,
+              trashed: false,
+              capabilities: { canAddChildren: entry.canAddChildren }
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          )
+        }
+        return new Response(null, { status: 404 })
+      }
+
+      const authService = new GoogleDriveAuthService({
+        tokenFilePath: join(userDataDir, 'google-drive-auth.enc'),
+        safeStorage: {
+          isEncryptionAvailable: () => true,
+          encryptString: (s: string) => Buffer.from(s, 'utf8'),
+          decryptString: (b: Buffer) => b.toString('utf8')
+        },
+        fetchFn: driveFetch,
+        signInFlow: async () => ({
+          accessToken: 'dummy-access-token',
+          refreshToken: 'dummy-refresh-token',
+          expiresInSeconds: 3600,
+          accountEmail: 'tester@example.com',
+          accountDisplayName: 'Tester'
+        })
+      })
+      await authService.connect()
+
+      backupCoordinator = new BackupCoordinator({
+        catalog,
+        userDataDir,
+        appVersion: '0.1.0',
+        googleDrive: {
+          getAccessToken: () => authService.getAccessToken(),
+          isAvailable: () => authService.getStatus().status === 'connected',
+          fetchFn: driveFetch
+        }
+      })
+      backupCoordinator.initialize()
+
+      const handlers = new Map<string, (...args: unknown[]) => Promise<unknown> | unknown>()
+      registerBackupIpcHandlers({
+        handle: (ch, fn) => handlers.set(ch, fn),
+        backupCoordinator,
+        catalog,
+        userDataDir,
+        googleDriveAuth: authService
+      })
+
+      const prepareFn = handlers.get(IPC_CHANNELS.BACKUP_GDRIVE_PREPARE_DEFAULT_DESTINATION)!
+      const first = (await prepareFn()) as {
+        destination: { id: string; targetPath: string }
+        reusedExisting: boolean
+        writeCheckPassed: boolean
+      }
+      expect(first.writeCheckPassed).toBe(true)
+      expect(first.reusedExisting).toBe(true)
+      expect(first.destination.targetPath).toBe('existing-folder-1')
+      expect(folderCreates).toBe(0)
+
+      // Retry preserves the same destination and does not duplicate
+      const second = (await prepareFn()) as {
+        destination: { id: string; targetPath: string }
+        reusedExisting: boolean
+        writeCheckPassed: boolean
+      }
+      expect(second.destination.id).toBe(first.destination.id)
+      expect(second.reusedExisting).toBe(true)
+      expect(backupCoordinator.listDestinations()).toHaveLength(1)
+
+      // Non-writable folder fails cleanly
+      entries.get('existing-folder-1')!.canAddChildren = false
+      await expect(prepareFn()).rejects.toThrow(/cannot save|permission|writable/i)
+    } finally {
+      if (backupCoordinator) await backupCoordinator.shutdown()
+      catalog.close()
+    }
+  })
+
+  it('emits capturing then running progress with exact totalObjectCount, defaults restore target to app-managed folder, saves key file, and opens recovered library only when complete', async () => {
+    const baseDir = makeTempDir('pv-backup-ux-ipc-')
+    const { userDataDir, catalog } = await createPopulatedProfile(baseDir)
+    const backupRepoDir = join(baseDir, 'backup-usb')
+    const keySavePath = join(baseDir, 'saved-recovery-key.txt')
+    mkdirSync(backupRepoDir, { recursive: true })
+
+    const backupCoordinator = new BackupCoordinator({
+      catalog,
+      userDataDir,
+      appVersion: '0.1.0'
+    })
+    backupCoordinator.initialize()
+
+    const progressEvents: Array<{
+      status: string
+      totalObjectCount: number
+      completedObjectCount: number
+    }> = []
+    const unsub = backupCoordinator.onProgress((job) => {
+      progressEvents.push({
+        status: job.status,
+        totalObjectCount: job.totalObjectCount,
+        completedObjectCount: job.completedObjectCount
+      })
+    })
+
+    const launchedProfiles: string[] = []
+    const handlers = new Map<string, (...args: unknown[]) => Promise<unknown> | unknown>()
+    registerBackupIpcHandlers({
+      handle: (ch, fn) => handlers.set(ch, fn),
+      backupCoordinator,
+      catalog,
+      userDataDir,
+      saveRecoveryKeyFile: async () => ({ canceled: false, filePath: keySavePath }),
+      launchRecoveredProfile: async (profilePath) => {
+        launchedProfiles.push(profilePath)
+      }
+    })
+
+    try {
+      const saveKeyFn = handlers.get(
+        (IPC_CHANNELS as Record<string, string>).BACKUP_SAVE_RECOVERY_KEY_FILE!
+      )!
+      const savedKeyRes = (await saveKeyFn({
+        recoveryKey: 'PVK-DUMMY-1111-2222-3333',
+        destinationName: 'Google Drive Backup'
+      })) as { canceled: boolean; filePath: string | null; warnings?: string[] }
+      expect(savedKeyRes.canceled).toBe(false)
+      expect(savedKeyRes.filePath).toBe(keySavePath)
+      expect(readFileSync(keySavePath, 'utf8')).toContain('PVK-DUMMY-1111-2222-3333')
+
+      const dest = (await handlers.get(IPC_CHANNELS.BACKUP_CONFIGURE_DESTINATION)!({
+        name: 'USB Drive',
+        kind: 'local_fs',
+        targetPath: backupRepoDir
+      })) as { id: string }
+
+      const job = (await handlers.get(IPC_CHANNELS.BACKUP_START)!({
+        destinationId: dest.id
+      })) as { id: string; snapshotId: string }
+
+      const deadline = Date.now() + 15_000
+      let current = (await handlers.get(IPC_CHANNELS.BACKUP_GET_JOB)!({ jobId: job.id })) as {
+        status: string
+      }
+      while (Date.now() < deadline) {
+        if (current.status === 'completed' || current.status === 'failed') break
+        await new Promise((r) => setTimeout(r, 50))
+        current = (await handlers.get(IPC_CHANNELS.BACKUP_GET_JOB)!({ jobId: job.id })) as {
+          status: string
+        }
+      }
+      expect(current.status).toBe('completed')
+
+      // Must emit capturing first, then running with known totalObjectCount > 0
+      expect(progressEvents[0]?.status).toBe('capturing')
+      const runningWithTotal = progressEvents.find(
+        (e) => e.status === 'running' && e.totalObjectCount > 0
+      )
+      expect(runningWithTotal).toBeDefined()
+
+      // Restore omitting targetProfileDir uses app-managed default location disjoint from userDataDir
+      const restored = (await handlers.get(IPC_CHANNELS.BACKUP_RESTORE_RECOVERY_POINT)!({
+        backupRepoDir,
+        snapshotId: job.snapshotId
+      })) as { restoredProfilePath: string; restoredVaultPath: string | null }
+      expect(restored.restoredProfilePath).toBeTruthy()
+      expect(restored.restoredProfilePath).not.toContain(userDataDir)
+      expect(
+        inspectRestoredProfileStatus(restored.restoredProfilePath, restored.restoredVaultPath)
+          .status
+      ).toBe('complete')
+
+      const openFn = handlers.get(
+        (IPC_CHANNELS as Record<string, string>).BACKUP_OPEN_RECOVERED_LIBRARY!
+      )!
+      const openRes = (await openFn({ restoredProfilePath: restored.restoredProfilePath })) as {
+        launched: boolean
+        restoredProfilePath: string
+      }
+      expect(openRes.launched).toBe(true)
+      expect(launchedProfiles).toEqual([restored.restoredProfilePath])
+
+      // Reject launching an incomplete/non-restored directory
+      const nonRestoredDir = join(baseDir, 'not-restored')
+      mkdirSync(nonRestoredDir, { recursive: true })
+      await expect(openFn({ restoredProfilePath: nonRestoredDir })).rejects.toThrow()
+    } finally {
+      unsub()
+      await backupCoordinator.shutdown()
+      catalog.close()
+    }
+  })
+
+  it('reports media-type summary counts, Drive feature-flag gating, copy-folder validation warnings, recovery key save warnings, and Show me the file', async () => {
+    const baseDir = makeTempDir('pv-backup-ux-v2-ipc-')
+    const { userDataDir, catalog, vaultDir } = await createPopulatedProfile(baseDir)
+    const sourceDir = catalog.getAllSourceRoots()[0]!
+
+    // Add one unimported video and one unimported document to catalog
+    const now = Date.now()
+    const videoPath = join(sourceDir, 'clip.mp4')
+    const docPath = join(sourceDir, 'receipt.pdf')
+    writeFileSync(videoPath, Buffer.alloc(2048, 0x33))
+    writeFileSync(docPath, Buffer.alloc(1024, 0x44))
+    catalog.persistDiscoveryBatch(sourceDir, [
+      {
+        originalPath: videoPath,
+        fileName: 'clip.mp4',
+        extension: '.mp4',
+        category: 'photo',
+        mediaKind: 'video',
+        byteSize: 2048,
+        birthtimeMs: now - 1000,
+        mtimeMs: now - 1000,
+        discoveredAtMs: now
+      },
+      {
+        originalPath: docPath,
+        fileName: 'receipt.pdf',
+        extension: '.pdf',
+        category: 'document',
+        mediaKind: 'document',
+        byteSize: 1024,
+        birthtimeMs: now - 1000,
+        mtimeMs: now - 1000,
+        discoveredAtMs: now
+      }
+    ])
+
+    const backupCoordinator = new BackupCoordinator({
+      catalog,
+      userDataDir,
+      appVersion: '0.1.0'
+    })
+    backupCoordinator.initialize()
+
+    const shownPaths: string[] = []
+    const scannedKeyPath = join(sourceDir, 'key-inside-scanned.txt')
+    const vaultedKeyPath = join(vaultDir, 'key-inside-library.txt')
+    const safeKeyPath = join(baseDir, 'recovery-keys', 'recovery-key.txt')
+    const defaultKeyDirectory = join(baseDir, 'recovery-keys')
+    mkdirSync(defaultKeyDirectory)
+    const selectedKeyPaths = [scannedKeyPath, vaultedKeyPath, safeKeyPath, safeKeyPath]
+    const selectKeyFile = vi.fn(async (input: { defaultPath?: string }) => {
+      expect(input.defaultPath).toBeDefined()
+      return { canceled: false, filePath: selectedKeyPaths.shift()! }
+    })
+    writeFileSync(scannedKeyPath, 'previous recovery document', 'utf8')
+    const authConfigured = new GoogleDriveAuthService({
+      clientId: 'test-client-id'
+    })
+
+    const handlers = new Map<string, (...args: unknown[]) => Promise<unknown> | unknown>()
+    registerBackupIpcHandlers({
+      handle: (ch, fn) => handlers.set(ch, fn),
+      backupCoordinator,
+      googleDriveAuth: authConfigured,
+      catalog,
+      userDataDir,
+      saveRecoveryKeyFile: selectKeyFile,
+      showItemInFolder: (filePath) => {
+        shownPaths.push(filePath)
+      }
+    })
+
+    const prevFlag = process.env.PV_ENABLE_GOOGLE_DRIVE_BACKUP
+    try {
+      const summary = (await handlers.get(IPC_CHANNELS.BACKUP_GET_SUMMARY)!()) as {
+        photoCount?: number
+        videoCount?: number
+        documentCount?: number
+        unimportedPhotoCount?: number
+        unimportedVideoCount?: number
+        unimportedDocumentCount?: number
+      }
+      expect(summary.photoCount).toBe(1)
+      expect(summary.videoCount).toBe(1)
+      expect(summary.documentCount).toBe(1)
+      expect(summary.unimportedPhotoCount).toBe(0)
+      expect(summary.unimportedVideoCount).toBe(1)
+      expect(summary.unimportedDocumentCount).toBe(1)
+
+      // Drive feature flag enabled when OAuth configured unless PV_ENABLE_GOOGLE_DRIVE_BACKUP=0
+      delete process.env.PV_ENABLE_GOOGLE_DRIVE_BACKUP
+      const enabledStatus = (await handlers.get(IPC_CHANNELS.BACKUP_GDRIVE_GET_STATUS)!()) as {
+        isConfigured?: boolean
+        isFeatureEnabled?: boolean
+      }
+      expect(enabledStatus.isConfigured).toBe(true)
+      expect(enabledStatus.isFeatureEnabled).toBe(true)
+
+      process.env.PV_ENABLE_GOOGLE_DRIVE_BACKUP = '0'
+      const disabledStatus = (await handlers.get(IPC_CHANNELS.BACKUP_GDRIVE_GET_STATUS)!()) as {
+        isFeatureEnabled?: boolean
+      }
+      expect(disabledStatus.isFeatureEnabled).toBe(false)
+
+      // Inspect copy folder inside scanned source -> blocked cleanly
+      const inspectFn = handlers.get(
+        (IPC_CHANNELS as Record<string, string>).BACKUP_INSPECT_COPY_FOLDER!
+      )!
+      const insideSourceRes = (await inspectFn({ folderPath: sourceDir })) as {
+        isInsideSourceFolder: boolean
+        blockingReason: string | null
+      }
+      expect(insideSourceRes.isInsideSourceFolder).toBe(true)
+      expect(insideSourceRes.blockingReason).toBeTruthy()
+
+      // Inspect valid empty folder -> writable & reports disk space / default recommendation
+      const goodCopyFolder = join(baseDir, 'photo-copies')
+      mkdirSync(goodCopyFolder, { recursive: true })
+      const okRes = (await inspectFn({
+        folderPath: goodCopyFolder,
+        estimatedBytes: 1024
+      })) as {
+        recommendedFolderPath: string
+        isWritable: boolean
+        fitsEstimatedBytes: boolean
+        availableBytes: number | null
+        blockingReason: string | null
+        samePhysicalDriveAsOriginals: string
+      }
+      expect(okRes.recommendedFolderPath.length).toBeGreaterThan(0)
+      expect(okRes.isWritable).toBe(true)
+      expect(okRes.fitsEstimatedBytes).toBe(true)
+      expect(typeof okRes.availableBytes).toBe('number')
+      expect(okRes.blockingReason).toBeNull()
+      expect(['yes', 'no', 'unknown']).toContain(okRes.samePhysicalDriveAsOriginals)
+
+      const saveKeyFn = handlers.get(IPC_CHANNELS.BACKUP_SAVE_RECOVERY_KEY_FILE)!
+      const keyRequest = {
+        recoveryKey: 'PVK-DUMMY-ABCD-1234',
+        destinationName: 'Google Drive Backup'
+      }
+      const scannedResult = await saveKeyFn(keyRequest)
+      expect(scannedResult).toEqual({
+        canceled: true,
+        filePath: null,
+        warnings: ['scanned_folder']
+      })
+      expect(readFileSync(scannedKeyPath, 'utf8')).toBe('previous recovery document')
+      expect(selectKeyFile.mock.calls[0]?.[0].defaultPath).toBe(
+        join(defaultKeyDirectory, 'personal-vault-recovery-key.txt')
+      )
+      expect(await saveKeyFn(keyRequest)).toEqual(scannedResult)
+      expect(existsSync(vaultedKeyPath)).toBe(false)
+
+      expect(await saveKeyFn(keyRequest)).toEqual({
+        canceled: false,
+        filePath: safeKeyPath,
+        warnings: expect.arrayContaining(['temporary_location', 'same_computer'])
+      })
+      expect(await saveKeyFn({ ...keyRequest, recoveryKey: 'PVK-OTHER-TEST' })).toEqual({
+        canceled: true,
+        filePath: null,
+        warnings: ['file_already_exists']
+      })
+      expect(readFileSync(safeKeyPath, 'utf8')).toContain(keyRequest.recoveryKey)
+      const showItemFn = handlers.get(
+        (IPC_CHANNELS as Record<string, string>).BACKUP_SHOW_ITEM_IN_FOLDER!
+      )!
+      expect(await showItemFn({ filePath: safeKeyPath })).toEqual({ shown: true })
+      expect(shownPaths).toEqual([safeKeyPath])
+
+      // Verify paused Google Drive destination access distinguishes not_connected vs ok vs access_denied vs rate_limited
+      const verifyAccessFn = handlers.get(
+        (IPC_CHANNELS as Record<string, string>).BACKUP_GDRIVE_VERIFY_DESTINATION_ACCESS!
+      )!
+      const notConnectedRes = (await verifyAccessFn({ folderId: 'folder-existing' })) as {
+        accessible: boolean
+        reasonCode?: string
+      }
+      expect(notConnectedRes.accessible).toBe(false)
+      expect(notConnectedRes.reasonCode).toBe('not_connected')
+
+      vi.spyOn(authConfigured, 'getStatus').mockReturnValue({
+        status: 'connected',
+        accountEmail: 'ron@example.com',
+        accountDisplayName: 'Ron',
+        lastError: null,
+        isConfigured: true,
+        isFeatureEnabled: true
+      })
+      vi.spyOn(authConfigured, 'verifyFolderWritable').mockResolvedValueOnce({
+        id: 'folder-existing',
+        name: 'Personal Vault Backup',
+        writable: true
+      })
+      const accessOk = (await verifyAccessFn({ folderId: 'folder-existing' })) as {
+        accessible: boolean
+        reasonCode?: string
+      }
+      expect(accessOk.accessible).toBe(true)
+      expect(accessOk.reasonCode).toBe('ok')
+
+      vi.spyOn(authConfigured, 'verifyFolderWritable').mockRejectedValueOnce(
+        new Error('HTTP 403 insufficient permissions')
+      )
+      const accessDenied = (await verifyAccessFn({ folderId: 'folder-wrong-account' })) as {
+        accessible: boolean
+        reasonCode?: string
+      }
+      expect(accessDenied.accessible).toBe(false)
+      expect(accessDenied.reasonCode).toBe('access_denied')
+
+      vi.spyOn(authConfigured, 'verifyFolderWritable').mockRejectedValueOnce(
+        new BackupSnapshotError('destination_rate_limited', 'Google Drive 429 rateLimitExceeded')
+      )
+      const accessRateLimited = (await verifyAccessFn({ folderId: 'folder-rate-limited' })) as {
+        accessible: boolean
+        reasonCode?: string
+      }
+      expect(accessRateLimited.accessible).toBe(false)
+      expect(accessRateLimited.reasonCode).toBe('rate_limited')
+
+      // Destination statuses & vault copy exclusion IPC round-trip
+      const localDir = join(baseDir, 'usb-backup')
+      mkdirSync(localDir, { recursive: true })
+      const configured = (await handlers.get(IPC_CHANNELS.BACKUP_CONFIGURE_DESTINATION)!({
+        name: 'USB Backup',
+        kind: 'local_fs',
+        targetPath: localDir
+      })) as { id: string }
+
+      const statusesFn = handlers.get(IPC_CHANNELS.BACKUP_GET_DESTINATION_STATUSES)!
+      const statuses = (await statusesFn()) as Array<{
+        destinationId: string
+        freshnessStatus: string
+        displayLabel: string
+      }>
+      expect(Array.isArray(statuses)).toBe(true)
+      expect(statuses.some((s) => s.destinationId === configured.id)).toBe(true)
+
+      const exclFn = handlers.get(IPC_CHANNELS.BACKUP_SET_VAULT_COPY_EXCLUSION)!
+      const dummySha = 'e'.repeat(64)
+      const exclOn = (await exclFn({
+        sha256: dummySha,
+        excluded: true,
+        fileName: 'personal-vault-recovery-key.txt'
+      })) as { excluded: boolean; sha256: string }
+      expect(exclOn).toEqual({ excluded: true, sha256: dummySha })
+
+      const exclOff = (await exclFn({
+        sha256: dummySha,
+        excluded: false
+      })) as { excluded: boolean; sha256: string }
+      expect(exclOff).toEqual({ excluded: false, sha256: dummySha })
+    } finally {
+      if (prevFlag === undefined) delete process.env.PV_ENABLE_GOOGLE_DRIVE_BACKUP
+      else process.env.PV_ENABLE_GOOGLE_DRIVE_BACKUP = prevFlag
+      await backupCoordinator.shutdown()
+      catalog.close()
+    }
+  })
+
+  it('checks recovery keys via BACKUP_CHECK_RECOVERY_KEY without reading payload chunks and distinguishes wrong key, damaged backup, unavailable storage, custom phrase, and missing file exclusions', async () => {
+    const baseDir = makeTempDir('pv-8b-keycheck-ipc-')
+    const { userDataDir, catalog } = await createPopulatedProfile(baseDir)
+    const sourceDir = join(baseDir, 'source')
+    const encryptedBackupDir = join(baseDir, 'encrypted-backup')
+    mkdirSync(encryptedBackupDir, { recursive: true })
+
+    const now = Date.now()
+    const missingPhotoPath = join(sourceDir, 'missing-later.jpg')
+    const missingBytes = Buffer.from('missing-later-payload')
+    writeFileSync(missingPhotoPath, missingBytes)
+    catalog.persistDiscoveryBatch(sourceDir, [
+      {
+        originalPath: missingPhotoPath,
+        fileName: 'missing-later.jpg',
+        extension: '.jpg',
+        category: 'photo',
+        byteSize: missingBytes.length,
+        birthtimeMs: now,
+        mtimeMs: now,
+        discoveredAtMs: now
+      }
+    ])
+    const missingLoc = catalog
+      .queryFileLocations({ limit: 10 })
+      .items.find((l) => l.fileName === 'missing-later.jpg')!
+    // Remove the unimported original file so BACKUP_GET_SUMMARY exposes its ID for partial-backup exclusion
+    rmSync(missingPhotoPath, { force: true })
+
+    const coordinator = new BackupCoordinator({
+      catalog,
+      userDataDir,
+      appVersion: '0.1.0'
+    })
+    coordinator.initialize()
+
+    const handlers = new Map<string, (payload?: unknown) => Promise<unknown> | unknown>()
+    registerBackupIpcHandlers({
+      handle: (ch, fn) => {
+        handlers.set(ch, fn)
+      },
+      backupCoordinator: coordinator,
+      catalog,
+      userDataDir
+    })
+
+    try {
+      const summary = (await handlers.get(IPC_CHANNELS.BACKUP_GET_SUMMARY)!()) as {
+        unavailableCount?: number
+        unavailableFileLocationIds?: string[]
+      }
+      expect(summary.unavailableCount).toBe(1)
+      expect(summary.unavailableFileLocationIds).toEqual([String(missingLoc.id)])
+
+      const dest = (await handlers.get(IPC_CHANNELS.BACKUP_CONFIGURE_DESTINATION)!({
+        name: 'Encrypted Local',
+        kind: 'local_fs',
+        targetPath: encryptedBackupDir,
+        encryptionMode: 'aes-256-gcm-v1'
+      })) as { id: string }
+
+      const customPhrase = 'summer coffee mug on oak table'
+      await handlers.get(IPC_CHANNELS.BACKUP_START)!({
+        destinationId: dest.id,
+        recoverySecret: customPhrase
+      })
+      const job = await coordinator.waitForCompletion()
+      expect(job?.status).toBe('completed')
+
+      // Verify media count separates 1 photo from internal catalog + manifest + vault sidecar files (> 1)
+      const verified = (await handlers.get(IPC_CHANNELS.BACKUP_VERIFY_RECOVERY_POINT)!({
+        backupRepoDir: encryptedBackupDir,
+        snapshotId: job!.snapshotId,
+        recoverySecret: customPhrase
+      })) as {
+        verifiedFileCount: number
+        verifiedPhotoCount?: number
+        verifiedVideoCount?: number
+        verifiedDocumentCount?: number
+      }
+      expect(verified.verifiedFileCount).toBeGreaterThan(1)
+      expect(verified.verifiedPhotoCount).toBe(1)
+      expect(verified.verifiedVideoCount).toBe(0)
+      expect(verified.verifiedDocumentCount).toBe(0)
+
+      // Temporarily delete payload chunks directory to prove key checking only uses small authenticated manifest metadata
+      const objectsBackupDir = join(encryptedBackupDir, 'objects')
+      const stashedObjectsDir = join(baseDir, 'objects-stashed')
+      renameSync(objectsBackupDir, stashedObjectsDir)
+
+      const checkKeyFn = handlers.get(IPC_CHANNELS.BACKUP_CHECK_RECOVERY_KEY)!
+      const okCheck = (await checkKeyFn({
+        backupRepoDir: encryptedBackupDir,
+        snapshotId: job!.snapshotId,
+        recoverySecret: customPhrase
+      })) as {
+        valid: boolean
+        reasonCode: string
+        vaultName: string | null
+        vaultCopyCount: number | null
+      }
+      expect(okCheck.valid).toBe(true)
+      expect(okCheck.reasonCode).toBe('ok')
+      expect(okCheck.vaultName).toBe('Primary Vault')
+      expect(okCheck.vaultCopyCount).toBe(1)
+
+      const wrongCheck = (await checkKeyFn({
+        backupRepoDir: encryptedBackupDir,
+        snapshotId: job!.snapshotId,
+        recoverySecret: 'PVK-WRONG-WRONG-WRONG-WRONG-WRONG'
+      })) as {
+        valid: boolean
+        reasonCode: string
+        message: string | null
+      }
+      expect(wrongCheck.valid).toBe(false)
+      expect(wrongCheck.reasonCode).toBe('wrong_key')
+      expect(wrongCheck.message).toBe(
+        'That key doesn’t match this backup. Check for typos and try again. Your current library is unchanged.'
+      )
+
+      const missingRepoCheck = (await checkKeyFn({
+        backupRepoDir: join(baseDir, 'missing-drive-folder'),
+        snapshotId: job!.snapshotId,
+        recoverySecret: customPhrase
+      })) as { valid: boolean; reasonCode: string }
+      expect(missingRepoCheck.valid).toBe(false)
+      expect(missingRepoCheck.reasonCode).toBe('storage_unavailable')
+
+      // Damage encrypted manifest -> classified as backup_damaged
+      const encManifestPath = join(
+        encryptedBackupDir,
+        'snapshots',
+        job!.snapshotId,
+        BACKUP_SNAPSHOT_ENCRYPTED_MANIFEST_FILE
+      )
+      writeFileSync(encManifestPath, Buffer.from('corrupted-manifest-bytes'))
+      const damagedCheck = (await checkKeyFn({
+        backupRepoDir: encryptedBackupDir,
+        snapshotId: job!.snapshotId,
+        recoverySecret: customPhrase
+      })) as { valid: boolean; reasonCode: string }
+      expect(damagedCheck.valid).toBe(false)
+      expect(damagedCheck.reasonCode).toBe('backup_damaged')
+    } finally {
+      await coordinator.shutdown()
       catalog.close()
     }
   })

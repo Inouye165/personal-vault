@@ -293,6 +293,18 @@ async function main() {
       if (!backupBtn) throw new Error('Backup & Restore nav button not found');
       backupBtn.click();
 
+      let recoverEntryBtn = null;
+      for (let i = 0; i < 40; i++) {
+        recoverEntryBtn = Array.from(document.querySelectorAll('.backup-mode-switcher button')).find((b) =>
+          /Recover my library/i.test(b.textContent || '')
+        );
+        if (recoverEntryBtn) break;
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      if (recoverEntryBtn) {
+        recoverEntryBtn.click();
+      }
+
       let section = null;
       for (let i = 0; i < 40; i++) {
         section = document.querySelector('[data-testid="recover-from-vault-section"]');
@@ -301,13 +313,23 @@ async function main() {
       }
       if (!section) throw new Error('Recover from an existing vault section not found');
 
+      let vaultInput = document.querySelector('[data-testid="recover-vault-dir-input"]');
+      if (!vaultInput) {
+        const toggleBtn = section.querySelector('button[aria-expanded]');
+        if (toggleBtn) toggleBtn.click();
+        for (let i = 0; i < 20; i++) {
+          vaultInput = document.querySelector('[data-testid="recover-vault-dir-input"]');
+          if (vaultInput) break;
+          await new Promise((r) => setTimeout(r, 50));
+        }
+      }
+
       const setReactInput = (el, val) => {
         const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
         setter.call(el, val);
         el.dispatchEvent(new Event('input', { bubbles: true }));
       };
 
-      const vaultInput = document.querySelector('[data-testid="recover-vault-dir-input"]');
       const profileInput = document.querySelector('[data-testid="recover-profile-dir-input"]');
       setReactInput(vaultInput, ${JSON.stringify(survivingVaultDir)});
       setReactInput(profileInput, ${JSON.stringify(recoveredProfileDir)});
@@ -329,7 +351,7 @@ async function main() {
       }
       return resultBox.textContent || '';
     })()`)
-    if (!/2 verified vault copies/i.test(uiRecoveryText)) {
+    if (!/(Recovered )?2 ((verified )?vault |saved )(files|copies)/i.test(uiRecoveryText)) {
       throw new Error(`Unexpected UI recovery result: ${uiRecoveryText}`)
     }
     console.log(`[verify:recovery:${mode}] [PASS] Phase 3: UI recovery succeeded`)

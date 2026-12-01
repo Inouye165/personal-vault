@@ -20,6 +20,7 @@ interface HeaderProps {
   searchInputRef?: RefObject<HTMLInputElement | null>
   state: BridgeState
   currentTab?: NavigationTab
+  isRestoreMode?: boolean
   isNavOpen?: boolean
   onToggleNav?: () => void
   navToggleRef?: RefObject<HTMLButtonElement | null>
@@ -27,16 +28,19 @@ interface HeaderProps {
   onSelectTheme?: (theme: ThemeMode) => void
 }
 
-function statusLabel(state: BridgeState): string {
+function statusLabel(state: BridgeState, isRestoreMode = false): string {
   switch (state.phase) {
     case 'loading':
       return 'Connecting…'
     case 'error':
       return 'Unavailable'
-    case 'ready':
-      return state.vaultStatus.sourceCount === 0
-        ? 'No sources connected'
-        : `${state.vaultStatus.itemCount} items`
+    case 'ready': {
+      const base =
+        state.vaultStatus.sourceCount === 0
+          ? 'No sources connected'
+          : `${state.vaultStatus.itemCount} items`
+      return isRestoreMode ? `Current library: ${base}` : base
+    }
   }
 }
 
@@ -49,6 +53,7 @@ export function Header({
   searchInputRef,
   state,
   currentTab,
+  isRestoreMode = false,
   isNavOpen = false,
   onToggleNav,
   navToggleRef,
@@ -167,9 +172,18 @@ export function Header({
       )}
 
       <div className="top-status">
-        <span className="status-badge">
+        {state.phase === 'ready' && state.appInfo.isRecoveredLibrary && (
+          <span
+            className="status-badge recovered-library-badge"
+            data-testid="recovered-library-badge"
+            title="This window is running from a separately recovered library"
+          >
+            Recovered library
+          </span>
+        )}
+        <span className="status-badge" data-testid="header-library-status">
           <span className={`status-dot ${state.phase}`} aria-hidden="true" />
-          <span>{statusLabel(state)}</span>
+          <span>{statusLabel(state, isRestoreMode)}</span>
         </span>
 
         <div ref={appMenuWrapperRef} className="app-menu-wrapper">

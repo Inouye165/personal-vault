@@ -12,6 +12,7 @@ import { createReadStream, statSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import { parentPort, workerData } from 'node:worker_threads'
 import { CURRENT_SCHEMA_VERSION } from '../catalog/migrations'
+import { findBackupRecoveryKeyFiles } from './recovery-key-files'
 
 export interface BackupSnapshotWorkerData {
   readonly catalogPath: string
@@ -106,6 +107,78 @@ async function run(): Promise<void> {
     liveDb.prepare('VACUUM INTO ?').run(data.stagingCatalogPath)
     liveDb.close()
     liveDb = null
+
+    // Strip any excluded vault copies from the STAGED SQLite copy only (live catalog & originals stay untouched)
+    const stagedWritableDb = new DatabaseSync(data.stagingCatalogPath, {
+      readOnly: false,
+      timeout: 5000,
+      enableForeignKeyConstraints: true
+    })
+    try {
+      const exclTable = stagedWritableDb
+        .prepare(
+          "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'backup_excluded_vault_copies';"
+        )
+        .get() as { 1: number } | undefined
+      const stagedVaultRow = stagedWritableDb
+        .prepare(
+          'SELECT vault_id, vault_path FROM vaults WHERE is_active = 1 ORDER BY updated_at_ms DESC LIMIT 1;'
+        )
+        .get() as { vault_id: string; vault_path: string } | undefined
+      const recoveryKeyFiles = findBackupRecoveryKeyFiles(stagedWritableDb, stagedVaultRow)
+      const excludedRows =
+        exclTable && stagedVaultRow
+          ? (stagedWritableDb
+              .prepare(
+                'SELECT lower(sha256) AS sha256 FROM backup_excluded_vault_copies WHERE vault_id = ?;'
+              )
+              .all(stagedVaultRow.vault_id) as Array<{ sha256: string }>)
+          : []
+      const excludedShas = new Set([
+        ...excludedRows.map((row) => row.sha256),
+        ...recoveryKeyFiles.flatMap((file) => (file.sha256 ? [file.sha256] : []))
+      ])
+      if (excludedShas.size > 0 || recoveryKeyFiles.length > 0) {
+        stagedWritableDb.exec('PRAGMA secure_delete = ON; BEGIN IMMEDIATE;')
+        try {
+          const deleteLocation = stagedWritableDb.prepare(
+            'DELETE FROM file_locations WHERE id = ?;'
+          )
+          for (const file of recoveryKeyFiles) {
+            if (file.fileLocationId) deleteLocation.run(Number(file.fileLocationId))
+          }
+          if (stagedVaultRow && excludedShas.size > 0) {
+            const deleteLocationsByHash = stagedWritableDb.prepare(
+              `DELETE FROM file_locations
+               WHERE id IN (
+                 SELECT d.file_location_id
+                 FROM discovery_observations d
+                 JOIN hash_observations h ON h.discovery_observation_id = d.id AND h.is_active = 1
+                 WHERE d.is_current = 1 AND lower(h.sha256) = ?
+               );`
+            )
+            const deleteImportItems = stagedWritableDb.prepare(
+              'DELETE FROM vault_import_items WHERE lower(sha256) = ?;'
+            )
+            const deleteVaultCopy = stagedWritableDb.prepare(
+              'DELETE FROM vault_copies WHERE vault_id = ? AND lower(sha256) = ?;'
+            )
+            for (const sha256 of excludedShas) {
+              deleteLocationsByHash.run(sha256)
+              deleteImportItems.run(sha256)
+              deleteVaultCopy.run(stagedVaultRow.vault_id, sha256)
+            }
+          }
+          stagedWritableDb.exec('COMMIT;')
+        } catch (err) {
+          stagedWritableDb.exec('ROLLBACK;')
+          throw err
+        }
+        stagedWritableDb.exec('VACUUM;')
+      }
+    } finally {
+      stagedWritableDb.close()
+    }
 
     stagedDb = new DatabaseSync(data.stagingCatalogPath, {
       readOnly: true,

@@ -3,13 +3,21 @@ import type {
   UpdateStateDto
 } from '../shared/validation/update-ipc-schemas.js'
 import type {
+  BackupCheckRecoveryKeyRequest,
+  BackupCheckRecoveryKeyResponse,
   BackupConfigureDestinationRequest,
   BackupDestinationRecordDto,
+  BackupGetDestinationStatusesResponse,
   BackupGoogleDriveAuthStatusDto,
   BackupGoogleDriveCreateFolderRequest,
   BackupGoogleDriveFolderDto,
   BackupGoogleDriveListFoldersRequest,
   BackupGoogleDriveListFoldersResponse,
+  BackupGoogleDrivePrepareDefaultDestinationResponse,
+  BackupGoogleDriveVerifyDestinationAccessRequest,
+  BackupGoogleDriveVerifyDestinationAccessResponse,
+  BackupInspectCopyFolderRequest,
+  BackupInspectCopyFolderResponse,
   BackupJobActionResponse,
   BackupJobRecordDto,
   BackupListDestinationsRequest,
@@ -18,13 +26,21 @@ import type {
   BackupListJobsResponse,
   BackupListRecoveryPointsRequest,
   BackupListRecoveryPointsResponse,
+  BackupOpenRecoveredLibraryRequest,
+  BackupOpenRecoveredLibraryResponse,
   BackupProgressEvent,
   BackupRecoverCatalogRequest,
   BackupRecoverCatalogResponse,
   BackupRestoreRequest,
   BackupRestoreResponse,
+  BackupSaveRecoveryKeyFileRequest,
+  BackupSaveRecoveryKeyFileResponse,
   BackupSelectDirectoryRequest,
   BackupSelectDirectoryResponse,
+  BackupSetVaultCopyExclusionRequest,
+  BackupSetVaultCopyExclusionResponse,
+  BackupShowItemInFolderRequest,
+  BackupShowItemInFolderResponse,
   BackupStartRequest,
   BackupSummaryDto,
   BackupVerifyRecoveryPointRequest,
@@ -58,6 +74,7 @@ import type {
   GetDuplicateGroupMembersResponse,
   SetDuplicateReviewRequest,
   SetDuplicateReviewResponse,
+  SelectVaultDirectoryRequest,
   SelectVaultDirectoryResponse,
   InitializeVaultRequest,
   InitializeVaultResponse,
@@ -204,7 +221,9 @@ export interface VaultApi {
     request: GetDuplicateGroupMembersRequest
   ) => Promise<GetDuplicateGroupMembersResponse>
   setDuplicateReview: (request: SetDuplicateReviewRequest) => Promise<SetDuplicateReviewResponse>
-  selectVaultDirectory: () => Promise<SelectVaultDirectoryResponse>
+  selectVaultDirectory: (
+    request?: SelectVaultDirectoryRequest
+  ) => Promise<SelectVaultDirectoryResponse>
   initializeVault: (request: InitializeVaultRequest) => Promise<InitializeVaultResponse>
   getActiveVault: () => Promise<GetActiveVaultResponse>
   setActiveVault: (request: SetActiveVaultRequest) => Promise<SetActiveVaultResponse>
@@ -402,6 +421,10 @@ export interface VaultApi {
   listBackupDestinations: (
     request?: BackupListDestinationsRequest
   ) => Promise<BackupListDestinationsResponse>
+  getBackupDestinationStatuses: () => Promise<BackupGetDestinationStatusesResponse>
+  setBackupVaultCopyExclusion: (
+    request: BackupSetVaultCopyExclusionRequest
+  ) => Promise<BackupSetVaultCopyExclusionResponse>
   getBackupSummary: () => Promise<BackupSummaryDto>
   startBackup: (request: BackupStartRequest) => Promise<BackupJobRecordDto>
   pauseBackup: (jobId: string) => Promise<BackupJobActionResponse>
@@ -416,6 +439,9 @@ export interface VaultApi {
   verifyRecoveryPoint: (
     request: BackupVerifyRecoveryPointRequest
   ) => Promise<BackupVerifyRecoveryPointResponse>
+  checkBackupRecoveryKey: (
+    request: BackupCheckRecoveryKeyRequest
+  ) => Promise<BackupCheckRecoveryKeyResponse>
   restoreRecoveryPoint: (request: BackupRestoreRequest) => Promise<BackupRestoreResponse>
   recoverCatalogFromVault: (
     request: BackupRecoverCatalogRequest
@@ -429,6 +455,22 @@ export interface VaultApi {
   createGoogleDriveFolder: (
     request: BackupGoogleDriveCreateFolderRequest
   ) => Promise<BackupGoogleDriveFolderDto>
+  prepareDefaultGoogleDriveDestination: () => Promise<BackupGoogleDrivePrepareDefaultDestinationResponse>
+  verifyGoogleDriveDestinationAccess: (
+    request: BackupGoogleDriveVerifyDestinationAccessRequest
+  ) => Promise<BackupGoogleDriveVerifyDestinationAccessResponse>
+  saveRecoveryKeyFile: (
+    request: BackupSaveRecoveryKeyFileRequest
+  ) => Promise<BackupSaveRecoveryKeyFileResponse>
+  openRecoveredLibrary: (
+    request: BackupOpenRecoveredLibraryRequest
+  ) => Promise<BackupOpenRecoveredLibraryResponse>
+  inspectPhotoCopyFolder: (
+    request?: BackupInspectCopyFolderRequest
+  ) => Promise<BackupInspectCopyFolderResponse>
+  showItemInFolder: (
+    request: BackupShowItemInFolderRequest
+  ) => Promise<BackupShowItemInFolderResponse>
   onBackupProgress: (listener: (event: BackupProgressEvent) => void) => () => void
   getUpdateState: () => Promise<UpdateStateDto>
   checkForUpdates: () => Promise<UpdateActionResponseDto>

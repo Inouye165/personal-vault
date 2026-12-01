@@ -42,6 +42,8 @@ import {
   type BackupSnapshotManifestV1
 } from '../../../shared/validation/backup-schemas'
 import type {
+  BackupCheckRecoveryKeyReasonCode,
+  BackupCheckRecoveryKeyResponse,
   BackupListRecoveryPointsResponse,
   BackupRecoveryPointSummary
 } from '../../../shared/validation/backup-ipc-schemas'
@@ -125,6 +127,9 @@ export interface VerifyRecoveryPointResult {
   readonly verifiedFileCount: number
   readonly hasVault: boolean
   readonly hasAnnotations: boolean
+  readonly verifiedPhotoCount?: number
+  readonly verifiedVideoCount?: number
+  readonly verifiedDocumentCount?: number
 }
 
 export interface RestoreRecoveryPointOptions {
@@ -855,6 +860,81 @@ export async function verifyRecoveryPoint(
   )
 }
 
+function readCatalogMediaCounts(
+  dbPath: string,
+  vaultInfo: { readonly vaultId: string; readonly copyCount: number } | null
+): {
+  readonly verifiedPhotoCount: number
+  readonly verifiedVideoCount: number
+  readonly verifiedDocumentCount: number
+} {
+  if (!vaultInfo) {
+    return {
+      verifiedPhotoCount: 0,
+      verifiedVideoCount: 0,
+      verifiedDocumentCount: 0
+    }
+  }
+  let db: DatabaseSync | null = null
+  try {
+    db = new DatabaseSync(dbPath, { readOnly: true })
+    const rows = db
+      .prepare(
+        `SELECT COALESCE(fl.media_kind, fl.category) AS media_kind, COUNT(*) AS cnt
+         FROM file_locations fl
+         JOIN discovery_observations d ON d.file_location_id = fl.id AND d.is_current = 1
+         JOIN hash_observations h
+           ON h.discovery_observation_id = d.id
+          AND h.is_active = 1
+          AND h.observed_byte_size = d.byte_size
+         WHERE EXISTS (
+           SELECT 1 FROM vault_copies vc
+           WHERE vc.vault_id = ?
+             AND LOWER(vc.sha256) = LOWER(h.sha256)
+             AND vc.byte_size = d.byte_size
+         )
+         GROUP BY COALESCE(fl.media_kind, fl.category)`
+      )
+      .all(vaultInfo.vaultId) as Array<{ media_kind: string; cnt: number }>
+
+    let photoCount = 0
+    let videoCount = 0
+    let documentCount = 0
+    for (const row of rows) {
+      const n = Number(row.cnt ?? 0)
+      if (row.media_kind === 'video') videoCount += n
+      else if (row.media_kind === 'document') documentCount += n
+      else photoCount += n
+    }
+    if (photoCount + videoCount + documentCount === 0 && vaultInfo.copyCount > 0) {
+      return {
+        verifiedPhotoCount: vaultInfo.copyCount,
+        verifiedVideoCount: 0,
+        verifiedDocumentCount: 0
+      }
+    }
+    return {
+      verifiedPhotoCount: photoCount,
+      verifiedVideoCount: videoCount,
+      verifiedDocumentCount: documentCount
+    }
+  } catch {
+    return {
+      verifiedPhotoCount: vaultInfo.copyCount,
+      verifiedVideoCount: 0,
+      verifiedDocumentCount: 0
+    }
+  } finally {
+    if (db) {
+      try {
+        db.close()
+      } catch {
+        // ignore
+      }
+    }
+  }
+}
+
 async function verifyRecoveryPointFromLoaded(
   source: BackupReadSource,
   loaded: LoadedRecoveryPoint,
@@ -868,6 +948,12 @@ async function verifyRecoveryPointFromLoaded(
     const tempDbPath = join(tempDir, 'vault-catalog.db')
     await reassembleFileEntryToPath(source, manifest.catalogFile, tempDbPath, codec, signal)
     validateCatalogSqliteFile(tempDbPath)
+    const mediaCounts = readCatalogMediaCounts(
+      tempDbPath,
+      manifest.vault
+        ? { vaultId: manifest.vault.vaultId, copyCount: manifest.vault.copies.length }
+        : null
+    )
 
     let verifiedFileCount = 1
 
@@ -937,7 +1023,10 @@ async function verifyRecoveryPointFromLoaded(
       verifiedObjectCount: seenObjects.size,
       verifiedFileCount,
       hasVault: manifest.vault !== null,
-      hasAnnotations: manifest.annotations !== null
+      hasAnnotations: manifest.annotations !== null,
+      verifiedPhotoCount: mediaCounts.verifiedPhotoCount,
+      verifiedVideoCount: mediaCounts.verifiedVideoCount,
+      verifiedDocumentCount: mediaCounts.verifiedDocumentCount
     }
   } finally {
     rmSync(tempDir, { recursive: true, force: true })
@@ -1906,4 +1995,390 @@ export async function restoreRemoteRecoveryPointToIsolatedProfile(
     validatedPaths.targetVaultDir,
     options
   )
+}
+
+const WRONG_KEY_USER_MESSAGE =
+  'That key doesn’t match this backup. Check for typos and try again. Your current library is unchanged.'
+
+function classifyCheckKeyError(err: unknown): {
+  readonly reasonCode: BackupCheckRecoveryKeyReasonCode
+  readonly message: string
+  readonly diagnosticDetail: string
+} {
+  const detail = err instanceof Error ? err.message : String(err)
+  if (err instanceof BackupRestoreError) {
+    if (err.code === 'wrong_recovery_secret') {
+      return {
+        reasonCode: 'wrong_key',
+        message: WRONG_KEY_USER_MESSAGE,
+        diagnosticDetail: detail
+      }
+    }
+    if (err.code === 'repository_missing') {
+      return {
+        reasonCode: 'storage_unavailable',
+        message:
+          'Personal Vault could not find this backup location right now. Check that the folder or drive is connected and try again.',
+        diagnosticDetail: detail
+      }
+    }
+    if (
+      err.code === 'recovery_point_incomplete' ||
+      err.code === 'manifest_missing' ||
+      err.code === 'manifest_hash_mismatch' ||
+      err.code === 'manifest_invalid' ||
+      err.code === 'repository_invalid' ||
+      err.code === 'unsupported_format_version' ||
+      err.code === 'unsupported_schema_version'
+    ) {
+      return {
+        reasonCode: 'backup_damaged',
+        message:
+          'This backup appears incomplete or damaged, so Personal Vault could not check your key against it.',
+        diagnosticDetail: detail
+      }
+    }
+  }
+  if (err instanceof BackupSnapshotError) {
+    if (err.code === 'wrong_recovery_secret' || err.code === 'recovery_secret_required') {
+      return {
+        reasonCode: 'wrong_key',
+        message: WRONG_KEY_USER_MESSAGE,
+        diagnosticDetail: detail
+      }
+    }
+    if (err.code === 'destination_rate_limited') {
+      return {
+        reasonCode: 'storage_unavailable',
+        message: 'Google Drive is temporarily limiting requests. Wait a moment and try again.',
+        diagnosticDetail: detail
+      }
+    }
+    if (err.code === 'destination_access_denied' || err.code === 'destination_unavailable') {
+      return {
+        reasonCode: 'storage_unavailable',
+        message:
+          'Could not reach this backup location right now. Check your connection or sign in again, then try again.',
+        diagnosticDetail: detail
+      }
+    }
+    if (err.code === 'destination_corrupt') {
+      return {
+        reasonCode: 'backup_damaged',
+        message:
+          'This backup appears incomplete or damaged, so Personal Vault could not check your key against it.',
+        diagnosticDetail: detail
+      }
+    }
+  }
+  if (
+    /ENOENT|ENOTDIR|EACCES|EPERM|ETIMEDOUT|ECONNRESET|ENOTFOUND|network|offline|not connected|rate.?limit|429|permission|sign in/i.test(
+      detail
+    )
+  ) {
+    return {
+      reasonCode: 'storage_unavailable',
+      message:
+        'Could not reach this backup location right now. Check that the drive or connection is available, then try again.',
+      diagnosticDetail: detail
+    }
+  }
+  return {
+    reasonCode: 'unknown',
+    message: 'Personal Vault could not check your recovery key right now. Please try again.',
+    diagnosticDetail: detail
+  }
+}
+
+interface RecoveryKeyMetadataReader {
+  readRepository(): Promise<BackupRepositoryIdentityV1>
+  hasInProgressMarker(snapshotId: string): Promise<boolean>
+  readCompleteMarker(snapshotId: string): Promise<BackupSnapshotCompleteMarkerV1>
+  readManifestBytes(snapshotId: string, manifestFileName: string): Promise<Buffer>
+}
+
+async function checkRecoveryPointKeyWithReader(
+  reader: RecoveryKeyMetadataReader,
+  snapshotId: string,
+  options?: { readonly codec?: BackupObjectCodec; readonly recoverySecret?: string }
+): Promise<BackupCheckRecoveryKeyResponse> {
+  let detectedEncryptionMode: BackupRepositoryIdentityV1['encryptionMode'] | null = null
+  try {
+    const repository = await reader.readRepository()
+    detectedEncryptionMode = repository.encryptionMode
+
+    if (repository.encryptionMode !== 'none' && repository.encryptionMode !== 'aes-256-gcm-v1') {
+      throw new BackupRestoreError(
+        'unsupported_format_version',
+        `Unsupported encryptionMode "${repository.encryptionMode}"`
+      )
+    }
+
+    if (await reader.hasInProgressMarker(snapshotId)) {
+      throw new BackupRestoreError(
+        'recovery_point_incomplete',
+        `Recovery point "${snapshotId}" is incomplete (.pv-snapshot-in-progress.json present)`
+      )
+    }
+
+    const completeMarker = await reader.readCompleteMarker(snapshotId)
+    if (
+      completeMarker.snapshotId !== snapshotId ||
+      completeMarker.repositoryId !== repository.repositoryId ||
+      completeMarker.encryptionMode !== repository.encryptionMode
+    ) {
+      throw new BackupRestoreError(
+        'recovery_point_incomplete',
+        `complete.json identity mismatch for "${snapshotId}"`
+      )
+    }
+
+    const manifestFileName =
+      repository.encryptionMode === 'aes-256-gcm-v1'
+        ? BACKUP_SNAPSHOT_ENCRYPTED_MANIFEST_FILE
+        : BACKUP_SNAPSHOT_MANIFEST_FILE
+    const storedManifestBytes = await reader.readManifestBytes(snapshotId, manifestFileName)
+    if (
+      sha256Hex(storedManifestBytes).toLowerCase() !== completeMarker.manifestSha256.toLowerCase()
+    ) {
+      throw new BackupRestoreError(
+        'manifest_hash_mismatch',
+        `${manifestFileName} SHA-256 mismatch for "${snapshotId}"`
+      )
+    }
+
+    let codec: BackupObjectCodec
+    if (repository.encryptionMode === 'aes-256-gcm-v1') {
+      if (options?.codec) {
+        if (
+          !(options.codec instanceof Aes256GcmObjectCodec) ||
+          !options.codec.matchesRepositoryEncryption(repository.repositoryId, repository.encryption)
+        ) {
+          throw new BackupRestoreError(
+            'wrong_recovery_secret',
+            `Provided codec is not bound to repository "${repository.repositoryId}"`
+          )
+        }
+        codec = options.codec
+      } else {
+        codec = await Aes256GcmObjectCodec.unlockFromRepository({
+          repositoryId: repository.repositoryId,
+          encryption: repository.encryption,
+          recoverySecret: options?.recoverySecret,
+          errorDomain: 'restore'
+        })
+      }
+    } else {
+      codec = options?.codec ?? new PlaintextObjectCodec()
+    }
+
+    let plaintextManifestBytes: Buffer
+    try {
+      plaintextManifestBytes = await codec.decodeManifest(storedManifestBytes, snapshotId)
+    } catch (err) {
+      throw new BackupRestoreError(
+        'manifest_invalid',
+        `Failed to decode ${manifestFileName} for "${snapshotId}": ${(err as Error).message}`
+      )
+    }
+
+    let manifest: BackupSnapshotManifestV1
+    try {
+      manifest = BackupSnapshotManifestV1Schema.parse(
+        JSON.parse(plaintextManifestBytes.toString('utf8'))
+      )
+    } catch (err) {
+      throw new BackupRestoreError(
+        'manifest_invalid',
+        `Invalid ${manifestFileName} for "${snapshotId}": ${(err as Error).message}`
+      )
+    }
+
+    if (manifest.snapshotId !== snapshotId || manifest.repositoryId !== repository.repositoryId) {
+      throw new BackupRestoreError(
+        'manifest_invalid',
+        `${manifestFileName} identity mismatch for "${snapshotId}"`
+      )
+    }
+    if (manifest.schemaVersion > CURRENT_SCHEMA_VERSION) {
+      throw new BackupRestoreError(
+        'unsupported_schema_version',
+        `Snapshot schemaVersion ${manifest.schemaVersion} exceeds supported version ${CURRENT_SCHEMA_VERSION}`
+      )
+    }
+
+    return {
+      valid: true,
+      encryptionMode: repository.encryptionMode,
+      vaultName: manifest.vault?.vaultName ?? null,
+      vaultCopyCount: manifest.vault ? manifest.vault.copies.length : 0,
+      reasonCode: 'ok',
+      message: null,
+      diagnosticDetail: null
+    }
+  } catch (err) {
+    const classified = classifyCheckKeyError(err)
+    return {
+      valid: false,
+      encryptionMode: detectedEncryptionMode,
+      vaultName: null,
+      vaultCopyCount: null,
+      reasonCode: classified.reasonCode,
+      message: classified.message,
+      diagnosticDetail: classified.diagnosticDetail
+    }
+  }
+}
+
+export async function checkLocalRecoveryPointKey(options: {
+  readonly backupRepoDir: string
+  readonly snapshotId: string
+  readonly recoverySecret?: string
+  readonly codec?: BackupObjectCodec
+}): Promise<BackupCheckRecoveryKeyResponse> {
+  const reader: RecoveryKeyMetadataReader = {
+    async readRepository(): Promise<BackupRepositoryIdentityV1> {
+      const repoPath = join(options.backupRepoDir, BACKUP_REPO_IDENTITY_FILE)
+      if (!existsSync(repoPath)) {
+        throw new BackupRestoreError(
+          'repository_missing',
+          `Backup repository identity missing at "${repoPath}"`
+        )
+      }
+      let rawRepo: unknown
+      try {
+        rawRepo = JSON.parse(readFileSync(repoPath, 'utf8'))
+      } catch (err) {
+        throw new BackupRestoreError(
+          'repository_invalid',
+          `Backup repository identity unreadable: ${(err as Error).message}`
+        )
+      }
+      if (
+        typeof rawRepo === 'object' &&
+        rawRepo !== null &&
+        'formatVersion' in rawRepo &&
+        (rawRepo as { formatVersion?: unknown }).formatVersion !== BACKUP_FORMAT_VERSION
+      ) {
+        throw new BackupRestoreError(
+          'unsupported_format_version',
+          `Unsupported backup repository formatVersion: ${String((rawRepo as { formatVersion?: unknown }).formatVersion)}`
+        )
+      }
+      const parsed = BackupRepositoryIdentityV1Schema.safeParse(rawRepo)
+      if (!parsed.success) {
+        throw new BackupRestoreError(
+          'repository_invalid',
+          `Invalid repository.json: ${parsed.error.message}`
+        )
+      }
+      return parsed.data
+    },
+    async hasInProgressMarker(snapshotId: string): Promise<boolean> {
+      const snapDir = join(options.backupRepoDir, BACKUP_SNAPSHOTS_DIR, snapshotId)
+      if (!existsSync(snapDir)) {
+        throw new BackupRestoreError(
+          'recovery_point_incomplete',
+          `Recovery point directory "${snapshotId}" does not exist`
+        )
+      }
+      return existsSync(join(snapDir, BACKUP_SNAPSHOT_IN_PROGRESS_FILE))
+    },
+    async readCompleteMarker(snapshotId: string): Promise<BackupSnapshotCompleteMarkerV1> {
+      const completePath = join(
+        options.backupRepoDir,
+        BACKUP_SNAPSHOTS_DIR,
+        snapshotId,
+        BACKUP_SNAPSHOT_COMPLETE_FILE
+      )
+      if (!existsSync(completePath)) {
+        throw new BackupRestoreError(
+          'recovery_point_incomplete',
+          `Recovery point "${snapshotId}" is incomplete (complete.json missing)`
+        )
+      }
+      try {
+        return BackupSnapshotCompleteMarkerV1Schema.parse(
+          JSON.parse(readFileSync(completePath, 'utf8'))
+        )
+      } catch (err) {
+        throw new BackupRestoreError(
+          'recovery_point_incomplete',
+          `Invalid complete.json for "${snapshotId}": ${(err as Error).message}`
+        )
+      }
+    },
+    async readManifestBytes(snapshotId: string, manifestFileName: string): Promise<Buffer> {
+      const manifestPath = join(
+        options.backupRepoDir,
+        BACKUP_SNAPSHOTS_DIR,
+        snapshotId,
+        manifestFileName
+      )
+      if (!existsSync(manifestPath)) {
+        throw new BackupRestoreError(
+          'manifest_missing',
+          `${manifestFileName} missing for recovery point "${snapshotId}"`
+        )
+      }
+      return readFileSync(manifestPath)
+    }
+  }
+  return checkRecoveryPointKeyWithReader(reader, options.snapshotId, {
+    codec: options.codec,
+    recoverySecret: options.recoverySecret
+  })
+}
+
+export async function checkRemoteRecoveryPointKey(options: {
+  readonly transport: BackupTransport
+  readonly snapshotId: string
+  readonly recoverySecret?: string
+  readonly codec?: BackupObjectCodec
+  readonly signal?: AbortSignal
+}): Promise<BackupCheckRecoveryKeyResponse> {
+  const reader: RecoveryKeyMetadataReader = {
+    async readRepository(): Promise<BackupRepositoryIdentityV1> {
+      const repository = await options.transport.readRepositoryIdentity()
+      if (!repository) {
+        throw new BackupRestoreError('repository_missing', 'Remote repository.json missing')
+      }
+      return repository
+    },
+    async hasInProgressMarker(snapshotId: string): Promise<boolean> {
+      return options.transport.hasSnapshotInProgress
+        ? await options.transport.hasSnapshotInProgress(snapshotId, options.signal)
+        : false
+    },
+    async readCompleteMarker(snapshotId: string): Promise<BackupSnapshotCompleteMarkerV1> {
+      const marker = options.transport.readSnapshotCompleteMarker
+        ? await options.transport.readSnapshotCompleteMarker(snapshotId, options.signal)
+        : null
+      if (!marker) {
+        throw new BackupRestoreError(
+          'recovery_point_incomplete',
+          `Remote recovery point "${snapshotId}" is incomplete (complete.json missing)`
+        )
+      }
+      return marker
+    },
+    async readManifestBytes(snapshotId: string, manifestFileName: string): Promise<Buffer> {
+      const bytes = await options.transport.readSnapshotManifest(
+        snapshotId,
+        options.signal,
+        manifestFileName
+      )
+      if (!bytes) {
+        throw new BackupRestoreError(
+          'manifest_missing',
+          `Remote ${manifestFileName} missing for recovery point "${snapshotId}"`
+        )
+      }
+      return bytes
+    }
+  }
+  return checkRecoveryPointKeyWithReader(reader, options.snapshotId, {
+    codec: options.codec,
+    recoverySecret: options.recoverySecret
+  })
 }
