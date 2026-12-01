@@ -1,6 +1,14 @@
 // @vitest-environment node
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdtempSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -13,6 +21,7 @@ import { BackupSnapshotError } from '../../src/main/services/backup/errors'
 import { GoogleDriveAuthService } from '../../src/main/services/backup/google-drive-auth'
 import { GoogleDriveTransport } from '../../src/main/services/backup/google-drive-transport'
 import { inspectRestoredProfileStatus } from '../../src/main/services/backup/restore'
+import { BACKUP_SNAPSHOT_ENCRYPTED_MANIFEST_FILE } from '../../src/main/services/backup/transport'
 import { CatalogDatabase } from '../../src/main/services/catalog/database'
 import { initializeVault } from '../../src/main/services/vault/identity'
 import { writeVaultManifest } from '../../src/main/services/vault/manifest'
@@ -1470,6 +1479,156 @@ describe('Stage 8B Sub-slice 1C — Backup & Restore IPC handlers', () => {
       if (prevFlag === undefined) delete process.env.PV_ENABLE_GOOGLE_DRIVE_BACKUP
       else process.env.PV_ENABLE_GOOGLE_DRIVE_BACKUP = prevFlag
       await backupCoordinator.shutdown()
+      catalog.close()
+    }
+  })
+
+  it('checks recovery keys via BACKUP_CHECK_RECOVERY_KEY without reading payload chunks and distinguishes wrong key, damaged backup, unavailable storage, custom phrase, and missing file exclusions', async () => {
+    const baseDir = makeTempDir('pv-8b-keycheck-ipc-')
+    const { userDataDir, catalog } = await createPopulatedProfile(baseDir)
+    const sourceDir = join(baseDir, 'source')
+    const encryptedBackupDir = join(baseDir, 'encrypted-backup')
+    mkdirSync(encryptedBackupDir, { recursive: true })
+
+    const now = Date.now()
+    const missingPhotoPath = join(sourceDir, 'missing-later.jpg')
+    const missingBytes = Buffer.from('missing-later-payload')
+    writeFileSync(missingPhotoPath, missingBytes)
+    catalog.persistDiscoveryBatch(sourceDir, [
+      {
+        originalPath: missingPhotoPath,
+        fileName: 'missing-later.jpg',
+        extension: '.jpg',
+        category: 'photo',
+        byteSize: missingBytes.length,
+        birthtimeMs: now,
+        mtimeMs: now,
+        discoveredAtMs: now
+      }
+    ])
+    const missingLoc = catalog
+      .queryFileLocations({ limit: 10 })
+      .items.find((l) => l.fileName === 'missing-later.jpg')!
+    // Remove the unimported original file so BACKUP_GET_SUMMARY exposes its ID for partial-backup exclusion
+    rmSync(missingPhotoPath, { force: true })
+
+    const coordinator = new BackupCoordinator({
+      catalog,
+      userDataDir,
+      appVersion: '0.1.0'
+    })
+    coordinator.initialize()
+
+    const handlers = new Map<string, (payload?: unknown) => Promise<unknown> | unknown>()
+    registerBackupIpcHandlers({
+      handle: (ch, fn) => {
+        handlers.set(ch, fn)
+      },
+      backupCoordinator: coordinator,
+      catalog,
+      userDataDir
+    })
+
+    try {
+      const summary = (await handlers.get(IPC_CHANNELS.BACKUP_GET_SUMMARY)!()) as {
+        unavailableCount?: number
+        unavailableFileLocationIds?: string[]
+      }
+      expect(summary.unavailableCount).toBe(1)
+      expect(summary.unavailableFileLocationIds).toEqual([String(missingLoc.id)])
+
+      const dest = (await handlers.get(IPC_CHANNELS.BACKUP_CONFIGURE_DESTINATION)!({
+        name: 'Encrypted Local',
+        kind: 'local_fs',
+        targetPath: encryptedBackupDir,
+        encryptionMode: 'aes-256-gcm-v1'
+      })) as { id: string }
+
+      const customPhrase = 'summer coffee mug on oak table'
+      await handlers.get(IPC_CHANNELS.BACKUP_START)!({
+        destinationId: dest.id,
+        recoverySecret: customPhrase
+      })
+      const job = await coordinator.waitForCompletion()
+      expect(job?.status).toBe('completed')
+
+      // Verify media count separates 1 photo from internal catalog + manifest + vault sidecar files (> 1)
+      const verified = (await handlers.get(IPC_CHANNELS.BACKUP_VERIFY_RECOVERY_POINT)!({
+        backupRepoDir: encryptedBackupDir,
+        snapshotId: job!.snapshotId,
+        recoverySecret: customPhrase
+      })) as {
+        verifiedFileCount: number
+        verifiedPhotoCount?: number
+        verifiedVideoCount?: number
+        verifiedDocumentCount?: number
+      }
+      expect(verified.verifiedFileCount).toBeGreaterThan(1)
+      expect(verified.verifiedPhotoCount).toBe(1)
+      expect(verified.verifiedVideoCount).toBe(0)
+      expect(verified.verifiedDocumentCount).toBe(0)
+
+      // Temporarily delete payload chunks directory to prove key checking only uses small authenticated manifest metadata
+      const objectsBackupDir = join(encryptedBackupDir, 'objects')
+      const stashedObjectsDir = join(baseDir, 'objects-stashed')
+      renameSync(objectsBackupDir, stashedObjectsDir)
+
+      const checkKeyFn = handlers.get(IPC_CHANNELS.BACKUP_CHECK_RECOVERY_KEY)!
+      const okCheck = (await checkKeyFn({
+        backupRepoDir: encryptedBackupDir,
+        snapshotId: job!.snapshotId,
+        recoverySecret: customPhrase
+      })) as {
+        valid: boolean
+        reasonCode: string
+        vaultName: string | null
+        vaultCopyCount: number | null
+      }
+      expect(okCheck.valid).toBe(true)
+      expect(okCheck.reasonCode).toBe('ok')
+      expect(okCheck.vaultName).toBe('Primary Vault')
+      expect(okCheck.vaultCopyCount).toBe(1)
+
+      const wrongCheck = (await checkKeyFn({
+        backupRepoDir: encryptedBackupDir,
+        snapshotId: job!.snapshotId,
+        recoverySecret: 'PVK-WRONG-WRONG-WRONG-WRONG-WRONG'
+      })) as {
+        valid: boolean
+        reasonCode: string
+        message: string | null
+      }
+      expect(wrongCheck.valid).toBe(false)
+      expect(wrongCheck.reasonCode).toBe('wrong_key')
+      expect(wrongCheck.message).toBe(
+        'That key doesn’t match this backup. Check for typos and try again. Your current library is unchanged.'
+      )
+
+      const missingRepoCheck = (await checkKeyFn({
+        backupRepoDir: join(baseDir, 'missing-drive-folder'),
+        snapshotId: job!.snapshotId,
+        recoverySecret: customPhrase
+      })) as { valid: boolean; reasonCode: string }
+      expect(missingRepoCheck.valid).toBe(false)
+      expect(missingRepoCheck.reasonCode).toBe('storage_unavailable')
+
+      // Damage encrypted manifest -> classified as backup_damaged
+      const encManifestPath = join(
+        encryptedBackupDir,
+        'snapshots',
+        job!.snapshotId,
+        BACKUP_SNAPSHOT_ENCRYPTED_MANIFEST_FILE
+      )
+      writeFileSync(encManifestPath, Buffer.from('corrupted-manifest-bytes'))
+      const damagedCheck = (await checkKeyFn({
+        backupRepoDir: encryptedBackupDir,
+        snapshotId: job!.snapshotId,
+        recoverySecret: customPhrase
+      })) as { valid: boolean; reasonCode: string }
+      expect(damagedCheck.valid).toBe(false)
+      expect(damagedCheck.reasonCode).toBe('backup_damaged')
+    } finally {
+      await coordinator.shutdown()
       catalog.close()
     }
   })

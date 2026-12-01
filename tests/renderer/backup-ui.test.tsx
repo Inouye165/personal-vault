@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest'
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { BackupRestorePanel } from '../../src/renderer/src/components/BackupRestorePanel'
 import type { BackupProgressEvent } from '../../src/shared/validation/backup-ipc-schemas'
@@ -395,9 +395,12 @@ describe('BackupRestorePanel — Redesigned everyday view', () => {
     })
 
     // Switching to profile with no vault (vaultName === null) passes targetVaultDir: null
+    fireEvent.click(await screen.findByRole('button', { name: /Show details/i }))
     fireEvent.click(await screen.findByRole('button', { name: /Recover another backup/i }))
-    const radios = screen.getAllByRole('radio')
-    fireEvent.click(radios[1]!)
+    const backupRadios = within(
+      screen.getByRole('radiogroup', { name: /^Backups$/i })
+    ).getAllByRole('radio')
+    fireEvent.click(backupRadios[1]!)
     fireEvent.click(screen.getByRole('button', { name: /^Continue$/i }))
     expect(screen.queryByText('D:\\Restores\\EmptyVault\\vault')).not.toBeInTheDocument()
     expect(screen.getByText('D:\\Restores\\EmptyVault\\profile')).toBeInTheDocument()
@@ -463,7 +466,11 @@ describe('BackupRestorePanel — Redesigned everyday view', () => {
     expect(await screen.findByText(/Choose where to save your backup/i)).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: /^Continue$/i }))
     fireEvent.click(await screen.findByRole('button', { name: /Verify backup/i }))
-    expect(await screen.findByRole('alert')).toHaveTextContent(/Chunk SHA-256 mismatch/i)
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      /incomplete or damaged|could not be verified/i
+    )
+    fireEvent.click(screen.getByRole('button', { name: /Show details/i }))
+    expect(screen.getByText(/Chunk SHA-256 mismatch/i)).toBeInTheDocument()
     expect(screen.queryByText(/Backup verified on /i)).not.toBeInTheDocument()
   })
 
@@ -539,7 +546,8 @@ describe('BackupRestorePanel — Redesigned everyday view', () => {
     fireEvent.click(await screen.findByRole('button', { name: /Recover my library/i }))
     await screen.findAllByText(/NAS Vault/i)
 
-    // Switch to custom folder and edit path without clicking Load backups -> blocks Continue until loaded
+    // Switch to custom folder via Can't find your backup? and edit path without clicking Load backups -> blocks Continue until loaded
+    fireEvent.click(screen.getByRole('button', { name: /Can’t find your backup\?/i }))
     fireEvent.click(screen.getByRole('button', { name: /Browse for another backup folder/i }))
     fireEvent.change(screen.getByLabelText(/^Backup folder$/i), {
       target: { value: 'E:\\OtherBackup' }
@@ -652,8 +660,10 @@ describe('BackupRestorePanel — Redesigned everyday view', () => {
     const useThisBtns = await screen.findAllByRole('button', { name: /^Use this location$/i })
     fireEvent.click(useThisBtns[0]!)
     fireEvent.click(screen.getByRole('button', { name: /Recover my library/i }))
-    const viewBackupsBtns = await screen.findAllByRole('button', { name: /^View backups$/i })
-    fireEvent.click(viewBackupsBtns[0]!)
+    const driveBLocationRadio = within(
+      await screen.findByTestId('restore-location-card-dest-b')
+    ).getByRole('radio')
+    fireEvent.click(driveBLocationRadio)
 
     // Stale Drive A restore choices must be hidden immediately and Continue must be disabled while Drive B loads
     expect(screen.queryByText(/\(Vault A\)/i)).not.toBeInTheDocument()
@@ -1030,7 +1040,7 @@ describe('BackupRestorePanel — Redesigned everyday view', () => {
       'restore-recovery-secret-input'
     )) as HTMLInputElement
     fireEvent.change(restoreSecretInput, { target: { value: 'my-drive-secret' } })
-    fireEvent.click(screen.getByRole('button', { name: /^Continue$/i }))
+    fireEvent.click(screen.getByRole('button', { name: /^Check key and continue$/i }))
     fireEvent.click(
       await screen.findByRole('button', { name: /Advanced: Choose a custom restore location/i })
     )
@@ -1166,21 +1176,21 @@ describe('BackupRestorePanel — Redesigned everyday view', () => {
     })
     fireEvent.click(screen.getByRole('button', { name: /View backup history/i }))
     expect(
-      (await screen.findAllByText(/Enter your recovery key to see what’s inside\./i)).length
+      (await screen.findAllByText(/Item count will appear after the key is checked\./i)).length
     ).toBeGreaterThan(0)
     expect(screen.queryByText(/File count unavailable/i)).not.toBeInTheDocument()
     expect(screen.queryByText(/Destination is disconnected/i)).not.toBeInTheDocument()
 
     // Switch to Recover my library -> Step 1 Continue -> Step 2 Enter key -> Step 3 Custom location -> Recover
     fireEvent.click(screen.getByRole('button', { name: /Recover my library/i }))
-    await screen.findAllByText(/Enter your recovery key to see what’s inside\./i)
+    await screen.findAllByText(/Item count will appear after the key is checked\./i)
     fireEvent.click(screen.getByRole('button', { name: /^Continue$/i }))
 
     const restoreSecretInput = (await screen.findByTestId(
       'restore-recovery-secret-input'
     )) as HTMLInputElement
     fireEvent.change(restoreSecretInput, { target: { value: 'live-recovery-secret' } })
-    fireEvent.click(screen.getByRole('button', { name: /^Continue$/i }))
+    fireEvent.click(screen.getByRole('button', { name: /^Check key and continue$/i }))
 
     fireEvent.click(
       await screen.findByRole('button', { name: /Advanced: Choose a custom restore location/i })

@@ -203,6 +203,7 @@ describe('preload bridge', () => {
         'getBackupJob',
         'listRecoveryPoints',
         'verifyRecoveryPoint',
+        'checkBackupRecoveryKey',
         'restoreRecoveryPoint',
         'recoverCatalogFromVault',
         'getGoogleDriveAuthStatus',

@@ -21,6 +21,7 @@ import type { NavigationTab } from '../../shared/validation/ipc-schemas'
 export function App() {
   const [currentTab, setCurrentTab] = useState<NavigationTab>('all')
   const [backupEntryMode, setBackupEntryMode] = useState<'backup' | 'recover'>('backup')
+  const [backupPanelMode, setBackupPanelMode] = useState<'backup' | 'recover'>('backup')
   const [searchQuery, setSearchQuery] = useState('')
   const [isMobileNavOpen, setIsMobileNavOpen] = useState(false)
   const isMobileViewport = useMediaQuery('(max-width: 767px)')
@@ -41,6 +42,7 @@ export function App() {
   const selectTab = (tab: NavigationTab) => {
     if (tab === 'backup') {
       setBackupEntryMode('backup')
+      setBackupPanelMode('backup')
     }
     setCurrentTab(tab)
     setIsMobileNavOpen(false)
@@ -49,6 +51,7 @@ export function App() {
 
   const openRecoverFromBackup = () => {
     setBackupEntryMode('recover')
+    setBackupPanelMode('recover')
     setCurrentTab('backup')
     setIsMobileNavOpen(false)
     void notifyTab('backup')
@@ -82,6 +85,7 @@ export function App() {
     job: scanJobs.job,
     selectedRoots: scanJobs.selectedRoots,
     actionError: scanJobs.actionError,
+    isStarting: scanJobs.isStarting,
     onSelectRoots: scanJobs.selectRoots,
     onStartScan: scanJobs.startScan,
     onPauseScan: scanJobs.pauseScan,
@@ -123,6 +127,7 @@ export function App() {
           searchInputRef={headerSearchInputRef}
           state={state}
           currentTab={currentTab}
+          isRestoreMode={currentTab === 'backup' && backupPanelMode === 'recover'}
           isNavOpen={isMobileNavOpen}
           onToggleNav={() => setIsMobileNavOpen((prev) => !prev)}
           navToggleRef={mobileNavTriggerRef}
@@ -149,7 +154,11 @@ export function App() {
             </div>
           )}
           {state.phase === 'ready' && currentTab === 'backup' && (
-            <BackupRestorePanel key={backupEntryMode} initialMode={backupEntryMode} />
+            <BackupRestorePanel
+              key={backupEntryMode}
+              initialMode={backupEntryMode}
+              onModeChange={setBackupPanelMode}
+            />
           )}
           {state.phase === 'ready' &&
             currentTab !== 'backup' &&

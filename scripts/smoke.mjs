@@ -249,6 +249,7 @@ async function main() {
         'cancelSimilarityAnalysis',
         'cancelThumbnail',
         'cancelUnifiedSearch',
+        'checkBackupRecoveryKey',
         'checkForUpdates',
         'classifySelectedDocuments',
         'clearPhotoUserPlace',

@@ -3,6 +3,8 @@ import type {
   UpdateStateDto
 } from '../shared/validation/update-ipc-schemas.js'
 import type {
+  BackupCheckRecoveryKeyRequest,
+  BackupCheckRecoveryKeyResponse,
   BackupConfigureDestinationRequest,
   BackupDestinationRecordDto,
   BackupGetDestinationStatusesResponse,
@@ -437,6 +439,9 @@ export interface VaultApi {
   verifyRecoveryPoint: (
     request: BackupVerifyRecoveryPointRequest
   ) => Promise<BackupVerifyRecoveryPointResponse>
+  checkBackupRecoveryKey: (
+    request: BackupCheckRecoveryKeyRequest
+  ) => Promise<BackupCheckRecoveryKeyResponse>
   restoreRecoveryPoint: (request: BackupRestoreRequest) => Promise<BackupRestoreResponse>
   recoverCatalogFromVault: (
     request: BackupRecoverCatalogRequest

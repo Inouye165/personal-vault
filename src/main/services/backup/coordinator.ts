@@ -521,6 +521,7 @@ export class BackupCoordinator {
     let unimportedDocumentCount = 0
     let unimportedLogicalBytes = 0
     let unavailableCount = 0
+    const unavailableFileLocationIds: string[] = []
     for (const row of mediaRows) {
       const fileSha = row.file_sha256 ? row.file_sha256.toLowerCase() : ''
       if (recoveryKeyIds.has(String(row.file_location_id))) {
@@ -542,6 +543,7 @@ export class BackupCoordinator {
       if (!row.is_imported) {
         if (!existsSync(row.original_path)) {
           unavailableCount += 1
+          unavailableFileLocationIds.push(String(row.file_location_id))
         } else {
           unimportedLogicalBytes += Math.max(0, Number(row.byte_size ?? 0))
         }
@@ -568,6 +570,7 @@ export class BackupCoordinator {
       unimportedDocumentCount,
       unimportedLogicalBytes,
       unavailableCount,
+      ...(unavailableFileLocationIds.length > 0 ? { unavailableFileLocationIds } : {}),
       excludedCount: excludedScannedOnlyCount,
       flaggedRecoveryKeyFiles: recoveryKeyFiles.map((file) => ({
         ...file,

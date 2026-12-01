@@ -26,6 +26,8 @@ import { canonicalizeWithAncestorPolicySync } from '../services/annotations/jour
 import { computeRecommendedCopyFolderPath } from '../services/backup/containment'
 import { IPC_CHANNELS } from '../../shared/contracts/channels'
 import {
+  BackupCheckRecoveryKeyRequestSchema,
+  BackupCheckRecoveryKeyResponseSchema,
   BackupConfigureDestinationRequestSchema,
   BackupDestinationRecordSchema,
   BackupGetDestinationStatusesResponseSchema,
@@ -75,6 +77,8 @@ import { BackupSnapshotError } from '../services/backup/errors'
 import type { GoogleDriveAuthService } from '../services/backup/google-drive-auth'
 import { GoogleDriveTransport } from '../services/backup/google-drive-transport'
 import {
+  checkLocalRecoveryPointKey,
+  checkRemoteRecoveryPointKey,
   inspectRestoredProfileStatus,
   listRecoveryPoints,
   listRemoteRecoveryPoints,
@@ -653,6 +657,45 @@ export function registerBackupIpcHandlers(deps: BackupIpcHandlerDeps): void {
       recoverySecret: req.recoverySecret
     })
     return BackupVerifyRecoveryPointResponseSchema.parse(result)
+  })
+
+  handle(IPC_CHANNELS.BACKUP_CHECK_RECOVERY_KEY, async (rawPayload) => {
+    const req = BackupCheckRecoveryKeyRequestSchema.parse(rawPayload)
+    if (req.destinationKind === 'google_drive') {
+      if (!req.driveFolderId) {
+        throw new Error('driveFolderId is required when checking a Google Drive recovery key')
+      }
+      try {
+        const transport = resolveDriveTransport(req.driveFolderId)
+        const result = await checkRemoteRecoveryPointKey({
+          transport,
+          snapshotId: req.snapshotId,
+          recoverySecret: req.recoverySecret
+        })
+        return BackupCheckRecoveryKeyResponseSchema.parse(result)
+      } catch (err) {
+        const detail = err instanceof Error ? err.message : String(err)
+        return BackupCheckRecoveryKeyResponseSchema.parse({
+          valid: false,
+          encryptionMode: null,
+          vaultName: null,
+          vaultCopyCount: null,
+          reasonCode: 'storage_unavailable',
+          message:
+            'Could not reach Google Drive right now. Check your connection or sign in again, then try again.',
+          diagnosticDetail: detail
+        })
+      }
+    }
+    if (!req.backupRepoDir) {
+      throw new Error('backupRepoDir is required for local recovery key check')
+    }
+    const result = await checkLocalRecoveryPointKey({
+      backupRepoDir: req.backupRepoDir,
+      snapshotId: req.snapshotId,
+      recoverySecret: req.recoverySecret
+    })
+    return BackupCheckRecoveryKeyResponseSchema.parse(result)
   })
 
   handle(IPC_CHANNELS.BACKUP_RESTORE_RECOVERY_POINT, async (rawPayload) => {

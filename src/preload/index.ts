@@ -7,6 +7,8 @@ import {
   type UpdateStateDto
 } from '../shared/validation/update-ipc-schemas.js'
 import {
+  BackupCheckRecoveryKeyRequestSchema,
+  BackupCheckRecoveryKeyResponseSchema,
   BackupConfigureDestinationRequestSchema,
   BackupDestinationRecordSchema,
   BackupGetDestinationStatusesResponseSchema,
@@ -48,6 +50,8 @@ import {
   BackupSummarySchema,
   BackupVerifyRecoveryPointRequestSchema,
   BackupVerifyRecoveryPointResponseSchema,
+  type BackupCheckRecoveryKeyRequest,
+  type BackupCheckRecoveryKeyResponse,
   type BackupConfigureDestinationRequest,
   type BackupDestinationRecordDto,
   type BackupGetDestinationStatusesResponse,
@@ -2405,6 +2409,21 @@ const api: VaultApi = {
     const result = validatePayload(BackupVerifyRecoveryPointResponseSchema, raw)
     if (!result.success) {
       throw new Error(`Invalid verifyRecoveryPoint response from main: ${result.error}`)
+    }
+    return result.data
+  },
+
+  async checkBackupRecoveryKey(
+    request: BackupCheckRecoveryKeyRequest
+  ): Promise<BackupCheckRecoveryKeyResponse> {
+    const parsed = validatePayload(BackupCheckRecoveryKeyRequestSchema, request)
+    if (!parsed.success) {
+      throw new Error(`Invalid checkBackupRecoveryKey request: ${parsed.error}`)
+    }
+    const raw = await ipcRenderer.invoke(IPC_CHANNELS.BACKUP_CHECK_RECOVERY_KEY, parsed.data)
+    const result = validatePayload(BackupCheckRecoveryKeyResponseSchema, raw)
+    if (!result.success) {
+      throw new Error(`Invalid checkBackupRecoveryKey response from main: ${result.error}`)
     }
     return result.data
   },

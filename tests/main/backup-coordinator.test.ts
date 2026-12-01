@@ -2278,10 +2278,14 @@ describe('Stage 8B Sub-slice 1B — Migration 17, BackupRepository & BackupCoord
       expect(manifestJson.vault.copies[0]!.sha256).toBe(f.fileSha256)
       expect(manifestJson.vault.copies.some((c) => c.sha256 === dummyKeySha)).toBe(false)
 
-      await verifyRecoveryPoint({
+      const verified = await verifyRecoveryPoint({
         backupRepoDir: f.backupDir,
         snapshotId: completed!.snapshotId
       })
+      expect(verified.verifiedFileCount).toBeGreaterThan(1)
+      expect(verified.verifiedPhotoCount).toBe(1)
+      expect(verified.verifiedVideoCount).toBe(0)
+      expect(verified.verifiedDocumentCount).toBe(0)
 
       // 4. Restored library has ONLY sample-photo.tif and is completely free of the dummy key file
       const restoredProfile = join(f.rootDir, 'restored-profile')

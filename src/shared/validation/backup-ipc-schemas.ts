@@ -141,6 +141,7 @@ export const BackupSummarySchema = z
     unimportedDocumentCount: z.number().int().nonnegative().optional(),
     unimportedLogicalBytes: z.number().int().nonnegative().optional(),
     unavailableCount: z.number().int().nonnegative().optional(),
+    unavailableFileLocationIds: z.array(z.string().min(1)).optional(),
     excludedCount: z.number().int().nonnegative().optional(),
     flaggedRecoveryKeyFiles: z
       .array(
@@ -265,7 +266,10 @@ export const BackupVerifyRecoveryPointResponseSchema = z
     verifiedObjectCount: z.number().int().nonnegative(),
     verifiedFileCount: z.number().int().nonnegative(),
     hasVault: z.boolean(),
-    hasAnnotations: z.boolean()
+    hasAnnotations: z.boolean(),
+    verifiedPhotoCount: z.number().int().nonnegative().optional(),
+    verifiedVideoCount: z.number().int().nonnegative().optional(),
+    verifiedDocumentCount: z.number().int().nonnegative().optional()
   })
   .strict()
 export type BackupVerifyRecoveryPointResponse = z.infer<
@@ -573,3 +577,38 @@ export const BackupSetVaultCopyExclusionResponseSchema = z
 export type BackupSetVaultCopyExclusionResponse = z.infer<
   typeof BackupSetVaultCopyExclusionResponseSchema
 >
+
+export const BackupCheckRecoveryKeyReasonCodeSchema = z.enum([
+  'ok',
+  'wrong_key',
+  'storage_unavailable',
+  'backup_damaged',
+  'unknown'
+])
+export type BackupCheckRecoveryKeyReasonCode = z.infer<
+  typeof BackupCheckRecoveryKeyReasonCodeSchema
+>
+
+export const BackupCheckRecoveryKeyRequestSchema = z
+  .object({
+    backupRepoDir: z.string().trim().min(1).optional(),
+    snapshotId: z.string().trim().min(1),
+    destinationKind: z.enum(['local_fs', 'google_drive']).default('local_fs'),
+    driveFolderId: z.string().trim().min(1).optional(),
+    recoverySecret: z.string().min(1).optional()
+  })
+  .strict()
+export type BackupCheckRecoveryKeyRequest = z.input<typeof BackupCheckRecoveryKeyRequestSchema>
+
+export const BackupCheckRecoveryKeyResponseSchema = z
+  .object({
+    valid: z.boolean(),
+    encryptionMode: BackupEncryptionModeSchema.nullable(),
+    vaultName: z.string().nullable(),
+    vaultCopyCount: z.number().int().nonnegative().nullable(),
+    reasonCode: BackupCheckRecoveryKeyReasonCodeSchema,
+    message: z.string().nullable(),
+    diagnosticDetail: z.string().nullable().optional()
+  })
+  .strict()
+export type BackupCheckRecoveryKeyResponse = z.infer<typeof BackupCheckRecoveryKeyResponseSchema>

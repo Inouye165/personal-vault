@@ -6902,6 +6902,65 @@ select:focus-visible {
   margin-top: 4px;
 }
 
+.backup-progress-bar-indeterminate {
+  width: 38%;
+  height: 100%;
+  border-radius: 999px;
+  background-color: var(--accent-primary);
+  animation: backupIndeterminateBar 1.4s ease-in-out infinite;
+}
+
+@keyframes backupIndeterminateBar {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(280%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .backup-progress-bar-indeterminate {
+    animation: none;
+    width: 100%;
+    opacity: 0.75;
+  }
+}
+
+.backup-restore-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.backup-search-status-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.backup-recommended-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background-color: var(--accent-glow);
+  color: var(--accent-primary);
+  border: 1px solid var(--accent-primary);
+}
+
+.backup-quiet-fallback-box {
+  padding-top: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
 @media (max-width: 767px) {
   .backup-restore-scroll {
     padding: 16px 14px 28px;

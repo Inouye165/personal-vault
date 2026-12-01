@@ -2,6 +2,7 @@ import {
   FolderSearch,
   AlertTriangle,
   CheckCircle,
+  Loader2,
   PauseCircle,
   PlayCircle,
   XCircle
@@ -12,6 +13,7 @@ export interface ScanJobsPanelProps {
   readonly job: ScanJobProgress | null
   readonly selectedRoots: readonly string[]
   readonly actionError: string | null
+  readonly isStarting?: boolean
   readonly onSelectRoots: () => void
   readonly onStartScan: () => void
   readonly onPauseScan: () => void
@@ -27,6 +29,7 @@ export function ScanJobsPanel({
   job,
   selectedRoots,
   actionError,
+  isStarting = false,
   onSelectRoots,
   onStartScan,
   onPauseScan,
@@ -40,7 +43,13 @@ export function ScanJobsPanel({
   if (!job) {
     return (
       <div className="scan-panel-idle">
-        {actionError && (
+        {isStarting && (
+          <div className="notice" role="status" data-testid="scan-starting-notice">
+            <Loader2 size={16} className="spin-icon" aria-hidden="true" />
+            <span>Starting scan…</span>
+          </div>
+        )}
+        {!isStarting && actionError && (
           <div className="notice notice-error" role="alert">
             <p>{actionError}</p>
           </div>
@@ -112,13 +121,20 @@ export function ScanJobsPanel({
 
   return (
     <div className="scan-panel-active" aria-label="Scan job details">
-      {actionError && (
+      {isStarting && (
+        <div className="notice" role="status" data-testid="scan-starting-notice">
+          <Loader2 size={16} className="spin-icon" aria-hidden="true" />
+          <span>Starting scan…</span>
+        </div>
+      )}
+
+      {!isStarting && actionError && (
         <div className="notice notice-error" role="alert">
           <p>{actionError}</p>
         </div>
       )}
 
-      {isCompleted && hasErrors && (
+      {!isStarting && isCompleted && hasErrors && (
         <div className="notice notice-warning" role="alert">
           <AlertTriangle size={18} aria-hidden="true" />
           <div>
@@ -144,7 +160,7 @@ export function ScanJobsPanel({
         </div>
       )}
 
-      {job.status === 'failed' && (
+      {!isStarting && job.status === 'failed' && (
         <div className="notice notice-error" role="alert">
           <XCircle size={18} aria-hidden="true" />
           <div>
@@ -157,18 +173,25 @@ export function ScanJobsPanel({
       <div className="scan-header">
         <div className="scan-title-row">
           <h3 className="scan-title">Source Scan</h3>
-          <span
-            className={`status-badge ${isCompleted && hasErrors ? 'status-warning' : `status-${job.status}`}`}
-          >
-            {job.status === 'running' && <span className="status-dot ready" aria-hidden="true" />}
-            {job.status === 'paused' && <PauseCircle size={14} aria-hidden="true" />}
-            {isCompleted && !hasErrors && <CheckCircle size={14} aria-hidden="true" />}
-            {isCompleted && hasErrors && <AlertTriangle size={14} aria-hidden="true" />}
-            {job.status === 'interrupted' && <AlertTriangle size={14} aria-hidden="true" />}
-            <span className="status-text">
-              {isCompleted && hasErrors ? 'Completed with errors' : job.status}
+          {isStarting ? (
+            <span className="status-badge status-neutral" data-testid="scan-starting-badge">
+              <Loader2 size={14} className="spin-icon" aria-hidden="true" />
+              <span className="status-text">Starting scan…</span>
             </span>
-          </span>
+          ) : (
+            <span
+              className={`status-badge ${isCompleted && hasErrors ? 'status-warning' : `status-${job.status}`}`}
+            >
+              {job.status === 'running' && <span className="status-dot ready" aria-hidden="true" />}
+              {job.status === 'paused' && <PauseCircle size={14} aria-hidden="true" />}
+              {isCompleted && !hasErrors && <CheckCircle size={14} aria-hidden="true" />}
+              {isCompleted && hasErrors && <AlertTriangle size={14} aria-hidden="true" />}
+              {job.status === 'interrupted' && <AlertTriangle size={14} aria-hidden="true" />}
+              <span className="status-text">
+                {isCompleted && hasErrors ? 'Completed with errors' : job.status}
+              </span>
+            </span>
+          )}
         </div>
         <p className="scan-phase-text">
           Phase: <strong>{job.phase}</strong>
