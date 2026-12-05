@@ -1,6 +1,7 @@
-import { useCallback, useRef, useState } from 'react'
-import { FileText, Search, X } from 'lucide-react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { FileText, FolderPlus, Search, X } from 'lucide-react'
 import { CopyTextButton } from './CopyTextButton'
+import { ScanJobsPanel, type ScanJobsPanelProps } from './ScanJobsPanel'
 import type {
   DocumentClutterFilter,
   DocumentClutterOverride,
@@ -88,7 +89,7 @@ const ORIGIN_LABELS: readonly { value: DocumentOriginLabel; label: string }[] = 
 ]
 
 function formatPurposeSummary(cls: DocumentEffectiveClassificationSummary | undefined): string {
-  if (!cls) return 'Unclassified / Needs text extraction or OCR'
+  if (!cls) return 'Uncategorized'
   if (cls.effectivePurposeLabels.length > 0) {
     return cls.effectivePurposeLabels
       .map((l) => PURPOSE_LABELS.find((p) => p.value === l)?.label ?? l)
@@ -105,8 +106,16 @@ function formatOriginSummary(cls: DocumentEffectiveClassificationSummary | undef
     .join(', ')
 }
 
-export function DocumentsPanel() {
+export function DocumentsPanel({ scanJobs }: { readonly scanJobs?: ScanJobsPanelProps }) {
   const docs = useDocuments()
+  const { reload } = docs
+  const completedScanId = scanJobs?.job?.status === 'completed' ? scanJobs.job.jobId : null
+  const lastScanId = useRef(completedScanId)
+  useEffect(() => {
+    if (completedScanId === null || completedScanId === lastScanId.current) return
+    lastScanId.current = completedScanId
+    reload()
+  }, [completedScanId, reload])
   const isNarrowViewport = useMediaQuery('(max-width: 900px)')
   const detailDrawerRef = useRef<HTMLElement>(null)
   const lastRowButtonRef = useRef<HTMLButtonElement | null>(null)
@@ -157,7 +166,6 @@ export function DocumentsPanel() {
   const isJobRunning = progress?.status === 'running'
   const isJobPausedOrInterrupted =
     progress?.status === 'paused' || progress?.status === 'interrupted'
-  const coverage = progress?.coverage
 
   const ocrModel = docs.ocrModelStatus
   const isOcrModelReady = ocrModel?.state === 'ready'
@@ -166,7 +174,6 @@ export function DocumentsPanel() {
   const isOcrRunning = ocrProgress?.status === 'running'
   const isOcrPausedOrInterrupted =
     ocrProgress?.status === 'paused' || ocrProgress?.status === 'interrupted'
-  const ocrCoverage = ocrProgress?.coverage
 
   const docSemModel = docs.docSemanticModelStatus
   const isDocSemModelReady = docSemModel?.state === 'ready'
@@ -180,838 +187,428 @@ export function DocumentsPanel() {
     docSemProgress?.status === 'paused' || docSemProgress?.status === 'interrupted'
   const docSemCoverage = docSemProgress?.coverage
   const [docSearchDraft, setDocSearchDraft] = useState('')
+  const [showScanPanel, setShowScanPanel] = useState(false)
+  const canBrowse = docs.totalCount > 0 || docs.items.length > 0 || hasActiveFilter
+  const isEmpty = !canBrowse && !docs.isLoading && !docs.error
+  const documentScanJob =
+    scanJobs?.selectedRoots.length || (completedScanId !== null && !scanJobs?.job?.errorCount)
+      ? null
+      : (scanJobs?.job ?? null)
 
   return (
-    <section className="documents-panel" aria-label="Cataloged Documents">
+    <section className="documents-panel" aria-labelledby="documents-heading">
       <div className="documents-header-row">
         <div>
-          <h2 className="documents-title">Documents</h2>
-          <p className="documents-subtitle" data-testid="documents-total-count">
-            {docs.totalCount} cataloged {docs.totalCount === 1 ? 'document' : 'documents'}
-            {coverage && coverage.extractedDocuments > 0
-              ? ` · ${coverage.extractedDocuments} extracted`
-              : ''}
-            {ocrProgress?.coverageReady && ocrCoverage && ocrCoverage.extractedDocuments > 0
-              ? ` · ${ocrCoverage.extractedDocuments} OCR`
-              : ''}
-          </p>
+          <h2 id="documents-heading" className="documents-title">
+            Documents
+          </h2>
+          {canBrowse && (
+            <p className="documents-subtitle" data-testid="documents-total-count">
+              {docs.totalCount} {docs.totalCount === 1 ? 'document' : 'documents'}
+              {hasActiveFilter ? ' found' : ''}
+            </p>
+          )}
         </div>
-        <div className="documents-stage-notice" role="note">
-          Showing cataloged documents from your last scan (no rescan required). Local read-only text
-          extraction supports .txt, .md, .markdown, .csv, .tsv, .rtf, text PDFs, and .docx; offline
-          OCR supports scanned PDFs and explicitly selected document images.
-        </div>
+        {canBrowse && scanJobs && (
+          <button
+            type="button"
+            className="btn btn-secondary"
+            aria-expanded={showScanPanel}
+            onClick={() => {
+              if (!showScanPanel && !documentScanJob) scanJobs.onSelectRoots()
+              setShowScanPanel(!showScanPanel)
+            }}
+          >
+            <FolderPlus size={16} aria-hidden="true" />
+            {showScanPanel ? 'Hide folder scan' : 'Add documents'}
+          </button>
+        )}
       </div>
 
-      <div className="documents-toolbar">
-        <div className="documents-search-box">
-          <Search size={16} aria-hidden="true" />
-          <input
-            type="search"
-            className="documents-search-input"
-            placeholder="Filter by filename…"
-            aria-label="Filter documents by filename"
-            maxLength={200}
-            value={docs.filenameQuery}
-            onChange={(e) => docs.setFilenameQuery(e.target.value)}
-          />
-          {docs.filenameQuery.length > 0 && (
-            <button
-              type="button"
-              className="documents-clear-btn"
-              onClick={() => docs.setFilenameQuery('')}
-              aria-label="Clear filename filter"
-            >
-              <X size={14} aria-hidden="true" />
-            </button>
-          )}
-        </div>
-
-        <div className="documents-filter-group">
-          <label htmlFor="documents-ext-filter" className="visually-hidden">
-            Filter by file extension
-          </label>
-          <select
-            id="documents-ext-filter"
-            className="documents-ext-select"
-            aria-label="Filter by file extension"
-            value={docs.extensionFilter ?? ''}
-            onChange={(e) => docs.setExtensionFilter(e.target.value || null)}
-          >
-            <option value="">All extensions</option>
-            {docs.facets.map((f) => (
-              <option key={f.extension || '__none__'} value={f.extension}>
-                {f.extension || '(no extension)'} ({f.count})
-              </option>
-            ))}
-          </select>
-
-          <label htmlFor="documents-purpose-filter" className="visually-hidden">
-            Filter by document purpose
-          </label>
-          <select
-            id="documents-purpose-filter"
-            data-testid="documents-purpose-filter"
-            className="documents-ext-select"
-            aria-label="Filter by document purpose"
-            value={docs.purposeFilter ?? ''}
-            onChange={(e) =>
-              docs.setPurposeFilter((e.target.value || null) as DocumentPurposeFilter | null)
-            }
-          >
-            <option value="">All purposes</option>
-            {PURPOSE_LABELS.map((p) => (
-              <option key={p.value} value={p.value}>
-                {p.label}
-                {docs.classificationFacets
-                  ? ` (${docs.classificationFacets.purposeCounts[p.value]})`
-                  : ''}
-              </option>
-            ))}
-            <option value="other">
-              Other / No structured match
-              {docs.classificationFacets
-                ? ` (${docs.classificationFacets.purposeCounts.other})`
-                : ''}
-            </option>
-            <option value="unknown">
-              Unclassified / Needs text extraction or OCR
-              {docs.classificationFacets
-                ? ` (${docs.classificationFacets.purposeCounts.unknown})`
-                : ''}
-            </option>
-          </select>
-
-          <label htmlFor="documents-origin-filter" className="visually-hidden">
-            Filter by document origin
-          </label>
-          <select
-            id="documents-origin-filter"
-            data-testid="documents-origin-filter"
-            className="documents-ext-select"
-            aria-label="Filter by document origin"
-            value={docs.originFilter ?? ''}
-            onChange={(e) =>
-              docs.setOriginFilter((e.target.value || null) as DocumentOriginFilter | null)
-            }
-          >
-            <option value="">All origins</option>
-            {ORIGIN_LABELS.map((o) => (
-              <option key={o.value} value={o.value}>
-                {o.label}
-                {docs.classificationFacets
-                  ? ` (${docs.classificationFacets.originCounts[o.value]})`
-                  : ''}
-              </option>
-            ))}
-            <option value="unknown">
-              Unknown
-              {docs.classificationFacets
-                ? ` (${docs.classificationFacets.originCounts.unknown})`
-                : ''}
-            </option>
-          </select>
-
-          <label htmlFor="documents-clutter-filter" className="visually-hidden">
-            Clutter visibility
-          </label>
-          <select
-            id="documents-clutter-filter"
-            data-testid="documents-clutter-filter"
-            className="documents-ext-select"
-            aria-label="Clutter visibility"
-            value={docs.clutterFilter}
-            onChange={(e) => docs.setClutterFilter(e.target.value as DocumentClutterFilter)}
-          >
-            <option value="show_all">Show all (default)</option>
-            <option value="hide_clutter">Hide clutter</option>
-            <option value="only_clutter">Inspect hidden ({docs.hiddenClutterCount})</option>
-          </select>
-
-          {docs.facets.length < docs.facetsTotalCount && (
-            <button
-              type="button"
-              className="btn-secondary"
-              onClick={() => void docs.loadMoreFacets()}
-              disabled={docs.isLoadingMoreFacets}
-            >
-              {docs.isLoadingMoreFacets
-                ? 'Loading extensions…'
-                : `More extensions (${docs.facets.length}/${docs.facetsTotalCount})`}
-            </button>
-          )}
-
-          {hasActiveFilter && (
-            <button type="button" className="btn-secondary" onClick={docs.resetFilters}>
-              Reset filters
-            </button>
-          )}
-
-          {docs.totalCount > 0 && !isJobRunning && !isJobPausedOrInterrupted && (
-            <button
-              type="button"
-              className="btn-primary"
-              data-testid="documents-extract-scope-btn"
-              onClick={() => void docs.startScopeExtraction(hasActiveFilter ? 'filtered' : 'all')}
-            >
-              {hasActiveFilter ? 'Extract Filtered Text' : 'Extract All Text'}
-            </button>
-          )}
-        </div>
-      </div>
-
-      {/* Stage 7C: Offline OCR Setup & Controls */}
-      <div
-        className="documents-ocr-panel"
-        data-testid="documents-ocr-panel"
-        aria-label="Offline OCR"
-      >
-        <div className="documents-ocr-panel-row">
-          <div className="documents-ocr-model-summary">
-            <strong>Offline OCR (English)</strong>
-            <span className="documents-ocr-model-badge" data-testid="ocr-model-state-badge">
-              {ocrModel ? ocrModel.state : 'unavailable'}
-            </span>
-            {ocrModel && (
-              <span className="documents-ocr-model-meta">
-                {ocrModel.modelId} ({ocrModel.language})
-                {isOcrModelInstalling && ocrModel.requiredBytes > 0
-                  ? ` — ${formatBytes(ocrModel.downloadedBytes)} / ${formatBytes(ocrModel.requiredBytes)}${ocrModel.currentArtifact ? ` (${ocrModel.currentArtifact})` : ''}`
-                  : ''}
-              </span>
+      {scanJobs && showScanPanel && !isEmpty && (
+        <ScanJobsPanel {...scanJobs} job={documentScanJob} selectButtonLabel="Choose folders" />
+      )}
+      {canBrowse && (
+        <div className="documents-toolbar">
+          <div className="documents-search-box">
+            <Search size={16} aria-hidden="true" />
+            <input
+              type="search"
+              className="documents-search-input"
+              placeholder="Search by filename"
+              aria-label="Filter documents by filename"
+              maxLength={200}
+              value={docs.filenameQuery}
+              onChange={(e) => docs.setFilenameQuery(e.target.value)}
+            />
+            {docs.filenameQuery.length > 0 && (
+              <button
+                type="button"
+                className="documents-clear-btn"
+                onClick={() => docs.setFilenameQuery('')}
+                aria-label="Clear filename filter"
+              >
+                <X size={14} aria-hidden="true" />
+              </button>
             )}
           </div>
 
-          <div className="documents-ocr-model-actions">
-            {isOcrModelInstalling ? (
-              <button
-                type="button"
-                className="btn-secondary"
-                data-testid="ocr-model-cancel-btn"
-                onClick={() => void docs.cancelOcrModel()}
+          <details className="documents-filters">
+            <summary>Filters{hasActiveFilter ? ' (active)' : ''}</summary>
+            <div className="documents-filter-group">
+              <label htmlFor="documents-ext-filter" className="visually-hidden">
+                Filter by file extension
+              </label>
+              <select
+                id="documents-ext-filter"
+                className="documents-ext-select"
+                aria-label="Filter by file extension"
+                value={docs.extensionFilter ?? ''}
+                onChange={(e) => docs.setExtensionFilter(e.target.value || null)}
               >
-                Cancel Model Setup
-              </button>
-            ) : (
-              <>
-                {!isOcrModelReady && (
-                  <button
-                    type="button"
-                    className="btn-secondary"
-                    data-testid="ocr-model-download-btn"
-                    onClick={() => void docs.downloadOcrModel()}
-                  >
-                    Download English OCR Model
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className="btn-secondary"
-                  data-testid="ocr-model-import-btn"
-                  onClick={() => void docs.importOcrModel()}
-                >
-                  {isOcrModelReady ? 'Re-import Offline Model…' : 'Import Offline Model…'}
-                </button>
-              </>
-            )}
+                <option value="">All file types</option>
+                {docs.facets.map((f) => (
+                  <option key={f.extension || '__none__'} value={f.extension}>
+                    {f.extension || '(no extension)'} ({f.count})
+                  </option>
+                ))}
+              </select>
 
-            {docs.totalCount > 0 && !isOcrRunning && !isOcrPausedOrInterrupted && (
-              <button
-                type="button"
-                className="btn-primary"
-                data-testid="documents-ocr-scope-btn"
-                disabled={!isOcrModelReady}
-                title={
-                  isOcrModelReady
-                    ? 'Run offline OCR on documents needing OCR'
-                    : 'Install or import the verified English OCR model first'
+              <label htmlFor="documents-purpose-filter" className="visually-hidden">
+                Filter by document purpose
+              </label>
+              <select
+                id="documents-purpose-filter"
+                data-testid="documents-purpose-filter"
+                className="documents-ext-select"
+                aria-label="Filter by document purpose"
+                value={docs.purposeFilter ?? ''}
+                onChange={(e) =>
+                  docs.setPurposeFilter((e.target.value || null) as DocumentPurposeFilter | null)
                 }
-                onClick={() => void docs.startScopeOcr(hasActiveFilter ? 'filtered' : 'ocr_needed')}
               >
-                {hasActiveFilter ? 'Run OCR (Filtered)' : 'Run OCR'}
-              </button>
-            )}
-          </div>
-        </div>
+                <option value="">All categories</option>
+                {PURPOSE_LABELS.map((p) => (
+                  <option key={p.value} value={p.value}>
+                    {p.label}
+                    {docs.classificationFacets
+                      ? ` (${docs.classificationFacets.purposeCounts[p.value]})`
+                      : ''}
+                  </option>
+                ))}
+                <option value="other">
+                  Other / No structured match
+                  {docs.classificationFacets
+                    ? ` (${docs.classificationFacets.purposeCounts.other})`
+                    : ''}
+                </option>
+                <option value="unknown">
+                  Unclassified / Needs text extraction or OCR
+                  {docs.classificationFacets
+                    ? ` (${docs.classificationFacets.purposeCounts.unknown})`
+                    : ''}
+                </option>
+              </select>
 
-        {ocrProgress && (
-          <div
-            className="documents-ocr-coverage-row"
-            data-testid="documents-ocr-coverage-status"
-            role="status"
-          >
-            {!ocrProgress.coverageReady && ocrProgress.coverageRefreshing && (
-              <span>Calculating OCR coverage…</span>
-            )}
-            {ocrProgress.coverageReady && (
-              <span>
-                OCR coverage: {ocrProgress.coverage.ocrNeededDocuments} needing OCR ·{' '}
-                {ocrProgress.coverage.extractedDocuments} OCR extracted ·{' '}
-                {ocrProgress.coverage.totalDocuments} total documents
-                {ocrProgress.coverageRefreshing ? ' (Refreshing OCR coverage…)' : ''}
-              </span>
-            )}
-          </div>
-        )}
+              <label htmlFor="documents-origin-filter" className="visually-hidden">
+                Filter by document origin
+              </label>
+              <select
+                id="documents-origin-filter"
+                data-testid="documents-origin-filter"
+                className="documents-ext-select"
+                aria-label="Filter by document origin"
+                value={docs.originFilter ?? ''}
+                onChange={(e) =>
+                  docs.setOriginFilter((e.target.value || null) as DocumentOriginFilter | null)
+                }
+              >
+                <option value="">All sources</option>
+                {ORIGIN_LABELS.map((o) => (
+                  <option key={o.value} value={o.value}>
+                    {o.label}
+                    {docs.classificationFacets
+                      ? ` (${docs.classificationFacets.originCounts[o.value]})`
+                      : ''}
+                  </option>
+                ))}
+                <option value="unknown">
+                  Unknown
+                  {docs.classificationFacets
+                    ? ` (${docs.classificationFacets.originCounts.unknown})`
+                    : ''}
+                </option>
+              </select>
 
-        {(docs.ocrModelActionError || ocrModel?.error || ocrModel?.lastReplacementError) && (
-          <div className="notice notice-error" role="alert" data-testid="ocr-model-error-notice">
-            <strong>OCR model error:</strong>{' '}
-            {docs.ocrModelActionError ?? ocrModel?.error ?? ocrModel?.lastReplacementError}
-          </div>
-        )}
+              <label htmlFor="documents-clutter-filter" className="visually-hidden">
+                Clutter visibility
+              </label>
+              <select
+                id="documents-clutter-filter"
+                data-testid="documents-clutter-filter"
+                className="documents-ext-select"
+                aria-label="Clutter visibility"
+                value={docs.clutterFilter}
+                onChange={(e) => docs.setClutterFilter(e.target.value as DocumentClutterFilter)}
+              >
+                <option value="show_all">Show all documents</option>
+                <option value="hide_clutter">Hide background files</option>
+                <option value="only_clutter">
+                  Show background files ({docs.hiddenClutterCount})
+                </option>
+              </select>
 
-        {docs.ocrActionError && (
-          <div className="notice notice-error" role="alert" data-testid="ocr-action-error-notice">
-            <strong>OCR error:</strong> {docs.ocrActionError}
-          </div>
-        )}
-      </div>
+              {docs.facets.length < docs.facetsTotalCount && (
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={() => void docs.loadMoreFacets()}
+                  disabled={docs.isLoadingMoreFacets}
+                >
+                  {docs.isLoadingMoreFacets
+                    ? 'Loading extensions…'
+                    : `More extensions (${docs.facets.length}/${docs.facetsTotalCount})`}
+                </button>
+              )}
 
-      {/* Stage 7E: Offline Document Classification & Clutter Controls */}
-      <div
-        className="documents-ocr-panel"
-        data-testid="documents-classification-panel"
-        aria-label="Document Classification"
-      >
-        <div className="documents-ocr-panel-row">
-          <div className="documents-ocr-model-summary">
-            <strong>Document Classification (Offline Rules)</strong>
-            <span className="documents-ocr-model-badge" data-testid="doc-classify-status-badge">
-              {clsProgress ? clsProgress.status : 'idle'}
-            </span>
-            {clsCoverage && (
-              <span className="documents-ocr-model-meta" data-testid="doc-classify-coverage-text">
-                {clsCoverage.classifiedDocuments} labeled · {clsCoverage.otherDocuments} other ·{' '}
-                {clsCoverage.unknownDocuments + clsCoverage.unclassifiedDocuments} unclassified ·{' '}
-                {clsCoverage.hiddenClutterCount} clutter · {clsCoverage.overriddenDocuments}{' '}
-                overridden
-                {clsProgress?.coverageRefreshing ? ' (Refreshing…)' : ''}
-              </span>
-            )}
-          </div>
-
-          <div className="documents-ocr-model-actions">
-            {!isClsRunning && !isClsPausedOrInterrupted && (
-              <>
-                <button
-                  type="button"
-                  className="btn-primary"
-                  data-testid="documents-classify-start-btn"
-                  onClick={() => void docs.startClassification('unclassified_or_stale', false)}
-                >
-                  Classify Documents
+              {hasActiveFilter && (
+                <button type="button" className="btn btn-secondary" onClick={docs.resetFilters}>
+                  Reset filters
                 </button>
-                <button
-                  type="button"
-                  className="btn-secondary"
-                  data-testid="documents-classify-reclassify-btn"
-                  onClick={() => void docs.startClassification('all', true)}
-                >
-                  Reclassify All
-                </button>
-              </>
-            )}
-            {isClsRunning && (
-              <>
-                <button
-                  type="button"
-                  className="btn-secondary"
-                  data-testid="documents-classify-pause-btn"
-                  onClick={() => void docs.pauseClassification()}
-                >
-                  Pause Classification
-                </button>
-                <button
-                  type="button"
-                  className="btn-secondary"
-                  data-testid="documents-classify-cancel-btn"
-                  onClick={() => void docs.cancelClassification()}
-                >
-                  Cancel Classification
-                </button>
-              </>
-            )}
-            {isClsPausedOrInterrupted && (
-              <>
-                <button
-                  type="button"
-                  className="btn-primary"
-                  data-testid="documents-classify-resume-btn"
-                  onClick={() => void docs.resumeClassification()}
-                >
-                  Resume Classification
-                </button>
-                <button
-                  type="button"
-                  className="btn-secondary"
-                  data-testid="documents-classify-cancel-btn"
-                  onClick={() => void docs.cancelClassification()}
-                >
-                  Cancel Classification
-                </button>
-              </>
-            )}
-          </div>
-        </div>
-
-        {clsProgress && clsProgress.status !== 'idle' && (
-          <div
-            className="documents-ocr-coverage-row"
-            data-testid="documents-classify-progress"
-            role="status"
-          >
-            <span>
-              Classification ({clsProgress.scopeKind ?? 'all'}): {clsProgress.processedItems}/
-              {clsProgress.totalItems} processed · {clsProgress.classifiedItems} labeled ·{' '}
-              {clsProgress.otherItems} other · {clsProgress.unknownItems} unknown ·{' '}
-              {clsProgress.clutterItems} clutter
-              {clsProgress.reusedItems > 0 ? ` · ${clsProgress.reusedItems} reused` : ''}
-              {clsProgress.skippedStaleItems > 0
-                ? ` · ${clsProgress.skippedStaleItems} stale skipped`
-                : ''}
-              {clsProgress.failedItems > 0 ? ` · ${clsProgress.failedItems} failed` : ''}
-            </span>
-          </div>
-        )}
-
-        {docs.classificationActionError && (
-          <div className="notice notice-error" role="alert" data-testid="doc-classify-error-notice">
-            <strong>Classification error:</strong> {docs.classificationActionError}
-          </div>
-        )}
-      </div>
-
-      {ocrProgress && ocrProgress.status !== 'idle' && (
-        <div
-          className="documents-extraction-banner"
-          data-testid="documents-ocr-progress"
-          role="status"
-        >
-          <div className="documents-extraction-banner-main">
-            <span className="documents-extraction-status-title">
-              Offline OCR ({ocrProgress.scopeKind ?? 'ocr_needed'}):{' '}
-              <strong>{ocrProgress.status}</strong> — {ocrProgress.processedItems}/
-              {ocrProgress.totalItems} processed
-              {ocrProgress.extractedItems > 0 ? ` · ${ocrProgress.extractedItems} extracted` : ''}
-              {ocrProgress.noTextItems > 0 ? ` · ${ocrProgress.noTextItems} no text` : ''}
-              {ocrProgress.reusedItems > 0 ? ` · ${ocrProgress.reusedItems} reused` : ''}
-              {ocrProgress.skippedStaleItems > 0
-                ? ` · ${ocrProgress.skippedStaleItems} stale skipped`
-                : ''}
-              {ocrProgress.passwordProtectedItems > 0
-                ? ` · ${ocrProgress.passwordProtectedItems} password protected`
-                : ''}
-              {ocrProgress.unsupportedItems > 0
-                ? ` · ${ocrProgress.unsupportedItems} unsupported`
-                : ''}
-              {ocrProgress.failedItems > 0 ? ` · ${ocrProgress.failedItems} failed` : ''}
-              {ocrProgress.truncatedItems > 0 ? ` · ${ocrProgress.truncatedItems} truncated` : ''}
-            </span>
-            {ocrProgress.lastError && (
-              <span className="documents-ocr-last-error">{ocrProgress.lastError}</span>
-            )}
-            {ocrProgress.totalItems > 0 && (
-              <progress
-                className="documents-progress-bar"
-                value={ocrProgress.processedItems}
-                max={ocrProgress.totalItems}
-                aria-label="Document OCR progress"
-              />
-            )}
-          </div>
-          <div className="documents-extraction-actions">
-            {isOcrRunning && (
-              <>
-                <button
-                  type="button"
-                  className="btn-secondary"
-                  data-testid="ocr-pause-btn"
-                  onClick={() => void docs.pauseOcr()}
-                >
-                  Pause OCR
-                </button>
-                <button
-                  type="button"
-                  className="btn-secondary"
-                  data-testid="ocr-cancel-btn"
-                  onClick={() => void docs.cancelOcr()}
-                >
-                  Cancel OCR
-                </button>
-              </>
-            )}
-            {isOcrPausedOrInterrupted && (
-              <>
-                <button
-                  type="button"
-                  className="btn-primary"
-                  data-testid="ocr-resume-btn"
-                  onClick={() => void docs.resumeOcr()}
-                >
-                  Resume OCR
-                </button>
-                <button
-                  type="button"
-                  className="btn-secondary"
-                  data-testid="ocr-cancel-btn"
-                  onClick={() => void docs.cancelOcr()}
-                >
-                  Cancel OCR
-                </button>
-              </>
-            )}
-          </div>
+              )}
+            </div>
+          </details>
         </div>
       )}
 
-      {/* Stage 7D: Offline Document Semantic Search & Indexing */}
-      <div
-        className="documents-semantic-panel"
-        data-testid="documents-semantic-panel"
-        aria-label="Offline Document Semantic Search"
-      >
-        <div className="documents-ocr-panel-row">
-          <div className="documents-ocr-model-summary">
-            <strong>Offline Document Search (BGE)</strong>
-            <span
-              className="documents-ocr-model-badge"
-              data-testid="doc-semantic-model-state-badge"
-            >
-              {docSemModel ? docSemModel.state : 'unavailable'}
-            </span>
-            {docSemModel && (
-              <span className="documents-ocr-model-meta">
-                {docSemModel.modelId}
-                {isDocSemModelBusy && docSemModel.totalBytes > 0
-                  ? ` — ${formatBytes(docSemModel.downloadedBytes)} / ${formatBytes(docSemModel.totalBytes)}${docSemModel.currentFile ? ` (${docSemModel.currentFile})` : ''}`
-                  : ''}
-              </span>
+      {canBrowse && docSemModel && !isDocSemModelReady && (
+        <details className="documents-disclosure">
+          <summary>Search document contents</summary>
+          <div className="documents-disclosure-body">
+            <p>
+              A one-time download lets Personal Vault search the text of your documents on this
+              computer.
+            </p>
+            {isDocSemModelBusy ? (
+              <p role="status">
+                Setting up content search…
+                {docSemModel.totalBytes > 0 &&
+                  ` ${formatBytes(docSemModel.downloadedBytes)} of ${formatBytes(docSemModel.totalBytes)}`}
+              </p>
+            ) : (
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => void docs.downloadDocSemanticModel()}
+              >
+                {docs.docSemanticModelActionError
+                  ? 'Try setup again'
+                  : 'Download for content search'}
+              </button>
+            )}
+            {docs.docSemanticModelActionError && (
+              <p role="alert">Personal Vault couldn’t finish setting up content search.</p>
             )}
           </div>
-
-          <div className="documents-ocr-model-actions">
-            {isDocSemModelBusy ? (
-              <button
-                type="button"
-                className="btn-secondary"
-                data-testid="doc-semantic-model-cancel-btn"
-                onClick={() => void docs.cancelDocSemanticModel()}
-              >
-                Cancel Model Setup
-              </button>
-            ) : (
-              <>
-                {!isDocSemModelReady && (
-                  <button
-                    type="button"
-                    className="btn-primary"
-                    data-testid="doc-semantic-model-download-btn"
-                    onClick={() => void docs.downloadDocSemanticModel()}
-                  >
-                    Download Search Model
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className="btn-secondary"
-                  data-testid="doc-semantic-model-import-btn"
-                  onClick={() => void docs.importDocSemanticModel()}
-                >
-                  {isDocSemModelReady ? 'Re-import Model Folder' : 'Import Model Folder'}
-                </button>
-              </>
-            )}
-
-            {isDocSemModelReady && !isDocSemRunning && !isDocSemPausedOrInterrupted && (
-              <button
-                type="button"
-                className="btn-primary"
-                data-testid="doc-semantic-index-start-btn"
-                onClick={() =>
-                  void docs.startDocSemanticIndexing(
-                    hasActiveFilter ? 'filtered' : 'unindexed_or_stale'
+        </details>
+      )}
+      {canBrowse && isDocSemModelReady && (
+        <details className="documents-disclosure" data-testid="documents-content-search">
+          <summary>Search document contents</summary>
+          <div className="documents-disclosure-body">
+            <form
+              className="doc-semantic-search-form"
+              data-testid="doc-semantic-search-form"
+              onSubmit={(e) => {
+                e.preventDefault()
+                void docs.runDocSemanticSearch(docSearchDraft, 0)
+              }}
+            >
+              <input
+                type="search"
+                className="documents-search-input"
+                data-testid="doc-semantic-search-input"
+                placeholder="Try “car insurance”"
+                aria-label="Search document meaning"
+                maxLength={500}
+                value={docSearchDraft}
+                onChange={(e) => setDocSearchDraft(e.target.value)}
+              />
+              <select
+                className="documents-ext-select"
+                aria-label="Filter semantic results by source track"
+                data-testid="doc-semantic-track-filter"
+                value={docs.docSearchTrackFilter ?? ''}
+                onChange={(e) =>
+                  docs.setDocSearchTrackFilter(
+                    e.target.value === 'native' || e.target.value === 'ocr' ? e.target.value : null
                   )
                 }
               >
-                {hasActiveFilter ? 'Index Filtered Docs' : 'Index Documents'}
+                <option value="">All document text</option>
+                <option value="native">Typed text</option>
+                <option value="ocr">Text from scans</option>
+              </select>
+              <button
+                type="submit"
+                className="btn btn-primary"
+                data-testid="doc-semantic-search-submit-btn"
+                disabled={
+                  !isDocSemModelReady || docSearchDraft.trim().length === 0 || docs.isDocSearching
+                }
+              >
+                {docs.isDocSearching ? 'Searching…' : 'Search contents'}
               </button>
-            )}
-            {isDocSemRunning && (
-              <>
+              {docs.isDocSearching && (
                 <button
                   type="button"
-                  className="btn-secondary"
-                  data-testid="doc-semantic-index-pause-btn"
-                  onClick={() => void docs.pauseDocSemanticIndexing()}
+                  className="btn btn-secondary"
+                  data-testid="doc-semantic-search-cancel-btn"
+                  onClick={() => void docs.cancelDocSemanticSearch()}
                 >
-                  Pause Indexing
+                  Cancel
                 </button>
-                <button
-                  type="button"
-                  className="btn-secondary"
-                  data-testid="doc-semantic-index-cancel-btn"
-                  onClick={() => void docs.cancelDocSemanticIndexing()}
-                >
-                  Cancel Indexing
-                </button>
-              </>
-            )}
-            {isDocSemPausedOrInterrupted && (
-              <>
-                <button
-                  type="button"
-                  className="btn-primary"
-                  data-testid="doc-semantic-index-resume-btn"
-                  onClick={() => void docs.resumeDocSemanticIndexing()}
-                >
-                  Resume Indexing
-                </button>
-                <button
-                  type="button"
-                  className="btn-secondary"
-                  data-testid="doc-semantic-index-cancel-btn"
-                  onClick={() => void docs.cancelDocSemanticIndexing()}
-                >
-                  Cancel Indexing
-                </button>
-              </>
-            )}
-          </div>
-        </div>
-
-        {docSemModel?.errorMessage && (
-          <div className="notice notice-error" role="alert">
-            {docSemModel.errorMessage}
-          </div>
-        )}
-        {docs.docSemanticModelActionError && (
-          <div className="notice notice-error" role="alert">
-            {docs.docSemanticModelActionError}
-          </div>
-        )}
-        {docs.docSemanticIndexError && (
-          <div className="notice notice-error" role="alert">
-            {docs.docSemanticIndexError}
-          </div>
-        )}
-
-        {docSemProgress && (
-          <div className="documents-ocr-coverage-row" data-testid="doc-semantic-coverage">
-            {docSemProgress.coverageReady && docSemCoverage ? (
-              <span>
-                Semantic index: {docSemCoverage.indexedDocuments} docs (
-                {docSemCoverage.indexedTracks} tracks) · {docSemCoverage.unindexedTracks} unindexed
-                {docSemCoverage.staleTracks > 0 ? ` · ${docSemCoverage.staleTracks} stale` : ''}
-                {docSemCoverage.truncatedTracks > 0
-                  ? ` · ${docSemCoverage.truncatedTracks} partial`
-                  : ''}
-                {docSemCoverage.corruptChunks > 0
-                  ? ` · ${docSemCoverage.corruptChunks} corrupt chunks excluded`
-                  : ''}
-                {docSemProgress.coverageRefreshing ? ' · refreshing…' : ''}
-              </span>
-            ) : (
-              <span>Semantic coverage: loading…</span>
-            )}
-            {docSemProgress.status !== 'idle' && (
-              <span data-testid="doc-semantic-job-status">
-                Job: <strong>{docSemProgress.status}</strong> ({docSemProgress.processedItems}/
-                {docSemProgress.totalItems})
-              </span>
-            )}
-          </div>
-        )}
-
-        <form
-          className="doc-semantic-search-form"
-          data-testid="doc-semantic-search-form"
-          onSubmit={(e) => {
-            e.preventDefault()
-            void docs.runDocSemanticSearch(docSearchDraft, 0)
-          }}
-        >
-          <input
-            type="search"
-            className="documents-search-input"
-            data-testid="doc-semantic-search-input"
-            placeholder="Search document meaning (offline)… "
-            aria-label="Search document meaning"
-            maxLength={500}
-            value={docSearchDraft}
-            onChange={(e) => setDocSearchDraft(e.target.value)}
-          />
-          <select
-            className="documents-ext-select"
-            aria-label="Filter semantic results by source track"
-            data-testid="doc-semantic-track-filter"
-            value={docs.docSearchTrackFilter ?? ''}
-            onChange={(e) =>
-              docs.setDocSearchTrackFilter(
-                e.target.value === 'native' || e.target.value === 'ocr' ? e.target.value : null
-              )
-            }
-          >
-            <option value="">All text tracks</option>
-            <option value="native">Native text only</option>
-            <option value="ocr">OCR text only</option>
-          </select>
-          <button
-            type="submit"
-            className="btn-primary"
-            data-testid="doc-semantic-search-submit-btn"
-            disabled={
-              !isDocSemModelReady || docSearchDraft.trim().length === 0 || docs.isDocSearching
-            }
-          >
-            {docs.isDocSearching ? 'Searching…' : 'Search Meaning'}
-          </button>
-          {docs.isDocSearching && (
-            <button
-              type="button"
-              className="btn-secondary"
-              data-testid="doc-semantic-search-cancel-btn"
-              onClick={() => void docs.cancelDocSemanticSearch()}
-            >
-              Cancel
-            </button>
-          )}
-          {(docs.docSearchResults !== null || docSearchDraft.length > 0 || docs.docSearchError) && (
-            <button
-              type="button"
-              className="btn-secondary"
-              data-testid="doc-semantic-search-clear-btn"
-              onClick={() => {
-                setDocSearchDraft('')
-                docs.clearDocSemanticSearch()
-              }}
-            >
-              Clear
-            </button>
-          )}
-        </form>
-
-        <p className="doc-semantic-disclaimer" role="note">
-          Semantic matches are machine-inferred similarity scores over local text, not factual
-          classifications.
-        </p>
-
-        {docs.docSearchError && (
-          <div className="notice notice-error" role="alert" data-testid="doc-semantic-search-error">
-            {docs.docSearchError}
-          </div>
-        )}
-
-        {docs.docSearchResults && (
-          <div
-            className="doc-semantic-results"
-            data-testid="doc-semantic-search-results"
-            aria-label="Document Semantic Search Results"
-          >
-            <div className="doc-semantic-results-header">
-              <span>
-                {docs.docSearchResults.totalMatched} matching{' '}
-                {docs.docSearchResults.totalMatched === 1 ? 'document' : 'documents'} ·{' '}
-                {docs.docSearchResults.queryLatencyMs} ms
-                {docs.docSearchResults.queryTruncated
-                  ? ` (query truncated at ${docs.docSearchResults.queryTokenCount} tokens)`
-                  : ''}
-              </span>
-              {docs.docSearchResults.corruptChunkCount > 0 && (
-                <span className="notice-inline-warning">
-                  {docs.docSearchResults.corruptChunkCount} corrupt chunks excluded
-                </span>
               )}
-              {(docs.docSearchResults.clutterFilterActive || docs.clutterFilter !== 'show_all') && (
-                <span
-                  className="notice-inline-warning"
-                  data-testid="doc-semantic-clutter-disclosure"
+              {(docs.docSearchResults !== null ||
+                docSearchDraft.length > 0 ||
+                docs.docSearchError) && (
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  data-testid="doc-semantic-search-clear-btn"
+                  onClick={() => {
+                    setDocSearchDraft('')
+                    docs.clearDocSemanticSearch()
+                  }}
                 >
-                  Clutter filter active: clutter documents are excluded before semantic ranking.
-                </span>
+                  Clear
+                </button>
               )}
-            </div>
+            </form>
 
-            {docs.docSearchResults.items.length === 0 ? (
-              <p className="doc-semantic-empty" data-testid="doc-semantic-search-empty">
-                No matching indexed document chunks found.
-              </p>
-            ) : (
-              <ul className="doc-semantic-result-list">
-                {docs.docSearchResults.items.map((item) => (
-                  <li
-                    key={`${item.fileLocationId}:${item.winningChunkId}`}
-                    className="doc-semantic-result-card"
-                    data-testid={`doc-semantic-result-${item.fileLocationId}`}
-                  >
-                    <div className="doc-semantic-result-top">
-                      <button
-                        type="button"
-                        className="doc-semantic-result-title-btn"
-                        onClick={() => docs.selectDocument(item.fileLocationId)}
-                      >
-                        {item.fileName}
-                      </button>
-                      <span className="doc-semantic-score-badge">
-                        {Math.round(Math.max(0, item.score) * 100)}% match
-                      </span>
-                      <span
-                        className={`doc-semantic-track-badge doc-semantic-track-${item.textSourceKind}`}
-                      >
-                        {item.textSourceKind === 'ocr'
-                          ? 'OCR text (machine-recognized)'
-                          : 'Native text'}
-                      </span>
-                      {item.truncated && (
-                        <span
-                          className="doc-semantic-partial-badge"
-                          data-testid={`doc-semantic-partial-${item.fileLocationId}`}
-                        >
-                          Partially indexed: first {item.indexedCharCount.toLocaleString()} of{' '}
-                          {item.normalizedCharCount.toLocaleString()} chars (
-                          {Math.round(item.coverageRatio * 100)}%)
-                        </span>
-                      )}
-                    </div>
-                    <pre className="doc-semantic-snippet">{item.winningSnippet}</pre>
-                  </li>
-                ))}
-              </ul>
+            {docs.docSearchError && (
+              <div
+                className="notice notice-error"
+                role="alert"
+                data-testid="doc-semantic-search-error"
+              >
+                {docs.docSearchError}
+              </div>
             )}
 
-            {(docs.docSearchOffset > 0 || docs.docSearchResults.hasMore) && (
-              <div className="doc-semantic-pagination">
-                <button
-                  type="button"
-                  className="btn-secondary"
-                  disabled={docs.docSearchOffset === 0 || docs.isDocSearching}
-                  onClick={() =>
-                    void docs.runDocSemanticSearch(
-                      docs.docSearchQuery,
-                      Math.max(0, docs.docSearchOffset - docs.limit)
-                    )
-                  }
-                >
-                  Previous
-                </button>
-                <button
-                  type="button"
-                  className="btn-secondary"
-                  disabled={!docs.docSearchResults.hasMore || docs.isDocSearching}
-                  onClick={() =>
-                    void docs.runDocSemanticSearch(
-                      docs.docSearchQuery,
-                      docs.docSearchOffset + docs.limit
-                    )
-                  }
-                >
-                  Next
-                </button>
+            {docs.docSearchResults && (
+              <div
+                className="doc-semantic-results"
+                data-testid="doc-semantic-search-results"
+                aria-label="Document Semantic Search Results"
+              >
+                <div className="doc-semantic-results-header">
+                  <span>
+                    {docs.docSearchResults.totalMatched} matching{' '}
+                    {docs.docSearchResults.totalMatched === 1 ? 'document' : 'documents'} ·{' '}
+                    {docs.docSearchResults.queryLatencyMs} ms
+                    {docs.docSearchResults.queryTruncated
+                      ? ` (query truncated at ${docs.docSearchResults.queryTokenCount} tokens)`
+                      : ''}
+                  </span>
+                  {docs.docSearchResults.corruptChunkCount > 0 && (
+                    <span className="notice-inline-warning">
+                      {docs.docSearchResults.corruptChunkCount} corrupt chunks excluded
+                    </span>
+                  )}
+                  {(docs.docSearchResults.clutterFilterActive ||
+                    docs.clutterFilter !== 'show_all') && (
+                    <span
+                      className="notice-inline-warning"
+                      data-testid="doc-semantic-clutter-disclosure"
+                    >
+                      Clutter filter active: clutter documents are excluded before semantic ranking.
+                    </span>
+                  )}
+                </div>
+
+                {docs.docSearchResults.items.length === 0 ? (
+                  <p className="doc-semantic-empty" data-testid="doc-semantic-search-empty">
+                    No matching indexed document chunks found.
+                  </p>
+                ) : (
+                  <ul className="doc-semantic-result-list">
+                    {docs.docSearchResults.items.map((item) => (
+                      <li
+                        key={`${item.fileLocationId}:${item.winningChunkId}`}
+                        className="doc-semantic-result-card"
+                        data-testid={`doc-semantic-result-${item.fileLocationId}`}
+                      >
+                        <div className="doc-semantic-result-top">
+                          <button
+                            type="button"
+                            className="doc-semantic-result-title-btn"
+                            onClick={() => docs.selectDocument(item.fileLocationId)}
+                          >
+                            {item.fileName}
+                          </button>
+                          <span className="doc-semantic-score-badge">
+                            {Math.round(Math.max(0, item.score) * 100)}% match
+                          </span>
+                          <span
+                            className={`doc-semantic-track-badge doc-semantic-track-${item.textSourceKind}`}
+                          >
+                            {item.textSourceKind === 'ocr'
+                              ? 'OCR text (machine-recognized)'
+                              : 'Native text'}
+                          </span>
+                          {item.truncated && (
+                            <span
+                              className="doc-semantic-partial-badge"
+                              data-testid={`doc-semantic-partial-${item.fileLocationId}`}
+                            >
+                              Partially indexed: first {item.indexedCharCount.toLocaleString()} of{' '}
+                              {item.normalizedCharCount.toLocaleString()} chars (
+                              {Math.round(item.coverageRatio * 100)}%)
+                            </span>
+                          )}
+                        </div>
+                        <pre className="doc-semantic-snippet">{item.winningSnippet}</pre>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+
+                {(docs.docSearchOffset > 0 || docs.docSearchResults.hasMore) && (
+                  <div className="doc-semantic-pagination">
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      disabled={docs.docSearchOffset === 0 || docs.isDocSearching}
+                      onClick={() =>
+                        void docs.runDocSemanticSearch(
+                          docs.docSearchQuery,
+                          Math.max(0, docs.docSearchOffset - docs.limit)
+                        )
+                      }
+                    >
+                      Previous
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      disabled={!docs.docSearchResults.hasMore || docs.isDocSearching}
+                      onClick={() =>
+                        void docs.runDocSemanticSearch(
+                          docs.docSearchQuery,
+                          docs.docSearchOffset + docs.limit
+                        )
+                      }
+                    >
+                      Next
+                    </button>
+                  </div>
+                )}
               </div>
             )}
           </div>
-        )}
-      </div>
+        </details>
+      )}
 
       {docs.extractionActionError && (
         <div className="notice notice-error" role="alert">
@@ -1055,14 +652,14 @@ export function DocumentsPanel() {
               <>
                 <button
                   type="button"
-                  className="btn-secondary"
+                  className="btn btn-secondary"
                   onClick={() => void docs.pauseExtraction()}
                 >
                   Pause
                 </button>
                 <button
                   type="button"
-                  className="btn-secondary"
+                  className="btn btn-secondary"
                   onClick={() => void docs.cancelExtraction()}
                 >
                   Cancel
@@ -1073,14 +670,14 @@ export function DocumentsPanel() {
               <>
                 <button
                   type="button"
-                  className="btn-primary"
+                  className="btn btn-primary"
                   onClick={() => void docs.resumeExtraction()}
                 >
                   Resume
                 </button>
                 <button
                   type="button"
-                  className="btn-secondary"
+                  className="btn btn-secondary"
                   onClick={() => void docs.cancelExtraction()}
                 >
                   Cancel
@@ -1094,9 +691,13 @@ export function DocumentsPanel() {
       {docs.error && (
         <div className="notice notice-error" role="alert">
           <div>
-            <strong>Could not load documents:</strong> {docs.error}
+            <strong>Couldn’t load your documents.</strong>
+            <details>
+              <summary>Show details</summary>
+              {docs.error}
+            </details>
           </div>
-          <button type="button" className="btn-secondary" onClick={docs.reload}>
+          <button type="button" className="btn btn-secondary" onClick={docs.reload}>
             Retry
           </button>
         </div>
@@ -1115,7 +716,7 @@ export function DocumentsPanel() {
           <div className="documents-clutter-banner-actions">
             <button
               type="button"
-              className="btn-secondary"
+              className="btn btn-secondary"
               data-testid="documents-show-all-btn"
               onClick={() => docs.setClutterFilter('show_all')}
             >
@@ -1123,7 +724,7 @@ export function DocumentsPanel() {
             </button>
             <button
               type="button"
-              className="btn-secondary"
+              className="btn btn-secondary"
               data-testid="documents-inspect-hidden-btn"
               onClick={() => docs.setClutterFilter('only_clutter')}
             >
@@ -1142,7 +743,7 @@ export function DocumentsPanel() {
           <span>Inspecting hidden clutter documents only.</span>
           <button
             type="button"
-            className="btn-secondary"
+            className="btn btn-secondary"
             data-testid="documents-exit-inspect-btn"
             onClick={() => docs.setClutterFilter('show_all')}
           >
@@ -1157,11 +758,29 @@ export function DocumentsPanel() {
         </div>
       )}
 
-      {!docs.error && !docs.isLoading && docs.items.length === 0 && (
-        <div className="notice" role="status">
-          {hasActiveFilter
-            ? 'No documents match the current filename or extension filters.'
-            : 'No documents have been cataloged yet.'}
+      {!docs.error && !docs.isLoading && hasActiveFilter && docs.items.length === 0 && (
+        <div className="empty-state-card documents-empty-card">
+          <h3 className="empty-title">No matching documents</h3>
+          <p className="empty-description">Try a different filename or clear your filters.</p>
+          <button type="button" className="btn btn-secondary" onClick={docs.resetFilters}>
+            Clear search and filters
+          </button>
+        </div>
+      )}
+
+      {isEmpty && (
+        <div className="empty-state-card documents-empty-card">
+          <div className="empty-icon-wrap" aria-hidden="true">
+            <FileText size={24} />
+          </div>
+          <h3 className="empty-title">No documents yet</h3>
+          <p className="empty-description">
+            Choose a folder with PDFs, receipts, or other documents. Personal Vault will find them
+            and leave the originals where they are.
+          </p>
+          {scanJobs && (
+            <ScanJobsPanel {...scanJobs} job={documentScanJob} selectButtonLabel="Choose folders" />
+          )}
         </div>
       )}
 
@@ -1254,7 +873,7 @@ export function DocumentsPanel() {
               <div className="documents-pagination">
                 <button
                   type="button"
-                  className="btn-secondary"
+                  className="btn btn-secondary"
                   disabled={docs.offset === 0 || docs.isLoading}
                   onClick={() => docs.goToPage(docs.offset - docs.limit)}
                 >
@@ -1265,7 +884,7 @@ export function DocumentsPanel() {
                 </span>
                 <button
                   type="button"
-                  className="btn-secondary"
+                  className="btn btn-secondary"
                   disabled={docs.offset + docs.limit >= docs.totalCount || docs.isLoading}
                   onClick={() => docs.goToPage(docs.offset + docs.limit)}
                 >
@@ -1316,7 +935,7 @@ export function DocumentsPanel() {
                     <div className="documents-detail-actions">
                       <button
                         type="button"
-                        className="btn-primary"
+                        className="btn btn-primary"
                         data-testid="document-extract-selected-btn"
                         disabled={isJobRunning}
                         onClick={() => void docs.extractDocument(docs.detail!.fileLocationId, true)}
@@ -1327,7 +946,7 @@ export function DocumentsPanel() {
                       </button>
                       <button
                         type="button"
-                        className="btn-secondary"
+                        className="btn btn-secondary"
                         data-testid="document-ocr-selected-btn"
                         disabled={!isOcrModelReady || isOcrRunning}
                         title={
@@ -1343,7 +962,7 @@ export function DocumentsPanel() {
                       </button>
                       <button
                         type="button"
-                        className="btn-secondary"
+                        className="btn btn-secondary"
                         data-testid="document-classify-selected-btn"
                         disabled={isClsRunning}
                         onClick={() =>
@@ -1537,7 +1156,7 @@ export function DocumentsPanel() {
                             <span>{docs.overrideAckNotice.message}</span>
                             <button
                               type="button"
-                              className="btn-secondary"
+                              className="btn btn-secondary"
                               onClick={docs.dismissOverrideNotice}
                             >
                               Dismiss
@@ -1549,7 +1168,7 @@ export function DocumentsPanel() {
                           {docs.detail.classification.effectiveIsClutter && (
                             <button
                               type="button"
-                              className="btn-primary"
+                              className="btn btn-primary"
                               data-testid="doc-classify-not-clutter-btn"
                               disabled={docs.isSavingOverride}
                               onClick={() =>
@@ -1574,7 +1193,7 @@ export function DocumentsPanel() {
 
                           <button
                             type="button"
-                            className="btn-secondary"
+                            className="btn btn-secondary"
                             data-testid="doc-classify-edit-btn"
                             onClick={() =>
                               openOverrideEditor(
@@ -1591,7 +1210,7 @@ export function DocumentsPanel() {
                             docs.detail.classification.hasUnverifiedOverride) && (
                             <button
                               type="button"
-                              className="btn-secondary"
+                              className="btn btn-secondary"
                               data-testid="doc-classify-reset-override-btn"
                               disabled={docs.isSavingOverride}
                               onClick={() =>
@@ -1671,7 +1290,7 @@ export function DocumentsPanel() {
                             <div className="documents-detail-actions">
                               <button
                                 type="button"
-                                className="btn-primary"
+                                className="btn btn-primary"
                                 data-testid="doc-classify-save-override-btn"
                                 disabled={docs.isSavingOverride}
                                 onClick={async () => {
@@ -1693,7 +1312,7 @@ export function DocumentsPanel() {
                               </button>
                               <button
                                 type="button"
-                                className="btn-secondary"
+                                className="btn btn-secondary"
                                 onClick={() => setEditingOverrideDocId(null)}
                               >
                                 Cancel
@@ -1906,6 +1525,527 @@ export function DocumentsPanel() {
             </>
           )}
         </div>
+      )}
+      {(canBrowse ||
+        isJobRunning ||
+        isJobPausedOrInterrupted ||
+        isOcrRunning ||
+        isOcrPausedOrInterrupted ||
+        isClsRunning ||
+        isClsPausedOrInterrupted ||
+        isDocSemRunning ||
+        isDocSemPausedOrInterrupted ||
+        isDocSemModelBusy ||
+        isOcrModelInstalling) && (
+        <details className="documents-disclosure" data-testid="documents-tools">
+          <summary>Document tools</summary>
+          <div className="documents-disclosure-body">
+            {docs.totalCount > 0 && !isJobRunning && !isJobPausedOrInterrupted && (
+              <button
+                type="button"
+                className="btn btn-primary"
+                data-testid="documents-extract-scope-btn"
+                onClick={() => void docs.startScopeExtraction(hasActiveFilter ? 'filtered' : 'all')}
+              >
+                {hasActiveFilter ? 'Extract Filtered Text' : 'Extract All Text'}
+              </button>
+            )}
+            {/* Stage 7C: Read scanned pages & Controls */}
+            <div
+              className="documents-ocr-panel"
+              data-testid="documents-ocr-panel"
+              aria-label="Offline OCR"
+            >
+              <div className="documents-ocr-panel-row">
+                <div className="documents-ocr-model-summary">
+                  <strong>Read scanned pages</strong>
+                  <span className="documents-ocr-model-badge" data-testid="ocr-model-state-badge">
+                    {ocrModel ? ocrModel.state : 'unavailable'}
+                  </span>
+                  {ocrModel && (
+                    <span className="documents-ocr-model-meta">
+                      {ocrModel.modelId} ({ocrModel.language})
+                      {isOcrModelInstalling && ocrModel.requiredBytes > 0
+                        ? ` — ${formatBytes(ocrModel.downloadedBytes)} / ${formatBytes(ocrModel.requiredBytes)}${ocrModel.currentArtifact ? ` (${ocrModel.currentArtifact})` : ''}`
+                        : ''}
+                    </span>
+                  )}
+                </div>
+
+                <div className="documents-ocr-model-actions">
+                  {isOcrModelInstalling ? (
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      data-testid="ocr-model-cancel-btn"
+                      onClick={() => void docs.cancelOcrModel()}
+                    >
+                      Cancel Model Setup
+                    </button>
+                  ) : (
+                    <>
+                      {!isOcrModelReady && (
+                        <button
+                          type="button"
+                          className="btn btn-secondary"
+                          data-testid="ocr-model-download-btn"
+                          onClick={() => void docs.downloadOcrModel()}
+                        >
+                          Set up reading for scans
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        data-testid="ocr-model-import-btn"
+                        onClick={() => void docs.importOcrModel()}
+                      >
+                        {isOcrModelReady ? 'Re-import Offline Model…' : 'Import Offline Model…'}
+                      </button>
+                    </>
+                  )}
+
+                  {docs.totalCount > 0 && !isOcrRunning && !isOcrPausedOrInterrupted && (
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      data-testid="documents-ocr-scope-btn"
+                      disabled={!isOcrModelReady}
+                      title={
+                        isOcrModelReady
+                          ? 'Run offline OCR on documents needing OCR'
+                          : 'Install or import the verified English OCR model first'
+                      }
+                      onClick={() =>
+                        void docs.startScopeOcr(hasActiveFilter ? 'filtered' : 'ocr_needed')
+                      }
+                    >
+                      {hasActiveFilter ? 'Run OCR (Filtered)' : 'Run OCR'}
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {ocrProgress && (
+                <div
+                  className="documents-ocr-coverage-row"
+                  data-testid="documents-ocr-coverage-status"
+                  role="status"
+                >
+                  {!ocrProgress.coverageReady && ocrProgress.coverageRefreshing && (
+                    <span>Calculating OCR coverage…</span>
+                  )}
+                  {ocrProgress.coverageReady && (
+                    <span>
+                      OCR coverage: {ocrProgress.coverage.ocrNeededDocuments} needing OCR ·{' '}
+                      {ocrProgress.coverage.extractedDocuments} OCR extracted ·{' '}
+                      {ocrProgress.coverage.totalDocuments} total documents
+                      {ocrProgress.coverageRefreshing ? ' (Refreshing OCR coverage…)' : ''}
+                    </span>
+                  )}
+                </div>
+              )}
+
+              {(docs.ocrModelActionError || ocrModel?.error || ocrModel?.lastReplacementError) && (
+                <div
+                  className="notice notice-error"
+                  role="alert"
+                  data-testid="ocr-model-error-notice"
+                >
+                  <strong>OCR model error:</strong>{' '}
+                  {docs.ocrModelActionError ?? ocrModel?.error ?? ocrModel?.lastReplacementError}
+                </div>
+              )}
+
+              {docs.ocrActionError && (
+                <div
+                  className="notice notice-error"
+                  role="alert"
+                  data-testid="ocr-action-error-notice"
+                >
+                  <strong>OCR error:</strong> {docs.ocrActionError}
+                </div>
+              )}
+            </div>
+
+            {/* Stage 7E: Offline Document Classification & Clutter Controls */}
+            <div
+              className="documents-ocr-panel"
+              data-testid="documents-classification-panel"
+              aria-label="Document Classification"
+            >
+              <div className="documents-ocr-panel-row">
+                <div className="documents-ocr-model-summary">
+                  <strong>Suggest document categories</strong>
+                  <span
+                    className="documents-ocr-model-badge"
+                    data-testid="doc-classify-status-badge"
+                  >
+                    {clsProgress ? clsProgress.status : 'idle'}
+                  </span>
+                  {clsCoverage && (
+                    <span
+                      className="documents-ocr-model-meta"
+                      data-testid="doc-classify-coverage-text"
+                    >
+                      {clsCoverage.classifiedDocuments} labeled · {clsCoverage.otherDocuments} other
+                      · {clsCoverage.unknownDocuments + clsCoverage.unclassifiedDocuments}{' '}
+                      unclassified · {clsCoverage.hiddenClutterCount} clutter ·{' '}
+                      {clsCoverage.overriddenDocuments} overridden
+                      {clsProgress?.coverageRefreshing ? ' (Refreshing…)' : ''}
+                    </span>
+                  )}
+                </div>
+
+                <div className="documents-ocr-model-actions">
+                  {!isClsRunning && !isClsPausedOrInterrupted && (
+                    <>
+                      <button
+                        type="button"
+                        className="btn btn-primary"
+                        data-testid="documents-classify-start-btn"
+                        onClick={() =>
+                          void docs.startClassification('unclassified_or_stale', false)
+                        }
+                      >
+                        Suggest categories
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        data-testid="documents-classify-reclassify-btn"
+                        onClick={() => void docs.startClassification('all', true)}
+                      >
+                        Review categories again
+                      </button>
+                    </>
+                  )}
+                  {isClsRunning && (
+                    <>
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        data-testid="documents-classify-pause-btn"
+                        onClick={() => void docs.pauseClassification()}
+                      >
+                        Pause Classification
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        data-testid="documents-classify-cancel-btn"
+                        onClick={() => void docs.cancelClassification()}
+                      >
+                        Cancel Classification
+                      </button>
+                    </>
+                  )}
+                  {isClsPausedOrInterrupted && (
+                    <>
+                      <button
+                        type="button"
+                        className="btn btn-primary"
+                        data-testid="documents-classify-resume-btn"
+                        onClick={() => void docs.resumeClassification()}
+                      >
+                        Resume Classification
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        data-testid="documents-classify-cancel-btn"
+                        onClick={() => void docs.cancelClassification()}
+                      >
+                        Cancel Classification
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+
+              {clsProgress && clsProgress.status !== 'idle' && (
+                <div
+                  className="documents-ocr-coverage-row"
+                  data-testid="documents-classify-progress"
+                  role="status"
+                >
+                  <span>
+                    Classification ({clsProgress.scopeKind ?? 'all'}): {clsProgress.processedItems}/
+                    {clsProgress.totalItems} processed · {clsProgress.classifiedItems} labeled ·{' '}
+                    {clsProgress.otherItems} other · {clsProgress.unknownItems} unknown ·{' '}
+                    {clsProgress.clutterItems} clutter
+                    {clsProgress.reusedItems > 0 ? ` · ${clsProgress.reusedItems} reused` : ''}
+                    {clsProgress.skippedStaleItems > 0
+                      ? ` · ${clsProgress.skippedStaleItems} stale skipped`
+                      : ''}
+                    {clsProgress.failedItems > 0 ? ` · ${clsProgress.failedItems} failed` : ''}
+                  </span>
+                </div>
+              )}
+
+              {docs.classificationActionError && (
+                <div
+                  className="notice notice-error"
+                  role="alert"
+                  data-testid="doc-classify-error-notice"
+                >
+                  <strong>Classification error:</strong> {docs.classificationActionError}
+                </div>
+              )}
+            </div>
+
+            {ocrProgress && ocrProgress.status !== 'idle' && (
+              <div
+                className="documents-extraction-banner"
+                data-testid="documents-ocr-progress"
+                role="status"
+              >
+                <div className="documents-extraction-banner-main">
+                  <span className="documents-extraction-status-title">
+                    Offline OCR ({ocrProgress.scopeKind ?? 'ocr_needed'}):{' '}
+                    <strong>{ocrProgress.status}</strong> — {ocrProgress.processedItems}/
+                    {ocrProgress.totalItems} processed
+                    {ocrProgress.extractedItems > 0
+                      ? ` · ${ocrProgress.extractedItems} extracted`
+                      : ''}
+                    {ocrProgress.noTextItems > 0 ? ` · ${ocrProgress.noTextItems} no text` : ''}
+                    {ocrProgress.reusedItems > 0 ? ` · ${ocrProgress.reusedItems} reused` : ''}
+                    {ocrProgress.skippedStaleItems > 0
+                      ? ` · ${ocrProgress.skippedStaleItems} stale skipped`
+                      : ''}
+                    {ocrProgress.passwordProtectedItems > 0
+                      ? ` · ${ocrProgress.passwordProtectedItems} password protected`
+                      : ''}
+                    {ocrProgress.unsupportedItems > 0
+                      ? ` · ${ocrProgress.unsupportedItems} unsupported`
+                      : ''}
+                    {ocrProgress.failedItems > 0 ? ` · ${ocrProgress.failedItems} failed` : ''}
+                    {ocrProgress.truncatedItems > 0
+                      ? ` · ${ocrProgress.truncatedItems} truncated`
+                      : ''}
+                  </span>
+                  {ocrProgress.lastError && (
+                    <span className="documents-ocr-last-error">{ocrProgress.lastError}</span>
+                  )}
+                  {ocrProgress.totalItems > 0 && (
+                    <progress
+                      className="documents-progress-bar"
+                      value={ocrProgress.processedItems}
+                      max={ocrProgress.totalItems}
+                      aria-label="Document OCR progress"
+                    />
+                  )}
+                </div>
+                <div className="documents-extraction-actions">
+                  {isOcrRunning && (
+                    <>
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        data-testid="ocr-pause-btn"
+                        onClick={() => void docs.pauseOcr()}
+                      >
+                        Pause OCR
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        data-testid="ocr-cancel-btn"
+                        onClick={() => void docs.cancelOcr()}
+                      >
+                        Cancel OCR
+                      </button>
+                    </>
+                  )}
+                  {isOcrPausedOrInterrupted && (
+                    <>
+                      <button
+                        type="button"
+                        className="btn btn-primary"
+                        data-testid="ocr-resume-btn"
+                        onClick={() => void docs.resumeOcr()}
+                      >
+                        Resume OCR
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        data-testid="ocr-cancel-btn"
+                        onClick={() => void docs.cancelOcr()}
+                      >
+                        Cancel OCR
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* Stage 7D: Offline Document Semantic Search & Indexing */}
+            <div
+              className="documents-semantic-panel"
+              data-testid="documents-semantic-panel"
+              aria-label="Offline Document Semantic Search"
+            >
+              <div className="documents-ocr-panel-row">
+                <div className="documents-ocr-model-summary">
+                  <strong>Search document contents</strong>
+                  <span
+                    className="documents-ocr-model-badge"
+                    data-testid="doc-semantic-model-state-badge"
+                  >
+                    {docSemModel ? docSemModel.state : 'unavailable'}
+                  </span>
+                  {docSemModel && (
+                    <span className="documents-ocr-model-meta">
+                      {docSemModel.modelId}
+                      {isDocSemModelBusy && docSemModel.totalBytes > 0
+                        ? ` — ${formatBytes(docSemModel.downloadedBytes)} / ${formatBytes(docSemModel.totalBytes)}${docSemModel.currentFile ? ` (${docSemModel.currentFile})` : ''}`
+                        : ''}
+                    </span>
+                  )}
+                </div>
+
+                <div className="documents-ocr-model-actions">
+                  {isDocSemModelBusy ? (
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      data-testid="doc-semantic-model-cancel-btn"
+                      onClick={() => void docs.cancelDocSemanticModel()}
+                    >
+                      Cancel Model Setup
+                    </button>
+                  ) : (
+                    <>
+                      {!isDocSemModelReady && (
+                        <button
+                          type="button"
+                          className="btn btn-primary"
+                          data-testid="doc-semantic-model-download-btn"
+                          onClick={() => void docs.downloadDocSemanticModel()}
+                        >
+                          Set up content search
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        data-testid="doc-semantic-model-import-btn"
+                        onClick={() => void docs.importDocSemanticModel()}
+                      >
+                        {isDocSemModelReady ? 'Re-import Model Folder' : 'Import Model Folder'}
+                      </button>
+                    </>
+                  )}
+
+                  {isDocSemModelReady && !isDocSemRunning && !isDocSemPausedOrInterrupted && (
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      data-testid="doc-semantic-index-start-btn"
+                      onClick={() =>
+                        void docs.startDocSemanticIndexing(
+                          hasActiveFilter ? 'filtered' : 'unindexed_or_stale'
+                        )
+                      }
+                    >
+                      {hasActiveFilter
+                        ? 'Prepare filtered documents'
+                        : 'Prepare documents for search'}
+                    </button>
+                  )}
+                  {isDocSemRunning && (
+                    <>
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        data-testid="doc-semantic-index-pause-btn"
+                        onClick={() => void docs.pauseDocSemanticIndexing()}
+                      >
+                        Pause Indexing
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        data-testid="doc-semantic-index-cancel-btn"
+                        onClick={() => void docs.cancelDocSemanticIndexing()}
+                      >
+                        Cancel Indexing
+                      </button>
+                    </>
+                  )}
+                  {isDocSemPausedOrInterrupted && (
+                    <>
+                      <button
+                        type="button"
+                        className="btn btn-primary"
+                        data-testid="doc-semantic-index-resume-btn"
+                        onClick={() => void docs.resumeDocSemanticIndexing()}
+                      >
+                        Resume Indexing
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        data-testid="doc-semantic-index-cancel-btn"
+                        onClick={() => void docs.cancelDocSemanticIndexing()}
+                      >
+                        Cancel Indexing
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+
+              {docSemModel?.errorMessage && (
+                <div className="notice notice-error" role="alert">
+                  {docSemModel.errorMessage}
+                </div>
+              )}
+              {docs.docSemanticModelActionError && (
+                <div className="notice notice-error" role="alert">
+                  {docs.docSemanticModelActionError}
+                </div>
+              )}
+              {docs.docSemanticIndexError && (
+                <div className="notice notice-error" role="alert">
+                  {docs.docSemanticIndexError}
+                </div>
+              )}
+
+              {docSemProgress && (
+                <div className="documents-ocr-coverage-row" data-testid="doc-semantic-coverage">
+                  {docSemProgress.coverageReady && docSemCoverage ? (
+                    <span>
+                      Semantic index: {docSemCoverage.indexedDocuments} docs (
+                      {docSemCoverage.indexedTracks} tracks) · {docSemCoverage.unindexedTracks}{' '}
+                      unindexed
+                      {docSemCoverage.staleTracks > 0
+                        ? ` · ${docSemCoverage.staleTracks} stale`
+                        : ''}
+                      {docSemCoverage.truncatedTracks > 0
+                        ? ` · ${docSemCoverage.truncatedTracks} partial`
+                        : ''}
+                      {docSemCoverage.corruptChunks > 0
+                        ? ` · ${docSemCoverage.corruptChunks} corrupt chunks excluded`
+                        : ''}
+                      {docSemProgress.coverageRefreshing ? ' · refreshing…' : ''}
+                    </span>
+                  ) : (
+                    <span>Semantic coverage: loading…</span>
+                  )}
+                  {docSemProgress.status !== 'idle' && (
+                    <span data-testid="doc-semantic-job-status">
+                      Job: <strong>{docSemProgress.status}</strong> ({docSemProgress.processedItems}
+                      /{docSemProgress.totalItems})
+                    </span>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+        </details>
       )}
     </section>
   )

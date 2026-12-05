@@ -51,8 +51,18 @@ describe('Stage 7D Slice 3 — DocumentsPanel Semantic Search & Indexing UI', ()
   beforeEach(() => {
     window.api = {
       getDocumentsPage: vi.fn().mockResolvedValue({
-        items: [],
-        totalCount: 0,
+        items: [
+          {
+            fileLocationId: 10,
+            fileName: 'scan.pdf',
+            originalPath: 'D:\\docs\\scan.pdf',
+            extension: '.pdf',
+            byteSize: 1024,
+            filesystemMtimeMs: 1000,
+            extractionStatus: 'extracted'
+          }
+        ],
+        totalCount: 1,
         offset: 0,
         limit: 50
       }),

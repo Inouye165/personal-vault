@@ -80,8 +80,9 @@ describe('Stage 7A — DocumentsPanel UI', () => {
       expect(screen.getByText('tax_receipt_2025.pdf')).toBeInTheDocument()
     })
     expect(screen.getByText('Not extracted')).toBeInTheDocument()
-    expect(screen.getByText(/no rescan required/i)).toBeInTheDocument()
-    expect(screen.getByText(/local read-only text extraction supports/i)).toBeInTheDocument()
+    expect(screen.getByRole('searchbox', { name: 'Filter documents by filename' })).toBeVisible()
+    expect(screen.getByText('Document tools')).toBeVisible()
+    expect(screen.getByTestId('documents-ocr-panel')).not.toBeVisible()
 
     // Select document and verify detail drawer shows explicit Unknown and provenance
     fireEvent.click(screen.getByRole('button', { name: /tax_receipt_2025\.pdf/i }))
@@ -270,6 +271,7 @@ describe('Stage 7A — DocumentsPanel UI', () => {
   })
 
   it('shows confirmed empty state and error state honestly', async () => {
+    const chooseFolders = vi.fn()
     const getDocumentsPage = vi
       .fn()
       .mockRejectedValueOnce(new Error('Catalog read failed'))
@@ -291,7 +293,22 @@ describe('Stage 7A — DocumentsPanel UI', () => {
       })
     }
 
-    render(<DocumentsPanel />)
+    render(
+      <DocumentsPanel
+        scanJobs={{
+          job: null,
+          selectedRoots: [],
+          actionError: null,
+          onSelectRoots: chooseFolders,
+          onStartScan: vi.fn(),
+          onPauseScan: vi.fn(),
+          onResumeScan: vi.fn(),
+          onCancelScan: vi.fn(),
+          onClearRoots: vi.fn(),
+          onClearJob: vi.fn()
+        }}
+      />
+    )
 
     await waitFor(() => {
       expect(screen.getByRole('alert')).toHaveTextContent('Catalog read failed')
@@ -300,8 +317,12 @@ describe('Stage 7A — DocumentsPanel UI', () => {
     fireEvent.click(screen.getByRole('button', { name: /Retry/i }))
 
     await waitFor(() => {
-      expect(screen.getByText(/No documents have been cataloged yet/i)).toBeInTheDocument()
+      expect(screen.getByRole('heading', { name: 'No documents yet' })).toBeVisible()
+      expect(screen.queryByRole('searchbox')).not.toBeInTheDocument()
+      expect(screen.queryByText('Document tools')).not.toBeInTheDocument()
     })
+    fireEvent.click(screen.getByRole('button', { name: 'Choose folders' }))
+    expect(chooseFolders).toHaveBeenCalledOnce()
   })
 
   it('supports extension facet pagination and narrow-viewport modal Escape close', async () => {

@@ -140,7 +140,7 @@ export function App() {
             currentTab === 'photos' && <PhotosPanel scanJobs={scanPanelProps} />}
           {state.phase === 'ready' &&
             state.vaultStatus.sourceCount > 0 &&
-            currentTab === 'documents' && <DocumentsPanel />}
+            currentTab === 'documents' && <DocumentsPanel scanJobs={scanPanelProps} />}
           {state.phase === 'ready' &&
             state.vaultStatus.sourceCount > 0 &&
             currentTab === 'duplicates' && <DuplicateReviewPanel />}
