@@ -406,6 +406,263 @@ function getDestinationEncryptionLabel(
   return 'Anyone with access to this folder can open these files'
 }
 
+type DestinationCardStatusKind =
+  | 'checking'
+  | 'unable_to_check'
+  | 'disconnected'
+  | 'saved_unverified'
+  | 'verified'
+  | 'existing_backup'
+  | 'empty'
+  | 'unchecked_remote'
+
+interface DestinationCardState {
+  readonly kind: DestinationCardStatusKind
+  readonly title: string
+  readonly description: string
+  readonly statusText: string
+  readonly badgeClassName: string
+  readonly badgeText: string
+  readonly canContinue: boolean
+  readonly showRetryCheck: boolean
+}
+
+function resolveDestinationCardState(
+  dest: BackupDestinationRecordDto,
+  statusInfo: BackupDestinationStatusDto | null,
+  ctx: {
+    readonly isSelected: boolean
+    readonly isDriveConnected: boolean
+    readonly gdriveAuthStatus: string | undefined
+    readonly repoLoadState: 'idle' | 'loading' | 'loaded' | 'error'
+    readonly repoLoadTargetKey: string
+    readonly repoLoadError: string | null
+    readonly recoveryPoints: readonly BackupRecoveryPointSummary[]
+    readonly jobs: readonly BackupJobRecordDto[]
+    readonly hasRecoveryListApi: boolean
+  }
+): DestinationCardState {
+  const title =
+    dest.kind === 'google_drive'
+      ? dest.name
+      : (statusInfo?.displayLabel ?? getDestinationLocationLabel(dest))
+  const description =
+    dest.kind === 'google_drive'
+      ? 'Folder in your Google Drive'
+      : getDestinationTypeLabel(dest, statusInfo)
+
+  const latestDestJob = ctx.jobs.find((j) => j.destinationId === dest.id) ?? null
+  const isSavedUnverified = Boolean(
+    latestDestJob &&
+    latestDestJob.status === 'completed' &&
+    latestDestJob.verifiedAtMs == null &&
+    !dest.verifiedSnapshots?.[latestDestJob.snapshotId] &&
+    dest.lastVerifiedSnapshotId !== latestDestJob.snapshotId
+  )
+  const isVerified = dest.lastVerifiedSnapshotId !== null && dest.lastVerifiedAtMs !== null
+  const freshness: BackupFreshnessStatusDto =
+    statusInfo?.freshnessStatus ?? (isVerified ? 'unknown' : 'never_backed_up')
+  const freshnessMeta = getFreshnessBadgeMeta(freshness)
+
+  if (dest.kind === 'google_drive') {
+    if (!ctx.isDriveConnected || ctx.gdriveAuthStatus === 'expired') {
+      return {
+        kind: 'disconnected',
+        title,
+        description,
+        statusText: 'Sign in to Google Drive to check this folder.',
+        badgeClassName: 'backup-step-status backup-step-status-error',
+        badgeText: 'Sign-in needed',
+        canContinue: false,
+        showRetryCheck: false
+      }
+    }
+    if (isSavedUnverified) {
+      return {
+        kind: 'saved_unverified',
+        title,
+        description,
+        statusText: 'Backup saved, waiting to be checked.',
+        badgeClassName: 'backup-step-status backup-step-status-action',
+        badgeText: 'Waiting for check',
+        canContinue: true,
+        showRetryCheck: false
+      }
+    }
+    if (isVerified) {
+      const verifiedLabel = formatTimestamp(dest.lastVerifiedAtMs)
+      return {
+        kind: 'verified',
+        title,
+        description,
+        statusText:
+          freshness === 'up_to_date'
+            ? `Up to date · Last verified ${verifiedLabel}`
+            : freshness === 'changes_to_back_up'
+              ? `Changes to back up · Last verified ${verifiedLabel}`
+              : `Last verified ${verifiedLabel}`,
+        badgeClassName: freshnessMeta.className,
+        badgeText:
+          freshness === 'up_to_date' || freshness === 'changes_to_back_up'
+            ? freshnessMeta.label
+            : 'Verified',
+        canContinue: true,
+        showRetryCheck: false
+      }
+    }
+
+    const destKey = dest.targetPath ? `gdrive:${dest.targetPath}` : ''
+    if (ctx.isSelected && ctx.hasRecoveryListApi && destKey) {
+      if (
+        ctx.repoLoadTargetKey !== destKey ||
+        ctx.repoLoadState === 'loading' ||
+        ctx.repoLoadState === 'idle'
+      ) {
+        return {
+          kind: 'checking',
+          title,
+          description,
+          statusText: 'Checking this folder…',
+          badgeClassName: 'backup-step-status backup-step-status-neutral',
+          badgeText: 'Checking…',
+          canContinue: false,
+          showRetryCheck: false
+        }
+      }
+      if (ctx.repoLoadState === 'error') {
+        return {
+          kind: 'unable_to_check',
+          title,
+          description,
+          statusText: ctx.repoLoadError
+            ? `Could not check this folder: ${ctx.repoLoadError}`
+            : 'Could not check this folder.',
+          badgeClassName: 'backup-step-status backup-step-status-error',
+          badgeText: 'Check failed',
+          canContinue: false,
+          showRetryCheck: true
+        }
+      }
+      if (ctx.recoveryPoints.some((rp) => rp.isComplete)) {
+        return {
+          kind: 'existing_backup',
+          title,
+          description,
+          statusText:
+            'Older backup found. You can enter its key or start a new backup in the next step.',
+          badgeClassName: 'backup-step-status backup-step-status-neutral',
+          badgeText: 'Older backup found',
+          canContinue: true,
+          showRetryCheck: false
+        }
+      }
+      return {
+        kind: 'empty',
+        title,
+        description,
+        statusText: 'No backup here yet. You’ll create a recovery key in the next step.',
+        badgeClassName: 'backup-step-status backup-step-status-upcoming',
+        badgeText: 'No backup here yet',
+        canContinue: true,
+        showRetryCheck: false
+      }
+    }
+
+    if (!ctx.hasRecoveryListApi) {
+      return {
+        kind: 'empty',
+        title,
+        description,
+        statusText: 'No backup here yet. You’ll create a recovery key in the next step.',
+        badgeClassName: 'backup-step-status backup-step-status-upcoming',
+        badgeText: 'No backup here yet',
+        canContinue: true,
+        showRetryCheck: false
+      }
+    }
+
+    return {
+      kind: 'unchecked_remote',
+      title,
+      description,
+      statusText: 'Choose this folder to check what’s inside.',
+      badgeClassName: 'backup-step-status backup-step-status-neutral',
+      badgeText: 'Not checked yet',
+      canContinue: false,
+      showRetryCheck: false
+    }
+  }
+
+  // Local / USB destinations
+  if (statusInfo?.isConnected === false) {
+    return {
+      kind: 'disconnected',
+      title,
+      description,
+      statusText: 'Connect this drive to check.',
+      badgeClassName: 'backup-step-status backup-step-status-error',
+      badgeText: 'Disconnected',
+      canContinue: true,
+      showRetryCheck: false
+    }
+  }
+  if (isSavedUnverified) {
+    return {
+      kind: 'saved_unverified',
+      title,
+      description,
+      statusText: 'Backup saved, waiting to be checked.',
+      badgeClassName: 'backup-step-status backup-step-status-action',
+      badgeText: 'Waiting for check',
+      canContinue: true,
+      showRetryCheck: false
+    }
+  }
+  if (isVerified) {
+    const verifiedLabel = formatTimestamp(dest.lastVerifiedAtMs)
+    return {
+      kind: 'verified',
+      title,
+      description,
+      statusText: `Last verified ${verifiedLabel}`,
+      badgeClassName: freshnessMeta.className,
+      badgeText: freshnessMeta.label,
+      canContinue: true,
+      showRetryCheck: false
+    }
+  }
+  const localKey = dest.targetPath ? `dir:${dest.targetPath}` : ''
+  if (
+    ctx.isSelected &&
+    ctx.hasRecoveryListApi &&
+    localKey &&
+    ctx.repoLoadTargetKey === localKey &&
+    ctx.repoLoadState === 'loaded' &&
+    ctx.recoveryPoints.some((rp) => rp.isComplete)
+  ) {
+    return {
+      kind: 'existing_backup',
+      title,
+      description,
+      statusText: 'Older backup found in this folder.',
+      badgeClassName: 'backup-step-status backup-step-status-neutral',
+      badgeText: 'Older backup found',
+      canContinue: true,
+      showRetryCheck: false
+    }
+  }
+  return {
+    kind: 'empty',
+    title,
+    description,
+    statusText: 'No backup here yet.',
+    badgeClassName: 'backup-step-status backup-step-status-upcoming',
+    badgeText: 'No backup here yet',
+    canContinue: true,
+    showRetryCheck: false
+  }
+}
+
 function getDestinationTargetKey(
   dest: BackupDestinationRecordDto | null | undefined,
   repoDir: string
@@ -1130,8 +1387,18 @@ export function BackupRestorePanel({
   const [newSeparateFolderName, setNewSeparateFolderName] = useState<string>('')
   const [showEditSeparateFolderName, setShowEditSeparateFolderName] = useState<boolean>(false)
   const [isCreatingSeparateFolder, setIsCreatingSeparateFolder] = useState<boolean>(false)
+  const [separateFolderLookupState, setSeparateFolderLookupState] = useState<
+    'idle' | 'loading' | 'loaded' | 'error'
+  >('idle')
+  const [separateFolderLookupError, setSeparateFolderLookupError] = useState<string | null>(null)
+  const [separateFolderCollision, setSeparateFolderCollision] = useState<{
+    readonly existingName: string
+    readonly suggestedName: string
+  } | null>(null)
   const [separateFolderError, setSeparateFolderError] = useState<string | null>(null)
   const [separateFolderConfirm, setSeparateFolderConfirm] = useState<string | null>(null)
+  const separateFolderLookupSeqRef = useRef(0)
+  const creatingSeparateFolderRef = useRef(false)
   const [backupKeyCheckStatus, setBackupKeyCheckStatus] = useState<
     'not_checked' | 'checking' | 'verified' | 'wrong_key' | 'connection_failed' | 'backup_damaged'
   >('not_checked')
@@ -1482,6 +1749,10 @@ export function BackupRestorePanel({
     setBackupKeyCheckError(null)
     setBackupKeyCheckDetail(null)
     setShowBackupKeyErrorDetails(false)
+    separateFolderLookupSeqRef.current += 1
+    setSeparateFolderLookupState('idle')
+    setSeparateFolderLookupError(null)
+    setSeparateFolderCollision(null)
     setSeparateFolderError(null)
     setSeparateFolderConfirm(null)
     setVerificationFailure(null)
@@ -2477,8 +2748,56 @@ export function BackupRestorePanel({
     }
   }
 
+  const prepareStartNewSeparateDriveBackup = async (options?: {
+    readonly preserveCurrentName?: boolean
+  }): Promise<void> => {
+    setDriveExistingKeyChoice('separate')
+    setKeyStepError(null)
+    setBackupKeyCheckError(null)
+    setSeparateFolderError(null)
+    setSeparateFolderCollision(null)
+    setSeparateFolderLookupError(null)
+    if (!options?.preserveCurrentName) {
+      setShowEditSeparateFolderName(false)
+    }
+    if (typeof window.api?.listGoogleDriveFolders !== 'function') {
+      setSeparateFolderLookupState('loaded')
+      setNewSeparateFolderName((curr) =>
+        options?.preserveCurrentName && curr.trim()
+          ? curr
+          : suggestUniqueDriveFolderName(destinationsRef.current, gdriveFolders)
+      )
+      return
+    }
+    const seq = ++separateFolderLookupSeqRef.current
+    setSeparateFolderLookupState('loading')
+    try {
+      const freshFolders = await window.api.listGoogleDriveFolders({})
+      if (seq !== separateFolderLookupSeqRef.current) return
+      setGdriveFolders(freshFolders)
+      const suggested = suggestUniqueDriveFolderName(destinationsRef.current, freshFolders)
+      setNewSeparateFolderName((curr) => {
+        if (options?.preserveCurrentName && curr.trim()) {
+          const exists = freshFolders.some(
+            (f) => f.name.trim().toLowerCase() === curr.trim().toLowerCase()
+          )
+          if (!exists) return curr
+        }
+        return suggested
+      })
+      setSeparateFolderLookupState('loaded')
+    } catch {
+      if (seq !== separateFolderLookupSeqRef.current) return
+      setSeparateFolderLookupState('error')
+      setSeparateFolderLookupError(
+        'Could not check your Google Drive folders to pick an unused folder name. Try again once Google Drive is reachable.'
+      )
+    }
+  }
+
   const handleStartNewSeparateDriveBackup = async (): Promise<void> => {
     if (
+      creatingSeparateFolderRef.current ||
       typeof window.api?.createGoogleDriveFolder !== 'function' ||
       typeof window.api?.configureBackupDestination !== 'function'
     ) {
@@ -2489,6 +2808,10 @@ export function BackupRestorePanel({
       setSeparateFolderError('Enter a name for the new Google Drive folder.')
       return
     }
+    creatingSeparateFolderRef.current = true
+    separateFolderLookupSeqRef.current += 1
+    setSeparateFolderLookupError(null)
+    setSeparateFolderCollision(null)
     setSeparateFolderError(null)
     setSeparateFolderConfirm(null)
     setKeyStepError(null)
@@ -2497,26 +2820,52 @@ export function BackupRestorePanel({
     try {
       let folder: BackupGoogleDriveFolderDto | null = null
       let reusedExistingEmpty = false
-      const existingFolders =
-        typeof window.api?.listGoogleDriveFolders === 'function'
-          ? await window.api.listGoogleDriveFolders({})
-          : gdriveFolders
+      let existingFolders: readonly BackupGoogleDriveFolderDto[] = gdriveFolders
+      if (typeof window.api?.listGoogleDriveFolders === 'function') {
+        try {
+          existingFolders = await window.api.listGoogleDriveFolders({})
+          setGdriveFolders(existingFolders)
+          setSeparateFolderLookupState('loaded')
+        } catch {
+          setSeparateFolderLookupState('error')
+          setSeparateFolderLookupError(
+            'Could not check your Google Drive folders before creating a new folder. Try again once connected.'
+          )
+          return
+        }
+      }
+
       const matchingFolder = existingFolders.find(
         (f) => f.name.trim().toLowerCase() === trimmed.toLowerCase()
       )
       if (matchingFolder) {
-        if (typeof window.api?.listRecoveryPoints === 'function') {
-          const check = await window.api.listRecoveryPoints({
+        const suggested = suggestUniqueDriveFolderName(destinationsRef.current, existingFolders)
+        if (typeof window.api?.listRecoveryPoints !== 'function') {
+          setSeparateFolderCollision({ existingName: trimmed, suggestedName: suggested })
+          setSeparateFolderError(
+            `‘${trimmed}’ already exists in Google Drive. Choose another folder name so existing files stay untouched.`
+          )
+          return
+        }
+        let check: Awaited<ReturnType<NonNullable<typeof window.api>['listRecoveryPoints']>>
+        try {
+          check = await window.api.listRecoveryPoints({
             destinationKind: 'google_drive',
             driveFolderId: matchingFolder.id
           })
-          if (check.recoveryPoints.some((rp) => rp.isComplete)) {
-            const suggested = suggestUniqueDriveFolderName(destinationsRef.current, existingFolders)
-            setSeparateFolderError(
-              `‘${trimmed}’ already contains an older backup. Choose a different folder name (for example, ‘${suggested}’) so the older backup stays intact.`
-            )
-            return
-          }
+        } catch {
+          setSeparateFolderCollision({ existingName: trimmed, suggestedName: suggested })
+          setSeparateFolderError(
+            `‘${trimmed}’ already exists in Google Drive, and Personal Vault could not check if it is empty. Try another name or try again.`
+          )
+          return
+        }
+        if (check.recoveryPoints.some((rp) => rp.isComplete) || check.repositoryId !== null) {
+          setSeparateFolderCollision({ existingName: trimmed, suggestedName: suggested })
+          setSeparateFolderError(
+            `‘${trimmed}’ already contains an older backup. Your older backup stays untouched—choose a different folder name.`
+          )
+          return
         }
         folder = matchingFolder
         reusedExistingEmpty = true
@@ -2573,6 +2922,7 @@ export function BackupRestorePanel({
         err instanceof Error ? err.message : 'Could not create the new Google Drive folder.'
       )
     } finally {
+      creatingSeparateFolderRef.current = false
       setIsCreatingSeparateFolder(false)
     }
   }
@@ -2605,6 +2955,21 @@ export function BackupRestorePanel({
     setDriveError(null)
     setIsBusy(true)
     try {
+      if (typeof window.api?.listGoogleDriveFolders === 'function') {
+        const freshFolders = await window.api.listGoogleDriveFolders({})
+        setGdriveFolders(freshFolders)
+        const existingMatch = freshFolders.find(
+          (f) => f.name.trim().toLowerCase() === trimmed.toLowerCase()
+        )
+        if (existingMatch) {
+          setSelectedDriveFolderId(existingMatch.id)
+          const suggested = suggestUniqueDriveFolderName(destinationsRef.current, freshFolders)
+          setSettingsError(
+            `‘${existingMatch.name}’ already exists in Google Drive. Pick it from the list above or enter a different name (such as ‘${suggested}’).`
+          )
+          return
+        }
+      }
       const folder = await window.api.createGoogleDriveFolder({ name: trimmed })
       setGdriveFolders((prev) => [folder, ...prev.filter((f) => f.id !== folder.id)])
       setSelectedDriveFolderId(folder.id)
@@ -2646,6 +3011,12 @@ export function BackupRestorePanel({
       repoDirRef.current = ''
       setRepoDir('')
       currentTargetKeyRef.current = dest.targetPath ? `gdrive:${dest.targetPath}` : ''
+      if (dest.targetPath && isDriveConnected) {
+        void loadRecoveryPointsForTarget({
+          destinationKind: 'google_drive',
+          driveFolderId: dest.targetPath
+        })
+      }
     } else if (dest.targetPath) {
       repoDirRef.current = dest.targetPath
       setRepoDir(dest.targetPath)
@@ -2770,9 +3141,9 @@ export function BackupRestorePanel({
                 type="button"
                 className="btn btn-secondary"
                 onClick={() => {
-                  setDriveExistingKeyChoice('separate')
                   setBackupWizardStep('recovery_key')
                   focusBackupStepHeading('recovery_key')
+                  void prepareStartNewSeparateDriveBackup()
                 }}
               >
                 Start a separate backup
@@ -4297,7 +4668,30 @@ export function BackupRestorePanel({
         backupRecoverySecret.trim().length > 0 &&
         (!hasExistingBackupKeyCheckApi || isBackupKeyVerifiedForTarget))
   )
-  const canContinueFromStep1 = Boolean(hasSavedDestination && !savedLocalOverlapError)
+  const selectedDestCardState = selectedDestination
+    ? resolveDestinationCardState(
+        selectedDestination,
+        destinationStatusById.get(selectedDestination.id) ?? null,
+        {
+          isSelected: true,
+          isDriveConnected,
+          gdriveAuthStatus: gdriveAuth?.status,
+          repoLoadState,
+          repoLoadTargetKey,
+          repoLoadError,
+          recoveryPoints,
+          jobs,
+          hasRecoveryListApi
+        }
+      )
+    : null
+  const canContinueFromStep1 = Boolean(
+    hasSavedDestination &&
+    !savedLocalOverlapError &&
+    (includedDestinations.length !== 1 ||
+      !selectedDestCardState ||
+      selectedDestCardState.canContinue)
+  )
 
   const step3NeedsFirstTimeFolder = Boolean(!activeVault && copyableMissingCount > 0)
   const canUseRecommendedCopyFolder = Boolean(
@@ -4355,16 +4749,16 @@ export function BackupRestorePanel({
             ? useOwnKeyPhrase
               ? 'key_entered'
               : 'done'
-            : 'action_needed'
+            : 'ready'
           : driveExistingKeyChoice === 'separate'
-            ? 'action_needed'
+            ? 'ready'
             : hasExistingBackupKeyCheckApi
               ? isBackupKeyVerifiedForTarget
                 ? 'key_verified'
-                : 'action_needed'
+                : 'ready'
               : backupRecoverySecret.trim()
                 ? 'key_entered'
-                : 'action_needed'
+                : 'ready'
 
   const combinedEstimatedBytes = backupSummary
     ? backupSummary.estimatedTotalBytes + (backupSummary.unimportedLogicalBytes ?? 0)
@@ -4387,11 +4781,6 @@ export function BackupRestorePanel({
     }
     return 'Back up library information'
   }, [unavailableCount, saveableMediaCount, backupSummary, typedIncludedAllLabel])
-
-  const activeDriveDestination =
-    destinations.find((d) => d.kind === 'google_drive' && d.id === selectedDestId) ??
-    destinations.find((d) => d.kind === 'google_drive') ??
-    null
 
   const historyItems = useMemo(() => {
     if (!selectedDestination || !currentTargetKey) return []
@@ -4819,14 +5208,18 @@ export function BackupRestorePanel({
             <div className="backup-location-cards" role="list">
               {visibleDestinations.map((dest) => {
                 const statusInfo = destinationStatusById.get(dest.id) ?? null
-                const friendlyLabel = statusInfo?.displayLabel ?? getDestinationLocationLabel(dest)
-                const typeLabel = getDestinationTypeLabel(dest, statusInfo)
-                const freshness: BackupFreshnessStatusDto =
-                  statusInfo?.freshnessStatus ??
-                  (!dest.lastVerifiedSnapshotId || !dest.lastVerifiedAtMs
-                    ? 'never_backed_up'
-                    : 'unknown')
-                const freshnessBadge = getFreshnessBadgeMeta(freshness)
+                const isSelected = context === 'step1' && selectedDestId === dest.id
+                const cardState = resolveDestinationCardState(dest, statusInfo, {
+                  isSelected,
+                  isDriveConnected,
+                  gdriveAuthStatus: gdriveAuth?.status,
+                  repoLoadState,
+                  repoLoadTargetKey,
+                  repoLoadError,
+                  recoveryPoints,
+                  jobs,
+                  hasRecoveryListApi
+                })
                 const latestDestJob = jobs.find((j) => j.destinationId === dest.id) ?? null
                 const jobStatus = statusInfo?.latestJobStatus ?? latestDestJob?.status ?? null
                 const jobId = statusInfo?.latestJobId ?? latestDestJob?.id ?? null
@@ -4835,12 +5228,22 @@ export function BackupRestorePanel({
                   jobStatus === 'interrupted' ||
                   jobStatus === 'queued_destination_unavailable'
                 const isDestFailed = jobStatus === 'failed' || jobStatus === 'abandoned'
-                const isSelected = context === 'step1' && selectedDestId === dest.id
                 const isDriveReconnectNeeded =
                   dest.kind === 'google_drive' && gdriveAuth?.status === 'expired'
                 const cardIssueSummary = statusInfo?.latestJobErrorMessage
                   ? sanitizeBackupOrRestoreError(statusInfo.latestJobErrorMessage, 'backup').summary
                   : null
+                const hasMultipleVisible = visibleDestinations.length > 1
+
+                const selectThisCard = (advanceAfterSelect: boolean): void => {
+                  handleSelectPrimaryDestination(dest)
+                  if (advanceAfterSelect) {
+                    const nextStep: BackupWizardStep =
+                      dest.encryptionMode === 'aes-256-gcm-v1' ? 'recovery_key' : 'review_backup'
+                    setBackupWizardStep(nextStep)
+                    focusBackupStepHeading(nextStep)
+                  }
+                }
 
                 return (
                   <div
@@ -4853,24 +5256,31 @@ export function BackupRestorePanel({
                   >
                     <div className="backup-location-card-main">
                       <div className="backup-location-card-title-row">
+                        {hasMultipleVisible && context === 'step1' && (
+                          <label className="backup-location-radio-label">
+                            <input
+                              type="radio"
+                              name="backup-primary-destination"
+                              aria-label={`Select ${cardState.title}`}
+                              checked={isSelected}
+                              onChange={() => selectThisCard(false)}
+                            />
+                          </label>
+                        )}
                         {dest.kind === 'google_drive' ? (
                           <Cloud size={16} aria-hidden="true" />
                         ) : (
                           <HardDrive size={16} aria-hidden="true" />
                         )}
-                        <strong>{friendlyLabel}</strong>
-                        <span className="backup-tag-pill backup-tag-optional">{typeLabel}</span>
-                        <span className={freshnessBadge.className}>{freshnessBadge.label}</span>
+                        <strong>{cardState.title}</strong>
                       </div>
 
                       <div className="backup-location-card-meta">
-                        {dest.lastVerifiedAtMs ? (
-                          <span>Last verified: {formatTimestamp(dest.lastVerifiedAtMs)}</span>
-                        ) : (
-                          <span>No verified backup yet</span>
-                        )}
-                        {' • '}
-                        <span>{getDestinationEncryptionLabel(dest, statusInfo)}</span>
+                        <span>{cardState.description}</span>
+                      </div>
+
+                      <div className="backup-location-card-meta" role="status">
+                        <span>{cardState.statusText}</span>
                       </div>
 
                       {dest.kind !== 'google_drive' && dest.targetPath && showBackupSettings && (
@@ -4912,48 +5322,49 @@ export function BackupRestorePanel({
                           <LogIn size={14} aria-hidden="true" /> Reconnect Google Drive
                         </button>
                       )}
+                      {cardState.showRetryCheck &&
+                        dest.kind === 'google_drive' &&
+                        dest.targetPath && (
+                          <button
+                            type="button"
+                            className="btn btn-secondary"
+                            disabled={isBusy}
+                            onClick={() => {
+                              if (dest.targetPath) {
+                                void loadRecoveryPointsForTarget({
+                                  destinationKind: 'google_drive',
+                                  driveFolderId: dest.targetPath
+                                })
+                              }
+                            }}
+                          >
+                            <RefreshCw size={14} aria-hidden="true" /> Try again
+                          </button>
+                        )}
                       {isDestResumable && jobId && (
                         <button
                           type="button"
                           className="btn btn-secondary"
                           disabled={isBusy}
-                          onClick={() => {
-                            handleSelectPrimaryDestination(dest)
-                            const nextStep: BackupWizardStep =
-                              dest.encryptionMode === 'aes-256-gcm-v1'
-                                ? 'recovery_key'
-                                : 'review_backup'
-                            setBackupWizardStep(nextStep)
-                            focusBackupStepHeading(nextStep)
-                          }}
+                          onClick={() => selectThisCard(true)}
                         >
                           <Play size={14} aria-hidden="true" /> Resume paused backup
                         </button>
                       )}
-                      <button
-                        type="button"
-                        className={isSelected ? 'btn btn-primary' : 'btn btn-secondary'}
-                        onClick={() => {
-                          handleSelectPrimaryDestination(dest)
-                          if (
-                            context === 'receipt' ||
-                            (!showBackupSettings && !savedLocalOverlapError)
-                          ) {
-                            const nextStep: BackupWizardStep =
-                              dest.encryptionMode === 'aes-256-gcm-v1'
-                                ? 'recovery_key'
-                                : 'review_backup'
-                            setBackupWizardStep(nextStep)
-                            focusBackupStepHeading(nextStep)
+                      {(context === 'receipt' || (hasMultipleVisible && !isSelected)) && (
+                        <button
+                          type="button"
+                          className="btn btn-secondary"
+                          onClick={() =>
+                            selectThisCard(
+                              context === 'receipt' ||
+                                (!showBackupSettings && !savedLocalOverlapError)
+                            )
                           }
-                        }}
-                      >
-                        {isSelected
-                          ? 'Selected'
-                          : context === 'receipt'
-                            ? 'Back up here'
-                            : 'Use this location'}
-                      </button>
+                        >
+                          {context === 'receipt' ? 'Back up here' : 'Use this location'}
+                        </button>
+                      )}
                     </div>
                   </div>
                 )
@@ -5466,12 +5877,6 @@ export function BackupRestorePanel({
                           Disconnecting signs Personal Vault out of Google Drive. Existing backups
                           in Google Drive stay safe and untouched.
                         </span>
-                        {activeDriveDestination && (
-                          <span>
-                            Your protected backup goes into a folder called ‘
-                            {activeDriveDestination.name}’ in your Google Drive.
-                          </span>
-                        )}
                       </div>
                     </div>
                   )}
@@ -6064,32 +6469,31 @@ export function BackupRestorePanel({
                   )}
 
                   {/* Primary Step 1 Continue button */}
-                  {canContinueFromStep1 && !showLocalSetupForm && !showBackupSettings && (
-                    <div className="backup-action-cluster">
-                      <button
-                        type="button"
-                        className="btn btn-primary"
-                        onClick={handleContinueFromStep1}
-                      >
-                        {needsRecoveryKey ? 'Continue to recovery key' : 'Continue'}
-                      </button>
-                      {isDriveConnected && selectedDestination?.kind === 'google_drive' && (
+                  {hasSavedDestination &&
+                    !savedLocalOverlapError &&
+                    !showLocalSetupForm &&
+                    !showBackupSettings && (
+                      <div className="backup-action-cluster">
                         <button
                           type="button"
-                          className="btn btn-secondary"
-                          disabled={isBusy}
-                          onClick={() => handleOpenFreshAddLocation('google_drive')}
+                          className="btn btn-primary"
+                          disabled={!canContinueFromStep1}
+                          onClick={handleContinueFromStep1}
                         >
-                          Choose a different Google Drive folder
+                          {needsRecoveryKey ? 'Continue to recovery key' : 'Continue'}
                         </button>
-                      )}
-                      {needsRecoveryKey && (
-                        <span className="backup-inline-hint">
-                          Google Drive backups need a recovery key to unlock them later.
-                        </span>
-                      )}
-                    </div>
-                  )}
+                        {isDriveConnected && selectedDestination?.kind === 'google_drive' && (
+                          <button
+                            type="button"
+                            className="backup-link-btn backup-quiet-action"
+                            disabled={isBusy}
+                            onClick={() => handleOpenFreshAddLocation('google_drive')}
+                          >
+                            Choose a different Google Drive folder
+                          </button>
+                        )}
+                      </div>
+                    )}
                 </div>
               </article>
             )}
@@ -6490,17 +6894,7 @@ export function BackupRestorePanel({
                                                 type="button"
                                                 className="btn btn-secondary"
                                                 onClick={() => {
-                                                  setDriveExistingKeyChoice('separate')
-                                                  setKeyStepError(null)
-                                                  setBackupKeyCheckError(null)
-                                                  setNewSeparateFolderName((curr) =>
-                                                    curr.trim()
-                                                      ? curr
-                                                      : suggestUniqueDriveFolderName(
-                                                          destinations,
-                                                          gdriveFolders
-                                                        )
-                                                  )
+                                                  void prepareStartNewSeparateDriveBackup()
                                                 }}
                                               >
                                                 Start a new backup
@@ -6551,16 +6945,7 @@ export function BackupRestorePanel({
                                   name="drive-existing-key-choice"
                                   checked={driveExistingKeyChoice === 'separate'}
                                   onChange={() => {
-                                    setDriveExistingKeyChoice('separate')
-                                    setKeyStepError(null)
-                                    setBackupKeyCheckError(null)
-                                    setSeparateFolderError(null)
-                                    setShowEditSeparateFolderName(false)
-                                    setNewSeparateFolderName((curr) =>
-                                      curr.trim()
-                                        ? curr
-                                        : suggestUniqueDriveFolderName(destinations, gdriveFolders)
-                                    )
+                                    void prepareStartNewSeparateDriveBackup()
                                   }}
                                 />
                                 <div>
@@ -6573,43 +6958,81 @@ export function BackupRestorePanel({
 
                               {driveExistingKeyChoice === 'separate' && (
                                 <div className="backup-step-body">
-                                  <div className="backup-action-cluster">
-                                    <span>
-                                      New Google Drive folder:{' '}
-                                      <strong>
-                                        {newSeparateFolderName ||
-                                          suggestUniqueDriveFolderName(destinations, gdriveFolders)}
-                                      </strong>
-                                    </span>
-                                    <button
-                                      type="button"
-                                      className="backup-link-btn"
-                                      aria-expanded={showEditSeparateFolderName}
-                                      onClick={() => setShowEditSeparateFolderName((prev) => !prev)}
-                                    >
-                                      {showEditSeparateFolderName
-                                        ? 'Hide name field'
-                                        : 'Change name'}
-                                    </button>
-                                  </div>
-
-                                  {showEditSeparateFolderName && (
-                                    <div className="backup-field-row">
-                                      <label style={{ flex: 1, minWidth: '220px' }}>
-                                        New Google Drive folder name
-                                        <input
-                                          type="text"
-                                          data-testid="new-drive-folder-name-input"
-                                          value={newSeparateFolderName}
-                                          onChange={(e) => {
-                                            setNewSeparateFolderName(e.target.value)
-                                            if (separateFolderError) setSeparateFolderError(null)
-                                          }}
-                                          placeholder="Personal Vault Backup 2"
-                                          style={{ width: '100%' }}
-                                        />
-                                      </label>
+                                  {separateFolderLookupState === 'loading' ? (
+                                    <div className="backup-quiet-note" role="status">
+                                      <Loader2 size={15} className="spin-icon" aria-hidden="true" />
+                                      <span>Checking your Google Drive folders…</span>
                                     </div>
+                                  ) : separateFolderLookupState === 'error' &&
+                                    separateFolderLookupError ? (
+                                    <div
+                                      className="backup-callout backup-callout-error"
+                                      role="alert"
+                                    >
+                                      <XCircle size={16} aria-hidden="true" />
+                                      <div className="backup-callout-content">
+                                        <span>{separateFolderLookupError}</span>
+                                        <div className="backup-action-cluster">
+                                          <button
+                                            type="button"
+                                            className="btn btn-secondary"
+                                            onClick={() =>
+                                              void prepareStartNewSeparateDriveBackup()
+                                            }
+                                          >
+                                            <RefreshCw size={14} aria-hidden="true" /> Try again
+                                          </button>
+                                        </div>
+                                      </div>
+                                    </div>
+                                  ) : (
+                                    <>
+                                      <div className="backup-action-cluster">
+                                        <span>
+                                          New Google Drive folder:{' '}
+                                          <strong>
+                                            {newSeparateFolderName ||
+                                              suggestUniqueDriveFolderName(
+                                                destinations,
+                                                gdriveFolders
+                                              )}
+                                          </strong>
+                                        </span>
+                                        <button
+                                          type="button"
+                                          className="backup-link-btn"
+                                          aria-expanded={showEditSeparateFolderName}
+                                          onClick={() =>
+                                            setShowEditSeparateFolderName((prev) => !prev)
+                                          }
+                                        >
+                                          {showEditSeparateFolderName
+                                            ? 'Hide name field'
+                                            : 'Change name'}
+                                        </button>
+                                      </div>
+
+                                      {showEditSeparateFolderName && (
+                                        <div className="backup-field-row">
+                                          <label style={{ flex: 1, minWidth: '220px' }}>
+                                            New Google Drive folder name
+                                            <input
+                                              type="text"
+                                              data-testid="new-drive-folder-name-input"
+                                              value={newSeparateFolderName}
+                                              onChange={(e) => {
+                                                setNewSeparateFolderName(e.target.value)
+                                                setSeparateFolderCollision(null)
+                                                if (separateFolderError)
+                                                  setSeparateFolderError(null)
+                                              }}
+                                              placeholder="Personal Vault Backup 2"
+                                              style={{ width: '100%' }}
+                                            />
+                                          </label>
+                                        </div>
+                                      )}
+                                    </>
                                   )}
 
                                   <div className="backup-action-cluster">
@@ -6617,7 +7040,10 @@ export function BackupRestorePanel({
                                       type="button"
                                       className="btn btn-primary"
                                       disabled={
-                                        isCreatingSeparateFolder || !newSeparateFolderName.trim()
+                                        isCreatingSeparateFolder ||
+                                        separateFolderLookupState === 'loading' ||
+                                        separateFolderLookupState === 'error' ||
+                                        !newSeparateFolderName.trim()
                                       }
                                       onClick={() => void handleStartNewSeparateDriveBackup()}
                                     >
@@ -6627,13 +7053,46 @@ export function BackupRestorePanel({
                                     </button>
                                   </div>
 
-                                  {separateFolderError && (
+                                  {(separateFolderCollision || separateFolderError) && (
                                     <div
                                       className="backup-callout backup-callout-error"
                                       role="alert"
                                     >
                                       <XCircle size={16} aria-hidden="true" />
-                                      <span>{separateFolderError}</span>
+                                      <div className="backup-callout-content">
+                                        <span>
+                                          {separateFolderError ??
+                                            `‘${separateFolderCollision?.existingName}’ already exists in Google Drive.`}
+                                        </span>
+                                        {separateFolderCollision && (
+                                          <div className="backup-action-cluster">
+                                            <button
+                                              type="button"
+                                              className="btn btn-secondary"
+                                              onClick={() => {
+                                                setNewSeparateFolderName(
+                                                  separateFolderCollision.suggestedName
+                                                )
+                                                setSeparateFolderCollision(null)
+                                                setSeparateFolderError(null)
+                                              }}
+                                            >
+                                              Use “{separateFolderCollision.suggestedName}” instead
+                                            </button>
+                                            <button
+                                              type="button"
+                                              className="btn btn-secondary"
+                                              onClick={() =>
+                                                void prepareStartNewSeparateDriveBackup({
+                                                  preserveCurrentName: true
+                                                })
+                                              }
+                                            >
+                                              Refresh folders
+                                            </button>
+                                          </div>
+                                        )}
+                                      </div>
                                     </div>
                                   )}
                                 </div>
@@ -6654,9 +7113,9 @@ export function BackupRestorePanel({
 
                       <p className="backup-step-guidance">
                         <strong>
-                          Personal Vault generated this recovery key for your new backup.
-                        </strong>{' '}
-                        Keep a copy in a safe place so you can restore your photos later.
+                          You’ll need this recovery key to unlock your backup later—keep a copy in a
+                          password manager, a printout, or on another device.
+                        </strong>
                       </p>
 
                       {!useOwnKeyPhrase ? (
@@ -6684,7 +7143,7 @@ export function BackupRestorePanel({
                           <div className="backup-action-cluster">
                             <button
                               type="button"
-                              className="btn btn-primary"
+                              className={keySavedFilePath ? 'btn btn-secondary' : 'btn btn-primary'}
                               onClick={() => void handleSaveRecoveryKeyToFile()}
                             >
                               <Save size={14} aria-hidden="true" /> Save as a file
@@ -6702,29 +7161,6 @@ export function BackupRestorePanel({
                               onClick={() => void handleCopyRecoveryKey()}
                             >
                               <Copy size={14} aria-hidden="true" /> {keyCopied ? 'Copied' : 'Copy'}
-                            </button>
-                            <button
-                              type="button"
-                              className="btn btn-secondary"
-                              disabled={!hasExportedGeneratedKey}
-                              onClick={() => {
-                                setKeyConfirmedSaved(true)
-                                setKeyFailedForBackup(false)
-                                setKeyStepError(null)
-                                if (selectedEncryptedDest) {
-                                  writeStoredSetupProgress({
-                                    destinationId: selectedEncryptedDest.id,
-                                    targetPath: selectedEncryptedDest.targetPath ?? '',
-                                    folderName: selectedEncryptedDest.name,
-                                    stage: 'key_saved',
-                                    keySavedFilePath
-                                  })
-                                }
-                              }}
-                            >
-                              {keyConfirmedSaved
-                                ? 'Confirmed: key saved'
-                                : 'I saved a copy of this recovery key'}
                             </button>
                           </div>
 
@@ -6756,12 +7192,6 @@ export function BackupRestorePanel({
                             </div>
                           )}
 
-                          {!hasExportedGeneratedKey && (
-                            <p className="backup-muted-note">
-                              First save, print, or copy this key before confirming.
-                            </p>
-                          )}
-
                           {keySavedFilePath && (
                             <div className="backup-inline-confirm" role="status">
                               <CheckCircle2 size={15} aria-hidden="true" />
@@ -6770,7 +7200,7 @@ export function BackupRestorePanel({
                                   <strong>Key file saved</strong> to{' '}
                                   {getShortFileLocation(keySavedFilePath)}.
                                   {keySaveWarnings.includes('same_computer') &&
-                                    ' Keep another copy off this computer, such as in a password manager or printout.'}
+                                    ' This file is on this PC—make sure you also keep a copy you can reach without this computer.'}
                                 </span>
                                 <button
                                   type="button"
@@ -6913,6 +7343,50 @@ export function BackupRestorePanel({
                     </div>
                   )}
 
+                  {/* Recovery key saved confirmation checkbox directly above Continue to review */}
+                  {!isDriveFolderCheckPending &&
+                    !isDriveFolderCheckFailed &&
+                    isNewEncryptedSetup &&
+                    !useOwnKeyPhrase && (
+                      <div
+                        className={`backup-key-confirm-row${
+                          hasExportedGeneratedKey ||
+                          keySavedFilePath ||
+                          keyCopied ||
+                          keyPrintRequested
+                            ? ' backup-key-confirm-row-next'
+                            : ''
+                        }`}
+                      >
+                        <label
+                          className="backup-key-confirm-label"
+                          htmlFor="backup-key-confirm-checkbox"
+                        >
+                          <input
+                            id="backup-key-confirm-checkbox"
+                            type="checkbox"
+                            checked={keyConfirmedSaved}
+                            onChange={(e) => {
+                              const nextChecked = e.target.checked
+                              setKeyConfirmedSaved(nextChecked)
+                              setKeyFailedForBackup(false)
+                              setKeyStepError(null)
+                              if (nextChecked && selectedEncryptedDest) {
+                                writeStoredSetupProgress({
+                                  destinationId: selectedEncryptedDest.id,
+                                  targetPath: selectedEncryptedDest.targetPath ?? '',
+                                  folderName: selectedEncryptedDest.name,
+                                  stage: 'key_saved',
+                                  keySavedFilePath
+                                })
+                              }
+                            }}
+                          />
+                          <span>I’ve saved a copy I can access without this computer.</span>
+                        </label>
+                      </div>
+                    )}
+
                   {/* Step 2 Footer navigation */}
                   <div className="backup-action-cluster">
                     {!isDriveFolderCheckPending &&
@@ -6943,17 +7417,14 @@ export function BackupRestorePanel({
                     </button>
                     {!isDriveFolderCheckPending &&
                       !isDriveFolderCheckFailed &&
+                      !(isNewEncryptedSetup && !useOwnKeyPhrase) &&
                       (!hasUsableRecoveryKey || keyFailedForBackup) && (
                         <span className="backup-inline-hint">
-                          {isNewEncryptedSetup && !useOwnKeyPhrase
-                            ? !hasExportedGeneratedKey
-                              ? 'Continue is disabled until you save, print, or copy this key and confirm you saved a copy.'
-                              : 'Continue is disabled until you select “I saved a copy of this recovery key”.'
-                            : driveExistingKeyChoice === 'separate'
-                              ? 'Click “Create folder & new key” above to set up a fresh folder and key.'
-                              : hasExistingBackupKeyCheckApi && backupRecoverySecret.trim()
-                                ? 'Check your recovery key above before continuing to review.'
-                                : 'Enter your recovery key above to continue.'}
+                          {driveExistingKeyChoice === 'separate'
+                            ? 'Click “Create folder & new key” above to set up a fresh folder and key.'
+                            : hasExistingBackupKeyCheckApi && backupRecoverySecret.trim()
+                              ? 'Check your recovery key above before continuing to review.'
+                              : 'Enter your recovery key above to continue.'}
                         </span>
                       )}
                   </div>

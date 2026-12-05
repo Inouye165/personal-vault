@@ -22,6 +22,7 @@ import { initializeVault } from '../../src/main/services/vault/identity'
 import { writeVaultManifest } from '../../src/main/services/vault/manifest'
 import type { VaultManifest } from '../../src/main/services/vault/types'
 import { BackupCoordinator } from '../../src/main/services/backup/coordinator'
+import { GoogleDriveAuthService } from '../../src/main/services/backup/google-drive-auth'
 import {
   resumeBackupWithTransport,
   runBackupWithTransport
@@ -3042,5 +3043,56 @@ describe('Stage 8B Slice 3: Google Drive Transport (Mocked Drive API v3)', () =>
       (err: unknown) => err instanceof BackupSnapshotError && err.code === 'destination_disk_full'
     )
     expect(quotaAttempts).toBe(1)
+  })
+
+  it('follows Google Drive nextPageToken pagination when listing folders', async () => {
+    const rootDir = mkdtempSync(join(tmpdir(), 'pv-gd-list-pages-'))
+    const requestedPageTokens: Array<string | null> = []
+    try {
+      const auth = new GoogleDriveAuthService({
+        tokenFilePath: join(rootDir, 'gdrive-auth.enc'),
+        safeStorage: {
+          isEncryptionAvailable: () => true,
+          encryptString: (s: string) => Buffer.from(s, 'utf8'),
+          decryptString: (b: Buffer) => b.toString('utf8')
+        },
+        signInFlow: async () => ({
+          accessToken: 'tok-page-test',
+          refreshToken: 'ref-page-test',
+          expiresInSeconds: 3600,
+          accountEmail: 'ron@example.com',
+          accountDisplayName: 'Ron'
+        }),
+        fetchFn: async (input) => {
+          const url = new URL(typeof input === 'string' ? input : input.toString())
+          const pageToken = url.searchParams.get('pageToken')
+          requestedPageTokens.push(pageToken)
+          if (!pageToken) {
+            return new Response(
+              JSON.stringify({
+                files: [{ id: 'f-1', name: 'Personal Vault Backup' }],
+                nextPageToken: 'page-2-token'
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } }
+            )
+          }
+          return new Response(
+            JSON.stringify({
+              files: [{ id: 'f-2', name: 'Personal Vault Backup 2' }]
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          )
+        }
+      })
+      await auth.connect()
+      const folders = await auth.listFolders('root')
+      expect(requestedPageTokens).toEqual([null, 'page-2-token'])
+      expect(folders).toEqual([
+        { id: 'f-1', name: 'Personal Vault Backup' },
+        { id: 'f-2', name: 'Personal Vault Backup 2' }
+      ])
+    } finally {
+      rmSync(rootDir, { recursive: true, force: true })
+    }
   })
 })

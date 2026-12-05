@@ -334,23 +334,42 @@ export class GoogleDriveAuthService {
   public async listFolders(parentId = 'root'): Promise<GoogleDriveFolderSummary[]> {
     const token = await this.getAccessToken()
     const q = `'${escapeDriveQuery(parentId)}' in parents and mimeType = '${DRIVE_FOLDER_MIME_TYPE}' and trashed = false`
-    const params = new URLSearchParams({
-      q,
-      fields: 'files(id,name)',
-      spaces: 'drive',
-      orderBy: 'name',
-      pageSize: '200'
-    })
-    const res = await this.fetchWithAuthRetry(
-      `${this.apiBaseUrl}/files?${params.toString()}`,
-      { method: 'GET' },
-      token
-    )
-    if (!res.ok) {
-      await this.throwDriveHttpError(res, 'list Google Drive folders', 'destination_unavailable')
+    const folders: GoogleDriveFolderSummary[] = []
+    let pageToken: string | undefined
+
+    for (let page = 0; page < 10; page++) {
+      const params = new URLSearchParams({
+        q,
+        fields: 'nextPageToken,files(id,name)',
+        spaces: 'drive',
+        orderBy: 'name',
+        pageSize: '200'
+      })
+      if (pageToken) {
+        params.set('pageToken', pageToken)
+      }
+      const res = await this.fetchWithAuthRetry(
+        `${this.apiBaseUrl}/files?${params.toString()}`,
+        { method: 'GET' },
+        token
+      )
+      if (!res.ok) {
+        await this.throwDriveHttpError(res, 'list Google Drive folders', 'destination_unavailable')
+      }
+      const data = (await res.json()) as {
+        nextPageToken?: string
+        files?: Array<{ id: string; name: string }>
+      }
+      for (const f of data.files ?? []) {
+        folders.push({ id: f.id, name: f.name })
+      }
+      if (!data.nextPageToken) {
+        break
+      }
+      pageToken = data.nextPageToken
     }
-    const data = (await res.json()) as { files?: Array<{ id: string; name: string }> }
-    return (data.files ?? []).map((f) => ({ id: f.id, name: f.name }))
+
+    return folders
   }
 
   public async createFolder(name: string, parentId = 'root'): Promise<GoogleDriveFolderSummary> {
