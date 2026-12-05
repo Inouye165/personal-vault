@@ -78,7 +78,6 @@ type StepVisualState =
   | 'backing_up'
   | 'checking_backup'
   | 'restoring'
-  | 'upcoming'
 
 const SELECTED_BACKUP_DEST_STORAGE_KEY = 'pv.backup.selectedDestinationId'
 const INCLUDED_BACKUP_DESTS_STORAGE_KEY = 'pv.backup.includedDestinationIds'
@@ -1023,8 +1022,6 @@ function StepBadge({ state }: { readonly state: StepVisualState }) {
           Restoring files
         </span>
       )
-    case 'upcoming':
-      return <span className="backup-step-status backup-step-status-upcoming">Next</span>
   }
 }
 
@@ -5344,7 +5341,7 @@ export function BackupRestorePanel({
 
                   {backupWizardStep === 'verified' && (
                     <CompletedStepBar
-                      label={`${reviewStepNum}. Review and back up`}
+                      label={`${reviewStepNum}. Backed up`}
                       summary={
                         latestVerifiedInfo?.wasPartial
                           ? `${latestVerifiedInfo.result.verifiedFileCount} copies verified (partial backup)`
@@ -5473,9 +5470,6 @@ export function BackupRestorePanel({
                           <span>
                             Your protected backup goes into a folder called ‘
                             {activeDriveDestination.name}’ in your Google Drive.
-                            {!activeDriveDestination.lastVerifiedSnapshotId &&
-                              !hasPreviousVerifiedBackup &&
-                              ' Your first backup hasn’t run yet.'}
                           </span>
                         )}
                       </div>
@@ -6044,9 +6038,7 @@ export function BackupRestorePanel({
                               disabled={isBusy || Boolean(liveLocalInputOverlapError)}
                               onClick={() => void handleSaveDestination()}
                             >
-                              {storageMode === 'local' && !showBackupSettings
-                                ? 'Use this folder'
-                                : 'Save location'}
+                              {showBackupSettings ? 'Save location' : 'Use this folder'}
                             </button>
                             <button
                               type="button"
@@ -6081,6 +6073,16 @@ export function BackupRestorePanel({
                       >
                         {needsRecoveryKey ? 'Continue to recovery key' : 'Continue'}
                       </button>
+                      {isDriveConnected && selectedDestination?.kind === 'google_drive' && (
+                        <button
+                          type="button"
+                          className="btn btn-secondary"
+                          disabled={isBusy}
+                          onClick={() => handleOpenFreshAddLocation('google_drive')}
+                        >
+                          Choose a different Google Drive folder
+                        </button>
+                      )}
                       {needsRecoveryKey && (
                         <span className="backup-inline-hint">
                           Google Drive backups need a recovery key to unlock them later.
@@ -6964,6 +6966,7 @@ export function BackupRestorePanel({
               backupWizardStep === 'review_backup' &&
               (() => {
                 const isBackupWorkActive = isImportingCopies || isLatestRunning || isCheckingBackup
+                const hasSavedBackup = latestJob?.status === 'completed'
                 const pauseOrFailInfo = latestJob
                   ? getPlainPauseOrFailureInfo(latestJob)
                   : { summary: null, detail: null }
@@ -7002,7 +7005,7 @@ export function BackupRestorePanel({
                           className="backup-step-heading-focus"
                           tabIndex={-1}
                         >
-                          Review and back up{' '}
+                          {isCheckingBackup ? 'Checking your backup' : 'Review and back up'}{' '}
                           <HelpPill
                             term="What’s included"
                             explanation="Backups save verified local copies of your media along with your tags, ratings, and notes. Your original files stay untouched where they are."
@@ -7147,18 +7150,26 @@ export function BackupRestorePanel({
                               className="backup-metric"
                               data-testid="backup-prestart-destination"
                             >
-                              <span className="backup-metric-label">Saving to</span>
+                              <span className="backup-metric-label">
+                                {isBatchRunning
+                                  ? 'Backup locations'
+                                  : hasSavedBackup || isCheckingBackup
+                                    ? 'Saved to'
+                                    : 'Saving to'}
+                              </span>
                               <span className="backup-metric-value">{reviewDestLabel}</span>
                             </div>
-                            <div className="backup-metric" data-testid="backup-prestart-size">
-                              <span className="backup-metric-label">Estimated backup size</span>
-                              <span className="backup-metric-value">
-                                {formatSizeMbGb(combinedEstimatedBytes)}
-                                {isEstimatePendingPreparation
-                                  ? ' (full estimate pending copy preparation)'
-                                  : ''}
-                              </span>
-                            </div>
+                            {!hasSavedBackup && !isCheckingBackup && (
+                              <div className="backup-metric" data-testid="backup-prestart-size">
+                                <span className="backup-metric-label">Estimated backup size</span>
+                                <span className="backup-metric-value">
+                                  {formatSizeMbGb(combinedEstimatedBytes)}
+                                  {isEstimatePendingPreparation
+                                    ? ' (full estimate pending copy preparation)'
+                                    : ''}
+                                </span>
+                              </div>
+                            )}
                           </div>
 
                           {!isBackupWorkActive && isSelectedDestUpToDate && (
@@ -7658,8 +7669,8 @@ export function BackupRestorePanel({
                                     </div>
                                   ) : null}
                                   <p className="backup-metric-sub">
-                                    Personal Vault is checking that the saved backup can be
-                                    restored. No action needed — keep Personal Vault open
+                                    You can browse your photos while we check the backup. Keep
+                                    Personal Vault open
                                     {selectedDestination?.kind === 'google_drive'
                                       ? ' and stay online'
                                       : ''}{' '}
@@ -8216,7 +8227,6 @@ export function BackupRestorePanel({
                           <HelpPill term="Recovery key" explanation={RECOVERY_KEY_HELP_TEXT} />
                         </span>
                       </div>
-                      <StepBadge state="upcoming" />
                     </div>
                   )}
 
@@ -8232,7 +8242,6 @@ export function BackupRestorePanel({
                           />
                         </span>
                       </div>
-                      <StepBadge state="upcoming" />
                     </div>
                   )}
 
@@ -8243,7 +8252,6 @@ export function BackupRestorePanel({
                         <HelpPill term="Backup verified" explanation={BACKUP_VERIFY_HELP_TEXT} />
                       </span>
                     </div>
-                    <StepBadge state="upcoming" />
                   </div>
                 </div>
               )}
@@ -9838,7 +9846,6 @@ export function BackupRestorePanel({
                           />
                         </span>
                       </div>
-                      <StepBadge state="upcoming" />
                     </div>
                   )}
 
@@ -9853,7 +9860,6 @@ export function BackupRestorePanel({
                           />
                         </span>
                       </div>
-                      <StepBadge state="upcoming" />
                     </div>
                   )}
                 </div>

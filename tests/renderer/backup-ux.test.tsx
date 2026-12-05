@@ -210,7 +210,7 @@ describe('Backup & Restore nontechnical guided UX', () => {
     ).toBeInTheDocument()
   })
 
-  it('runs Google Drive connect -> default destination write check -> generated key (Save + Print) -> inline vault import -> Preparing/Uploading/Checking stages -> single-key verification', async () => {
+  it('chooses an empty Drive folder on first sign-in, saves a new key, and backs up the library', async () => {
     const driveDest = {
       id: 'dest-drive-auto',
       name: 'Personal Vault Backup',
@@ -227,6 +227,12 @@ describe('Backup & Restore nontechnical guided UX', () => {
       updatedAtMs: 1000
     }
     let destinations: Array<typeof driveDest> = []
+    const defaultDriveDest = {
+      ...driveDest,
+      id: 'dest-drive-older',
+      name: 'Earlier Drive backup',
+      targetPath: 'folder-older'
+    }
     let importedToVault = false
     const getBackupSummary = vi.fn().mockImplementation(async () => {
       if (!importedToVault) {
@@ -289,13 +295,17 @@ describe('Backup & Restore nontechnical guided UX', () => {
     let jobs: Array<typeof completedJob> = []
 
     const prepareDefaultGoogleDriveDestination = vi.fn().mockImplementation(async () => {
-      destinations = [driveDest]
+      destinations = [defaultDriveDest]
       return {
-        destination: driveDest,
-        folderName: 'Personal Vault Backup',
-        reusedExisting: false,
+        destination: defaultDriveDest,
+        folderName: defaultDriveDest.name,
+        reusedExisting: true,
         writeCheckPassed: true
       }
+    })
+    const configureBackupDestination = vi.fn().mockImplementation(async () => {
+      destinations = [defaultDriveDest, driveDest]
+      return driveDest
     })
     const saveRecoveryKeyFile = vi.fn().mockResolvedValue({
       canceled: false,
@@ -372,6 +382,14 @@ describe('Backup & Restore nontechnical guided UX', () => {
         getGoogleDriveAuthStatus,
         connectGoogleDrive,
         prepareDefaultGoogleDriveDestination,
+        configureBackupDestination,
+        listGoogleDriveFolders: vi
+          .fn()
+          .mockResolvedValue([{ id: defaultDriveDest.targetPath, name: defaultDriveDest.name }]),
+        createGoogleDriveFolder: vi.fn().mockResolvedValue({
+          id: driveDest.targetPath,
+          name: driveDest.name
+        }),
         saveRecoveryKeyFile,
         getActiveVault: vi.fn().mockResolvedValue({
           vault: { vaultId: 'vault-1', vaultPath: 'D:\\Vault', vaultName: 'Personal Vault' }
@@ -384,11 +402,14 @@ describe('Backup & Restore nontechnical guided UX', () => {
         getBackupSummary,
         startBackup,
         verifyRecoveryPoint,
-        listRecoveryPoints: vi.fn().mockResolvedValue({
-          backupRepoDir: 'google-drive://folder-auto-1',
-          repositoryId: 'repo-auto-1',
-          recoveryPoints: []
-        }),
+        listRecoveryPoints: vi.fn().mockImplementation(async ({ driveFolderId }) => ({
+          backupRepoDir: `google-drive://${driveFolderId}`,
+          repositoryId: driveFolderId === defaultDriveDest.targetPath ? 'repo-older' : null,
+          recoveryPoints:
+            driveFolderId === defaultDriveDest.targetPath
+              ? [{ ...completedJob, snapshotId: 'snap-older', isComplete: true }]
+              : []
+        })),
         onBackupProgress: vi.fn((cb) => {
           progressListener = cb
           return () => {}
@@ -398,20 +419,33 @@ describe('Backup & Restore nontechnical guided UX', () => {
 
     render(<BackupRestorePanel />)
 
-    // Step 1: Connect Google Drive -> automatically prepares default destination & confirms, then Continue to Step 2
+    // Start signed out, then choose a fresh folder even though Drive already has a backup location.
     fireEvent.click(await screen.findByRole('button', { name: /^Google Drive$/i }))
     await waitFor(() => {
       expect(prepareDefaultGoogleDriveDestination).toHaveBeenCalled()
     })
     expect(await screen.findByText(/Google Drive connected/i)).toBeInTheDocument()
-    expect(screen.getAllByText(/Personal Vault Backup/i).length).toBeGreaterThan(0)
-    fireEvent.click(screen.getByRole('button', { name: /^Continue to recovery key$/i }))
+    fireEvent.click(screen.getByRole('button', { name: /Choose a different Google Drive folder/i }))
+    expect(await screen.findByRole('option', { name: defaultDriveDest.name })).toBeInTheDocument()
+    fireEvent.change(screen.getByRole('textbox', { name: /Or create a new folder/i }), {
+      target: { value: driveDest.name }
+    })
+    fireEvent.click(screen.getByRole('button', { name: /^Create folder$/i }))
+    await screen.findByRole('option', { name: driveDest.name })
+    fireEvent.click(screen.getByRole('button', { name: /^Use this folder$/i }))
+    await waitFor(() =>
+      expect(configureBackupDestination).toHaveBeenCalledWith(
+        expect.objectContaining({ targetPath: driveDest.targetPath })
+      )
+    )
+    fireEvent.click(await screen.findByRole('button', { name: /^Continue to recovery key$/i }))
     await waitFor(() => {
       expect(document.activeElement).toBe(screen.getByRole('heading', { name: /Recovery key/i }))
     })
 
     // Step 2: Generated recovery key with Save as a file and Print actions, plus I've saved this key confirmation
     const generatedKeyField = await screen.findByTestId('generated-recovery-key-display')
+    expect(screen.queryByText(/An older backup/i)).not.toBeInTheDocument()
     const generatedKey = generatedKeyField.textContent?.trim() ?? ''
     expect(generatedKey).toMatch(/^PVK-/)
 
@@ -507,7 +541,9 @@ describe('Backup & Restore nontechnical guided UX', () => {
     expect(notice.getByText(/Upload complete\./i)).toBeInTheDocument()
     expect(notice.getAllByText(/Google Drive · Personal Vault Backup/i).length).toBeGreaterThan(0)
     expect(notice.getByText(/Checking your backup:/i)).toBeInTheDocument()
-    expect(notice.getByText(/No action needed.*Keep Personal Vault open/i)).toBeInTheDocument()
+    expect(
+      notice.getByText(/You can browse your photos.*Keep Personal Vault open/i)
+    ).toBeInTheDocument()
     expect(screen.queryByText(/Checked on /i)).not.toBeInTheDocument()
     expect(screen.queryByText(/SHA-256 checksum/i)).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: /Show details/i }))
@@ -1358,8 +1394,7 @@ describe('Backup & Restore nontechnical guided UX', () => {
     expect(screen.queryByRole('button', { name: /Google Drive/i })).not.toBeInTheDocument()
     expect(screen.queryByText(/not configured/i)).not.toBeInTheDocument()
 
-    // Dependent upcoming steps say Next before destination exists
-    expect(screen.getAllByText(/^Next$/i).length).toBeGreaterThanOrEqual(2)
+    expect(within(screen.getByLabelText('Upcoming steps')).queryByText(/^Next$/i)).toBeNull()
 
     // No technical jargon in normal flow
     const visibleText = container.textContent ?? ''
@@ -3864,7 +3899,7 @@ describe('Backup & Restore nontechnical guided UX', () => {
     // During verification: indeterminate progressbar shown, NEVER Step 4 "All set." or "Checked on"
     const verifBox = await screen.findByTestId('backup-verification-progress')
     expect(within(verifBox).getByRole('progressbar')).toBeInTheDocument()
-    expect(verifBox).toHaveTextContent(/No action needed/i)
+    expect(verifBox).toHaveTextContent(/You can browse your photos/i)
     expect(screen.queryByRole('heading', { name: /Backup complete/i })).not.toBeInTheDocument()
     expect(screen.queryByText(/All set\./i)).not.toBeInTheDocument()
 
@@ -5592,7 +5627,7 @@ describe('Backup & Restore nontechnical guided UX', () => {
       screen.getByText(/Saved to USB drive \(E: ESD-USB\) · photo backup\./i)
     ).toBeInTheDocument()
     expect(screen.getByText(/^1\. Choose a backup location:$/i)).toBeInTheDocument()
-    expect(screen.getByText(/^2\. Review and back up:$/i)).toBeInTheDocument()
+    expect(screen.getByText(/^2\. Backed up:$/i)).toBeInTheDocument()
     expect(screen.queryByText(/2\. Recovery key/i)).not.toBeInTheDocument()
     expect(screen.queryByText(/Personal Vault Backup/i)).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: /View backup history \(1\)/i })).toBeInTheDocument()
@@ -6576,6 +6611,13 @@ describe('Backup & Restore nontechnical guided UX', () => {
     // Upload complete + named pre-index verification state + indeterminate progressbar
     const verifBox = await screen.findByTestId('backup-verification-progress')
     expect(within(verifBox).getByText(/Upload complete\./i)).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: /Checking your backup/i })).toBeInTheDocument()
+    expect(screen.getByTestId('backup-prestart-destination')).toHaveTextContent('Saved to')
+    expect(screen.queryByTestId('backup-prestart-size')).not.toBeInTheDocument()
+    expect(within(screen.getByLabelText('Upcoming steps')).queryByText('Next')).toBeNull()
+    expect(
+      within(verifBox).getByText(/You can browse your photos.*stay online/i)
+    ).toBeInTheDocument()
     await act(async () => {
       verifyProgressListener?.({
         snapshotId: 'snap-app-exit',
