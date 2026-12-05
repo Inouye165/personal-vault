@@ -291,8 +291,18 @@ function installMockApi(overrides: Partial<VaultApi> = {}): VaultApi {
     })),
     cancelPhotosSemanticSearch: vi.fn(async () => ({ cancelled: true })),
     getDocumentsPage: vi.fn(async () => ({
-      items: [],
-      totalCount: 0,
+      items: [
+        {
+          fileLocationId: 501,
+          fileName: 'tax.pdf',
+          originalPath: 'D:\\docs\\tax.pdf',
+          extension: '.pdf',
+          byteSize: 1024,
+          filesystemMtimeMs: 1000,
+          extractionStatus: 'extracted' as const
+        }
+      ],
+      totalCount: 1,
       offset: 0,
       limit: 50,
       hiddenClutterCount: 0
@@ -914,7 +924,10 @@ describe('Stage 7F Slice 2 — Unified Search UI & Hook Integration', () => {
     await act(async () => {
       fireEvent.click(within(nav).getByRole('button', { name: 'Documents' }))
     })
+    const contentSearch = await screen.findByTestId('documents-content-search')
+    fireEvent.click(within(contentSearch).getByText('Search document contents'))
     const docsTabInput = screen.getByTestId('doc-semantic-search-input')
+    expect(docsTabInput).toBeVisible()
     await act(async () => {
       fireEvent.change(docsTabInput, { target: { value: 'tax' } })
       fireEvent.submit(docsTabInput.closest('form')!)
