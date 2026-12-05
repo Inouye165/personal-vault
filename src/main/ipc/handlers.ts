@@ -238,6 +238,8 @@ export interface IpcHandlerOptions {
   readonly updateCoordinator?: UpdateCoordinator
   readonly userDataDir?: string
   readonly isRecoveredLibrary?: boolean
+  readonly recoveredLibraryLabel?: string | null
+  readonly recoveredBackupDateMs?: number | null
   readonly getMainWindow?: () => BrowserWindow | null
   readonly selectDocSemanticModelDirectory?: () => Promise<string | null>
   readonly selectDirectories?: () => Promise<{ cancelled: boolean; filePaths: string[] }>
@@ -285,6 +287,8 @@ export function registerIpcHandlers({
   updateCoordinator,
   userDataDir,
   isRecoveredLibrary = false,
+  recoveredLibraryLabel = null,
+  recoveredBackupDateMs = null,
   getMainWindow,
   selectDirectories,
   selectDocSemanticModelDirectory,
@@ -330,7 +334,9 @@ export function registerIpcHandlers({
       version: app.getVersion(),
       platform: process.platform,
       isPackaged: app.isPackaged,
-      isRecoveredLibrary
+      isRecoveredLibrary,
+      recoveredLibraryLabel,
+      recoveredBackupDateMs
     })
     if (!result.success) throw new Error(`Invalid AppInfo in main process: ${result.error}`)
     return result.data

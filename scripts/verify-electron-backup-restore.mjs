@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 /**
  * Real-Electron end-to-end verification for Stage 8B Sub-slice 1C:
  * - Launches the built or unpacked Personal Vault executable against an isolated profile.
@@ -25,22 +24,30 @@ import {
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import electronPath from 'electron'
 
 const root = resolve(import.meta.dirname, '..')
-const args = Object.fromEntries(
-  process.argv.slice(2).map((a) => {
-    const [k, v = 'true'] = a.replace(/^--/, '').split('=')
-    return [k, v]
-  })
-)
-const mode = args.mode || 'built'
-if (!['built', 'unpacked'].includes(mode)) {
-  console.error('Usage: node scripts/verify-electron-backup-restore.mjs [--mode=built|unpacked]')
-  process.exit(2)
-}
+const MAX_BUFFER_CHARS = 8192
+const MAX_DIAG_CHARS = 4000
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+
+function parseMode(argv = process.argv.slice(2)) {
+  const args = Object.fromEntries(
+    argv.map((a) => {
+      const [k, v = 'true'] = a.replace(/^--/, '').split('=')
+      return [k, v]
+    })
+  )
+  const mode = args.mode || 'built'
+  if (!['built', 'unpacked'].includes(mode)) {
+    throw new Error(
+      'Usage: node scripts/verify-electron-backup-restore.mjs [--mode=built|unpacked]'
+    )
+  }
+  return mode
+}
 
 function sha256File(filePath) {
   return createHash('sha256').update(readFileSync(filePath)).digest('hex')
@@ -57,7 +64,7 @@ function freePort() {
   })
 }
 
-function getLaunchSpec(port, userDataDir) {
+function getLaunchSpec(port, userDataDir, mode = 'built') {
   const common = [`--remote-debugging-port=${port}`, `--user-data-dir=${userDataDir}`]
   if (mode === 'built') {
     if (!existsSync(join(root, 'out', 'main', 'index.js'))) {
@@ -74,25 +81,110 @@ function getLaunchSpec(port, userDataDir) {
 }
 
 function killTree(child) {
-  if (!child.pid || child.exitCode !== null) return
+  if (!child?.pid || child.exitCode !== null) return
   if (process.platform === 'win32') {
     spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' })
   } else {
-    child.kill('SIGKILL')
+    try {
+      child.kill('SIGKILL')
+    } catch {
+      // Ignore already-exited child
+    }
   }
 }
 
-async function findPageTarget(port, deadline) {
-  while (Date.now() < deadline) {
+export function formatExitCode(code, signal) {
+  const parts = []
+  if (typeof code === 'number') {
+    const hex = (code >>> 0).toString(16).toUpperCase().padStart(8, '0')
+    parts.push(`${code} (0x${hex})`)
+  }
+  if (signal) {
+    parts.push(`signal=${signal}`)
+  }
+  return parts.length > 0 ? parts.join(', ') : 'unknown'
+}
+
+export function sanitizeDiagnostics(text) {
+  if (!text) return ''
+  let out = String(text)
+  out = out.replace(/PV-RECOVERY-[A-Za-z0-9-]+/gi, '[REDACTED_RECOVERY_KEY]')
+  out = out.replace(/\bPV-[A-Z0-9]{4}(?:-[A-Z0-9]{4})+\b/g, '[REDACTED_RECOVERY_KEY]')
+  out = out.replace(
+    /[A-Za-z0-9._-]+\.apps\.googleusercontent\.com/gi,
+    '[REDACTED_GOOGLE_CLIENT_ID]'
+  )
+  out = out.replace(/GOCSPX-[A-Za-z0-9_-]+/g, '[REDACTED_GOOGLE_SECRET]')
+  out = out.replace(/\bAIza[A-Za-z0-9_-]{8,}\b/g, '[REDACTED_GOOGLE_API_KEY]')
+  out = out.replace(/\bya29\.[A-Za-z0-9_.-]+\b/g, '[REDACTED_OAUTH_TOKEN]')
+  out = out.replace(/\b1\/\/[A-Za-z0-9_.-]+\b/g, '[REDACTED_OAUTH_TOKEN]')
+  out = out.replace(
+    /\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)?\b/g,
+    '[REDACTED_TOKEN]'
+  )
+  out = out.replace(/\b(Bearer\s+)[A-Za-z0-9._~+/=-]+/gi, '$1[REDACTED_TOKEN]')
+  out = out.replace(
+    /((?:PV_GOOGLE_CLIENT_ID|PV_GOOGLE_CLIENT_SECRET|client_id|client_secret|access_token|refresh_token|id_token|recoveryKey|recovery_key|recovery_passphrase)["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,}\]]+)/gi,
+    '$1[REDACTED]'
+  )
+  if (out.length > MAX_DIAG_CHARS) {
+    out = `... (truncated)\n${out.slice(-MAX_DIAG_CHARS)}`
+  }
+  return out
+}
+
+function appendBounded(current, chunk) {
+  const combined = current + chunk.toString('utf8')
+  return combined.length > MAX_BUFFER_CHARS ? combined.slice(-MAX_BUFFER_CHARS) : combined
+}
+
+function collectDiagnostics(userDataDir, stdoutBuf, stderrBuf) {
+  const parts = []
+  const startupLogPath = join(userDataDir, 'startup.log')
+  if (existsSync(startupLogPath)) {
     try {
-      const res = await fetch(`http://127.0.0.1:${port}/json/list`)
+      const lines = readFileSync(startupLogPath, 'utf8')
+        .split(/\r?\n/)
+        .filter((line) => line.trim().length > 0)
+        .slice(-15)
+        .join('\n')
+      parts.push(`startup.log (tail):\n${sanitizeDiagnostics(lines) || '(empty)'}`)
+    } catch (err) {
+      parts.push(`startup.log: (unreadable: ${err instanceof Error ? err.message : String(err)})`)
+    }
+  } else {
+    parts.push('startup.log: (not created)')
+  }
+
+  const cleanStderr = sanitizeDiagnostics(stderrBuf.trim())
+  if (cleanStderr) {
+    parts.push(`stderr:\n${cleanStderr}`)
+  }
+  const cleanStdout = sanitizeDiagnostics(stdoutBuf.trim())
+  if (cleanStdout) {
+    parts.push(`stdout:\n${cleanStdout}`)
+  }
+  return parts.join('\n')
+}
+
+async function findPageTarget(port, deadline, options = {}) {
+  const { signal, pollIntervalMs = 150 } = options
+  while (Date.now() < deadline) {
+    if (signal?.aborted) {
+      throw new Error('Aborted waiting for Electron CDP page target')
+    }
+    try {
+      const res = await fetch(`http://127.0.0.1:${port}/json/list`, { signal })
       const targets = await res.json()
       const page = targets.find((t) => t.type === 'page' && t.url && !t.url.startsWith('devtools:'))
       if (page) return page
     } catch {
-      /* not ready yet */
+      /* not ready yet or aborted */
     }
-    await sleep(250)
+    if (signal?.aborted) {
+      throw new Error('Aborted waiting for Electron CDP page target')
+    }
+    await sleep(pollIntervalMs)
   }
   throw new Error('Timed out waiting for Electron CDP page target')
 }
@@ -143,29 +235,171 @@ function connectCdp(wsUrl) {
   })
 }
 
-async function launchAndConnect(userDataDir) {
-  const port = await freePort()
-  const { command, argv } = getLaunchSpec(port, userDataDir)
-  const env = { ...process.env }
+export async function launchAndConnect(userDataDir, options = {}) {
+  const {
+    mode = 'built',
+    stage = 'launch',
+    cdpTimeoutMs = 25_000,
+    uiReadyTimeoutMs = 20_000,
+    spawnFn = spawn,
+    freePortFn = freePort,
+    findTargetFn = findPageTarget,
+    connectCdpFn = connectCdp,
+    killTreeFn = killTree,
+    command: commandOverride,
+    argv: argvOverride,
+    cwd = root,
+    env: envOverride,
+    onChildSpawned
+  } = options
+
+  const port = await freePortFn()
+  const spec = commandOverride
+    ? { command: commandOverride, argv: argvOverride ?? [] }
+    : getLaunchSpec(port, userDataDir, mode)
+  const { command, argv } = spec
+  const env = { ...(envOverride ?? process.env) }
   delete env.ELECTRON_RUN_AS_NODE
-  const child = spawn(command, argv, {
-    cwd: root,
+
+  const child = spawnFn(command, argv, {
+    cwd,
     env,
     stdio: ['ignore', 'pipe', 'pipe']
   })
-  const page = await findPageTarget(port, Date.now() + 25_000)
-  const cdp = await connectCdp(page.webSocketDebuggerUrl)
-  await cdp.send('Runtime.enable')
+  onChildSpawned?.(child)
 
-  // Wait for window.api and React root
-  const readyDeadline = Date.now() + 20_000
-  while (Date.now() < readyDeadline) {
-    const ok = await cdp.eval(`Boolean(window.api && document.querySelector('#main-sidebar'))`)
-    if (ok) break
-    await sleep(150)
+  let stdoutBuf = ''
+  let stderrBuf = ''
+  const onStdout = (chunk) => {
+    stdoutBuf = appendBounded(stdoutBuf, chunk)
+  }
+  const onStderr = (chunk) => {
+    stderrBuf = appendBounded(stderrBuf, chunk)
+  }
+  child.stdout?.on('data', onStdout)
+  child.stderr?.on('data', onStderr)
+
+  let substage = 'waiting for CDP target'
+  let spawnError = null
+  let exitInfo = null
+  const abortController = new AbortController()
+
+  const formatSpawnFailure = (err) => {
+    const errCode = err && typeof err === 'object' && 'code' in err ? err.code : 'error'
+    const msg = sanitizeDiagnostics(err instanceof Error ? err.message : String(err))
+    const diags = collectDiagnostics(userDataDir, stdoutBuf, stderrBuf)
+    return new Error(
+      `[${stage}] Failed to launch Electron during ${substage} (${errCode}): ${msg}\nCommand: ${command}\n${diags}`
+    )
   }
 
-  return { child, cdp, command }
+  const formatEarlyExit = (code, signal) => {
+    const breakpointHint =
+      typeof code === 'number' && code >>> 0 === 0x80000003
+        ? '\nNote: Windows STATUS_BREAKPOINT (0x80000003) occurred before the window became ready.'
+        : ''
+    const diags = collectDiagnostics(userDataDir, stdoutBuf, stderrBuf)
+    return new Error(
+      `[${stage}] Electron exited early during ${substage} (exit=${formatExitCode(code, signal)}).${breakpointHint}\n${diags}`
+    )
+  }
+
+  let onChildError
+  let onChildExit
+  const processTerminatedPromise = new Promise((_, reject) => {
+    onChildError = (err) => {
+      spawnError = err
+      abortController.abort()
+      reject(formatSpawnFailure(err))
+    }
+    onChildExit = (code, signal) => {
+      exitInfo = { code, signal }
+      abortController.abort()
+      reject(formatEarlyExit(code, signal))
+    }
+    child.once('error', onChildError)
+    child.once('exit', onChildExit)
+  })
+  // Prevent unhandled rejection crashes when another branch resolves or rejects first.
+  processTerminatedPromise.catch(() => {})
+
+  const detachLaunchListeners = () => {
+    if (onChildError) child.removeListener('error', onChildError)
+    if (onChildExit) child.removeListener('exit', onChildExit)
+    child.stdout?.removeListener('data', onStdout)
+    child.stderr?.removeListener('data', onStderr)
+  }
+
+  let cdp = null
+  try {
+    substage = 'waiting for CDP target'
+    let page
+    try {
+      page = await Promise.race([
+        findTargetFn(port, Date.now() + cdpTimeoutMs, { signal: abortController.signal }),
+        processTerminatedPromise
+      ])
+    } catch (err) {
+      if (spawnError) throw formatSpawnFailure(spawnError)
+      if (exitInfo) throw formatEarlyExit(exitInfo.code, exitInfo.signal)
+      if (child.exitCode !== null || child.signalCode !== null) {
+        throw formatEarlyExit(child.exitCode, child.signalCode)
+      }
+      const diags = collectDiagnostics(userDataDir, stdoutBuf, stderrBuf)
+      const detail = sanitizeDiagnostics(err instanceof Error ? err.message : String(err))
+      throw new Error(
+        `[${stage}] Timed out after ${cdpTimeoutMs}ms waiting for Electron window/CDP target on 127.0.0.1:${port} while process stayed running (pid=${child.pid ?? 'unknown'}): ${detail}\n${diags}`,
+        { cause: err }
+      )
+    }
+
+    substage = 'connecting to CDP'
+    cdp = await Promise.race([connectCdpFn(page.webSocketDebuggerUrl), processTerminatedPromise])
+    await Promise.race([cdp.send('Runtime.enable'), processTerminatedPromise])
+
+    substage = 'waiting for renderer UI'
+    const readyDeadline = Date.now() + uiReadyTimeoutMs
+    let uiReady = false
+    while (Date.now() < readyDeadline) {
+      if (spawnError) throw formatSpawnFailure(spawnError)
+      if (exitInfo) throw formatEarlyExit(exitInfo.code, exitInfo.signal)
+      const ok = await Promise.race([
+        cdp.eval(`Boolean(window.api && document.querySelector('#main-sidebar'))`),
+        processTerminatedPromise
+      ])
+      if (ok) {
+        uiReady = true
+        break
+      }
+      await sleep(150)
+    }
+
+    if (!uiReady) {
+      if (spawnError) throw formatSpawnFailure(spawnError)
+      if (exitInfo) throw formatEarlyExit(exitInfo.code, exitInfo.signal)
+      if (child.exitCode !== null || child.signalCode !== null) {
+        throw formatEarlyExit(child.exitCode, child.signalCode)
+      }
+      const diags = collectDiagnostics(userDataDir, stdoutBuf, stderrBuf)
+      throw new Error(
+        `[${stage}] Timed out after ${uiReadyTimeoutMs}ms waiting for renderer UI (window.api and #main-sidebar) while process stayed running (pid=${child.pid ?? 'unknown'}).\n${diags}`
+      )
+    }
+
+    detachLaunchListeners()
+    return { child, cdp, command }
+  } catch (err) {
+    detachLaunchListeners()
+    try {
+      cdp?.close()
+    } catch {
+      // Ignore CDP close errors during cleanup
+    }
+    if (child.exitCode === null) {
+      killTreeFn(child)
+    }
+    throw err
+  }
 }
 
 // Create a minimal valid 1x1 PNG
@@ -177,6 +411,7 @@ function createMinimalPng() {
 }
 
 async function main() {
+  const mode = parseMode()
   const workRoot = mkdtempSync(join(tmpdir(), 'pv-8b-1c-e2e-'))
   const sourceDir = join(workRoot, 'sources')
   const vaultDir = join(workRoot, 'vault')
@@ -204,12 +439,39 @@ async function main() {
   const origPhotoStat = statSync(photoPath)
   const origDocStat = statSync(largeDocPath)
 
-  let activeChild = null
+  const trackedChildren = new Set()
+  const openSessions = new Set()
+  const trackChild = (child) => trackedChildren.add(child)
+  const closeSession = async (session) => {
+    openSessions.delete(session)
+    try {
+      session.cdp.close()
+    } catch {
+      // Ignore close error
+    }
+    killTree(session.child)
+    trackedChildren.delete(session.child)
+    await sleep(400)
+  }
+
+  const cleanupSignalHandler = (sig) => {
+    for (const child of trackedChildren) {
+      killTree(child)
+    }
+    process.exit(sig === 'SIGINT' ? 130 : 143)
+  }
+  process.once('SIGINT', cleanupSignalHandler)
+  process.once('SIGTERM', cleanupSignalHandler)
+
   try {
     // 1. Launch app with isolated profile, import files, annotate, verify UI, start & pause backup
     console.log(`[1/5] Launching ${mode} Electron against isolated profile...`)
-    const session1 = await launchAndConnect(profileDir)
-    activeChild = session1.child
+    const session1 = await launchAndConnect(profileDir, {
+      mode,
+      stage: '[1/5] initial launch',
+      onChildSpawned: trackChild
+    })
+    openSessions.add(session1)
 
     // Verify Backup & Restore tab and exclusion notice in UI
     const uiCheck = await session1.cdp.eval(`(async () => {
@@ -219,7 +481,7 @@ async function main() {
       backupBtn.click();
       await new Promise((r) => setTimeout(r, 200));
       const text = document.body.innerText;
-      if (!/Choose where to save your backup/i.test(text)) {
+      if (!/Choose (where to save your backup|a backup location)/i.test(text)) {
         throw new Error('Missing guided Step 1 heading on Backup & Restore screen');
       }
       const page = await window.api.listBackupJobs({ limit: 20, offset: 0 });
@@ -310,16 +572,17 @@ async function main() {
       return job.id;
     })()`)
 
-    session1.cdp.close()
-    killTree(session1.child)
-    activeChild = null
-    await sleep(400)
+    await closeSession(session1)
 
     // 2. Relaunch Electron against the same profileDir, resume paused/interrupted job, verify, and restore
-    const session2 = await launchAndConnect(profileDir)
-    activeChild = session2.child
+    const session2 = await launchAndConnect(profileDir, {
+      mode,
+      stage: '[3/5] restart launch',
+      onChildSpawned: trackChild
+    })
+    openSessions.add(session2)
 
-    const restoreSummary = await session2.cdp.eval(`(async () => {
+    const verifySummary = await session2.cdp.eval(`(async () => {
       const jobBefore = await window.api.getBackupJob(${JSON.stringify(pausedJobId)});
       if (!jobBefore) throw new Error('Paused/interrupted job not found after restart');
       let completedSnapshotId = jobBefore.snapshotId;
@@ -343,6 +606,66 @@ async function main() {
         .find((button) => /Backup & Restore/i.test(button.textContent || ''));
       if (!backupBtn) throw new Error('Backup & Restore nav button not found on restart');
       backupBtn.click();
+      const unverifiedDeadline = Date.now() + 5000;
+      let sawUnverifiedPrompt = false;
+      while (Date.now() < unverifiedDeadline) {
+        const alert = document.querySelector('.backup-restore-panel [role="alert"]');
+        if (alert) throw new Error('Backup screen failed to load: ' + alert.textContent);
+        const histBtn = Array.from(document.querySelectorAll('button')).find((b) =>
+          /View backup history/i.test(b.textContent || '')
+        );
+        if (histBtn) {
+          throw new Error('Unverified backup entered View backup history before verification check');
+        }
+        if (/Backup saved, not checked yet/i.test(document.body.innerText)) {
+          sawUnverifiedPrompt = true;
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      if (!sawUnverifiedPrompt) {
+        throw new Error('Expected saved-but-unverified prompt before verification');
+      }
+      const rps = await window.api.listRecoveryPoints({ backupRepoDir: ${JSON.stringify(backupRepoDir)} });
+      const completeRp = rps.recoveryPoints.find((r) => r.snapshotId === completedSnapshotId);
+      if (!completeRp || !completeRp.isComplete) {
+        throw new Error('Recovery point not marked complete after resume');
+      }
+      const verified = await window.api.verifyRecoveryPoint({
+        backupRepoDir: ${JSON.stringify(backupRepoDir)},
+        snapshotId: completedSnapshotId
+      });
+      if (typeof verified.verifiedAtMs !== 'number') {
+        throw new Error('Expected verifiedAtMs timestamp from verifyRecoveryPoint');
+      }
+      const destsAfterVerify = await window.api.listBackupDestinations({ enabledOnly: true });
+      const verifiedDest = destsAfterVerify.find((d) => d.id === jobBefore.destinationId);
+      if (
+        !verifiedDest ||
+        verifiedDest.lastVerifiedSnapshotId !== completedSnapshotId ||
+        verifiedDest.lastVerifiedAtMs !== verified.verifiedAtMs ||
+        verifiedDest.verifiedSnapshots?.[completedSnapshotId] !== verified.verifiedAtMs
+      ) {
+        throw new Error('Persisted destination verification record mismatch after verifyRecoveryPoint');
+      }
+      return { completedSnapshotId, jobId: jobBefore.id, verified };
+    })()`)
+
+    await closeSession(session2)
+
+    // Reopen Electron after verification to confirm verified backup persists in Backup History across restarts
+    const session2b = await launchAndConnect(profileDir, {
+      mode,
+      stage: '[3/5] post-verify reopen',
+      onChildSpawned: trackChild
+    })
+    openSessions.add(session2b)
+
+    const restored = await session2b.cdp.eval(`(async () => {
+      const backupBtn = Array.from(document.querySelectorAll('#main-sidebar button'))
+        .find((button) => /Backup & Restore/i.test(button.textContent || ''));
+      if (!backupBtn) throw new Error('Backup & Restore nav button not found on post-verify restart');
+      backupBtn.click();
       const readyDeadline = Date.now() + 5000;
       let expandedHistory = false;
       while (Date.now() < readyDeadline) {
@@ -357,41 +680,30 @@ async function main() {
             expandedHistory = true;
           }
         }
-        const jobStatus = document.querySelector('[data-testid="backup-job-status-' + jobBefore.id + '"]');
-        if (jobStatus?.textContent === 'completed') break;
+        const matchedStatus = document.querySelector('[data-testid="backup-job-status-' + ${JSON.stringify(pausedJobId)} + '"]');
+        if (matchedStatus?.textContent === 'completed') break;
         await new Promise((r) => setTimeout(r, 100));
       }
-      const jobStatus = document.querySelector('[data-testid="backup-job-status-' + jobBefore.id + '"]');
-      if (jobStatus?.textContent !== 'completed') throw new Error('Completed job missing from Backup History');
+      const jobStatus = document.querySelector('[data-testid="backup-job-status-' + ${JSON.stringify(pausedJobId)} + '"]');
+      if (jobStatus?.textContent !== 'completed') {
+        throw new Error('Verified job missing from Backup History after restart');
+      }
       const bodyText = document.body.innerText;
-      if (!/Latest verified backup saved|Backup verified|Backup saved/i.test(bodyText)) {
-        throw new Error('Backup completion notice is missing');
+      if (!/Checked on /i.test(bodyText)) {
+        throw new Error('Expected Checked on verification timestamp after restart');
       }
-      const rps = await window.api.listRecoveryPoints({ backupRepoDir: ${JSON.stringify(backupRepoDir)} });
-      const completeRp = rps.recoveryPoints.find((r) => r.snapshotId === completedSnapshotId);
-      if (!completeRp || !completeRp.isComplete) {
-        throw new Error('Recovery point not marked complete after resume');
-      }
-      const verified = await window.api.verifyRecoveryPoint({
+      return await window.api.restoreRecoveryPoint({
         backupRepoDir: ${JSON.stringify(backupRepoDir)},
-        snapshotId: completedSnapshotId
-      });
-      const restored = await window.api.restoreRecoveryPoint({
-        backupRepoDir: ${JSON.stringify(backupRepoDir)},
-        snapshotId: completedSnapshotId,
+        snapshotId: ${JSON.stringify(verifySummary.completedSnapshotId)},
         targetProfileDir: ${JSON.stringify(restoreProfileDir)},
         targetVaultDir: ${JSON.stringify(restoreVaultDir)}
       });
-      return { completedSnapshotId, verified, restored };
     })()`)
     console.log(
-      `   Verified & restored snapshot ${restoreSummary.completedSnapshotId} (${restoreSummary.restored.verifiedFileCount} files)`
+      `   Verified & restored snapshot ${verifySummary.completedSnapshotId} (${restored.verifiedFileCount} files)`
     )
 
-    session2.cdp.close()
-    killTree(session2.child)
-    activeChild = null
-    await sleep(400)
+    await closeSession(session2b)
 
     // 3. Verify restored file hashes & untouched originals
     console.log('[4/5] Verifying restored file hashes and launching restored profile...')
@@ -425,8 +737,12 @@ async function main() {
     }
 
     // Launch Electron against restoreProfileDir and verify restored vault & annotations
-    const session3 = await launchAndConnect(restoreProfileDir)
-    activeChild = session3.child
+    const session3 = await launchAndConnect(restoreProfileDir, {
+      mode,
+      stage: '[4/5] restored profile launch',
+      onChildSpawned: trackChild
+    })
+    openSessions.add(session3)
     const restoredUiCheck = await session3.cdp.eval(`(async () => {
       const activeVault = await window.api.getActiveVault();
       if (!activeVault?.vault || activeVault.vault.vaultPath !== ${JSON.stringify(restoreVaultDir)}) {
@@ -444,10 +760,7 @@ async function main() {
       return { vaultPath: activeVault.vault.vaultPath, rating: photo.rating, flag: photo.flag };
     })()`)
     console.log(`   Restored profile verified in Electron: ${JSON.stringify(restoredUiCheck)}`)
-    session3.cdp.close()
-    killTree(session3.child)
-    activeChild = null
-    await sleep(300)
+    await closeSession(session3)
 
     // 4. Verify rejection of incomplete restored profile
     console.log('[5/5] Verifying startup rejection of incomplete restored profile...')
@@ -466,7 +779,7 @@ async function main() {
     )
 
     const port4 = await freePort()
-    const spec4 = getLaunchSpec(port4, incompleteProfileDir)
+    const spec4 = getLaunchSpec(port4, incompleteProfileDir, mode)
     const env4 = { ...process.env, PV_DISABLE_ERROR_DIALOG: '1' }
     delete env4.ELECTRON_RUN_AS_NODE
     const res4 = spawnSync(spec4.command, spec4.argv, {
@@ -475,6 +788,11 @@ async function main() {
       timeout: 15_000,
       encoding: 'utf8'
     })
+    if (res4.error) {
+      throw new Error(
+        `[5/5] incomplete profile launch failed (${res4.error.code ?? 'error'}): ${sanitizeDiagnostics(res4.error.message)}`
+      )
+    }
     if (res4.status === 0) {
       throw new Error(
         'Expected Electron to refuse startup on incomplete restored profile, but it exited 0'
@@ -484,15 +802,31 @@ async function main() {
       throw new Error('Incomplete profile startup created review-journal.jsonl!')
     }
     const startupLog = existsSync(join(incompleteProfileDir, 'startup.log'))
-      ? readFileSync(join(incompleteProfileDir, 'startup.log'), 'utf8')
+      ? sanitizeDiagnostics(readFileSync(join(incompleteProfileDir, 'startup.log'), 'utf8'))
       : ''
     if (!/RestoreIncompleteError|Refusing startup/i.test(startupLog)) {
-      throw new Error(`Expected RestoreIncompleteError in startup.log, got:\n${startupLog}`)
+      throw new Error(
+        `Expected RestoreIncompleteError in startup.log (exit=${formatExitCode(res4.status, res4.signal)}), got:\n${startupLog}`
+      )
     }
-    console.log(`   Incomplete profile cleanly rejected (exit=${res4.status}).`)
+    console.log(
+      `   Incomplete profile cleanly rejected (exit=${formatExitCode(res4.status, res4.signal)}).`
+    )
     console.log(`ALL CHECKS PASSED (mode=${mode}, executable=${spec4.command}).`)
   } finally {
-    if (activeChild) killTree(activeChild)
+    process.removeListener('SIGINT', cleanupSignalHandler)
+    process.removeListener('SIGTERM', cleanupSignalHandler)
+    for (const session of openSessions) {
+      try {
+        session.cdp.close()
+      } catch {
+        // Ignore close error
+      }
+    }
+    for (const child of trackedChildren) {
+      killTree(child)
+    }
+    trackedChildren.clear()
     await sleep(300)
     try {
       rmSync(workRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
@@ -502,7 +836,13 @@ async function main() {
   }
 }
 
-main().catch((err) => {
-  console.error(err)
-  process.exit(1)
-})
+const isEntrypoint =
+  process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href
+
+if (isEntrypoint) {
+  main().catch((err) => {
+    const raw = err instanceof Error ? err.stack || err.message : String(err)
+    console.error(sanitizeDiagnostics(raw))
+    process.exit(1)
+  })
+}

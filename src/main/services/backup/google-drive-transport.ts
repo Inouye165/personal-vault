@@ -148,6 +148,12 @@ export interface GoogleDriveTransportOptions {
   readonly uploadStateStore?: GoogleDriveUploadStateStore
   readonly bandwidthMeter?: GoogleDriveBandwidthMeter
   readonly hooks?: LocalBackupTestHooks
+  readonly onRetry?: (info: {
+    readonly attempt: number
+    readonly delayMs: number
+    readonly context: string
+    readonly status?: number | null
+  }) => void
 }
 
 function escapeDriveQueryString(value: string): string {
@@ -275,6 +281,7 @@ export class GoogleDriveTransport implements BackupTransport {
   private readonly uploadStateStore: GoogleDriveUploadStateStore
   private readonly bandwidthMeter?: GoogleDriveBandwidthMeter
   private readonly hooks?: LocalBackupTestHooks
+  private readonly onRetry?: GoogleDriveTransportOptions['onRetry']
   private readonly folderCache = new Map<string, string>()
   private readonly committedFileIdCache = new Map<string, string>()
   private readonly pregeneratedIdPool: string[] = []
@@ -313,6 +320,7 @@ export class GoogleDriveTransport implements BackupTransport {
     }
     this.bandwidthMeter = options.bandwidthMeter
     this.hooks = options.hooks
+    this.onRetry = options.onRetry
   }
 
   private checkCancelled(signal?: AbortSignal): void {
@@ -410,7 +418,9 @@ export class GoogleDriveTransport implements BackupTransport {
         if (!check.retryable || attempt === this.retryDelaysMs.length) {
           return res
         }
-        await this.sleepFn(this.computeRetryDelayMs(attempt, res), signal)
+        const delayMs = this.computeRetryDelayMs(attempt, res)
+        this.onRetry?.({ attempt: attempt + 1, delayMs, context, status: res.status })
+        await this.sleepFn(delayMs, signal)
       } catch (err) {
         if (err instanceof BackupSnapshotError) throw err
         if (signal?.aborted) {
@@ -423,7 +433,9 @@ export class GoogleDriveTransport implements BackupTransport {
             `Network failure during ${context}: ${(err as Error).message}`
           )
         }
-        await this.sleepFn(this.computeRetryDelayMs(attempt, null), signal)
+        const delayMs = this.computeRetryDelayMs(attempt, null)
+        this.onRetry?.({ attempt: attempt + 1, delayMs, context, status: null })
+        await this.sleepFn(delayMs, signal)
       }
     }
     throw new BackupSnapshotError(

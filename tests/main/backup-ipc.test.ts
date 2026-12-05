@@ -12,7 +12,9 @@ import {
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { BrowserWindow } from 'electron'
 import { IPC_CHANNELS } from '../../src/shared/contracts/channels'
+import type { BackupVerifyProgressEvent } from '../../src/shared/validation/backup-ipc-schemas'
 import { registerBackupIpcHandlers } from '../../src/main/ipc/backup-handlers'
 import { registerIpcHandlers } from '../../src/main/ipc/handlers'
 import { AnnotationJournal } from '../../src/main/services/annotations/journal'
@@ -1552,6 +1554,23 @@ describe('Stage 8B Sub-slice 1C — Backup & Restore IPC handlers', () => {
       const job = await coordinator.waitForCompletion()
       expect(job?.status).toBe('completed')
 
+      // Before final verification check, IPC reports job.verifiedAtMs === null and destination unverified
+      const jobsBeforeVerify = (await handlers.get(IPC_CHANNELS.BACKUP_LIST_JOBS)!({
+        destinationId: dest.id
+      })) as { items: Array<{ id: string; verifiedAtMs?: number | null }> }
+      const destsBeforeVerify = (await handlers.get(
+        IPC_CHANNELS.BACKUP_LIST_DESTINATIONS
+      )!()) as Array<{
+        id: string
+        lastVerifiedSnapshotId: string | null
+        lastVerifiedAtMs: number | null
+        verifiedSnapshots?: Record<string, number>
+      }>
+      expect(jobsBeforeVerify.items.find((j) => j.id === job!.id)?.verifiedAtMs ?? null).toBeNull()
+      expect(destsBeforeVerify.find((d) => d.id === dest.id)?.lastVerifiedSnapshotId).toBeNull()
+      expect(destsBeforeVerify.find((d) => d.id === dest.id)?.lastVerifiedAtMs).toBeNull()
+      expect(destsBeforeVerify.find((d) => d.id === dest.id)?.verifiedSnapshots).toEqual({})
+
       // Verify media count separates 1 photo from internal catalog + manifest + vault sidecar files (> 1)
       const verified = (await handlers.get(IPC_CHANNELS.BACKUP_VERIFY_RECOVERY_POINT)!({
         backupRepoDir: encryptedBackupDir,
@@ -1562,11 +1581,44 @@ describe('Stage 8B Sub-slice 1C — Backup & Restore IPC handlers', () => {
         verifiedPhotoCount?: number
         verifiedVideoCount?: number
         verifiedDocumentCount?: number
+        verifiedAtMs?: number
       }
       expect(verified.verifiedFileCount).toBeGreaterThan(1)
       expect(verified.verifiedPhotoCount).toBe(1)
       expect(verified.verifiedVideoCount).toBe(0)
       expect(verified.verifiedDocumentCount).toBe(0)
+      expect(typeof verified.verifiedAtMs).toBe('number')
+      expect(verified.verifiedAtMs!).toBeGreaterThanOrEqual(job!.completedAtMs ?? 0)
+
+      const jobsAfterVerify = (await handlers.get(IPC_CHANNELS.BACKUP_LIST_JOBS)!({
+        destinationId: dest.id
+      })) as { items: Array<{ id: string; verifiedAtMs?: number | null }> }
+      const destinationsAfterVerify = (await handlers.get(
+        IPC_CHANNELS.BACKUP_LIST_DESTINATIONS
+      )!()) as Array<{
+        id: string
+        lastVerifiedSnapshotId: string | null
+        lastVerifiedAtMs: number | null
+        verifiedSnapshots?: Record<string, number>
+      }>
+      const statusesAfterVerify = (await handlers.get(
+        IPC_CHANNELS.BACKUP_GET_DESTINATION_STATUSES
+      )!()) as Array<{
+        destinationId: string
+        lastVerifiedAtMs: number | null
+      }>
+      expect(jobsAfterVerify.items.find((j) => j.id === job!.id)?.verifiedAtMs).toBe(
+        verified.verifiedAtMs
+      )
+      expect(destinationsAfterVerify.find((d) => d.id === dest.id)?.lastVerifiedAtMs).toBe(
+        verified.verifiedAtMs
+      )
+      expect(destinationsAfterVerify.find((d) => d.id === dest.id)?.verifiedSnapshots).toEqual({
+        [job!.snapshotId]: verified.verifiedAtMs
+      })
+      expect(statusesAfterVerify.find((s) => s.destinationId === dest.id)?.lastVerifiedAtMs).toBe(
+        verified.verifiedAtMs
+      )
 
       // Temporarily delete payload chunks directory to prove key checking only uses small authenticated manifest metadata
       const objectsBackupDir = join(encryptedBackupDir, 'objects')
@@ -1627,6 +1679,558 @@ describe('Stage 8B Sub-slice 1C — Backup & Restore IPC handlers', () => {
       })) as { valid: boolean; reasonCode: string }
       expect(damagedCheck.valid).toBe(false)
       expect(damagedCheck.reasonCode).toBe('backup_damaged')
+    } finally {
+      await coordinator.shutdown()
+      catalog.close()
+    }
+  })
+
+  it('lists USB drives, persists folder creation + volume-serial binding against swapped drives, and records recovered library metadata for history listing', async () => {
+    const baseDir = makeTempDir('pv-backup-polish-ipc-')
+    const { userDataDir, catalog } = await createPopulatedProfile(baseDir)
+    const usbRootDir = join(baseDir, 'mock-usb')
+    mkdirSync(usbRootDir, { recursive: true })
+    const suggestedFolder = join(usbRootDir, 'Personal Vault Backup')
+    const restoreBaseDir = join(baseDir, 'restored-output')
+
+    let currentAttachedDrives = [
+      {
+        driveLetter: 'E:',
+        volumeLabel: 'MY_FLASH',
+        friendlyName: 'USB drive (E: MY_FLASH)',
+        busType: 'Removable' as const,
+        totalBytes: 32 * 1024 * 1024 * 1024,
+        availableBytes: 24 * 1024 * 1024 * 1024,
+        volumeSerial: 'SERIAL-AAA-111',
+        suggestedFolderPath: suggestedFolder,
+        suggestedFolderExists: false
+      }
+    ]
+    let currentUsbSerial = 'SERIAL-AAA-111'
+
+    const coordinator = new BackupCoordinator({
+      catalog,
+      userDataDir,
+      appVersion: '0.1.0',
+      detectDriveInfo: () => ({
+        driveLetter: 'C:',
+        driveType: 'Removable',
+        volumeLabel: 'MY_FLASH',
+        isReady: true,
+        isUsbBus: true,
+        volumeSerial: currentUsbSerial
+      })
+    })
+    coordinator.initialize()
+
+    const handlers = new Map<string, (...args: unknown[]) => Promise<unknown> | unknown>()
+    registerBackupIpcHandlers({
+      handle: (ch, fn) => handlers.set(ch, fn),
+      backupCoordinator: coordinator,
+      catalog,
+      userDataDir,
+      listUsbDrives: async () => currentAttachedDrives,
+      detectDriveInfo: () => ({
+        driveLetter: 'C:',
+        driveType: 'Removable',
+        volumeLabel: 'MY_FLASH',
+        isReady: true,
+        isUsbBus: true,
+        volumeSerial: currentUsbSerial
+      })
+    })
+
+    try {
+      const usbListRes = (await handlers.get(IPC_CHANNELS.BACKUP_LIST_USB_DRIVES)!()) as {
+        drives: Array<{ driveLetter: string; volumeLabel: string; volumeSerial: string | null }>
+      }
+      expect(usbListRes.drives).toHaveLength(1)
+      expect(usbListRes.drives[0]!.volumeLabel).toBe('MY_FLASH')
+      expect(usbListRes.drives[0]!.volumeSerial).toBe('SERIAL-AAA-111')
+
+      // Suggested folder is NOT created until explicit confirmation
+      expect(existsSync(suggestedFolder)).toBe(false)
+
+      const dest = (await handlers.get(IPC_CHANNELS.BACKUP_CONFIGURE_DESTINATION)!({
+        name: 'MY_FLASH Backup',
+        kind: 'local_fs',
+        targetPath: suggestedFolder,
+        createFolderIfMissing: true,
+        expectedVolumeSerial: 'SERIAL-AAA-111'
+      })) as { id: string; targetPath: string }
+      expect(existsSync(suggestedFolder)).toBe(true)
+
+      // Back up before swap
+      const job = (await handlers.get(IPC_CHANNELS.BACKUP_START)!({
+        destinationId: dest.id
+      })) as { id: string; snapshotId: string }
+
+      const deadline = Date.now() + 15_000
+      let current = (await handlers.get(IPC_CHANNELS.BACKUP_GET_JOB)!({ jobId: job.id })) as {
+        status: string
+        completedAtMs?: number | null
+      }
+      while (Date.now() < deadline) {
+        if (current.status === 'completed' || current.status === 'failed') break
+        await new Promise((r) => setTimeout(r, 30))
+        current = (await handlers.get(IPC_CHANNELS.BACKUP_GET_JOB)!({ jobId: job.id })) as {
+          status: string
+          completedAtMs?: number | null
+        }
+      }
+      expect(current.status).toBe('completed')
+
+      // Swap USB drive at same path/drive letter -> status reports mismatch & BACKUP_START refuses
+      currentUsbSerial = 'SERIAL-BBB-999'
+      currentAttachedDrives = [
+        {
+          ...currentAttachedDrives[0]!,
+          volumeSerial: 'SERIAL-BBB-999',
+          volumeLabel: 'OTHER_USB'
+        }
+      ]
+      const swappedStatuses = (await handlers.get(
+        IPC_CHANNELS.BACKUP_GET_DESTINATION_STATUSES
+      )!()) as Array<{
+        destinationId: string
+        deviceMismatchReason?: string | null
+      }>
+      expect(
+        swappedStatuses.find((s) => s.destinationId === dest.id)?.deviceMismatchReason
+      ).toMatch(/different USB drive/i)
+      await expect(
+        handlers.get(IPC_CHANNELS.BACKUP_START)!({ destinationId: dest.id })
+      ).rejects.toThrow(/different USB drive/i)
+
+      // Swap original drive back and restore -> persists sourceLabel + backupDateMs and lists in BACKUP_LIST_RECOVERED_LIBRARIES
+      currentUsbSerial = 'SERIAL-AAA-111'
+      const restored = (await handlers.get(IPC_CHANNELS.BACKUP_RESTORE_RECOVERY_POINT)!({
+        backupRepoDir: suggestedFolder,
+        snapshotId: job.snapshotId,
+        targetProfileDir: join(restoreBaseDir, 'profile'),
+        targetVaultDir: join(restoreBaseDir, 'vault')
+      })) as {
+        restoredProfilePath: string
+        sourceLabel?: string | null
+        backupDateMs?: number | null
+      }
+      expect(restored.sourceLabel).toBeTruthy()
+      expect(restored.backupDateMs).toEqual(expect.any(Number))
+
+      const marker = JSON.parse(
+        readFileSync(join(restored.restoredProfilePath, '.pv-restore-complete.json'), 'utf8')
+      ) as { sourceLabel?: string; backupDateMs?: number }
+      expect(marker.sourceLabel).toBe(restored.sourceLabel)
+      expect(marker.backupDateMs).toBe(restored.backupDateMs)
+
+      const recoveredList = (await handlers.get(
+        IPC_CHANNELS.BACKUP_LIST_RECOVERED_LIBRARIES
+      )!()) as {
+        libraries: Array<{
+          restoredProfilePath: string
+          recoveredLibraryLabel: string
+          sourceLabel: string | null
+        }>
+      }
+      expect(recoveredList.libraries).toHaveLength(1)
+      expect(recoveredList.libraries[0]!.restoredProfilePath).toBe(restored.restoredProfilePath)
+      expect(recoveredList.libraries[0]!.recoveredLibraryLabel).toMatch(/^Recovered library · /)
+    } finally {
+      await coordinator.shutdown()
+      catalog.close()
+    }
+  })
+
+  it('emits ordered BACKUP_VERIFY_PROGRESS_EVENT phases for local verification and retains measured progress across transient Drive 503 retries', async () => {
+    const baseDir = makeTempDir('pv-verify-progress-ipc-')
+    const { userDataDir, vaultDir, catalog } = await createPopulatedProfile(baseDir)
+    const localBackupDir = join(baseDir, 'local-backup-target')
+    mkdirSync(localBackupDir, { recursive: true })
+
+    // In-memory Google Drive backend with injectable single 503 during chunk media download
+    interface DriveEntry {
+      id: string
+      name: string
+      mimeType: string
+      parents: string[]
+      bytes: Buffer
+      trashed: boolean
+    }
+    const entries = new Map<string, DriveEntry>()
+    const uploadSessions = new Map<
+      string,
+      { fileId: string; name: string; mimeType: string; parents: string[]; chunks: Buffer[] }
+    >()
+    let idSeq = 0
+    let sessionSeq = 0
+    let injectChunkDownload503 = false
+    let injectedChunkDownload503 = false
+
+    entries.set('root', {
+      id: 'root',
+      name: 'My Drive',
+      mimeType: 'application/vnd.google-apps.folder',
+      parents: [],
+      bytes: Buffer.alloc(0),
+      trashed: false
+    })
+
+    const driveFetch: typeof fetch = async (input, init) => {
+      const url = new URL(typeof input === 'string' ? input : input.toString())
+      const method = (init?.method ?? 'GET').toUpperCase()
+
+      if (url.pathname === '/upload/drive/v3/files' && method === 'POST') {
+        if (url.searchParams.get('uploadType') === 'multipart') {
+          const rawBody = init?.body
+          const buf =
+            rawBody instanceof Uint8Array
+              ? Buffer.from(rawBody)
+              : Buffer.from(String(rawBody ?? ''), 'utf8')
+          const text = buf.toString('utf8')
+          const jsonMatch = text.match(/application\/json[^\r\n]*\r\n\r\n(\{[\s\S]*?\})\r\n--/)
+          const meta = (jsonMatch ? JSON.parse(jsonMatch[1]!) : { name: 'unknown' }) as {
+            id?: string
+            name: string
+            parents?: string[]
+            mimeType?: string
+          }
+          const secondHeaderEnd = text.indexOf(
+            '\r\n\r\n',
+            (jsonMatch?.index ?? 0) + (jsonMatch?.[0]?.length ?? 0)
+          )
+          const endBoundary = buf.lastIndexOf(Buffer.from('\r\n--'))
+          const mediaBytes =
+            secondHeaderEnd !== -1 && endBoundary > secondHeaderEnd + 4
+              ? buf.subarray(secondHeaderEnd + 4, endBoundary)
+              : Buffer.alloc(0)
+          const fileId = meta.id ?? `gd-file-${++idSeq}`
+          entries.set(fileId, {
+            id: fileId,
+            name: meta.name,
+            mimeType: meta.mimeType ?? 'application/octet-stream',
+            parents: meta.parents ?? ['root'],
+            bytes: mediaBytes,
+            trashed: false
+          })
+          return new Response(
+            JSON.stringify({ id: fileId, name: meta.name, size: String(mediaBytes.length) }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          )
+        }
+        const meta = JSON.parse(String(init?.body ?? '{}')) as {
+          id?: string
+          name: string
+          mimeType?: string
+          parents?: string[]
+        }
+        const fileId = meta.id ?? `gd-file-${++idSeq}`
+        const sessionId = `sess-${++sessionSeq}`
+        uploadSessions.set(sessionId, {
+          fileId,
+          name: meta.name,
+          mimeType: meta.mimeType ?? 'application/octet-stream',
+          parents: meta.parents ?? ['root'],
+          chunks: []
+        })
+        return new Response(null, {
+          status: 200,
+          headers: {
+            Location: `https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&upload_id=${sessionId}`
+          }
+        })
+      }
+
+      if (url.pathname === '/upload/drive/v3/files' && method === 'PUT') {
+        const sessionId = url.searchParams.get('upload_id') ?? ''
+        const sess = uploadSessions.get(sessionId)
+        if (!sess) return new Response(null, { status: 404 })
+        const rawBody = init?.body
+        const buf =
+          typeof rawBody === 'string'
+            ? Buffer.from(rawBody)
+            : rawBody instanceof Uint8Array
+              ? Buffer.from(rawBody)
+              : Buffer.alloc(0)
+        sess.chunks.push(buf)
+        const full = Buffer.concat(sess.chunks)
+        entries.set(sess.fileId, {
+          id: sess.fileId,
+          name: sess.name,
+          mimeType: sess.mimeType,
+          parents: sess.parents,
+          bytes: full,
+          trashed: false
+        })
+        return new Response(
+          JSON.stringify({ id: sess.fileId, name: sess.name, size: String(full.length) }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      }
+
+      if (url.pathname === '/drive/v3/files/generateIds' && method === 'GET') {
+        const count = Math.max(1, Number(url.searchParams.get('count') ?? '1'))
+        const ids = Array.from({ length: count }, () => `gen-id-${++idSeq}`)
+        return new Response(JSON.stringify({ ids }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' }
+        })
+      }
+
+      if (url.pathname === '/drive/v3/files' && method === 'GET') {
+        const q = url.searchParams.get('q') ?? ''
+        const parentMatch = q.match(/'([^']+)' in parents/)
+        const parentId = parentMatch?.[1] ?? null
+        const nameMatch = q.match(/name = '([^']+)'/)
+        const targetName = nameMatch?.[1] ?? null
+        const folderOnly = q.includes("mimeType = 'application/vnd.google-apps.folder'")
+        const files = Array.from(entries.values())
+          .filter((e) => !e.trashed)
+          .filter((e) => (!parentId ? true : e.parents.includes(parentId)))
+          .filter((e) => (!targetName ? true : e.name === targetName))
+          .filter((e) => (!folderOnly ? true : e.mimeType === 'application/vnd.google-apps.folder'))
+          .map((e) => ({
+            id: e.id,
+            name: e.name,
+            mimeType: e.mimeType,
+            size: String(e.bytes.length),
+            parents: e.parents
+          }))
+        return new Response(JSON.stringify({ files }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' }
+        })
+      }
+
+      if (url.pathname === '/drive/v3/files' && method === 'POST') {
+        const meta = JSON.parse(String(init?.body ?? '{}')) as {
+          id?: string
+          name: string
+          mimeType?: string
+          parents?: string[]
+        }
+        const fileId = meta.id ?? `folder-${++idSeq}`
+        const entry: DriveEntry = {
+          id: fileId,
+          name: meta.name,
+          mimeType: meta.mimeType ?? 'application/vnd.google-apps.folder',
+          parents: meta.parents ?? ['root'],
+          bytes: Buffer.alloc(0),
+          trashed: false
+        }
+        entries.set(fileId, entry)
+        return new Response(
+          JSON.stringify({ id: entry.id, name: entry.name, mimeType: entry.mimeType }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      }
+
+      const fileGetMatch = url.pathname.match(/^\/drive\/v3\/files\/([^/]+)$/)
+      if (fileGetMatch && method === 'GET') {
+        const entry = entries.get(decodeURIComponent(fileGetMatch[1]!))
+        if (!entry || entry.trashed) return new Response(null, { status: 404 })
+        if (url.searchParams.get('alt') === 'media') {
+          if (
+            injectChunkDownload503 &&
+            !injectedChunkDownload503 &&
+            entry.name.endsWith('.pvchunk')
+          ) {
+            injectedChunkDownload503 = true
+            return new Response('transient 503', { status: 503 })
+          }
+          return new Response(new Uint8Array(entry.bytes), { status: 200 })
+        }
+        return new Response(
+          JSON.stringify({
+            id: entry.id,
+            name: entry.name,
+            mimeType: entry.mimeType,
+            size: String(entry.bytes.length)
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      }
+
+      if (fileGetMatch && method === 'DELETE') {
+        entries.delete(decodeURIComponent(fileGetMatch[1]!))
+        return new Response(null, { status: 204 })
+      }
+
+      if (fileGetMatch && method === 'PATCH') {
+        const entry = entries.get(decodeURIComponent(fileGetMatch[1]!))
+        if (!entry) return new Response(null, { status: 404 })
+        entry.trashed = true
+        return new Response(JSON.stringify({ id: entry.id, name: entry.name }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' }
+        })
+      }
+
+      return new Response(null, { status: 404 })
+    }
+
+    const fakeSafeStorage = {
+      isEncryptionAvailable: () => true,
+      encryptString: (plainText: string) => Buffer.from(plainText, 'utf8'),
+      decryptString: (encrypted: Buffer) => encrypted.toString('utf8')
+    }
+    const authService = new GoogleDriveAuthService({
+      tokenFilePath: join(userDataDir, 'google-drive-auth.enc'),
+      safeStorage: fakeSafeStorage,
+      fetchFn: driveFetch,
+      signInFlow: async () => ({
+        accessToken: 'verify-progress-token',
+        refreshToken: 'verify-progress-refresh',
+        expiresInSeconds: 3600,
+        accountEmail: 'verify-test@example.com',
+        accountDisplayName: 'Verify Tester'
+      })
+    })
+    const coordinator = new BackupCoordinator({
+      catalog,
+      userDataDir,
+      appVersion: '0.1.0',
+      googleDrive: {
+        getAccessToken: () => authService.getAccessToken(),
+        isAvailable: () => authService.getStatus().status === 'connected',
+        fetchFn: driveFetch,
+        retryDelaysMs: [1, 1]
+      }
+    })
+    coordinator.initialize()
+
+    const sentVerifyEvents: BackupVerifyProgressEvent[] = []
+    const mockWindow = {
+      isDestroyed: () => false,
+      webContents: {
+        isDestroyed: () => false,
+        send: (channel: string, payload: unknown) => {
+          if (channel === IPC_CHANNELS.BACKUP_VERIFY_PROGRESS_EVENT) {
+            sentVerifyEvents.push(payload as BackupVerifyProgressEvent)
+          }
+        }
+      }
+    } as unknown as BrowserWindow
+
+    const handlers = new Map<string, (...args: unknown[]) => Promise<unknown> | unknown>()
+    registerBackupIpcHandlers({
+      handle: (ch, fn) => handlers.set(ch, fn),
+      backupCoordinator: coordinator,
+      catalog,
+      userDataDir,
+      getMainWindow: () => mockWindow,
+      googleDriveAuth: authService,
+      createGoogleDriveTransport: (folderId, options) =>
+        new GoogleDriveTransport({
+          rootFolderId: folderId,
+          getAccessToken: () => authService.getAccessToken(),
+          fetchFn: driveFetch,
+          retryDelaysMs: [1, 1],
+          onRetry: options?.onRetry
+        }),
+      selectBackupDirectory: async () => ({ canceled: true, directoryPath: null })
+    })
+
+    try {
+      // 1. Local verification emits ordered reading_index -> checking_catalog -> checking_files -> completed
+      const localDest = (await handlers.get(IPC_CHANNELS.BACKUP_CONFIGURE_DESTINATION)!({
+        name: 'Local Verify Progress',
+        kind: 'local_fs',
+        targetPath: localBackupDir,
+        encryptionMode: 'none'
+      })) as { id: string }
+
+      const localJob = (await handlers.get(IPC_CHANNELS.BACKUP_START)!({
+        destinationId: localDest.id
+      })) as { id: string; snapshotId: string }
+
+      const deadline1 = Date.now() + 15_000
+      while (Date.now() < deadline1) {
+        const cur = (await handlers.get(IPC_CHANNELS.BACKUP_GET_JOB)!({
+          jobId: localJob.id
+        })) as { status: string }
+        if (cur.status === 'completed' || cur.status === 'failed') {
+          expect(cur.status).toBe('completed')
+          break
+        }
+        await new Promise((r) => setTimeout(r, 25))
+      }
+
+      sentVerifyEvents.length = 0
+      const localVerified = (await handlers.get(IPC_CHANNELS.BACKUP_VERIFY_RECOVERY_POINT)!({
+        backupRepoDir: localBackupDir,
+        snapshotId: localJob.snapshotId
+      })) as { verifiedFileCount: number }
+      expect(localVerified.verifiedFileCount).toBeGreaterThanOrEqual(2)
+
+      const localPhases = sentVerifyEvents.map((e) => e.phase)
+      expect(localPhases).toContain('reading_index')
+      expect(localPhases).toContain('checking_catalog')
+      expect(localPhases).toContain('checking_files')
+      expect(localPhases.at(-1)).toBe('completed')
+      expect(localPhases.indexOf('reading_index')).toBeLessThan(
+        localPhases.indexOf('checking_catalog')
+      )
+      expect(localPhases.indexOf('checking_catalog')).toBeLessThan(
+        localPhases.indexOf('checking_files')
+      )
+      const localCheckingPhoto = sentVerifyEvents.filter(
+        (e) => e.phase === 'checking_files' && e.unit === 'photos' && (e.totalCount ?? 0) > 0
+      )
+      expect(localCheckingPhoto.length).toBeGreaterThan(0)
+      expect(localCheckingPhoto.at(-1)).toMatchObject({
+        completedCount: 1,
+        totalCount: 1
+      })
+      expect(sentVerifyEvents.at(-1)!.totalBytes).toBeGreaterThan(0)
+      expect(sentVerifyEvents.at(-1)!.verifiedBytes).toBe(sentVerifyEvents.at(-1)!.totalBytes)
+
+      // 2. Google Drive verification retains measured totals/counts across transient HTTP 503 retry
+      await handlers.get(IPC_CHANNELS.BACKUP_GDRIVE_CONNECT)!()
+      const folder = (await handlers.get(IPC_CHANNELS.BACKUP_GDRIVE_CREATE_FOLDER)!({
+        name: 'Verify Progress Drive'
+      })) as { id: string }
+      const driveDest = (await handlers.get(IPC_CHANNELS.BACKUP_CONFIGURE_DESTINATION)!({
+        name: 'Verify Progress Drive',
+        kind: 'google_drive',
+        targetPath: folder.id,
+        encryptionMode: 'aes-256-gcm-v1'
+      })) as { id: string }
+
+      const driveJob = (await handlers.get(IPC_CHANNELS.BACKUP_START)!({
+        destinationId: driveDest.id,
+        recoverySecret: 'verify-progress-secret-phrase'
+      })) as { id: string; snapshotId: string }
+
+      const deadline2 = Date.now() + 15_000
+      while (Date.now() < deadline2) {
+        const cur = (await handlers.get(IPC_CHANNELS.BACKUP_GET_JOB)!({
+          jobId: driveJob.id
+        })) as { status: string }
+        if (cur.status === 'completed' || cur.status === 'failed') {
+          expect(cur.status).toBe('completed')
+          break
+        }
+        await new Promise((r) => setTimeout(r, 25))
+      }
+
+      sentVerifyEvents.length = 0
+      injectChunkDownload503 = true
+      const driveVerified = (await handlers.get(IPC_CHANNELS.BACKUP_VERIFY_RECOVERY_POINT)!({
+        destinationKind: 'google_drive',
+        driveFolderId: folder.id,
+        snapshotId: driveJob.snapshotId,
+        recoverySecret: 'verify-progress-secret-phrase'
+      })) as { verifiedFileCount: number }
+
+      expect(driveVerified.verifiedFileCount).toBeGreaterThanOrEqual(2)
+      expect(injectedChunkDownload503).toBe(true)
+      const retryingEvent = sentVerifyEvents.find((e) => e.phase === 'retrying')
+      expect(retryingEvent).toBeDefined()
+      expect(retryingEvent!.retryAttempt).toBe(1)
+      expect(retryingEvent!.totalBytes).toBeGreaterThan(0)
+      expect(sentVerifyEvents.at(-1)!.phase).toBe('completed')
+      expect(sentVerifyEvents.at(-1)!.snapshotId).toBe(driveJob.snapshotId)
+      void vaultDir
     } finally {
       await coordinator.shutdown()
       catalog.close()

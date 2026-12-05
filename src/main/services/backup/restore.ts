@@ -102,12 +102,33 @@ export interface LocalRestoreTestHooks {
   readonly onAfterProfileCompleteMarker?: () => Promise<void> | void
 }
 
+export interface BackupVerifyProgress {
+  readonly snapshotId: string
+  readonly phase:
+    | 'preparing'
+    | 'reading_index'
+    | 'checking_catalog'
+    | 'checking_files'
+    | 'retrying'
+    | 'completed'
+    | 'failed'
+  readonly statusText: string
+  readonly unit: 'unknown' | 'photos' | 'items' | 'bytes'
+  readonly completedCount: number
+  readonly totalCount: number | null
+  readonly verifiedBytes: number
+  readonly totalBytes: number | null
+  readonly retryAttempt?: number | null
+  readonly retryDelayMs?: number | null
+}
+
 export interface VerifyRecoveryPointOptions {
   readonly backupRepoDir: string
   readonly snapshotId: string
   readonly codec?: BackupObjectCodec
   readonly recoverySecret?: string
   readonly signal?: AbortSignal
+  readonly onProgress?: (progress: BackupVerifyProgress) => void
 }
 
 export interface VerifyRemoteRecoveryPointOptions {
@@ -117,6 +138,7 @@ export interface VerifyRemoteRecoveryPointOptions {
   readonly recoverySecret?: string
   readonly allowInProgressMarker?: boolean
   readonly signal?: AbortSignal
+  readonly onProgress?: (progress: BackupVerifyProgress) => void
 }
 
 export interface VerifyRecoveryPointResult {
@@ -145,6 +167,8 @@ export interface RestoreRecoveryPointOptions {
   readonly recoverySecret?: string
   readonly signal?: AbortSignal
   readonly hooks?: LocalRestoreTestHooks
+  readonly sourceLabel?: string | null
+  readonly backupDateMs?: number | null
 }
 
 export interface RestoreRemoteRecoveryPointOptions extends Omit<
@@ -163,6 +187,8 @@ export interface RestoreRecoveryPointResult {
   readonly catalogSha256: string
   readonly verifiedFileCount: number
   readonly restoredAtMs: number
+  readonly backupDateMs?: number | null
+  readonly sourceLabel?: string | null
 }
 
 export type RestoredProfileStatus = 'complete' | 'interrupted' | 'not_restored' | 'corrupt'
@@ -172,6 +198,8 @@ export interface RestoredProfileInspectionResult {
   readonly reason?: string
   readonly restoreJobId?: string
   readonly restoredVaultPath?: string | null
+  readonly backupDateMs?: number | null
+  readonly sourceLabel?: string | null
 }
 
 export interface CleanupInterruptedRestoreOptions {
@@ -522,7 +550,8 @@ async function reassembleFileEntryToPath(
   entry: BackupFileEntry,
   destPath: string,
   codec: BackupObjectCodec,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  onChunkVerified?: (plaintextBytes: number) => void
 ): Promise<void> {
   checkCancelled(signal)
   mkdirSync(dirname(destPath), { recursive: true })
@@ -560,6 +589,7 @@ async function reassembleFileEntryToPath(
         signal
       )
       fileHash.update(plaintext)
+      onChunkVerified?.(plaintext.length)
       let offset = 0
       while (offset < plaintext.length) {
         const written = writeSync(fd, plaintext, offset, plaintext.length - offset)
@@ -588,7 +618,8 @@ async function reassembleFileEntryToBuffer(
   source: BackupReadSource,
   entry: BackupFileEntry,
   codec: BackupObjectCodec,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  onChunkVerified?: (plaintextBytes: number) => void
 ): Promise<Buffer> {
   checkCancelled(signal)
   if (entry.byteSize === 0) {
@@ -610,17 +641,17 @@ async function reassembleFileEntryToBuffer(
         `Non-contiguous chunk index ${chunk.index} for "${entry.logicalPath}"`
       )
     }
-    parts.push(
-      await decodeVerifiedChunk(
-        source,
-        chunk.objectId,
-        chunk.storedByteSize,
-        chunk.plaintextByteSize,
-        chunk.plaintextSha256,
-        codec,
-        signal
-      )
+    const plaintext = await decodeVerifiedChunk(
+      source,
+      chunk.objectId,
+      chunk.storedByteSize,
+      chunk.plaintextByteSize,
+      chunk.plaintextSha256,
+      codec,
+      signal
     )
+    parts.push(plaintext)
+    onChunkVerified?.(plaintext.length)
   }
   const combined = Buffer.concat(parts)
   if (
@@ -848,6 +879,16 @@ function rebindRestoredCatalogSqlite(
 export async function verifyRecoveryPoint(
   options: VerifyRecoveryPointOptions
 ): Promise<VerifyRecoveryPointResult> {
+  options.onProgress?.({
+    snapshotId: options.snapshotId,
+    phase: 'reading_index',
+    statusText: 'Reading backup index…',
+    unit: 'unknown',
+    completedCount: 0,
+    totalCount: null,
+    verifiedBytes: 0,
+    totalBytes: null
+  })
   const loaded = await loadAndValidateRecoveryPointMetadata(
     options.backupRepoDir,
     options.snapshotId,
@@ -856,7 +897,8 @@ export async function verifyRecoveryPoint(
   return verifyRecoveryPointFromLoaded(
     createLocalReadSource(options.backupRepoDir),
     loaded,
-    options.signal
+    options.signal,
+    options.onProgress
   )
 }
 
@@ -867,12 +909,14 @@ function readCatalogMediaCounts(
   readonly verifiedPhotoCount: number
   readonly verifiedVideoCount: number
   readonly verifiedDocumentCount: number
+  readonly hasOnlyPhotos: boolean
 } {
   if (!vaultInfo) {
     return {
       verifiedPhotoCount: 0,
       verifiedVideoCount: 0,
-      verifiedDocumentCount: 0
+      verifiedDocumentCount: 0,
+      hasOnlyPhotos: false
     }
   }
   let db: DatabaseSync | null = null
@@ -910,19 +954,22 @@ function readCatalogMediaCounts(
       return {
         verifiedPhotoCount: vaultInfo.copyCount,
         verifiedVideoCount: 0,
-        verifiedDocumentCount: 0
+        verifiedDocumentCount: 0,
+        hasOnlyPhotos: false
       }
     }
     return {
       verifiedPhotoCount: photoCount,
       verifiedVideoCount: videoCount,
-      verifiedDocumentCount: documentCount
+      verifiedDocumentCount: documentCount,
+      hasOnlyPhotos: photoCount > 0 && videoCount === 0 && documentCount === 0
     }
   } catch {
     return {
       verifiedPhotoCount: vaultInfo.copyCount,
       verifiedVideoCount: 0,
-      verifiedDocumentCount: 0
+      verifiedDocumentCount: 0,
+      hasOnlyPhotos: false
     }
   } finally {
     if (db) {
@@ -938,15 +985,67 @@ function readCatalogMediaCounts(
 async function verifyRecoveryPointFromLoaded(
   source: BackupReadSource,
   loaded: LoadedRecoveryPoint,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  onProgress?: (progress: BackupVerifyProgress) => void
 ): Promise<VerifyRecoveryPointResult> {
   const { repository, manifest, codec } = loaded
 
+  const totalBytesRaw =
+    manifest.catalogFile.byteSize +
+    (manifest.annotations
+      ? manifest.annotations.ownerMarkerFile.byteSize + manifest.annotations.journalFile.byteSize
+      : 0) +
+    (manifest.vault
+      ? manifest.vault.identityFile.byteSize +
+        manifest.vault.copies.reduce(
+          (sum, c) => sum + c.payloadFile.byteSize + c.manifestFile.byteSize,
+          0
+        )
+      : 0)
+  const totalBytes = totalBytesRaw > 0 ? totalBytesRaw : null
+  const totalCopyCount = manifest.vault ? manifest.vault.copies.length : 0
+  let verifiedBytes = 0
+  let activeUnit: 'unknown' | 'photos' | 'items' | 'bytes' = 'bytes'
+  let verifiedCopyCount = 0
+
+  const emitProgress = (phase: BackupVerifyProgress['phase'], statusText: string): void => {
+    onProgress?.({
+      snapshotId: manifest.snapshotId,
+      phase,
+      statusText,
+      unit:
+        totalCopyCount > 0 && (activeUnit === 'photos' || activeUnit === 'items')
+          ? activeUnit
+          : 'bytes',
+      completedCount:
+        totalCopyCount > 0 && (activeUnit === 'photos' || activeUnit === 'items')
+          ? verifiedCopyCount
+          : verifiedBytes,
+      totalCount:
+        totalCopyCount > 0 && (activeUnit === 'photos' || activeUnit === 'items')
+          ? totalCopyCount
+          : totalBytes,
+      verifiedBytes,
+      totalBytes
+    })
+  }
+
   const tempDir = mkdtempSync(join(tmpdir(), 'pv-8b-verify-'))
   try {
+    emitProgress('checking_catalog', 'Checking library database…')
     // 1. Reassemble and validate SQLite catalog
     const tempDbPath = join(tempDir, 'vault-catalog.db')
-    await reassembleFileEntryToPath(source, manifest.catalogFile, tempDbPath, codec, signal)
+    await reassembleFileEntryToPath(
+      source,
+      manifest.catalogFile,
+      tempDbPath,
+      codec,
+      signal,
+      (b) => {
+        verifiedBytes += b
+        emitProgress('checking_catalog', 'Checking library database…')
+      }
+    )
     validateCatalogSqliteFile(tempDbPath)
     const mediaCounts = readCatalogMediaCounts(
       tempDbPath,
@@ -954,6 +1053,11 @@ async function verifyRecoveryPointFromLoaded(
         ? { vaultId: manifest.vault.vaultId, copyCount: manifest.vault.copies.length }
         : null
     )
+    if (totalCopyCount > 0) {
+      activeUnit = mediaCounts.hasOnlyPhotos ? 'photos' : 'items'
+    } else {
+      activeUnit = 'bytes'
+    }
 
     let verifiedFileCount = 1
 
@@ -963,13 +1067,19 @@ async function verifyRecoveryPointFromLoaded(
         source,
         manifest.annotations.ownerMarkerFile,
         codec,
-        signal
+        signal,
+        (b) => {
+          verifiedBytes += b
+        }
       )
       const journalBytes = await reassembleFileEntryToBuffer(
         source,
         manifest.annotations.journalFile,
         codec,
-        signal
+        signal,
+        (b) => {
+          verifiedBytes += b
+        }
       )
       validateAnnotationsContent(ownerBytes, journalBytes)
       verifiedFileCount += 2
@@ -981,25 +1091,53 @@ async function verifyRecoveryPointFromLoaded(
         source,
         manifest.vault.identityFile,
         codec,
-        signal
+        signal,
+        (b) => {
+          verifiedBytes += b
+        }
       )
       validateVaultIdentityBytes(identityBytes, manifest.vault.vaultId)
       verifiedFileCount += 1
 
+      const unitWord = activeUnit === 'photos' ? 'photos' : 'items'
+      emitProgress(
+        'checking_files',
+        `Checking your backup — 0 of ${totalCopyCount} ${unitWord} verified`
+      )
+
       for (const copy of manifest.vault.copies) {
         const payloadTempPath = join(tempDir, 'vault-payload', `${copy.sha256}.bin`)
-        await reassembleFileEntryToPath(source, copy.payloadFile, payloadTempPath, codec, signal)
+        await reassembleFileEntryToPath(
+          source,
+          copy.payloadFile,
+          payloadTempPath,
+          codec,
+          signal,
+          (b) => {
+            verifiedBytes += b
+          }
+        )
         unlinkSync(payloadTempPath)
 
         const manifestBytes = await reassembleFileEntryToBuffer(
           source,
           copy.manifestFile,
           codec,
-          signal
+          signal,
+          (b) => {
+            verifiedBytes += b
+          }
         )
         validateVaultManifestBytes(manifestBytes, manifest.vault.vaultId, copy.sha256)
         verifiedFileCount += 2
+        verifiedCopyCount += 1
+        emitProgress(
+          'checking_files',
+          `Checking your backup — ${verifiedCopyCount} of ${totalCopyCount} ${unitWord} verified`
+        )
       }
+    } else {
+      emitProgress('checking_files', 'Checking saved backup files…')
     }
 
     const seenObjects = new Set<string>()
@@ -1015,6 +1153,8 @@ async function verifyRecoveryPointFromLoaded(
         for (const c of copy.manifestFile.chunks) seenObjects.add(c.objectId)
       }
     }
+
+    emitProgress('completed', 'Backup verified')
 
     return {
       repositoryId: repository.repositoryId,
@@ -1070,7 +1210,10 @@ async function restoreRecoveryPointFromLoaded(
   loaded: LoadedRecoveryPoint,
   validatedTargetProfileDir: string,
   validatedTargetVaultDir: string | null,
-  options: Pick<RestoreRecoveryPointOptions, 'restoreJobId' | 'signal' | 'hooks'>
+  options: Pick<
+    RestoreRecoveryPointOptions,
+    'restoreJobId' | 'signal' | 'hooks' | 'backupDateMs' | 'sourceLabel'
+  >
 ): Promise<RestoreRecoveryPointResult> {
   const { repository, manifest, codec } = loaded
 
@@ -1286,6 +1429,8 @@ async function restoreRecoveryPointFromLoaded(
 
   const catalogSha256 = sha256Hex(readFileSync(publishedCatalogPath))
   const restoredAtMs = Date.now()
+  const resolvedBackupDateMs = options.backupDateMs ?? manifest.createdAtMs ?? null
+  const resolvedSourceLabel = options.sourceLabel?.trim() || null
 
   // Phase E — Paired two-drive completion commit
   const completeMarker: BackupRestoreCompleteMarkerV1 = BackupRestoreCompleteMarkerV1Schema.parse({
@@ -1298,7 +1443,9 @@ async function restoreRecoveryPointFromLoaded(
     restoredVaultPath: targetVaultDir,
     catalogSha256,
     verifiedFileCount,
-    restoredAtMs
+    restoredAtMs,
+    backupDateMs: resolvedBackupDateMs,
+    sourceLabel: resolvedSourceLabel
   })
   const completeBytes = Buffer.from(JSON.stringify(completeMarker, null, 2), 'utf8')
 
@@ -1333,7 +1480,9 @@ async function restoreRecoveryPointFromLoaded(
     restoredVaultPath: targetVaultDir,
     catalogSha256,
     verifiedFileCount,
-    restoredAtMs
+    restoredAtMs,
+    backupDateMs: resolvedBackupDateMs,
+    sourceLabel: resolvedSourceLabel
   }
 }
 
@@ -1424,7 +1573,9 @@ export function inspectRestoredProfileStatus(
   return {
     status: 'complete',
     restoreJobId: completeMarker.restoreJobId,
-    restoredVaultPath: completeMarker.restoredVaultPath
+    restoredVaultPath: completeMarker.restoredVaultPath,
+    backupDateMs: completeMarker.backupDateMs ?? null,
+    sourceLabel: completeMarker.sourceLabel ?? null
   }
 }
 
@@ -1951,6 +2102,16 @@ async function loadAndValidateRemoteRecoveryPointMetadata(
 export async function verifyRemoteRecoveryPoint(
   options: VerifyRemoteRecoveryPointOptions
 ): Promise<VerifyRecoveryPointResult> {
+  options.onProgress?.({
+    snapshotId: options.snapshotId,
+    phase: 'reading_index',
+    statusText: 'Reading backup index…',
+    unit: 'unknown',
+    completedCount: 0,
+    totalCount: null,
+    verifiedBytes: 0,
+    totalBytes: null
+  })
   const loaded = await loadAndValidateRemoteRecoveryPointMetadata(
     options.transport,
     options.snapshotId,
@@ -1964,7 +2125,8 @@ export async function verifyRemoteRecoveryPoint(
   return verifyRecoveryPointFromLoaded(
     createTransportReadSource(options.transport),
     loaded,
-    options.signal
+    options.signal,
+    options.onProgress
   )
 }
 

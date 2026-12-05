@@ -69,7 +69,7 @@ export function App() {
   useEffect(() => {
     if (state.phase === 'ready') {
       document.title = state.appInfo.isRecoveredLibrary
-        ? 'Personal Vault — Recovered Library'
+        ? `Personal Vault — ${state.appInfo.recoveredLibraryLabel || 'Recovered Library'}`
         : 'Personal Vault'
     }
   }, [state])
@@ -158,6 +158,7 @@ export function App() {
               key={backupEntryMode}
               initialMode={backupEntryMode}
               onModeChange={setBackupPanelMode}
+              onNavigateToPhotos={() => selectTab('photos')}
             />
           )}
           {state.phase === 'ready' &&

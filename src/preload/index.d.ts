@@ -24,8 +24,11 @@ import type {
   BackupListDestinationsResponse,
   BackupListJobsRequest,
   BackupListJobsResponse,
+  BackupListRecoveredLibrariesResponse,
   BackupListRecoveryPointsRequest,
   BackupListRecoveryPointsResponse,
+  BackupListUsbDrivesRequest,
+  BackupListUsbDrivesResponse,
   BackupOpenRecoveredLibraryRequest,
   BackupOpenRecoveredLibraryResponse,
   BackupProgressEvent,
@@ -43,6 +46,7 @@ import type {
   BackupShowItemInFolderResponse,
   BackupStartRequest,
   BackupSummaryDto,
+  BackupVerifyProgressEvent,
   BackupVerifyRecoveryPointRequest,
   BackupVerifyRecoveryPointResponse
 } from '../shared/validation/backup-ipc-schemas.js'
@@ -415,6 +419,7 @@ export interface VaultApi {
   selectBackupDirectory: (
     request?: BackupSelectDirectoryRequest
   ) => Promise<BackupSelectDirectoryResponse>
+  listUsbDrives: (request?: BackupListUsbDrivesRequest) => Promise<BackupListUsbDrivesResponse>
   configureBackupDestination: (
     request: BackupConfigureDestinationRequest
   ) => Promise<BackupDestinationRecordDto>
@@ -465,6 +470,7 @@ export interface VaultApi {
   openRecoveredLibrary: (
     request: BackupOpenRecoveredLibraryRequest
   ) => Promise<BackupOpenRecoveredLibraryResponse>
+  listRecoveredLibraries: () => Promise<BackupListRecoveredLibrariesResponse>
   inspectPhotoCopyFolder: (
     request?: BackupInspectCopyFolderRequest
   ) => Promise<BackupInspectCopyFolderResponse>
@@ -472,6 +478,7 @@ export interface VaultApi {
     request: BackupShowItemInFolderRequest
   ) => Promise<BackupShowItemInFolderResponse>
   onBackupProgress: (listener: (event: BackupProgressEvent) => void) => () => void
+  onBackupVerifyProgress: (listener: (event: BackupVerifyProgressEvent) => void) => () => void
   getUpdateState: () => Promise<UpdateStateDto>
   checkForUpdates: () => Promise<UpdateActionResponseDto>
   installUpdateNow: () => Promise<UpdateActionResponseDto>

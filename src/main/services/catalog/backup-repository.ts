@@ -54,6 +54,7 @@ export interface BackupDestinationRecord {
   readonly lastVerifiedSnapshotId: string | null
   readonly lastVerifiedAtMs: number | null
   readonly lastVerifiedFingerprint?: string | null
+  readonly verifiedSnapshots?: Readonly<Record<string, number>>
   readonly createdAtMs: number
   readonly updatedAtMs: number
 }
@@ -83,6 +84,7 @@ export interface BackupJobRecord {
   readonly startedAtMs: number | null
   readonly updatedAtMs: number
   readonly completedAtMs: number | null
+  readonly verifiedAtMs?: number | null
 }
 
 export interface BackupJobUnitRecord {
@@ -259,7 +261,11 @@ function mapJobRow(row: Record<string, unknown>): BackupJobRecord {
     createdAtMs: Number(row.created_at_ms),
     startedAtMs: row.started_at_ms !== null ? Number(row.started_at_ms) : null,
     updatedAtMs: Number(row.updated_at_ms),
-    completedAtMs: row.completed_at_ms !== null ? Number(row.completed_at_ms) : null
+    completedAtMs: row.completed_at_ms !== null ? Number(row.completed_at_ms) : null,
+    verifiedAtMs:
+      row.verified_at_ms !== null && row.verified_at_ms !== undefined
+        ? Number(row.verified_at_ms)
+        : null
   }
 }
 
@@ -356,10 +362,47 @@ export class BackupRepository {
     return created
   }
 
+  private loadVerifiedSnapshotsByDestination(
+    destinationIds?: readonly string[]
+  ): Map<string, Record<string, number>> {
+    const result = new Map<string, Record<string, number>>()
+    if (destinationIds && destinationIds.length === 0) return result
+    const rows = (
+      destinationIds
+        ? this.db
+            .prepare(
+              `SELECT destination_id, snapshot_id, verified_at_ms
+               FROM backup_snapshot_verifications
+               WHERE destination_id IN (${destinationIds.map(() => '?').join(', ')})`
+            )
+            .all(...destinationIds)
+        : this.db
+            .prepare(
+              `SELECT destination_id, snapshot_id, verified_at_ms
+               FROM backup_snapshot_verifications`
+            )
+            .all()
+    ) as Array<{ destination_id: string; snapshot_id: string; verified_at_ms: number }>
+    for (const row of rows) {
+      let mapForDest = result.get(row.destination_id)
+      if (!mapForDest) {
+        mapForDest = {}
+        result.set(row.destination_id, mapForDest)
+      }
+      mapForDest[row.snapshot_id] = Number(row.verified_at_ms)
+    }
+    return result
+  }
+
   public getDestination(id: string): BackupDestinationRecord | null {
     const row = this.db.prepare('SELECT * FROM backup_destinations WHERE id = ?').get(id) as
       Record<string, unknown> | undefined
-    return row ? mapDestinationRow(row) : null
+    if (!row) return null
+    const verifiedMap = this.loadVerifiedSnapshotsByDestination([id])
+    return {
+      ...mapDestinationRow(row),
+      verifiedSnapshots: verifiedMap.get(id) ?? {}
+    }
   }
 
   public listDestinations(options?: { readonly enabledOnly?: boolean }): BackupDestinationRecord[] {
@@ -367,7 +410,12 @@ export class BackupRepository {
       ? 'SELECT * FROM backup_destinations WHERE is_enabled = 1 ORDER BY updated_at_ms DESC, id ASC'
       : 'SELECT * FROM backup_destinations ORDER BY updated_at_ms DESC, id ASC'
     const rows = this.db.prepare(sql).all() as Array<Record<string, unknown>>
-    return rows.map(mapDestinationRow)
+    const mapped = rows.map(mapDestinationRow)
+    const verifiedMap = this.loadVerifiedSnapshotsByDestination(mapped.map((d) => d.id))
+    return mapped.map((dest) => ({
+      ...dest,
+      verifiedSnapshots: verifiedMap.get(dest.id) ?? {}
+    }))
   }
 
   public updateDestination(
@@ -782,26 +830,123 @@ export class BackupRepository {
         .prepare(
           `UPDATE backup_destinations
            SET repository_id = ?,
-               last_verified_snapshot_id = ?,
-               last_verified_at_ms = ?,
-               last_verified_fingerprint = ?,
                updated_at_ms = ?
            WHERE id = ?`
         )
-        .run(
-          input.repositoryId,
-          input.snapshotId,
-          input.completedAtMs,
-          effectiveFingerprint,
-          now,
-          input.destinationId
-        )
+        .run(input.repositoryId, now, input.destinationId)
 
       const updated = this.getJob(input.jobId)
       if (!updated) {
         throw new Error(`Failed to reload completed backup job "${input.jobId}"`)
       }
       return updated
+    })
+  }
+
+  public recordSnapshotVerificationAtomically(input: {
+    readonly destinationId: string
+    readonly snapshotId: string
+    readonly repositoryId?: string | null
+    readonly verifiedAtMs: number
+  }): number {
+    return this.runInTransaction(() => {
+      const dest = this.getDestination(input.destinationId)
+      if (!dest) {
+        throw new Error(`Backup destination "${input.destinationId}" not found`)
+      }
+
+      const now = input.verifiedAtMs
+      this.db
+        .prepare(
+          `INSERT INTO backup_snapshot_verifications (
+             destination_id, snapshot_id, repository_id, verified_at_ms
+           ) VALUES (?, ?, ?, ?)
+           ON CONFLICT(destination_id, snapshot_id) DO UPDATE SET
+             repository_id = COALESCE(excluded.repository_id, backup_snapshot_verifications.repository_id),
+             verified_at_ms = excluded.verified_at_ms`
+        )
+        .run(input.destinationId, input.snapshotId, input.repositoryId ?? null, now)
+
+      this.db
+        .prepare(
+          `UPDATE backup_jobs
+           SET verified_at_ms = ?,
+               repository_id = COALESCE(?, repository_id),
+               updated_at_ms = ?
+           WHERE destination_id = ?
+             AND snapshot_id = ?
+             AND status = 'completed'`
+        )
+        .run(now, input.repositoryId ?? null, now, input.destinationId, input.snapshotId)
+
+      const targetJob = this.db
+        .prepare(
+          `SELECT completed_at_ms, last_verified_fingerprint
+           FROM backup_jobs
+           WHERE destination_id = ? AND snapshot_id = ? AND status = 'completed'
+           ORDER BY completed_at_ms DESC, updated_at_ms DESC
+           LIMIT 1`
+        )
+        .get(input.destinationId, input.snapshotId) as
+        { completed_at_ms: number | null; last_verified_fingerprint: string | null } | undefined
+
+      const currentVerifiedJob =
+        dest.lastVerifiedSnapshotId && dest.lastVerifiedSnapshotId !== input.snapshotId
+          ? (this.db
+              .prepare(
+                `SELECT completed_at_ms
+                 FROM backup_jobs
+                 WHERE destination_id = ? AND snapshot_id = ? AND status = 'completed'
+                 ORDER BY completed_at_ms DESC, updated_at_ms DESC
+                 LIMIT 1`
+              )
+              .get(input.destinationId, dest.lastVerifiedSnapshotId) as
+              { completed_at_ms: number | null } | undefined)
+          : undefined
+
+      const targetOrderMs = targetJob?.completed_at_ms ?? now
+      const currentOrderMs = currentVerifiedJob?.completed_at_ms ?? dest.lastVerifiedAtMs ?? 0
+      const shouldAdvanceLatest =
+        !dest.lastVerifiedSnapshotId ||
+        dest.lastVerifiedSnapshotId === input.snapshotId ||
+        targetOrderMs >= currentOrderMs
+
+      if (shouldAdvanceLatest) {
+        const nextFingerprint = targetJob
+          ? (targetJob.last_verified_fingerprint ?? null)
+          : dest.lastVerifiedSnapshotId === input.snapshotId
+            ? (dest.lastVerifiedFingerprint ?? null)
+            : null
+        this.db
+          .prepare(
+            `UPDATE backup_destinations
+             SET repository_id = COALESCE(?, repository_id),
+                 last_verified_snapshot_id = ?,
+                 last_verified_at_ms = ?,
+                 last_verified_fingerprint = ?,
+                 updated_at_ms = ?
+             WHERE id = ?`
+          )
+          .run(
+            input.repositoryId ?? null,
+            input.snapshotId,
+            now,
+            nextFingerprint,
+            now,
+            input.destinationId
+          )
+      } else {
+        this.db
+          .prepare(
+            `UPDATE backup_destinations
+             SET repository_id = COALESCE(?, repository_id),
+                 updated_at_ms = ?
+             WHERE id = ?`
+          )
+          .run(input.repositoryId ?? null, now, input.destinationId)
+      }
+
+      return now
     })
   }
 

@@ -26,7 +26,7 @@ import {
   rmSync,
   statSync
 } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import {
   BackupSnapshotCompleteMarkerV1Schema,
   BackupSnapshotManifestV1Schema,
@@ -69,6 +69,7 @@ import {
   GoogleDriveTransport
 } from './google-drive-transport'
 import {
+  checkUsbDeviceMismatchReason,
   describeBackupDestinationLocation,
   type BackupFreshnessStatus,
   type BackupLocationType,
@@ -186,6 +187,7 @@ export interface BackupDestinationStatus {
   readonly latestJobStatus: BackupJobRecord['status'] | null
   readonly latestJobErrorCode: string | null
   readonly latestJobErrorMessage: string | null
+  readonly deviceMismatchReason?: string | null
 }
 
 type AbortIntent = 'pause' | 'cancel' | 'shutdown' | null
@@ -795,9 +797,16 @@ export class BackupCoordinator {
     const currentFingerprint = this.computeCurrentLibraryFingerprint()
 
     return destinations.map((dest) => {
+      const deviceMismatchReason =
+        dest.kind === 'local_fs'
+          ? checkUsbDeviceMismatchReason(dest, {
+              userDataDir: this.userDataDir,
+              detectDriveInfo: this.detectDriveInfo
+            })
+          : null
       let available: boolean
       try {
-        available = this.checkDestinationAvailable(dest)
+        available = deviceMismatchReason ? false : this.checkDestinationAvailable(dest)
       } catch {
         available = false
       }
@@ -841,9 +850,43 @@ export class BackupCoordinator {
         latestJobId: latestJob?.id ?? null,
         latestJobStatus: latestJob?.status ?? null,
         latestJobErrorCode: latestJob?.errorCode ?? null,
-        latestJobErrorMessage: latestJob?.errorMessage ?? null
+        latestJobErrorMessage: latestJob?.errorMessage ?? null,
+        deviceMismatchReason
       }
     })
+  }
+
+  public recordSnapshotVerification(input: {
+    readonly destinationKind: 'local_fs' | 'google_drive'
+    readonly targetPath: string
+    readonly snapshotId: string
+    readonly repositoryId?: string | null
+    readonly verifiedAtMs?: number
+  }): number {
+    const verifiedAtMs = input.verifiedAtMs ?? Date.now()
+    const repo = this.catalog.getBackupRepository()
+    const destinations = repo.listDestinations({ enabledOnly: true })
+    const normalizedTarget =
+      input.destinationKind === 'local_fs'
+        ? resolve(input.targetPath).toLowerCase()
+        : input.targetPath.trim()
+
+    for (const dest of destinations) {
+      if (!dest.targetPath) continue
+      const matches =
+        input.destinationKind === 'google_drive'
+          ? dest.kind === 'google_drive' && dest.targetPath.trim() === normalizedTarget
+          : (dest.kind === 'local_fs' || dest.kind === 'drive_for_desktop') &&
+            resolve(dest.targetPath).toLowerCase() === normalizedTarget
+      if (!matches) continue
+      repo.recordSnapshotVerificationAtomically({
+        destinationId: dest.id,
+        snapshotId: input.snapshotId,
+        repositoryId: input.repositoryId,
+        verifiedAtMs
+      })
+    }
+    return verifiedAtMs
   }
 
   // ---------------------------------------------------------------------------
@@ -868,6 +911,16 @@ export class BackupCoordinator {
       return false
     }
     if (!dest.targetPath) {
+      return false
+    }
+
+    if (
+      dest.kind === 'local_fs' &&
+      checkUsbDeviceMismatchReason(dest, {
+        userDataDir: this.userDataDir,
+        detectDriveInfo: this.detectDriveInfo
+      }) !== null
+    ) {
       return false
     }
 
@@ -987,6 +1040,16 @@ export class BackupCoordinator {
     }
     if (!dest.isEnabled) {
       throw new Error(`Backup destination "${dest.name}" is disabled`)
+    }
+    if (dest.encryptionMode === 'aes-256-gcm-v1') {
+      const effectiveSecret =
+        options?.recoverySecret?.trim() ||
+        this.secretCache.get(dest.id)?.trim() ||
+        this.getRecoverySecret?.(dest)?.trim() ||
+        this.recoverySecret?.trim()
+      if (!effectiveSecret) {
+        throw new Error('A recovery key is required before starting an encrypted backup.')
+      }
     }
 
     const snapshotId = options?.snapshotId ?? generateSnapshotId()

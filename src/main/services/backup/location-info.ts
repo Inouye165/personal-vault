@@ -6,10 +6,13 @@
  * display names including the drive letter and volume label when available.
  */
 
-import { execFileSync } from 'node:child_process'
-import { accessSync, constants, existsSync } from 'node:fs'
-import { basename, dirname } from 'node:path'
+import { execFile, execFileSync } from 'node:child_process'
+import { accessSync, constants, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { basename, dirname, join } from 'node:path'
+import { promisify } from 'node:util'
 import type { BackupDestinationRecord } from '../catalog/backup-repository'
+
+const execFileAsync = promisify(execFile)
 
 export type BackupLocationType =
   'google_drive' | 'usb_drive' | 'file_server' | 'local_folder' | 'unknown'
@@ -20,8 +23,32 @@ export type BackupFreshnessStatus =
 export interface DriveVolumeInfo {
   readonly driveLetter: string
   readonly driveType: 'Removable' | 'Fixed' | 'Network' | 'Unknown'
+  readonly isUsbBus?: boolean
   readonly volumeLabel: string | null
   readonly isReady: boolean
+  readonly availableBytes?: number | null
+  readonly totalBytes?: number | null
+  readonly diskModel?: string | null
+  readonly volumeSerial?: string | null
+}
+
+export interface AttachedUsbDriveInfo {
+  readonly driveLetter: string
+  readonly volumeLabel: string | null
+  readonly friendlyName: string
+  readonly busType: 'Removable' | 'USB' | 'Unknown'
+  readonly availableBytes: number | null
+  readonly totalBytes: number | null
+  readonly volumeSerial: string | null
+  readonly suggestedFolderPath: string
+  readonly suggestedFolderExists: boolean
+}
+
+export interface UsbDeviceBindingRecord {
+  readonly driveLetter: string
+  readonly volumeSerial: string
+  readonly volumeLabel: string | null
+  readonly updatedAtMs: number
 }
 
 export interface DescribedBackupLocation {
@@ -44,6 +71,71 @@ function normalizeDriveType(raw: unknown): DriveVolumeInfo['driveType'] {
   return 'Unknown'
 }
 
+const DRIVE_PROBE_POWERSHELL_SCRIPT =
+  '$usbSerial = @{}; ' +
+  "try { Get-CimInstance Win32_DiskDrive | Where-Object { $_.InterfaceType -eq 'USB' } | ForEach-Object { " +
+  '$d = $_; Get-CimAssociatedInstance -InputObject $d -ResultClassName Win32_DiskPartition | ForEach-Object { ' +
+  'Get-CimAssociatedInstance -InputObject $_ -ResultClassName Win32_LogicalDisk | ForEach-Object { ' +
+  'if ($_.DeviceID) { $usbSerial[$_.DeviceID.ToUpper()] = $d.Model } } } } } catch {}; ' +
+  '$ld = @{}; ' +
+  'try { Get-CimInstance Win32_LogicalDisk | ForEach-Object { if ($_.DeviceID) { $ld[$_.DeviceID.ToUpper()] = $_.VolumeSerialNumber } } } catch {}; ' +
+  '[System.IO.DriveInfo]::GetDrives() | ForEach-Object { ' +
+  '$dl = $_.Name.Substring(0,2).ToUpper(); ' +
+  '[PSCustomObject]@{ Name=$_.Name; DriveType=$_.DriveType.ToString(); ' +
+  'IsReady=[bool]$_.IsReady; ' +
+  'VolumeLabel=if ($_.IsReady) { $_.VolumeLabel } else { $null }; ' +
+  'AvailableBytes=if ($_.IsReady) { [int64]$_.AvailableFreeSpace } else { $null }; ' +
+  'TotalBytes=if ($_.IsReady) { [int64]$_.TotalSize } else { $null }; ' +
+  'IsUsbBus=[bool]($usbSerial.ContainsKey($dl)); ' +
+  'DiskModel=$usbSerial[$dl]; ' +
+  'VolumeSerial=$ld[$dl] } } | ConvertTo-Json -Compress'
+
+function parseWindowsDriveProbeOutput(stdout: string): Map<string, DriveVolumeInfo> {
+  const map = new Map<string, DriveVolumeInfo>()
+  const trimmed = stdout.trim()
+  if (!trimmed) return map
+  const parsed: unknown = JSON.parse(trimmed)
+  const items = Array.isArray(parsed) ? parsed : [parsed]
+  for (const item of items) {
+    if (!item || typeof item !== 'object') continue
+    const rec = item as Record<string, unknown>
+    const rawName = typeof rec.Name === 'string' ? rec.Name.trim() : ''
+    const letterMatch = /^([A-Za-z]:)/.exec(rawName)
+    if (!letterMatch) continue
+    const driveLetter = letterMatch[1]!.toUpperCase()
+    const rawLabel =
+      typeof rec.VolumeLabel === 'string' && rec.VolumeLabel.trim().length > 0
+        ? rec.VolumeLabel.trim()
+        : null
+    const rawModel =
+      typeof rec.DiskModel === 'string' && rec.DiskModel.trim().length > 0
+        ? rec.DiskModel.trim()
+        : null
+    const rawSerial =
+      typeof rec.VolumeSerial === 'string' && rec.VolumeSerial.trim().length > 0
+        ? rec.VolumeSerial.trim().toUpperCase()
+        : null
+    map.set(driveLetter, {
+      driveLetter,
+      driveType: normalizeDriveType(rec.DriveType),
+      isUsbBus: Boolean(rec.IsUsbBus),
+      volumeLabel: rawLabel,
+      isReady: Boolean(rec.IsReady),
+      availableBytes:
+        typeof rec.AvailableBytes === 'number' && Number.isFinite(rec.AvailableBytes)
+          ? Math.max(0, Math.floor(rec.AvailableBytes))
+          : null,
+      totalBytes:
+        typeof rec.TotalBytes === 'number' && Number.isFinite(rec.TotalBytes)
+          ? Math.max(0, Math.floor(rec.TotalBytes))
+          : null,
+      diskModel: rawModel,
+      volumeSerial: rawSerial
+    })
+  }
+  return map
+}
+
 export function detectWindowsDriveInfos(forceRefresh = false): Map<string, DriveVolumeInfo> {
   if (process.platform !== 'win32') {
     return new Map()
@@ -53,50 +145,105 @@ export function detectWindowsDriveInfos(forceRefresh = false): Map<string, Drive
     return cachedDriveInfos.map
   }
 
-  const map = new Map<string, DriveVolumeInfo>()
+  let map = new Map<string, DriveVolumeInfo>()
   try {
-    const psScript =
-      '[System.IO.DriveInfo]::GetDrives() | ForEach-Object { ' +
-      '[PSCustomObject]@{ Name=$_.Name; DriveType=$_.DriveType.ToString(); ' +
-      'VolumeLabel=if ($_.IsReady) { $_.VolumeLabel } else { $null }; ' +
-      'IsReady=[bool]$_.IsReady } } | ConvertTo-Json -Compress'
     const stdout = execFileSync(
       'powershell.exe',
-      ['-NoProfile', '-NonInteractive', '-Command', psScript],
+      ['-NoProfile', '-NonInteractive', '-Command', DRIVE_PROBE_POWERSHELL_SCRIPT],
       {
-        timeout: 2500,
+        timeout: 5000,
         windowsHide: true,
         encoding: 'utf8'
       }
-    ).trim()
-    if (stdout) {
-      const parsed: unknown = JSON.parse(stdout)
-      const items = Array.isArray(parsed) ? parsed : [parsed]
-      for (const item of items) {
-        if (!item || typeof item !== 'object') continue
-        const rec = item as Record<string, unknown>
-        const rawName = typeof rec.Name === 'string' ? rec.Name.trim() : ''
-        const letterMatch = /^([A-Za-z]:)/.exec(rawName)
-        if (!letterMatch) continue
-        const driveLetter = letterMatch[1]!.toUpperCase()
-        const rawLabel =
-          typeof rec.VolumeLabel === 'string' && rec.VolumeLabel.trim().length > 0
-            ? rec.VolumeLabel.trim()
-            : null
-        map.set(driveLetter, {
-          driveLetter,
-          driveType: normalizeDriveType(rec.DriveType),
-          volumeLabel: rawLabel,
-          isReady: Boolean(rec.IsReady)
-        })
-      }
-    }
+    )
+    map = parseWindowsDriveProbeOutput(stdout)
   } catch {
     // Safe fallback to unknown drive map on restricted/non-Windows environments
   }
 
   cachedDriveInfos = { atMs: now, map }
   return map
+}
+
+export async function detectWindowsDriveInfosAsync(
+  forceRefresh = false
+): Promise<Map<string, DriveVolumeInfo>> {
+  if (process.platform !== 'win32') {
+    return new Map()
+  }
+  const now = Date.now()
+  if (!forceRefresh && cachedDriveInfos && now - cachedDriveInfos.atMs < DRIVE_CACHE_TTL_MS) {
+    return cachedDriveInfos.map
+  }
+
+  let map = new Map<string, DriveVolumeInfo>()
+  try {
+    const { stdout } = await execFileAsync(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-Command', DRIVE_PROBE_POWERSHELL_SCRIPT],
+      {
+        timeout: 5000,
+        windowsHide: true,
+        encoding: 'utf8'
+      }
+    )
+    map = parseWindowsDriveProbeOutput(stdout)
+  } catch {
+    // Safe fallback
+  }
+
+  cachedDriveInfos = { atMs: Date.now(), map }
+  return map
+}
+
+export function formatAttachedUsbDrivesFromMap(
+  driveMap: ReadonlyMap<string, DriveVolumeInfo>,
+  checkFolderExists: (path: string) => boolean = existsSync
+): AttachedUsbDriveInfo[] {
+  const drives: AttachedUsbDriveInfo[] = []
+  for (const info of driveMap.values()) {
+    if (!info.isReady) continue
+    if (info.driveType !== 'Removable' && !info.isUsbBus) continue
+    const driveLetter = info.driveLetter.toUpperCase()
+    const cleanModel = info.diskModel?.replace(/\s+USB Device$/i, '').trim() || null
+    const friendlyName = info.volumeLabel
+      ? `${info.volumeLabel} (${driveLetter})`
+      : cleanModel
+        ? `${cleanModel} (${driveLetter})`
+        : `USB drive (${driveLetter})`
+    const suggestedFolderPath = `${driveLetter}\\Personal Vault Backup`
+    drives.push({
+      driveLetter,
+      volumeLabel: info.volumeLabel,
+      friendlyName,
+      busType: info.driveType === 'Removable' ? 'Removable' : info.isUsbBus ? 'USB' : 'Unknown',
+      availableBytes: info.availableBytes ?? null,
+      totalBytes: info.totalBytes ?? null,
+      volumeSerial: info.volumeSerial ?? null,
+      suggestedFolderPath,
+      suggestedFolderExists: checkFolderExists(suggestedFolderPath)
+    })
+  }
+  drives.sort((a, b) => a.driveLetter.localeCompare(b.driveLetter))
+  return drives
+}
+
+export async function detectAttachedUsbDrives(
+  forceRefresh = false
+): Promise<AttachedUsbDriveInfo[]> {
+  const driveMap = await detectWindowsDriveInfosAsync(forceRefresh)
+  return formatAttachedUsbDrivesFromMap(driveMap)
+}
+
+export function formatRecoveredLibraryLabel(backupDateMs?: number | null): string {
+  if (!backupDateMs || !Number.isFinite(backupDateMs) || backupDateMs <= 0) {
+    return 'Recovered library'
+  }
+  const shortDate = new Date(backupDateMs).toLocaleDateString('en-US', {
+    month: 'short',
+    day: 'numeric'
+  })
+  return `Recovered library · ${shortDate} backup`
 }
 
 function defaultCheckPathAccessible(dest: BackupDestinationRecord): boolean {
@@ -206,7 +353,7 @@ export function describeBackupDestinationLocation(
     const driveTag = driveLabel ? `${driveLetter} ${driveLabel}` : driveLetter
     const isConnected = driveInfo.isReady && pathAccessible
 
-    if (driveInfo.driveType === 'Removable') {
+    if (driveInfo.driveType === 'Removable' || driveInfo.isUsbBus) {
       const displayLabel = folderName
         ? `USB drive (${driveTag}) · ${folderName}`
         : `USB drive (${driveTag})`
@@ -254,4 +401,103 @@ export function describeBackupDestinationLocation(
     driveLabel: null,
     isConnected: pathAccessible
   }
+}
+
+const USB_BINDINGS_FILE = 'usb-device-bindings.json'
+
+export function readUsbDeviceBindings(
+  userDataDir?: string
+): Record<string, UsbDeviceBindingRecord> {
+  if (!userDataDir) return {}
+  const filePath = join(userDataDir, USB_BINDINGS_FILE)
+  if (!existsSync(filePath)) return {}
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(filePath, 'utf8'))
+    if (!parsed || typeof parsed !== 'object') return {}
+    const out: Record<string, UsbDeviceBindingRecord> = {}
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (!v || typeof v !== 'object') continue
+      const rec = v as Record<string, unknown>
+      if (typeof rec.driveLetter === 'string' && typeof rec.volumeSerial === 'string') {
+        out[k] = {
+          driveLetter: rec.driveLetter.toUpperCase(),
+          volumeSerial: rec.volumeSerial.toUpperCase(),
+          volumeLabel: typeof rec.volumeLabel === 'string' ? rec.volumeLabel : null,
+          updatedAtMs: typeof rec.updatedAtMs === 'number' ? rec.updatedAtMs : Date.now()
+        }
+      }
+    }
+    return out
+  } catch {
+    return {}
+  }
+}
+
+export function saveUsbDeviceBinding(
+  userDataDir: string | undefined,
+  destinationId: string,
+  binding: UsbDeviceBindingRecord
+): void {
+  if (!userDataDir || !existsSync(userDataDir)) return
+  try {
+    const existing = readUsbDeviceBindings(userDataDir)
+    existing[destinationId] = binding
+    mkdirSync(userDataDir, { recursive: true })
+    writeFileSync(join(userDataDir, USB_BINDINGS_FILE), JSON.stringify(existing, null, 2), 'utf8')
+  } catch {
+    // Best effort persistence
+  }
+}
+
+export function checkUsbDeviceMismatchReason(
+  dest: BackupDestinationRecord,
+  options: {
+    readonly userDataDir?: string
+    readonly detectDriveInfo?: (targetPath: string) => DriveVolumeInfo | null
+  } = {}
+): string | null {
+  if (dest.kind !== 'local_fs' || !dest.targetPath) return null
+  const driveMatch = /^([A-Za-z]:)/.exec(dest.targetPath.trim())
+  const driveLetter = driveMatch ? driveMatch[1]!.toUpperCase() : null
+  const driveInfo = driveLetter
+    ? options.detectDriveInfo
+      ? options.detectDriveInfo(dest.targetPath)
+      : (detectWindowsDriveInfos().get(driveLetter) ?? null)
+    : null
+
+  // 1. Check recorded volume serial binding for this destination
+  const bindings = readUsbDeviceBindings(options.userDataDir)
+  const bound = bindings[dest.id]
+  if (bound && driveLetter && bound.driveLetter === driveLetter && driveInfo?.isReady) {
+    const currentSerial = driveInfo.volumeSerial?.trim().toUpperCase() || null
+    if (currentSerial && currentSerial !== bound.volumeSerial.toUpperCase()) {
+      const boundDesc = bound.volumeLabel
+        ? `original USB drive (${bound.volumeLabel})`
+        : 'original USB drive'
+      return `A different USB drive is currently plugged into ${driveLetter}. Plug in your ${boundDesc} or choose another location.`
+    }
+  }
+
+  // 2. Check repository identity on disk if destination already has a repositoryId
+  if (dest.repositoryId && existsSync(dest.targetPath)) {
+    const repoIdentityPath = join(dest.targetPath, 'repository.json')
+    if (existsSync(repoIdentityPath)) {
+      try {
+        const parsed = JSON.parse(readFileSync(repoIdentityPath, 'utf8')) as {
+          repositoryId?: unknown
+        }
+        if (
+          typeof parsed.repositoryId === 'string' &&
+          parsed.repositoryId.trim() &&
+          parsed.repositoryId !== dest.repositoryId
+        ) {
+          return `The folder at ${dest.targetPath} contains backups from a different Personal Vault library. Reconnect your original drive or choose a different folder.`
+        }
+      } catch {
+        // Ignore parse failures here; restore/verify will validate repository.json directly
+      }
+    }
+  }
+
+  return null
 }

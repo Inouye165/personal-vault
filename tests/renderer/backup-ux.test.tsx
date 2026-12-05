@@ -10,6 +10,7 @@ import { ScanJobsPanel } from '../../src/renderer/src/components/ScanJobsPanel'
 import type {
   BackupDestinationRecordDto,
   BackupProgressEvent,
+  BackupVerifyProgressEvent,
   BackupVerifyRecoveryPointResponse
 } from '../../src/shared/validation/backup-ipc-schemas'
 import type { VaultImportProgress } from '../../src/shared/validation/ipc-schemas'
@@ -76,7 +77,7 @@ describe('Backup & Restore nontechnical guided UX', () => {
       if (action === 'Choose a local folder') {
         expect(screen.queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument()
         fireEvent.click(nextAction)
-        expect(screen.getByRole('button', { name: 'Save location' })).toBeInTheDocument()
+        expect(screen.getByRole('button', { name: 'Use this folder' })).toBeInTheDocument()
       } else {
         fireEvent.click(nextAction)
         await waitFor(() => expect(connectGoogleDrive).toHaveBeenCalledTimes(2))
@@ -402,9 +403,9 @@ describe('Backup & Restore nontechnical guided UX', () => {
     await waitFor(() => {
       expect(prepareDefaultGoogleDriveDestination).toHaveBeenCalled()
     })
-    expect(await screen.findByText(/Connected to Google Drive/i)).toBeInTheDocument()
+    expect(await screen.findByText(/Google Drive connected/i)).toBeInTheDocument()
     expect(screen.getAllByText(/Personal Vault Backup/i).length).toBeGreaterThan(0)
-    fireEvent.click(screen.getByRole('button', { name: /^Continue$/i }))
+    fireEvent.click(screen.getByRole('button', { name: /^Continue to recovery key$/i }))
     await waitFor(() => {
       expect(document.activeElement).toBe(screen.getByRole('heading', { name: /Recovery key/i }))
     })
@@ -426,19 +427,21 @@ describe('Backup & Restore nontechnical guided UX', () => {
     fireEvent.click(screen.getByRole('button', { name: /^Print$/i }))
     expect(printSpy).toHaveBeenCalled()
 
-    const savedKeyBtn = screen.getByRole('button', { name: /I’ve saved this key/i })
+    const savedKeyBtn = screen.getByRole('button', { name: /I saved a copy of this recovery key/i })
     expect(savedKeyBtn).not.toBeDisabled()
     fireEvent.click(savedKeyBtn)
-    fireEvent.click(screen.getByRole('button', { name: /^Continue$/i }))
+    fireEvent.click(screen.getByRole('button', { name: /^Continue to review$/i }))
     await waitFor(() => {
       expect(document.activeElement).toBe(
         screen.getByRole('heading', { name: /Review and back up/i })
       )
     })
 
-    // Step 3: Single primary action prepares copies automatically + starts backup -> Preparing/Uploading/Checking -> Step 4 Verified
+    // Step 3: Single primary action prepares copies automatically + starts backup -> Preparing/Saving/Checking -> Step 4 Verified
     expect(
-      screen.getByText(/Personal Vault will prepare these 3 photos when you start the backup\./i)
+      screen.getByText(
+        /3 photos will be backed up to Google Drive · Personal Vault Backup\. Your originals stay where they are\./i
+      )
     ).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: /Back up 3 photos/i }))
     await waitFor(() => {
@@ -447,7 +450,7 @@ describe('Backup & Restore nontechnical guided UX', () => {
         selection: 'all_unimported'
       })
     })
-    expect(await screen.findByText(/1\. Copying photos/i)).toBeInTheDocument()
+    expect(await screen.findByText(/1\. Preparing copies/i)).toBeInTheDocument()
 
     await act(async () => {
       importedToVault = true
@@ -484,7 +487,7 @@ describe('Backup & Restore nontechnical guided UX', () => {
       })
     })
     await waitFor(() => {
-      expect(screen.getByText(/2\. Backing up/i)).toBeInTheDocument()
+      expect(screen.getByText(/2\. Saving backup/i)).toBeInTheDocument()
     })
 
     jobs = [completedJob]
@@ -501,16 +504,19 @@ describe('Backup & Restore nontechnical guided UX', () => {
       })
     })
     const notice = within(screen.getByTestId('backup-verification-progress'))
-    expect(notice.getByText(/Your backup was saved to Google Drive/i)).toBeInTheDocument()
+    expect(notice.getByText(/Upload complete\./i)).toBeInTheDocument()
+    expect(notice.getAllByText(/Google Drive · Personal Vault Backup/i).length).toBeGreaterThan(0)
+    expect(notice.getByText(/Checking your backup:/i)).toBeInTheDocument()
     expect(notice.getByText(/No action needed.*Keep Personal Vault open/i)).toBeInTheDocument()
-    expect(screen.queryByText(/Backup verified on/i)).not.toBeInTheDocument()
+    expect(screen.queryByText(/Checked on /i)).not.toBeInTheDocument()
     expect(screen.queryByText(/SHA-256 checksum/i)).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: /Show details/i }))
     expect(screen.getByText(/SHA-256 checksum/i)).toBeInTheDocument()
     await act(async () => finishVerification(verifyResult))
 
     await waitFor(() => {
-      expect(screen.getAllByText(/Backup verified/i).length).toBeGreaterThan(0)
+      expect(screen.getByText(/All set\./i)).toBeInTheDocument()
+      expect(screen.getAllByText(/Checked on /i).length).toBeGreaterThan(0)
     })
   })
 
@@ -582,9 +588,7 @@ describe('Backup & Restore nontechnical guided UX', () => {
       writable: true,
       value: {
         listBackupDestinations: vi.fn().mockResolvedValue([driveDest]),
-        listBackupJobs: vi
-          .fn()
-          .mockResolvedValue({ items: [completedJob], total: 1, limit: 25, offset: 0 }),
+        listBackupJobs: vi.fn().mockResolvedValue({ items: [], total: 0, limit: 25, offset: 0 }),
         getActiveBackupJob: vi.fn().mockResolvedValue(null),
         getGoogleDriveAuthStatus: vi.fn().mockResolvedValue({
           status: 'connected',
@@ -638,21 +642,22 @@ describe('Backup & Restore nontechnical guided UX', () => {
 
     render(<BackupRestorePanel />)
 
-    // Return-visit overview -> open history shows locked prompt instead of File count unavailable
-    fireEvent.click(await screen.findByRole('button', { name: /View backup history/i }))
+    // Unverified remote snapshot MUST stay out of backup history, while Switch/Recover still handles locked uncertainty cleanly
+    expect(screen.queryByRole('button', { name: /View backup history/i })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /Recover my library/i }))
     await waitFor(() => {
       expect(
         screen.getAllByText(/Item count will appear after the key is checked\./i).length
       ).toBeGreaterThan(0)
     })
     expect(screen.queryByText(/File count unavailable/i)).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /Back up my library/i }))
 
-    // Click Back up now -> Step 2 Existing key (Key entered, neutral) -> Continue -> Step 3 Back up -> fail verification -> Retry check
-    fireEvent.click(screen.getByRole('button', { name: /Back up now/i }))
+    // Older backup found -> Choose Use my existing recovery key -> enter phrase -> Continue -> Back up -> fail verification -> Retry check
+    fireEvent.click(screen.getByRole('radio', { name: /Use my existing recovery key/i }))
     const secretInput = await screen.findByTestId('backup-recovery-secret-input')
     fireEvent.change(secretInput, { target: { value: 'original-dummy-phrase' } })
-    expect(screen.getByText(/^Key entered$/i)).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: /^Continue$/i }))
+    fireEvent.click(screen.getByRole('button', { name: /^Continue to review$/i }))
     fireEvent.click(await screen.findByRole('button', { name: /Back up 2 photos/i }))
 
     await act(async () => {
@@ -660,7 +665,8 @@ describe('Backup & Restore nontechnical guided UX', () => {
     })
 
     expect(await screen.findByText(/Verification check failed/i)).toBeInTheDocument()
-    expect(screen.queryByText(/Backup verified on/i)).not.toBeInTheDocument()
+    expect(screen.queryByText(/Checked on /i)).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /View backup history/i })).not.toBeInTheDocument()
     const retryBtn = screen.getByRole('button', { name: /Retry check/i })
     fireEvent.click(retryBtn)
 
@@ -674,13 +680,17 @@ describe('Backup & Restore nontechnical guided UX', () => {
       })
     })
     const notice = within(screen.getByTestId('backup-verification-progress'))
-    expect(notice.getByText(/Checking the saved backup at Google Drive/i)).toBeInTheDocument()
+    expect(
+      notice.getByText(/Checking your backup:.*Google Drive · Personal Vault Backup/i)
+    ).toBeInTheDocument()
     expect(notice.queryByText(/Your backup was saved to/i)).not.toBeInTheDocument()
     await act(async () => finishVerification(verifyResult))
 
     await waitFor(() => {
-      expect(screen.getAllByText(/Backup verified/i).length).toBeGreaterThan(0)
+      expect(screen.getByText(/All set\./i)).toBeInTheDocument()
+      expect(screen.getAllByText(/Checked on /i).length).toBeGreaterThan(0)
     })
+    expect(screen.getByRole('button', { name: /View backup history \(1\)/i })).toBeInTheDocument()
   })
 
   it('guides recovery without folder paths, opens recovered library directly, and surfaces Recover from a backup on fresh EmptyState and Recovered library badge in Header', async () => {
@@ -1162,13 +1172,8 @@ describe('Backup & Restore nontechnical guided UX', () => {
       screen.queryByRole('button', { name: /Reconnect Google Drive/i })
     ).not.toBeInTheDocument()
 
-    // Explicit Refresh button inside View backup history still triggers a reload
-    fireEvent.click(screen.getByRole('button', { name: /View backup history/i }))
-    const refreshBtns = screen.getAllByRole('button', { name: /Refresh backup history/i })
-    fireEvent.click(refreshBtns[0]!)
-    await waitFor(() => {
-      expect(listRecoveryPoints).toHaveBeenCalledTimes(2)
-    })
+    // Paused rate-limited job stays out of backup history
+    expect(screen.queryByRole('button', { name: /View backup history/i })).not.toBeInTheDocument()
 
     // Switching destinations via Step 1 Change still loads recovery points for the newly selected destination
     fireEvent.click(screen.getAllByRole('button', { name: /^Change$/i })[0]!)
@@ -1345,8 +1350,8 @@ describe('Backup & Restore nontechnical guided UX', () => {
     const localBtn = await screen.findByRole('button', {
       name: /^USB drive$/i
     })
-    expect(localBtn).toHaveClass('btn-primary')
-    expect(screen.getByText(/^Recommended$/i)).toBeInTheDocument()
+    expect(localBtn).toHaveClass('btn-secondary')
+    expect(screen.queryByText(/^Recommended$/i)).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: /^Another location$/i })).toBeInTheDocument()
 
     // Unavailable Google Drive card and test-build notice are hidden
@@ -1468,50 +1473,52 @@ describe('Backup & Restore nontechnical guided UX', () => {
 
     // Click Google Drive -> connects and shows folder, then Continue to Step 2
     fireEvent.click(await screen.findByRole('button', { name: /^Google Drive$/i }))
-    expect(await screen.findByText(/Connected to Google Drive/i)).toBeInTheDocument()
+    expect(await screen.findByText(/Google Drive connected/i)).toBeInTheDocument()
     expect(screen.getByText(/ron@example\.com/i)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /^Disconnect$/i })).toBeInTheDocument()
+    expect(screen.getAllByText(/Personal Vault Backup/i).length).toBeGreaterThan(0)
     expect(
-      screen.getByText(
-        /Your encrypted backup goes into a folder called ‘Personal Vault Backup’ in your Google Drive\./i
-      )
-    ).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: /^Continue$/i }))
+      screen.getAllByText(/You’ll need your recovery key to open this backup/i).length
+    ).toBeGreaterThan(0)
+    fireEvent.click(screen.getByRole('button', { name: /^Continue to recovery key$/i }))
 
-    // Required key explanation visible and "I've saved this key" starts disabled
+    // Required key explanation visible and "I saved a copy of this recovery key" starts disabled
     expect(
-      await screen.findByText(
-        /Without this key, your backup can’t be opened, and we can’t recover it for you\./i
-      )
+      await screen.findByText(/Personal Vault generated this recovery key for your new backup\./i)
     ).toBeInTheDocument()
     expect(
-      screen.getByText(
-        /Store it somewhere other than this computer, like a separate folder, password manager, or a printed copy in a safe place\./i
-      )
+      screen.getByText(/Keep a copy in a safe place so you can restore your photos later\./i)
     ).toBeInTheDocument()
-    const savedConfirmBtn = screen.getByRole('button', { name: /I’ve saved this key/i })
+    const savedConfirmBtn = screen.getByRole('button', {
+      name: /I saved a copy of this recovery key/i
+    })
     expect(savedConfirmBtn).toBeDisabled()
 
-    // Legacy phrase toggle lives under Advanced
+    // Legacy phrase toggle lives under Advanced key options
     expect(
       screen.queryByRole('button', { name: /Use my own recovery phrase instead/i })
     ).not.toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: /^Advanced$/i }))
+    fireEvent.click(screen.getByRole('button', { name: /^Advanced key options$/i }))
     expect(
       screen.getByRole('button', { name: /Use my own recovery phrase instead/i })
     ).toBeInTheDocument()
 
-    // Canceling Save as a file keeps I've saved this key disabled
+    // Canceling Save as a file keeps confirmation disabled
     fireEvent.click(screen.getByRole('button', { name: /Save as a file/i }))
     await waitFor(() => expect(saveRecoveryKeyFile).toHaveBeenCalledTimes(1))
-    expect(screen.getByRole('button', { name: /I’ve saved this key/i })).toBeDisabled()
+    expect(
+      screen.getByRole('button', { name: /I saved a copy of this recovery key/i })
+    ).toBeDisabled()
 
-    // Succeeding Save as a file unlocks button, shows warnings, and wires Show me the file
+    // Succeeding Save as a file unlocks button, shows Key file saved + off-PC reminder + warnings + Show me the file
     fireEvent.click(screen.getByRole('button', { name: /Save as a file/i }))
     await waitFor(() => {
-      expect(screen.getByRole('button', { name: /I’ve saved this key/i })).not.toBeDisabled()
+      expect(
+        screen.getByRole('button', { name: /I saved a copy of this recovery key/i })
+      ).not.toBeDisabled()
     })
-    expect(screen.getByText(/temporary folder/i)).toBeInTheDocument()
+    expect(screen.getByText(/Key file saved/i)).toBeInTheDocument()
+    expect(screen.getByText(/Keep another copy off this computer/i)).toBeInTheDocument()
     expect(screen.getByText(/included in your photo library/i)).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: /Show me the file/i }))
     await waitFor(() => {
@@ -1730,23 +1737,22 @@ describe('Backup & Restore nontechnical guided UX', () => {
       fireEvent.click(driveCheckbox)
     }
     fireEvent.click(screen.getByRole('button', { name: /^Close$/i }))
-    fireEvent.click(screen.getByRole('button', { name: /^Continue$/i }))
+    fireEvent.click(screen.getByRole('button', { name: /^Continue to recovery key$/i }))
 
     // Multi-destination setup reaches Step 2 Recovery key -> enter key -> Continue to Step 3 Review
     const secretInput = await screen.findByTestId('backup-recovery-secret-input')
     fireEvent.change(secretInput, {
       target: { value: 'dummy-multi-phrase' }
     })
-    expect(screen.getByText(/^Key entered$/i)).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: /^Continue$/i }))
+    fireEvent.click(screen.getByRole('button', { name: /^Continue to review$/i }))
 
-    // Step 3 shows photo-copy explanation first; Copy folder location & details reveals space check & custom picker
+    // Step 3 hides working copy folder setup from the default review screen; Show details reveals path, space check & custom picker
     expect(
-      await screen.findByText(/Choose where Personal Vault should keep its photo copies/i)
-    ).toBeInTheDocument()
+      screen.queryByText(/Choose where Personal Vault should keep its photo copies/i)
+    ).not.toBeInTheDocument()
     expect(screen.queryByText(/Available:/i)).not.toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: /Copy folder location & details/i }))
-    expect(screen.getByText(/Available:/i)).toBeInTheDocument()
+    fireEvent.click(screen.getAllByRole('button', { name: /Show details/i })[0]!)
+    expect(await screen.findByText(/Available:/i)).toBeInTheDocument()
 
     // Cancel picker -> resets and shows No folder chosen. Nothing was changed.
     fireEvent.click(screen.getByRole('button', { name: /Choose a different folder/i }))
@@ -1759,10 +1765,10 @@ describe('Backup & Restore nontechnical guided UX', () => {
       expect(screen.getByText(/No folder chosen\. Nothing was changed\./i)).toBeInTheDocument()
     })
 
-    // Use recommended folder -> copies photos with Copying photos (X of N)... then continues into both destinations
+    // Use recommended folder -> copies photos with Preparing copies (X of N)… then continues into both destinations
     fireEvent.click(screen.getByRole('button', { name: /Use recommended folder/i }))
     await waitFor(() => expect(startImport).toHaveBeenCalled())
-    expect(screen.getByText(/Copying photos \(4 of 13\)…/i)).toBeInTheDocument()
+    expect(screen.getByText(/Preparing copies \(4 of 13\)…/i)).toBeInTheDocument()
 
     await act(async () => {
       importedCount = 13
@@ -2055,16 +2061,15 @@ describe('Backup & Restore nontechnical guided UX', () => {
 
     // Return visit starts in Overview; Back up now enters Step 2 showing existing backup + two choices
     fireEvent.click(await screen.findByRole('button', { name: /Back up now/i }))
-    expect(await screen.findByText(/We found a Personal Vault backup in/i)).toBeInTheDocument()
-    expect(screen.getByRole('radio', { name: /Continue with this backup/i })).toBeChecked()
-    expect(screen.getByRole('radio', { name: /Start a separate backup/i })).not.toBeChecked()
+    expect(await screen.findByText(/An older backup.*already in/i)).toBeInTheDocument()
+    expect(screen.getByRole('radio', { name: /Use my existing recovery key/i })).toBeChecked()
+    expect(screen.getByRole('radio', { name: /Start a new backup/i })).not.toBeChecked()
 
-    // Key field shows neutral "Key entered" when typed; wrong key jumps back to Step 2 with inline error & Action needed
+    // Key field shows message when typed; wrong key jumps back to Step 2 with inline error & Action needed
     fireEvent.change(screen.getByTestId('backup-recovery-secret-input'), {
       target: { value: 'wrong-dummy-phrase' }
     })
-    expect(screen.getByText(/^Key entered$/i)).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: /^Continue$/i }))
+    fireEvent.click(screen.getByRole('button', { name: /^Continue to review$/i }))
     fireEvent.click(await screen.findByRole('button', { name: /Back up 13 photos/i }))
 
     expect(
@@ -2078,8 +2083,9 @@ describe('Backup & Restore nontechnical guided UX', () => {
     expect(step2Header).not.toHaveTextContent(/Done/i)
 
     // Starting a separate backup hides old key field, reveals only new folder form, creates folder & transitions to new key
-    fireEvent.click(screen.getByRole('radio', { name: /Start a separate backup/i }))
+    fireEvent.click(screen.getByRole('radio', { name: /Start a new backup/i }))
     expect(screen.queryByTestId('backup-recovery-secret-input')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /^Change name$/i }))
     fireEvent.change(screen.getByTestId('new-drive-folder-name-input'), {
       target: { value: 'Personal Vault Test Separate' }
     })
@@ -2172,7 +2178,7 @@ describe('Backup & Restore nontechnical guided UX', () => {
     render(<BackupRestorePanel />)
 
     expect(await screen.findByTestId('backup-prestart-files')).toHaveTextContent(
-      /Personal Vault will prepare these 13 photos and 1 document when you start the backup\./i
+      /13 photos and 1 document will be backed up to USB Backup Drive \(E:\\Backup\)\. Your originals stay where they are\./i
     )
     expect(screen.getByTestId('backup-prestart-size')).toHaveTextContent(/20\.6 MB/i)
     expect(screen.getByText(/Recovery keys stay separate from backups/i)).toBeInTheDocument()
@@ -2284,15 +2290,14 @@ describe('Backup & Restore nontechnical guided UX', () => {
     fireEvent.click(screen.getByRole('button', { name: /^Check key and continue$/i }))
     fireEvent.click(await screen.findByRole('button', { name: /^Recover my library$/i }))
 
-    expect(await screen.findByText(/^Key verified$/i)).toBeInTheDocument()
+    expect(await screen.findByText(/^Recovered 13 photos$/i)).toBeInTheDocument()
     expect(screen.queryByTestId('restore-recovery-secret-input')).not.toBeInTheDocument()
-    expect(screen.getByText(/^Recovered 13 photos$/i)).toBeInTheDocument()
     expect(screen.queryByText(/32 files restored/i)).not.toBeInTheDocument()
 
     const openBtn = screen.getByRole('button', { name: /^Open recovered library$/i })
     expect(openBtn).toHaveClass('btn-primary')
     expect(
-      screen.getByText(/to open these recovered files in a separate Personal Vault window\./i)
+      screen.getByText(/You can open the recovered copy in its own window/i)
     ).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /^Recover my library$/i })).not.toBeInTheDocument()
 
@@ -2372,26 +2377,22 @@ describe('Backup & Restore nontechnical guided UX', () => {
 
     render(<BackupRestorePanel />)
 
-    // Invalid saved local destination lands on Step 1 with overlap warning + Choose another folder
+    // Invalid saved local destination lands on Step 1 with overlap warning + Choose a different folder
     expect(
       await screen.findByText(/overlaps where Personal Vault keeps its photo copies/i)
     ).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: /Choose another folder/i }))
+    fireEvent.click(screen.getByRole('button', { name: /Choose a different folder/i }))
 
-    // Picking an overlapping subfolder via Browse immediately rejects it and keeps Save location disabled
+    // Picking an overlapping subfolder via Browse immediately rejects it and keeps Use this folder disabled
     fireEvent.click(screen.getByRole('button', { name: /Browse…/i }))
     await waitFor(() => {
-      expect(screen.getByRole('button', { name: /Save location/i })).toBeDisabled()
+      expect(screen.getByRole('button', { name: /Use this folder/i })).toBeDisabled()
     })
     expect(configureBackupDestination).not.toHaveBeenCalled()
 
-    // Clicking Choose another folder inside the error callout and picking E:\SafeUSBBackup succeeds
-    const retryChooseBtns = screen.getAllByRole('button', { name: /Choose another folder/i })
+    // Clicking Choose a different folder inside the error callout and picking E:\SafeUSBBackup validates & saves immediately
+    const retryChooseBtns = screen.getAllByRole('button', { name: /Choose a different folder/i })
     fireEvent.click(retryChooseBtns[retryChooseBtns.length - 1]!)
-    await waitFor(() => {
-      expect(screen.getByRole('button', { name: /Save location/i })).not.toBeDisabled()
-    })
-    fireEvent.click(screen.getByRole('button', { name: /Save location/i }))
     await waitFor(() => {
       expect(configureBackupDestination).toHaveBeenCalledWith(
         expect.objectContaining({ targetPath: 'E:\\SafeUSBBackup' })
@@ -2481,16 +2482,15 @@ describe('Backup & Restore nontechnical guided UX', () => {
 
     render(<BackupRestorePanel />)
 
-    // While Drive Folder A check is still pending: shows "Checking folder" and MUST NOT offer new key creation
-    expect(await screen.findByText(/^Checking folder$/i)).toBeInTheDocument()
+    // While Drive Folder A check is still pending: shows "Checking this folder…" and MUST NOT offer new key creation
+    expect(await screen.findByText(/Checking this folder…/i)).toBeInTheDocument()
     expect(screen.queryByTestId('generated-recovery-key-display')).not.toBeInTheDocument()
 
-    // Switch to Drive Folder B before Folder A settles
+    // Switch to Drive Folder B before Folder A settles (Use this location advances directly to recovery key)
     fireEvent.click(screen.getByRole('button', { name: /^Back$/i }))
     const useThisBtns = await screen.findAllByRole('button', { name: /^Use this location$/i })
     fireEvent.click(useThisBtns[0]!)
-    fireEvent.click(screen.getByRole('button', { name: /^Continue$/i }))
-    expect(await screen.findByText(/^Checking folder$/i)).toBeInTheDocument()
+    expect(await screen.findByText(/Checking this folder…/i)).toBeInTheDocument()
 
     // Folder B check fails -> shows error + Try again / Choose another folder, never offers new key
     await act(async () => {
@@ -2535,10 +2535,11 @@ describe('Backup & Restore nontechnical guided UX', () => {
         ]
       })
     })
-    expect(await screen.findByText(/We found a Personal Vault backup in/i)).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: /Forgot my key\?/i }))
-    expect(screen.getByText(/still needs its original recovery key/i)).toBeInTheDocument()
-    expect(screen.getByText(/keep that old backup intact/i)).toBeInTheDocument()
+    expect(await screen.findByText(/An older backup.*already in/i)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /Where do I find my key\?/i }))
+    expect(screen.getByText(/personal-vault-recovery-key\.txt/i)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('radio', { name: /Start a new backup/i }))
+    expect(screen.getByText(/Your older backup stays in Google Drive\./i)).toBeInTheDocument()
   })
 
   it('retains exact paused Drive job destination when reconnecting with multiple destinations', async () => {
@@ -2831,8 +2832,16 @@ describe('Backup & Restore nontechnical guided UX', () => {
     render(<BackupRestorePanel />)
 
     // Despite snap-old-ok existing, latest job failed -> lands on Step 3 Action needed, NEVER Backup verified
+    // Plain-language summary appears in the alert and raw error sits behind Show details
+    expect(await screen.findByText(/Action needed/i)).toBeInTheDocument()
+    expect(
+      screen
+        .getAllByRole('alert')
+        .some((el) => /backup failed|disk space|not enough space/i.test(el.textContent ?? ''))
+    ).toBe(true)
+    const showDetailsBtns = screen.getAllByRole('button', { name: /Show details/i })
+    fireEvent.click(showDetailsBtns[showDetailsBtns.length - 1]!)
     expect(await screen.findByText(/Not enough space on backup drive\./i)).toBeInTheDocument()
-    expect(screen.getByText(/^Action needed$/i)).toBeInTheDocument()
     expect(screen.queryByText(/^Backup verified$/i)).not.toBeInTheDocument()
 
     // Shows saveable vs left-out missing counts and blocks backup until explicit checkbox checked
@@ -2869,9 +2878,10 @@ describe('Backup & Restore nontechnical guided UX', () => {
     // Verified result states partial count without claiming all photos were backed up
     expect(
       await screen.findByText(
-        /11 photos saved to USB Drive E \(E:\\PartialBackup\) \(2 unreachable files were not included\)/i
+        /All set\. 11 photos were backed up and checked \(2 unreachable files were left out\)\./i
       )
     ).toBeInTheDocument()
+    expect(screen.getAllByText(/USB Drive E \(E:\\PartialBackup\)/i).length).toBeGreaterThan(0)
   })
 
   it('automatically leaves recovery-key files out of copy preparation while keeping ordinary documents backed up', async () => {
@@ -3272,34 +3282,39 @@ describe('Backup & Restore nontechnical guided UX', () => {
 
     const { container } = render(<BackupRestorePanel />)
 
-    // Return-visit Overview sees Up to date + Back up again -> clicking Back up again opens the fresh chooser directly
+    // Return-visit Overview sees Up to date + Back up again -> clicking Back up again opens the chooser directly
     expect(await screen.findByText(/Google Drive · Personal Vault Backup/i)).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: /Back up again/i }))
 
-    expect(await screen.findByText(/Choose where to save your backup/i)).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: /^Google Drive$/i })).toBeInTheDocument()
+    expect(await screen.findByText(/Your backup location/i)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /Add another location \(optional\)/i }))
+    expect(
+      screen.getByRole('button', { name: /Choose another Google Drive folder/i })
+    ).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /^USB drive$/i })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /^Another location$/i })).toBeInTheDocument()
 
-    // Click USB drive -> save E:\Personal Vault Backup -> Continue skips Recovery key and reaches Review
+    // Click USB drive -> Use this folder E:\Personal Vault Backup -> lands straight on Review (skips extra Review button)
     fireEvent.click(screen.getByRole('button', { name: /^USB drive$/i }))
     fireEvent.change(screen.getByLabelText(/USB drive folder path/i), {
       target: { value: 'E:\\Personal Vault Backup' }
     })
-    fireEvent.click(screen.getByRole('button', { name: /Save location/i }))
-
-    await screen.findAllByText(/USB drive \(E: MYUSB\) · Personal Vault Backup/i)
-    fireEvent.click(screen.getByRole('button', { name: /^Continue$/i }))
+    fireEvent.click(screen.getByRole('button', { name: /Use this folder/i }))
 
     // Review shows USB destination and concrete verification wording is used after backup finishes
-    expect(await screen.findByTestId('backup-prestart-destination')).toHaveTextContent(
-      'USB drive (E: MYUSB) · Personal Vault Backup'
-    )
+    await waitFor(() => {
+      expect(screen.getByTestId('backup-prestart-destination')).toHaveTextContent(
+        'USB drive (E: MYUSB) · Personal Vault Backup'
+      )
+    })
     fireEvent.click(screen.getByRole('button', { name: /Back up 5 photos/i }))
 
     expect(
-      await screen.findByText(/5 photos saved to USB drive \(E: MYUSB\) · Personal Vault Backup\./i)
+      await screen.findByText(/All set\. Your 5 photos were backed up and checked\./i)
     ).toBeInTheDocument()
+    expect(
+      screen.getAllByText(/USB drive \(E: MYUSB\) · Personal Vault Backup/i).length
+    ).toBeGreaterThan(0)
     expect(container.textContent).not.toMatch(/SHA-256 checksum/i)
     fireEvent.click(screen.getByRole('button', { name: /Show details/i }))
     expect(
@@ -3308,12 +3323,22 @@ describe('Backup & Restore nontechnical guided UX', () => {
       )
     ).toBeInTheDocument()
 
-    // Receipt chooser displays BOTH saved locations with separate verification times + fresh choices
+    // Expand More options -> Receipt chooser displays BOTH saved locations with separate verification times + fresh choices
+    const fmtOpts: Intl.DateTimeFormatOptions = {
+      month: 'short',
+      day: 'numeric',
+      year: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit'
+    }
+    fireEvent.click(screen.getByRole('button', { name: /More options/i }))
     const receiptChooser = screen.getByTestId('backup-receipt-chooser')
     expect(receiptChooser).toHaveTextContent('Google Drive · Personal Vault Backup')
     expect(receiptChooser).toHaveTextContent('USB drive (E: MYUSB) · Personal Vault Backup')
-    expect(receiptChooser).toHaveTextContent(new Date(driveTimeMs).toLocaleString())
-    expect(receiptChooser).toHaveTextContent(new Date(usbTimeMs).toLocaleString())
+    expect(receiptChooser).toHaveTextContent(
+      new Date(driveTimeMs).toLocaleString(undefined, fmtOpts)
+    )
+    expect(receiptChooser).toHaveTextContent(new Date(usbTimeMs).toLocaleString(undefined, fmtOpts))
   })
 
   it('handles unchanged up-to-date state, disconnected drive, failed run after older verified backup, and restore location selection', async () => {
@@ -3664,7 +3689,7 @@ describe('Backup & Restore nontechnical guided UX', () => {
     })
     fireEvent.click(keyHelpBtn)
     const popoverId = keyHelpBtn.getAttribute('aria-controls')!
-    expect(document.getElementById(popoverId)).toHaveTextContent(/PVK-XXXX-XXXX-XXXX-XXXX-XXXX/i)
+    expect(document.getElementById(popoverId)).toHaveTextContent(/PVK-ABCD-EFGH-JKLM-NPQR-STUV/i)
     expect(screen.getByText(/Key created:/i)).toBeInTheDocument()
 
     // Copy succeeds -> confirms Copied to clipboard beside Copy button
@@ -3683,8 +3708,8 @@ describe('Backup & Restore nontechnical guided UX', () => {
     ).toBeGreaterThanOrEqual(2)
 
     // Proceed to Step 3 and confirm an already-copied key stays out without a separate click.
-    fireEvent.click(screen.getByRole('button', { name: /I.ve saved this key/i }))
-    fireEvent.click(screen.getByRole('button', { name: /^Continue$/i }))
+    fireEvent.click(screen.getByRole('button', { name: /I saved a copy of this recovery key/i }))
+    fireEvent.click(screen.getByRole('button', { name: /^Continue to review$/i }))
 
     expect(await screen.findByText(/Recovery keys stay separate from backups/i)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /Back up 1 photo/i })).toBeInTheDocument()
@@ -3828,20 +3853,20 @@ describe('Backup & Restore nontechnical guided UX', () => {
     await screen.findByTestId('generated-recovery-key-display')
     fireEvent.click(screen.getByRole('button', { name: /^Copy$/i }))
     await screen.findByText(/Copied to clipboard/i)
-    fireEvent.click(screen.getByRole('button', { name: /I’ve saved this key/i }))
-    fireEvent.click(screen.getByRole('button', { name: /^Continue$/i }))
+    fireEvent.click(screen.getByRole('button', { name: /I saved a copy of this recovery key/i }))
+    fireEvent.click(screen.getByRole('button', { name: /^Continue to review$/i }))
     fireEvent.click(await screen.findByRole('button', { name: /Back up 13 photos/i }))
 
     await act(async () => {
       progressListener?.({ job: job13 })
     })
 
-    // During verification: indeterminate progressbar shown, NEVER "Backup complete" or "You're done for now"
+    // During verification: indeterminate progressbar shown, NEVER Step 4 "All set." or "Checked on"
     const verifBox = await screen.findByTestId('backup-verification-progress')
     expect(within(verifBox).getByRole('progressbar')).toBeInTheDocument()
     expect(verifBox).toHaveTextContent(/No action needed/i)
     expect(screen.queryByRole('heading', { name: /Backup complete/i })).not.toBeInTheDocument()
-    expect(screen.queryByText(/You’re done for now/i)).not.toBeInTheDocument()
+    expect(screen.queryByText(/All set\./i)).not.toBeInTheDocument()
 
     // Finish verification with 30 internal backup files vs 13 backed-up photos
     await act(async () => {
@@ -3859,11 +3884,11 @@ describe('Backup & Restore nontechnical guided UX', () => {
       })
     })
 
-    expect(await screen.findByRole('heading', { name: /Backup complete/i })).toBeInTheDocument()
-    expect(screen.getByText(/You’re done for now\./i)).toBeInTheDocument()
     expect(
-      screen.getByText(/13 photos saved to Google Drive · Personal Vault Backup\./i)
+      await screen.findByText(/All set\. Your 13 photos were backed up and checked\./i)
     ).toBeInTheDocument()
+    expect(screen.getAllByText(/Google Drive · Personal Vault Backup/i).length).toBeGreaterThan(0)
+    expect(screen.getAllByText(/Checked on /i).length).toBeGreaterThan(0)
     expect(screen.queryByText(/30 photos/i)).not.toBeInTheDocument()
 
     // 30 internal checked files & technical explanation live under Show details
@@ -4015,8 +4040,8 @@ describe('Backup & Restore nontechnical guided UX', () => {
 
     const { unmount } = render(<BackupRestorePanel initialMode="recover" />)
 
-    // While loading: shows Looking for backups… (never Ready) and distinguishes duplicate labels + No verification recorded
-    expect(await screen.findAllByText(/Looking for backups…/i)).not.toHaveLength(0)
+    // While loading: shows Checking this folder… (never Ready) and distinguishes duplicate labels + No verification recorded
+    expect(await screen.findAllByText(/Checking this folder…/i)).not.toHaveLength(0)
     expect(screen.getAllByText(/No verification recorded/i).length).toBeGreaterThan(0)
     expect(screen.getByTestId('restore-location-card-dest-drive-a')).toHaveTextContent(/folder-a/i)
     expect(screen.getByTestId('restore-location-card-dest-drive-b')).toHaveTextContent(/folder-b/i)
@@ -4039,7 +4064,7 @@ describe('Backup & Restore nontechnical guided UX', () => {
       within(screen.getByTestId('restore-location-card-dest-usb-off')).getByRole('radio')
     )
     expect(await screen.findByTestId('restore-search-status')).toHaveTextContent(
-      /Drive or folder unavailable/i
+      /Could not reach this backup location/i
     )
     expect(screen.getByText(/This drive isn’t connected right now\./i)).toBeInTheDocument()
 
@@ -4047,9 +4072,12 @@ describe('Backup & Restore nontechnical guided UX', () => {
     fireEvent.click(
       within(screen.getByTestId('restore-location-card-dest-drive-b')).getByRole('radio')
     )
-    expect(await screen.findByTestId('restore-search-status')).toHaveTextContent(/Search failed/i)
+    expect(await screen.findByTestId('restore-search-status')).toHaveTextContent(
+      /Could not check this folder/i
+    )
     expect(screen.queryByText(/gaxios 500 internal server detail/i)).not.toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: /Show details/i }))
+    const detailBtns = screen.getAllByRole('button', { name: /Show details/i })
+    fireEvent.click(detailBtns[detailBtns.length - 1]!)
     expect(screen.getByText(/gaxios 500 internal server detail/i)).toBeInTheDocument()
     unmount()
 
@@ -4178,8 +4206,10 @@ describe('Backup & Restore nontechnical guided UX', () => {
 
     const { unmount } = render(<BackupRestorePanel initialMode="recover" />)
 
-    // Step 1 shows Found 1 backup and Can't find your backup? hides rebuild section
-    expect(await screen.findByTestId('restore-search-status')).toHaveTextContent('Found 1 backup')
+    // Step 1 shows single-backup fast card ("We found your backup") and Can't find your backup? hides rebuild section
+    expect(await screen.findByTestId('recover-single-backup-card')).toHaveTextContent(
+      /We found your backup/i
+    )
     expect(screen.queryByTestId('recover-from-vault-section')).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: /^Continue$/i }))
 
@@ -4211,7 +4241,7 @@ describe('Backup & Restore nontechnical guided UX', () => {
       })
     })
     // Still on Step 1 — did NOT jump to Step 3 from stale check
-    expect(screen.getByRole('heading', { name: /Choose a backup/i })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: /We found your backup/i })).toBeInTheDocument()
 
     // Forward again -> preserves entered secret for same backup, now test wrong key
     fireEvent.click(screen.getByRole('button', { name: /^Continue$/i }))
@@ -4271,7 +4301,7 @@ describe('Backup & Restore nontechnical guided UX', () => {
         recoveredDocumentCount: 0
       })
     })
-    expect(await screen.findByRole('heading', { name: /Library recovered/i })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: /Recovered 13 photos/i })).toBeInTheDocument()
     expect(screen.queryByTestId('recover-from-vault-section')).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: /Show details/i }))
     expect(screen.getByRole('button', { name: /Recover another backup/i })).toBeInTheDocument()
@@ -4428,5 +4458,2237 @@ describe('Backup & Restore nontechnical guided UX', () => {
         fileLocationIds: [101]
       })
     })
+  })
+
+  it('enforces strict verified-only backup history across running/paused/failed/canceled/unverified states, keeps verified count during next run, and syncs verifiedAtMs across Step 4, More options, History, and reload', async () => {
+    const dest = {
+      id: 'dest-strict-1',
+      name: 'USB Strict Drive',
+      kind: 'local_fs' as const,
+      targetPath: 'E:\\StrictBackup',
+      maxBytesPerSecond: null,
+      dailyBudgetBytes: null,
+      encryptionMode: 'none' as const,
+      repositoryId: 'repo-strict',
+      isEnabled: true,
+      lastVerifiedSnapshotId: null as string | null,
+      lastVerifiedAtMs: null as number | null,
+      createdAtMs: 1000,
+      updatedAtMs: 1000
+    }
+    const unusedOlderDest = {
+      id: 'dest-unused-old',
+      name: 'Unused Older Folder',
+      kind: 'local_fs' as const,
+      targetPath: 'D:\\UnusedOlder',
+      maxBytesPerSecond: null,
+      dailyBudgetBytes: null,
+      encryptionMode: 'none' as const,
+      repositoryId: null,
+      isEnabled: true,
+      lastVerifiedSnapshotId: null,
+      lastVerifiedAtMs: null,
+      createdAtMs: 500,
+      updatedAtMs: 500
+    }
+    const verifiedAt1 = new Date(2026, 11, 2, 9, 15, 42).getTime()
+    let currentJobs: Array<Record<string, unknown>> = [
+      {
+        id: 'job-prior-canceled',
+        destinationId: dest.id,
+        snapshotId: 'snap-prior-canceled',
+        repositoryId: 'repo-strict',
+        status: 'canceled',
+        pauseReason: null,
+        stagingDir: null,
+        verificationScope: null,
+        totalObjectCount: 12,
+        completedObjectCount: 3,
+        writtenChunkCount: 0,
+        reusedChunkCount: 0,
+        totalLogicalBytes: 5 * 1024 * 1024,
+        totalStoredBytes: 5 * 1024 * 1024,
+        transferredBytes: 1024,
+        manifestSha256: null,
+        abandonedFromJobId: null,
+        errorCode: null,
+        errorMessage: null,
+        createdAtMs: 500,
+        startedAtMs: 500,
+        updatedAtMs: 600,
+        completedAtMs: null
+      },
+      {
+        id: 'job-prior-failed',
+        destinationId: dest.id,
+        snapshotId: 'snap-prior-failed',
+        repositoryId: 'repo-strict',
+        status: 'failed',
+        pauseReason: null,
+        stagingDir: null,
+        verificationScope: null,
+        totalObjectCount: 12,
+        completedObjectCount: 3,
+        writtenChunkCount: 0,
+        reusedChunkCount: 0,
+        totalLogicalBytes: 5 * 1024 * 1024,
+        totalStoredBytes: 5 * 1024 * 1024,
+        transferredBytes: 1024,
+        manifestSha256: null,
+        abandonedFromJobId: null,
+        errorCode: null,
+        errorMessage: 'Network hiccup',
+        createdAtMs: 400,
+        startedAtMs: 400,
+        updatedAtMs: 450,
+        completedAtMs: null
+      }
+    ]
+    let progressListener: ((evt: BackupProgressEvent) => void) | null = null
+    let resolveVerify!: (val: unknown) => void
+
+    Object.defineProperty(window, 'api', {
+      configurable: true,
+      writable: true,
+      value: {
+        listBackupDestinations: vi.fn(async () => [{ ...dest }, { ...unusedOlderDest }]),
+        getBackupDestinationStatuses: vi.fn(async () => [
+          {
+            destinationId: dest.id,
+            name: dest.name,
+            kind: dest.kind,
+            targetPath: dest.targetPath,
+            encryptionMode: dest.encryptionMode,
+            locationType: 'usb_drive' as const,
+            displayLabel: 'USB drive (E:) · StrictBackup',
+            folderName: 'StrictBackup',
+            driveLetter: 'E:',
+            driveLabel: null,
+            isConnected: true,
+            freshnessStatus: dest.lastVerifiedSnapshotId
+              ? ('up_to_date' as const)
+              : ('never_backed_up' as const),
+            lastVerifiedSnapshotId: dest.lastVerifiedSnapshotId,
+            lastVerifiedAtMs: dest.lastVerifiedAtMs,
+            latestJobId: null,
+            latestJobStatus: null,
+            latestJobErrorCode: null,
+            latestJobErrorMessage: null
+          },
+          {
+            destinationId: unusedOlderDest.id,
+            name: unusedOlderDest.name,
+            kind: unusedOlderDest.kind,
+            targetPath: unusedOlderDest.targetPath,
+            encryptionMode: unusedOlderDest.encryptionMode,
+            locationType: 'local_folder' as const,
+            displayLabel: 'Folder on this PC · UnusedOlder',
+            folderName: 'UnusedOlder',
+            driveLetter: 'D:',
+            driveLabel: null,
+            isConnected: true,
+            freshnessStatus: 'never_backed_up' as const,
+            lastVerifiedSnapshotId: null,
+            lastVerifiedAtMs: null,
+            latestJobId: null,
+            latestJobStatus: null,
+            latestJobErrorCode: null,
+            latestJobErrorMessage: null
+          }
+        ]),
+        listBackupJobs: vi.fn(async () => ({
+          items: currentJobs,
+          total: currentJobs.length,
+          limit: 25,
+          offset: 0
+        })),
+        getActiveBackupJob: vi.fn(
+          async () =>
+            currentJobs.find((j) => j.status === 'running' || j.status === 'capturing') ?? null
+        ),
+        getBackupSummary: vi.fn().mockResolvedValue({
+          hasActiveVault: true,
+          activeVaultName: 'Personal Vault',
+          activeVaultPath: 'D:\\Vault',
+          vaultFileCount: 5,
+          vaultLogicalBytes: 5 * 1024 * 1024,
+          catalogedFileCount: 5,
+          excludedScannedOnlyCount: 0,
+          catalogApproxBytes: 1024,
+          annotationsApproxBytes: 512,
+          estimatedTotalBytes: 5 * 1024 * 1024 + 1536,
+          isCatalogOnly: false,
+          photoCount: 5,
+          videoCount: 0,
+          documentCount: 0,
+          unavailableCount: 0
+        }),
+        listRecoveryPoints: vi.fn(async () => ({
+          backupRepoDir: dest.targetPath,
+          repositoryId: 'repo-strict',
+          recoveryPoints: dest.lastVerifiedSnapshotId
+            ? [
+                {
+                  snapshotId: dest.lastVerifiedSnapshotId,
+                  isComplete: true,
+                  reasons: [],
+                  repositoryId: 'repo-strict',
+                  createdAtMs: 1000,
+                  completedAtMs: 2000,
+                  verificationScope: 'full_readback' as const,
+                  totalObjectCount: 12,
+                  totalLogicalBytes: 5 * 1024 * 1024,
+                  totalStoredBytes: 5 * 1024 * 1024,
+                  vaultName: 'Personal Vault',
+                  vaultCopyCount: 5
+                }
+              ]
+            : []
+        })),
+        startBackup: vi.fn(async () => {
+          const j = {
+            id: 'job-strict-1',
+            destinationId: dest.id,
+            snapshotId: 'snap-strict-1',
+            repositoryId: 'repo-strict',
+            status: 'capturing',
+            pauseReason: null,
+            stagingDir: 'C:\\staging\\1',
+            verificationScope: null,
+            totalObjectCount: 12,
+            completedObjectCount: 0,
+            writtenChunkCount: 0,
+            reusedChunkCount: 0,
+            totalLogicalBytes: 5 * 1024 * 1024,
+            totalStoredBytes: 5 * 1024 * 1024,
+            transferredBytes: 0,
+            manifestSha256: null,
+            abandonedFromJobId: null,
+            errorCode: null,
+            errorMessage: null,
+            createdAtMs: 1000,
+            startedAtMs: 1000,
+            updatedAtMs: 1000,
+            completedAtMs: null
+          }
+          currentJobs = [j, ...currentJobs]
+          return j
+        }),
+        resumeBackup: vi.fn(async () => {
+          const resumed = { ...currentJobs[0], status: 'running', pauseReason: null }
+          currentJobs = [resumed, ...currentJobs.slice(1)]
+          return resumed
+        }),
+        verifyRecoveryPoint: vi.fn(
+          () =>
+            new Promise((resolve) => {
+              resolveVerify = resolve
+            })
+        ),
+        onBackupProgress: vi.fn((cb) => {
+          progressListener = cb
+          return () => {}
+        })
+      }
+    })
+
+    const { unmount } = render(<BackupRestorePanel />)
+
+    // Before first backup completes: View backup history stays hidden
+    expect(await screen.findByRole('button', { name: /Back up 5 photos/i })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /View backup history/i })).not.toBeInTheDocument()
+    expect(screen.getByTestId('backup-prestart-files')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: /Back up 5 photos/i }))
+    await waitFor(() => {
+      expect(currentJobs.length).toBeGreaterThan(0)
+    })
+
+    // During running: prestart "ready" banner is hidden, unified stage tracker & supporting-files label shown, history still hidden
+    const runningJob = {
+      ...currentJobs[0],
+      status: 'running',
+      completedObjectCount: 6,
+      totalObjectCount: 12,
+      transferredBytes: 2 * 1024 * 1024,
+      totalLogicalBytes: 5 * 1024 * 1024
+    }
+    currentJobs = [runningJob]
+    await act(async () => {
+      progressListener?.({
+        job: runningJob as BackupProgressEvent['job']
+      })
+    })
+    expect(screen.queryByTestId('backup-prestart-files')).not.toBeInTheDocument()
+    expect(
+      await screen.findByText(
+        /6 of 12 backup files saved \(includes your library database and supporting files\)/i
+      )
+    ).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /View backup history/i })).not.toBeInTheDocument()
+
+    // Pause current attempt -> stays OUT of history, Resume brings it back to running
+    const pausedJob = {
+      ...runningJob,
+      status: 'paused',
+      pauseReason: 'user_requested'
+    }
+    currentJobs = [pausedJob, ...currentJobs.slice(1)]
+    await act(async () => {
+      progressListener?.({ job: pausedJob as BackupProgressEvent['job'] })
+    })
+    expect(screen.queryByRole('button', { name: /View backup history/i })).not.toBeInTheDocument()
+    fireEvent.click(await screen.findByRole('button', { name: /^Resume$/i }))
+    await waitFor(() => {
+      expect(currentJobs[0]?.status).toBe('running')
+    })
+
+    // Finish snap-strict-1 as completed (saved-but-unverified) -> STILL stays out of history
+    const completedJob1 = {
+      ...runningJob,
+      status: 'completed',
+      completedObjectCount: 12,
+      completedAtMs: 2000
+    }
+    currentJobs = [completedJob1, ...currentJobs.slice(1)]
+    await act(async () => {
+      progressListener?.({ job: completedJob1 as BackupProgressEvent['job'] })
+    })
+    expect(await screen.findByTestId('backup-verification-progress')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /View backup history/i })).not.toBeInTheDocument()
+
+    // Verification completes with verifiedAtMs -> enters history ONCE, Step 4 + More options + History share exact timestamp,
+    // and unused older destination stays hidden until More options is opened
+    dest.lastVerifiedSnapshotId = 'snap-strict-1'
+    dest.lastVerifiedAtMs = verifiedAt1
+    await act(async () => {
+      resolveVerify({
+        repositoryId: 'repo-strict',
+        snapshotId: 'snap-strict-1',
+        schemaVersion: 24,
+        verifiedObjectCount: 12,
+        verifiedFileCount: 12,
+        hasVault: true,
+        hasAnnotations: true,
+        verifiedPhotoCount: 5,
+        verifiedVideoCount: 0,
+        verifiedDocumentCount: 0,
+        verifiedAtMs: verifiedAt1
+      })
+    })
+
+    const expectedTimeText = new Date(verifiedAt1).toLocaleString(undefined, {
+      month: 'short',
+      day: 'numeric',
+      year: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit'
+    })
+    expect(
+      await screen.findByText(/All set\. Your 5 photos were backed up and checked\./i)
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText(
+        new RegExp(`Checked on ${expectedTimeText.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`)
+      )
+    ).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /View backup history \(1\)/i })).toBeInTheDocument()
+    expect(screen.queryByText(/UnusedOlder/i)).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: /More options/i }))
+    expect(screen.getByTestId('backup-receipt-chooser')).toHaveTextContent(expectedTimeText)
+    expect(screen.getByTestId('backup-receipt-chooser')).not.toHaveTextContent(/UnusedOlder/i)
+
+    fireEvent.click(screen.getByRole('button', { name: /View backup history \(1\)/i }))
+    const historyItems = screen.getAllByTestId('backup-job-status-job-strict-1')
+    expect(historyItems).toHaveLength(1)
+
+    // Reload -> verified history remains (1) with exact verifiedAtMs, and running a 2nd job keeps history (1) visible
+    unmount()
+    currentJobs = [
+      {
+        ...completedJob1,
+        id: 'job-strict-2',
+        snapshotId: 'snap-strict-2',
+        status: 'running',
+        completedObjectCount: 2,
+        completedAtMs: null
+      },
+      completedJob1
+    ]
+    render(<BackupRestorePanel />)
+    expect(
+      await screen.findByRole('button', { name: /View backup history \(1\)/i })
+    ).toBeInTheDocument()
+  })
+
+  it('shows Checking this folder… during fresh Drive folder inspection, surfaces older unknown-verification backups cleanly, and uses plain language across location chooser and key gates', async () => {
+    const existingDrive = {
+      id: 'dest-drive-old',
+      name: 'Personal Vault Backup',
+      kind: 'google_drive' as const,
+      targetPath: 'folder-old-1',
+      maxBytesPerSecond: null,
+      dailyBudgetBytes: null,
+      encryptionMode: 'aes-256-gcm-v1' as const,
+      repositoryId: 'repo-old',
+      isEnabled: true,
+      lastVerifiedSnapshotId: null,
+      lastVerifiedAtMs: null,
+      createdAtMs: 1000,
+      updatedAtMs: 1000
+    }
+    const olderDateMs = new Date(2026, 9, 10, 14, 30, 0).getTime()
+    let resolveFolderCheck!: (val: unknown) => void
+
+    Object.defineProperty(window, 'api', {
+      configurable: true,
+      writable: true,
+      value: {
+        listBackupDestinations: vi.fn().mockResolvedValue([existingDrive]),
+        listBackupJobs: vi.fn().mockResolvedValue({ items: [], total: 0, limit: 25, offset: 0 }),
+        getActiveBackupJob: vi.fn().mockResolvedValue(null),
+        getGoogleDriveAuthStatus: vi.fn().mockResolvedValue({
+          status: 'connected',
+          accountEmail: 'ron@example.com',
+          accountDisplayName: 'Ron',
+          lastError: null,
+          isConfigured: true,
+          isFeatureEnabled: true
+        }),
+        createGoogleDriveFolder: vi.fn(),
+        listGoogleDriveFolders: vi.fn().mockResolvedValue([]),
+        getBackupSummary: vi.fn().mockResolvedValue({
+          hasActiveVault: true,
+          activeVaultName: 'Personal Vault',
+          activeVaultPath: 'D:\\Vault',
+          vaultFileCount: 2,
+          vaultLogicalBytes: 2048,
+          catalogedFileCount: 2,
+          excludedScannedOnlyCount: 0,
+          catalogApproxBytes: 512,
+          annotationsApproxBytes: 128,
+          estimatedTotalBytes: 2688,
+          isCatalogOnly: false,
+          photoCount: 2,
+          videoCount: 0,
+          documentCount: 0,
+          unavailableCount: 0
+        }),
+        listRecoveryPoints: vi.fn(
+          () =>
+            new Promise((resolve) => {
+              resolveFolderCheck = resolve
+            })
+        ),
+        onBackupProgress: vi.fn().mockReturnValue(() => {})
+      }
+    })
+
+    const { container } = render(<BackupRestorePanel />)
+
+    // While folder check runs: Checking this folder…, never "No backups found"
+    expect(await screen.findByText(/Checking this folder…/i)).toBeInTheDocument()
+    expect(screen.queryByText(/No backups found/i)).not.toBeInTheDocument()
+    await waitFor(() => expect(resolveFolderCheck).toBeTypeOf('function'))
+
+    await act(async () => {
+      resolveFolderCheck({
+        backupRepoDir: 'google-drive://folder-old-1',
+        repositoryId: 'repo-old',
+        recoveryPoints: [
+          {
+            snapshotId: 'snap-older-1',
+            isComplete: true,
+            integrityStatus: 'sealed_unverified',
+            reasons: [],
+            repositoryId: 'repo-old',
+            createdAtMs: olderDateMs,
+            completedAtMs: olderDateMs,
+            verificationScope: 'full_readback',
+            totalObjectCount: 6,
+            totalLogicalBytes: 2048,
+            totalStoredBytes: 2048,
+            vaultName: null,
+            vaultCopyCount: null
+          }
+        ]
+      })
+    })
+
+    // Found older backup: shows date, verification note behind Show details, two distinct paths, and no raw "unencrypted"/"encrypted" in main flow
+    expect(await screen.findByText(/An older backup.*already in/i)).toBeInTheDocument()
+    expect(
+      screen.queryByText(
+        /Verification status hasn’t been checked in this copy of Personal Vault yet\./i
+      )
+    ).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /Show details/i }))
+    expect(
+      screen.getByText(
+        /Verification status hasn’t been checked in this copy of Personal Vault yet\./i
+      )
+    ).toBeInTheDocument()
+    expect(screen.getByRole('radio', { name: /Use my existing recovery key/i })).toBeInTheDocument()
+    expect(screen.getByRole('radio', { name: /Start a new backup/i })).toBeInTheDocument()
+    expect(container.textContent).not.toMatch(/\bunencrypted\b/i)
+
+    // Back to Step 1 -> Your backup location + Add another location (optional)
+    fireEvent.click(screen.getByRole('button', { name: /^Back$/i }))
+    expect(
+      await screen.findByRole('heading', { name: /Your backup location/i })
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole('button', { name: /Add another location \(optional\)/i })
+    ).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /^USB drive$/i })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /Add another location \(optional\)/i }))
+    expect(screen.getByRole('button', { name: /^USB drive$/i })).toBeInTheDocument()
+    expect(
+      screen.getByRole('button', { name: /Choose another Google Drive folder/i })
+    ).toBeInTheDocument()
+  })
+
+  it('requires Step 2 key verification before enabling Recover my library, locks navigation while restoring, and clears key at Step 4', async () => {
+    const driveDest = {
+      id: 'dest-recover-lock',
+      name: 'Personal Vault Backup',
+      kind: 'google_drive' as const,
+      targetPath: 'folder-rec-1',
+      maxBytesPerSecond: null,
+      dailyBudgetBytes: null,
+      encryptionMode: 'aes-256-gcm-v1' as const,
+      repositoryId: 'repo-rec',
+      isEnabled: true,
+      lastVerifiedSnapshotId: 'snap-rec-1',
+      lastVerifiedAtMs: 5000,
+      createdAtMs: 1000,
+      updatedAtMs: 5000
+    }
+    let resolveRestore!: (val: unknown) => void
+    const checkBackupRecoveryKey = vi.fn().mockResolvedValue({
+      valid: true,
+      encryptionMode: 'aes-256-gcm-v1',
+      vaultName: 'Family Vault',
+      vaultCopyCount: 4,
+      reasonCode: 'ok',
+      message: null
+    })
+
+    Object.defineProperty(window, 'api', {
+      configurable: true,
+      writable: true,
+      value: {
+        listBackupDestinations: vi.fn().mockResolvedValue([driveDest]),
+        listBackupJobs: vi.fn().mockResolvedValue({ items: [], total: 0, limit: 25, offset: 0 }),
+        getActiveBackupJob: vi.fn().mockResolvedValue(null),
+        getGoogleDriveAuthStatus: vi.fn().mockResolvedValue({
+          status: 'connected',
+          accountEmail: 'ron@example.com',
+          accountDisplayName: 'Ron',
+          lastError: null,
+          isConfigured: true,
+          isFeatureEnabled: true
+        }),
+        listRecoveryPoints: vi.fn().mockResolvedValue({
+          backupRepoDir: 'google-drive://folder-rec-1',
+          repositoryId: 'repo-rec',
+          recoveryPoints: [
+            {
+              snapshotId: 'snap-rec-1',
+              isComplete: true,
+              integrityStatus: 'sealed_unverified',
+              reasons: [],
+              repositoryId: 'repo-rec',
+              createdAtMs: 1000,
+              completedAtMs: 5000,
+              verificationScope: 'full_readback',
+              totalObjectCount: 10,
+              totalLogicalBytes: 4096,
+              totalStoredBytes: 4096,
+              vaultName: null,
+              vaultCopyCount: null
+            }
+          ]
+        }),
+        checkBackupRecoveryKey,
+        restoreRecoveryPoint: vi.fn(
+          () =>
+            new Promise((resolve) => {
+              resolveRestore = resolve
+            })
+        ),
+        openRecoveredLibrary: vi.fn().mockResolvedValue({ launched: true }),
+        onBackupProgress: vi.fn().mockReturnValue(() => {})
+      }
+    })
+
+    render(<BackupRestorePanel initialMode="recover" />)
+
+    await screen.findByRole('heading', { name: /Choose a backup/i })
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /^Continue$/i })).not.toBeDisabled()
+    })
+    fireEvent.click(screen.getByRole('button', { name: /^Continue$/i }))
+
+    // Key field has clear Show text label, Continue requires checkBackupRecoveryKey first
+    expect(screen.getByRole('button', { name: /Show recovery key/i })).toHaveTextContent(/Show/i)
+    fireEvent.change(screen.getByTestId('restore-recovery-secret-input'), {
+      target: { value: 'PVK-ABCD-EFGH-JKLM-NPQR-STUV' }
+    })
+    fireEvent.click(screen.getByRole('button', { name: /^Check key and continue$/i }))
+    await waitFor(() => expect(checkBackupRecoveryKey).toHaveBeenCalled())
+
+    // Step 3: Start restore -> hides pre-click instructions and locks Back, Change, and mode switcher
+    const recoverBtn = await screen.findByRole('button', { name: /^Recover my library$/i })
+    expect(recoverBtn).not.toBeDisabled()
+    fireEvent.click(recoverBtn)
+
+    expect(await screen.findByTestId('restore-progress-strip')).toBeInTheDocument()
+    expect(
+      screen.queryByRole('button', { name: /Advanced: Choose a custom restore location/i })
+    ).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /^Back$/i })).toBeDisabled()
+    expect(screen.getByRole('button', { name: /Back up my library/i })).toBeDisabled()
+    expect(screen.queryByRole('button', { name: /^Cancel$/i })).not.toBeInTheDocument()
+
+    // Complete restore -> Step 4 primary Open recovered library + secret cleared
+    await act(async () => {
+      resolveRestore({
+        restoreJobId: 'rest-1',
+        repositoryId: 'repo-rec',
+        snapshotId: 'snap-rec-1',
+        restoredProfilePath: 'D:\\Restored\\Profile',
+        restoredVaultPath: 'D:\\Restored\\Vault',
+        catalogSha256: 'a'.repeat(64),
+        verifiedFileCount: 4,
+        verifiedPhotoCount: 4,
+        verifiedVideoCount: 0,
+        verifiedDocumentCount: 0,
+        restoredAtMs: 9000
+      })
+    })
+    const openBtn = await screen.findByRole('button', { name: /^Open recovered library$/i })
+    expect(openBtn).toHaveClass('btn-primary')
+    fireEvent.click(screen.getByRole('button', { name: /Back to Backup & Restore/i }))
+    expect(screen.getByRole('button', { name: /Back up my library/i })).not.toBeDisabled()
+  })
+
+  it('persists verified history across reload without inferring verification for older unchecked backups and keeps destinations isolated', async () => {
+    const destA = {
+      id: 'dest-hist-a',
+      name: 'Drive A',
+      kind: 'local_fs' as const,
+      targetPath: 'E:\\HistA',
+      maxBytesPerSecond: null,
+      dailyBudgetBytes: null,
+      encryptionMode: 'none' as const,
+      repositoryId: 'repo-a',
+      isEnabled: true,
+      lastVerifiedSnapshotId: null as string | null,
+      lastVerifiedAtMs: null as number | null,
+      verifiedSnapshots: {} as Record<string, number>,
+      createdAtMs: 1000,
+      updatedAtMs: 1000
+    }
+    const destB = {
+      id: 'dest-hist-b',
+      name: 'Drive B',
+      kind: 'local_fs' as const,
+      targetPath: 'F:\\HistB',
+      maxBytesPerSecond: null,
+      dailyBudgetBytes: null,
+      encryptionMode: 'none' as const,
+      repositoryId: 'repo-b',
+      isEnabled: true,
+      lastVerifiedSnapshotId: null as string | null,
+      lastVerifiedAtMs: null as number | null,
+      verifiedSnapshots: {} as Record<string, number>,
+      createdAtMs: 2000,
+      updatedAtMs: 2000
+    }
+    const t1 = new Date(2026, 11, 1, 10, 0, 0).getTime()
+    const t3 = new Date(2026, 11, 3, 12, 30, 0).getTime()
+
+    // Scenario A: Saved backup stopped BEFORE final verification check -> reopen app -> MUST stay absent from history and show Verify backup
+    let jobsList: Array<Record<string, unknown>> = [
+      {
+        id: 'job-unverified-1',
+        destinationId: destA.id,
+        snapshotId: 'snap-unverified-1',
+        repositoryId: 'repo-a',
+        status: 'completed',
+        pauseReason: null,
+        stagingDir: null,
+        verificationScope: 'full_readback',
+        totalObjectCount: 5,
+        completedObjectCount: 5,
+        writtenChunkCount: 5,
+        reusedChunkCount: 0,
+        totalLogicalBytes: 4096,
+        totalStoredBytes: 4096,
+        transferredBytes: 4096,
+        manifestSha256: 'a'.repeat(64),
+        abandonedFromJobId: null,
+        errorCode: null,
+        errorMessage: null,
+        createdAtMs: t1 - 5000,
+        startedAtMs: t1 - 4000,
+        updatedAtMs: t1 - 1000,
+        completedAtMs: t1 - 1000,
+        verifiedAtMs: null
+      }
+    ]
+
+    const verifyRecoveryPoint = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('Read error on first check'))
+    Object.defineProperty(window, 'api', {
+      configurable: true,
+      writable: true,
+      value: {
+        listBackupDestinations: vi.fn(async () => [{ ...destA }, { ...destB }]),
+        getBackupDestinationStatuses: vi.fn(async () => [
+          {
+            destinationId: destA.id,
+            name: destA.name,
+            kind: destA.kind,
+            targetPath: destA.targetPath,
+            encryptionMode: destA.encryptionMode,
+            locationType: 'usb_drive' as const,
+            displayLabel: 'USB drive (E:) · HistA',
+            folderName: 'HistA',
+            driveLetter: 'E:',
+            driveLabel: null,
+            isConnected: true,
+            freshnessStatus: destA.lastVerifiedSnapshotId
+              ? ('up_to_date' as const)
+              : ('never_backed_up' as const),
+            lastVerifiedSnapshotId: destA.lastVerifiedSnapshotId,
+            lastVerifiedAtMs: destA.lastVerifiedAtMs,
+            latestJobId: jobsList[0]?.id ?? null,
+            latestJobStatus: jobsList[0]?.status ?? null,
+            latestJobErrorCode: null,
+            latestJobErrorMessage: null
+          },
+          {
+            destinationId: destB.id,
+            name: destB.name,
+            kind: destB.kind,
+            targetPath: destB.targetPath,
+            encryptionMode: destB.encryptionMode,
+            locationType: 'usb_drive' as const,
+            displayLabel: 'USB drive (F:) · HistB',
+            folderName: 'HistB',
+            driveLetter: 'F:',
+            driveLabel: null,
+            isConnected: true,
+            freshnessStatus: 'never_backed_up' as const,
+            lastVerifiedSnapshotId: null,
+            lastVerifiedAtMs: null,
+            latestJobId: null,
+            latestJobStatus: null,
+            latestJobErrorCode: null,
+            latestJobErrorMessage: null
+          }
+        ]),
+        listBackupJobs: vi.fn(async () => ({
+          items: jobsList,
+          total: jobsList.length,
+          limit: 25,
+          offset: 0
+        })),
+        getActiveBackupJob: vi.fn().mockResolvedValue(null),
+        getBackupSummary: vi.fn().mockResolvedValue({
+          hasActiveVault: true,
+          activeVaultName: 'Personal Vault',
+          activeVaultPath: 'D:\\Vault',
+          vaultFileCount: 5,
+          vaultLogicalBytes: 4096,
+          catalogedFileCount: 5,
+          excludedScannedOnlyCount: 0,
+          catalogApproxBytes: 512,
+          annotationsApproxBytes: 128,
+          estimatedTotalBytes: 4736,
+          isCatalogOnly: false,
+          photoCount: 5,
+          videoCount: 0,
+          documentCount: 0,
+          unavailableCount: 0
+        }),
+        listRecoveryPoints: vi.fn(async ({ backupRepoDir }: { backupRepoDir: string }) => ({
+          backupRepoDir,
+          repositoryId: backupRepoDir === destA.targetPath ? 'repo-a' : 'repo-b',
+          recoveryPoints:
+            backupRepoDir === destA.targetPath
+              ? jobsList
+                  .filter((j) => j.status === 'completed')
+                  .map((j) => ({
+                    snapshotId: j.snapshotId,
+                    isComplete: true,
+                    reasons: [],
+                    repositoryId: 'repo-a',
+                    createdAtMs: j.createdAtMs,
+                    completedAtMs: j.completedAtMs,
+                    verificationScope: 'full_readback',
+                    totalObjectCount: 5,
+                    totalLogicalBytes: 4096,
+                    totalStoredBytes: 4096,
+                    vaultName: 'Personal Vault',
+                    vaultCopyCount: 5
+                  }))
+              : []
+        })),
+        verifyRecoveryPoint,
+        onBackupProgress: vi.fn().mockReturnValue(() => {})
+      }
+    })
+
+    const v1 = render(<BackupRestorePanel />)
+    // After restart before final check: lands on Step 3 with "Backup saved, not checked yet" and NO View backup history!
+    expect(await screen.findByText(/Backup saved, not checked yet\./i)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /View backup history/i })).not.toBeInTheDocument()
+
+    // Failing verification keeps it out of history and offers Retry check
+    fireEvent.click(screen.getByRole('button', { name: /^Verify backup$/i }))
+    expect(await screen.findByRole('button', { name: /Retry check/i })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /View backup history/i })).not.toBeInTheDocument()
+
+    // Retry succeeds -> records persisted verification -> remount confirms (1) entry & destB still Never backed up
+    verifyRecoveryPoint.mockImplementationOnce(async () => {
+      jobsList[0] = { ...jobsList[0], verifiedAtMs: t1 }
+      destA.lastVerifiedSnapshotId = 'snap-unverified-1'
+      destA.lastVerifiedAtMs = t1
+      destA.verifiedSnapshots = { 'snap-unverified-1': t1 }
+      return {
+        repositoryId: 'repo-a',
+        snapshotId: 'snap-unverified-1',
+        schemaVersion: 25,
+        verifiedObjectCount: 5,
+        verifiedFileCount: 5,
+        hasVault: true,
+        hasAnnotations: true,
+        verifiedPhotoCount: 5,
+        verifiedVideoCount: 0,
+        verifiedDocumentCount: 0,
+        verifiedAtMs: t1
+      }
+    })
+    fireEvent.click(screen.getByRole('button', { name: /Retry check/i }))
+    expect(
+      await screen.findByText(/All set\. Your 5 photos were backed up and checked\./i)
+    ).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /View backup history \(1\)/i })).toBeInTheDocument()
+    v1.unmount()
+
+    // Scenario B: Verify newer snap-3 while older snap-2 was completed BEFORE snap-3's verification timestamp (t2 < t3) ->
+    // snap-1 (verified at t1) + snap-3 (verified at t3) enter history (2), while snap-2 (verifiedAtMs: null) stays EXCLUDED!
+    const t2 = t1 + 60_000
+    jobsList = [
+      {
+        ...jobsList[0],
+        id: 'job-verified-3',
+        snapshotId: 'snap-verified-3',
+        completedAtMs: t3 - 2000,
+        verifiedAtMs: t3
+      },
+      {
+        ...jobsList[0],
+        id: 'job-unchecked-2',
+        snapshotId: 'snap-unchecked-2',
+        completedAtMs: t2,
+        verifiedAtMs: null
+      },
+      {
+        ...jobsList[0],
+        id: 'job-verified-1',
+        snapshotId: 'snap-unverified-1',
+        completedAtMs: t1 - 1000,
+        verifiedAtMs: t1
+      }
+    ]
+    destA.lastVerifiedSnapshotId = 'snap-verified-3'
+    destA.lastVerifiedAtMs = t3
+    destA.verifiedSnapshots = { 'snap-unverified-1': t1, 'snap-verified-3': t3 }
+
+    const v2 = render(<BackupRestorePanel />)
+    const histBtn = await screen.findByRole('button', { name: /View backup history \(2\)/i })
+    fireEvent.click(histBtn)
+    expect(screen.getByTestId('backup-job-status-job-verified-3')).toBeInTheDocument()
+    expect(screen.getByTestId('backup-job-status-job-verified-1')).toBeInTheDocument()
+    expect(screen.queryByTestId('backup-job-status-job-unchecked-2')).not.toBeInTheDocument()
+
+    // Confirm destB stayed unverified ("No backup here yet") in location chooser
+    fireEvent.click(screen.getByRole('button', { name: /Change backup location/i }))
+    expect(screen.getByText(/No backup here yet/i)).toBeInTheDocument()
+    v2.unmount()
+  })
+
+  it('uses chosen USB label consistently, renumbers steps to 1/2/3 without recovery key, hides working-copy heading unless blocked, and preserves Google Drive 4-step flow', async () => {
+    let savedDest: BackupDestinationRecordDto | null = null
+    let jobsList: BackupProgressEvent['job'][] = []
+    let blockingReason: string | null = null
+    let driveMode = false
+
+    const usbDisplayLabel = 'USB drive (E: ESD-USB) · photo backup'
+    const usbTargetPath = 'E:\\photo backup'
+
+    const buildStatus = () => {
+      if (!savedDest) return []
+      if (savedDest.kind === 'google_drive') {
+        return [
+          {
+            destinationId: savedDest.id,
+            name: savedDest.name,
+            kind: 'google_drive' as const,
+            targetPath: savedDest.targetPath,
+            encryptionMode: 'aes-256-gcm-v1' as const,
+            locationType: 'google_drive' as const,
+            displayLabel: 'Google Drive · Drive Folder',
+            folderName: 'Drive Folder',
+            driveLetter: null,
+            driveLabel: null,
+            isConnected: true,
+            freshnessStatus: 'never_backed_up' as const,
+            lastVerifiedSnapshotId: null,
+            lastVerifiedAtMs: null,
+            latestJobId: null,
+            latestJobStatus: null,
+            latestJobErrorCode: null,
+            latestJobErrorMessage: null
+          }
+        ]
+      }
+      const verifiedJob = jobsList.find((j) => j.verifiedAtMs != null)
+      return [
+        {
+          destinationId: savedDest.id,
+          name: savedDest.name,
+          kind: 'local_fs' as const,
+          targetPath: savedDest.targetPath,
+          encryptionMode: 'none' as const,
+          locationType: 'usb_drive' as const,
+          displayLabel: usbDisplayLabel,
+          folderName: 'photo backup',
+          driveLetter: 'E:',
+          driveLabel: 'ESD-USB',
+          isConnected: true,
+          freshnessStatus: verifiedJob ? ('up_to_date' as const) : ('never_backed_up' as const),
+          lastVerifiedSnapshotId: verifiedJob?.snapshotId ?? null,
+          lastVerifiedAtMs: verifiedJob?.verifiedAtMs ?? null,
+          latestJobId: jobsList[0]?.id ?? null,
+          latestJobStatus: jobsList[0]?.status ?? null,
+          latestJobErrorCode: null,
+          latestJobErrorMessage: null
+        }
+      ]
+    }
+
+    vi.stubGlobal('api', {
+      ...window.api,
+      getBackupSummary: vi.fn(async () => ({
+        hasActiveVault: savedDest ? jobsList.length > 0 : false,
+        activeVaultName: savedDest && jobsList.length > 0 ? 'Working Copies' : null,
+        activeVaultPath: savedDest && jobsList.length > 0 ? 'D:\\PV\\WorkingCopies' : null,
+        vaultFileCount: jobsList.length > 0 ? 13 : 0,
+        vaultLogicalBytes: jobsList.length > 0 ? 1024 * 1024 : 0,
+        catalogedFileCount: 13,
+        excludedScannedOnlyCount: jobsList.length > 0 ? 0 : 13,
+        catalogApproxBytes: 1024,
+        annotationsApproxBytes: 256,
+        estimatedTotalBytes: 1024 * 1024 + 1280,
+        unimportedLogicalBytes: jobsList.length > 0 ? 0 : 1024 * 1024,
+        isCatalogOnly: false,
+        photoCount: 13,
+        videoCount: 0,
+        documentCount: 0,
+        unavailableCount: 0
+      })),
+      inspectPhotoCopyFolder: vi.fn(async () => ({
+        recommendedFolderPath: 'D:\\PV\\WorkingCopies',
+        estimatedBytes: 1024 * 1024,
+        availableBytes: blockingReason ? 1024 : 50 * 1024 * 1024 * 1024,
+        hasEnoughSpace: !blockingReason,
+        driveLabel: 'Local Disk (D:)',
+        physicalDriveDetail: 'Local drive D:',
+        blockingReason
+      })),
+      listVaults: vi.fn(async () => ({ vaults: [], activeVaultId: null })),
+      initializeVault: vi.fn(async ({ vaultPath }: { vaultPath: string }) => ({
+        vault: {
+          vaultId: 'vault-1',
+          vaultName: 'Working Copies',
+          vaultPath,
+          createdAtMs: 1_000,
+          updatedAtMs: 1_000
+        }
+      })),
+      setActiveVault: vi.fn(async ({ vaultPath }: { vaultPath: string }) => ({
+        vault: {
+          vaultId: 'vault-1',
+          vaultName: 'Working Copies',
+          vaultPath,
+          createdAtMs: 1_000,
+          updatedAtMs: 1_000
+        }
+      })),
+      listBackupDestinations: vi.fn(async () => (savedDest ? [savedDest] : [])),
+      getBackupDestinationStatuses: vi.fn(async () => buildStatus()),
+      listBackupJobs: vi.fn(async () => ({
+        items: jobsList,
+        total: jobsList.length,
+        limit: 25,
+        offset: 0
+      })),
+      getActiveBackupJob: vi.fn().mockResolvedValue(null),
+      getGoogleDriveAuthStatus: vi.fn(async () => ({
+        status: driveMode ? 'connected' : 'signed_out',
+        accountEmail: driveMode ? 'ron@example.com' : null,
+        accountDisplayName: driveMode ? 'Ron' : null,
+        lastError: null,
+        isConfigured: true,
+        isFeatureEnabled: true
+      })),
+      configureBackupDestination: vi.fn(async () => {
+        savedDest = {
+          id: 'dest-usb-photo-backup',
+          name: 'Personal Vault Backup',
+          kind: 'local_fs',
+          targetPath: usbTargetPath,
+          maxBytesPerSecond: null,
+          dailyBudgetBytes: null,
+          encryptionMode: 'none',
+          repositoryId: 'repo-usb-pb',
+          isEnabled: true,
+          lastVerifiedSnapshotId: null,
+          lastVerifiedAtMs: null,
+          createdAtMs: 1_000,
+          updatedAtMs: 1_000
+        }
+        return savedDest
+      }),
+      listRecoveryPoints: vi.fn(async () => ({
+        backupRepoDir: usbTargetPath,
+        repositoryId: jobsList.some((j) => j.verifiedAtMs != null) ? 'repo-usb-pb' : null,
+        recoveryPoints: jobsList
+          .filter((j) => j.status === 'completed')
+          .map((j) => ({
+            snapshotId: j.snapshotId,
+            createdAtMs: j.startedAtMs,
+            completedAtMs: j.completedAtMs ?? j.startedAtMs,
+            verifiedAtMs: j.verifiedAtMs ?? null,
+            schemaVersion: 17,
+            sourceVaultId: 'vault-1',
+            vaultName: 'Working Copies',
+            vaultCopyCount: 13,
+            totalLogicalBytes: 1024 * 1024,
+            fileCount: 13,
+            objectCount: 13,
+            isComplete: true
+          }))
+      })),
+      startImport: vi.fn(async () => ({
+        job: {
+          id: 'imp-13',
+          vaultId: 'vault-1',
+          status: 'completed' as const,
+          totalFiles: 13,
+          totalBytes: 1024 * 1024,
+          copiedFiles: 13,
+          copiedBytes: 1024 * 1024,
+          verifiedFiles: 13,
+          failedFiles: 0
+        }
+      })),
+      startBackup: vi.fn(async () => {
+        const job: BackupProgressEvent['job'] = {
+          id: 'job-usb-13',
+          destinationId: 'dest-usb-photo-backup',
+          repositoryId: 'repo-usb-pb',
+          snapshotId: 'snap-usb-13',
+          status: 'completed',
+          pauseReason: null,
+          stagingDir: null,
+          verificationScope: 'full_readback',
+          totalObjectCount: 15,
+          completedObjectCount: 15,
+          writtenChunkCount: 15,
+          reusedChunkCount: 0,
+          totalLogicalBytes: 1024 * 1024,
+          totalStoredBytes: 1024 * 1024,
+          transferredBytes: 1024 * 1024,
+          manifestSha256: 'a'.repeat(64),
+          abandonedFromJobId: null,
+          verifiedAtMs: null,
+          errorCode: null,
+          errorMessage: null,
+          createdAtMs: 10_000,
+          startedAtMs: 10_000,
+          updatedAtMs: 11_000,
+          completedAtMs: 11_000
+        }
+        jobsList = [job]
+        return job
+      }),
+      verifyRecoveryPoint: vi.fn(async () => {
+        const verifiedAtMs = 12_000
+        jobsList = jobsList.map((j) => ({ ...j, verifiedAtMs }))
+        return {
+          repositoryId: 'repo-usb-pb',
+          snapshotId: 'snap-usb-13',
+          schemaVersion: 17,
+          verifiedObjectCount: 15,
+          verifiedFileCount: 13,
+          verifiedAtMs,
+          hasVault: true,
+          hasAnnotations: true
+        }
+      }),
+      onImportProgress: vi.fn().mockReturnValue(() => {}),
+      onBackupProgress: vi.fn().mockReturnValue(() => {})
+    })
+
+    // 1. Fresh USB selection: step numbers 1 / 2 / 3 (no recovery key), single "Use this folder" lands directly on Step 2 Review
+    const view1 = render(<BackupRestorePanel />)
+    fireEvent.click(await screen.findByRole('button', { name: /^USB drive$/i }))
+    expect(screen.getByText(/^2\. Review and back up$/i)).toBeInTheDocument()
+    expect(screen.getByText(/^3\. Backup complete$/i)).toBeInTheDocument()
+    expect(screen.queryByText(/2\. Recovery key/i)).not.toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText(/USB drive folder path/i), {
+      target: { value: usbTargetPath }
+    })
+    fireEvent.click(screen.getByRole('button', { name: /Use this folder/i }))
+
+    // 2. Review screen: badge 2, plain destination copy, no copy-folder heading on default screen, details inside Show details
+    const reviewHeading = await screen.findByRole('heading', { name: /Review and back up/i })
+    expect(reviewHeading.parentElement?.querySelector('.backup-step-badge')).toHaveTextContent('2')
+    expect(
+      screen.getByText(
+        /13 photos will be backed up to USB drive \(E: ESD-USB\) · photo backup\. Your originals stay where they are\./i
+      )
+    ).toBeInTheDocument()
+    expect(screen.getByTestId('backup-prestart-destination')).toHaveTextContent(usbDisplayLabel)
+    expect(
+      screen.queryByText(/Choose where Personal Vault should keep its photo copies/i)
+    ).not.toBeInTheDocument()
+    expect(screen.queryByText(/Personal Vault Backup/i)).not.toBeInTheDocument()
+    expect(screen.queryByText(/Skipped \(not needed/i)).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getAllByRole('button', { name: /Show details/i })[0]!)
+    expect(await screen.findByText(/Photo-copy folder:/i)).toBeInTheDocument()
+    expect(screen.getByText('D:\\PV\\WorkingCopies')).toBeInTheDocument()
+    fireEvent.click(screen.getAllByRole('button', { name: /Show details/i })[0]!)
+
+    // History button hidden before first verified backup
+    expect(screen.queryByRole('button', { name: /View backup history/i })).not.toBeInTheDocument()
+
+    // 3. Complete backup + verification -> Step 3 Backup complete with consistent label, no skipped key row, History (1)
+    fireEvent.click(screen.getByRole('button', { name: /Back up 13 photos/i }))
+
+    expect(
+      await screen.findByText(/All set\. Your 13 photos were backed up and checked\./i)
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText(/Saved to USB drive \(E: ESD-USB\) · photo backup\./i)
+    ).toBeInTheDocument()
+    expect(screen.getByText(/^1\. Choose a backup location:$/i)).toBeInTheDocument()
+    expect(screen.getByText(/^2\. Review and back up:$/i)).toBeInTheDocument()
+    expect(screen.queryByText(/2\. Recovery key/i)).not.toBeInTheDocument()
+    expect(screen.queryByText(/Personal Vault Backup/i)).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /View backup history \(1\)/i })).toBeInTheDocument()
+    view1.unmount()
+
+    // 4. Genuine blocking storage problem stays visible with Choose a different folder
+    savedDest = {
+      id: 'dest-usb-photo-backup',
+      name: 'Personal Vault Backup',
+      kind: 'local_fs',
+      targetPath: usbTargetPath,
+      maxBytesPerSecond: null,
+      dailyBudgetBytes: null,
+      encryptionMode: 'none',
+      repositoryId: 'repo-usb-pb',
+      isEnabled: true,
+      lastVerifiedSnapshotId: null,
+      lastVerifiedAtMs: null,
+      createdAtMs: 1_000,
+      updatedAtMs: 1_000
+    }
+    jobsList = []
+    blockingReason = 'Drive D: needs at least 50 MB free for working copies.'
+    const viewBlocked = render(<BackupRestorePanel />)
+    expect(await screen.findByText(/Storage folder needs attention/i)).toBeInTheDocument()
+    expect(screen.getByText(blockingReason)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Choose a different folder/i })).toBeInTheDocument()
+    viewBlocked.unmount()
+
+    // 5. Google Drive destination still shows Recovery key step and 4-step numbering
+    blockingReason = null
+    driveMode = true
+    savedDest = {
+      id: 'dest-drive-4step',
+      name: 'Drive Folder',
+      kind: 'google_drive',
+      targetPath: 'gd-4step',
+      maxBytesPerSecond: null,
+      dailyBudgetBytes: null,
+      encryptionMode: 'aes-256-gcm-v1',
+      repositoryId: 'repo-drive-4step',
+      isEnabled: true,
+      lastVerifiedSnapshotId: null,
+      lastVerifiedAtMs: null,
+      createdAtMs: 1_000,
+      updatedAtMs: 1_000
+    }
+    const viewDrive = render(<BackupRestorePanel />)
+    fireEvent.click(await screen.findByRole('button', { name: /^Change$/i }))
+    expect(
+      await screen.findByRole('button', { name: /^Continue to recovery key$/i })
+    ).toBeInTheDocument()
+    expect(screen.getByText(/2\. Recovery key/i)).toBeInTheDocument()
+    expect(screen.getByText(/^3\. Review and back up$/i)).toBeInTheDocument()
+    expect(screen.getByText(/^4\. Backup complete$/i)).toBeInTheDocument()
+    viewDrive.unmount()
+  })
+
+  it('gives Google Drive equal weight with 0 USB drives, handles 0/1/2+ USB auto-detection cleanly, simplifies common restore with Folder: test1 + clean result card + Explorer, and distinguishes Header recovered label', async () => {
+    let attachedDrives: Array<{
+      driveLetter: string
+      volumeLabel: string | null
+      friendlyName: string
+      busType: 'Removable' | 'USB' | 'Unknown'
+      availableBytes: number | null
+      totalBytes: number | null
+      volumeSerial: string | null
+      suggestedFolderPath: string
+      suggestedFolderExists: boolean
+    }> = []
+    const configureBackupDestination = vi.fn().mockImplementation(async (input) => ({
+      id: 'dest-usb-auto',
+      name: input.name,
+      kind: input.kind,
+      targetPath: input.targetPath,
+      maxBytesPerSecond: null,
+      dailyBudgetBytes: null,
+      encryptionMode: 'none' as const,
+      repositoryId: 'repo-usb-auto',
+      isEnabled: true,
+      lastVerifiedSnapshotId: null,
+      lastVerifiedAtMs: null,
+      createdAtMs: 1_000,
+      updatedAtMs: 1_000
+    }))
+    const listUsbDrives = vi.fn(async () => ({ drives: attachedDrives }))
+
+    Object.defineProperty(window, 'api', {
+      configurable: true,
+      writable: true,
+      value: {
+        listBackupDestinations: vi.fn().mockResolvedValue([]),
+        listBackupJobs: vi.fn().mockResolvedValue({ items: [], total: 0, limit: 25, offset: 0 }),
+        getActiveBackupJob: vi.fn().mockResolvedValue(null),
+        getActiveVault: vi.fn().mockResolvedValue({
+          vault: { vaultId: 'v-usb', vaultPath: 'D:\\Trial\\vault', name: 'Personal Vault' }
+        }),
+        getGoogleDriveAuthStatus: vi.fn().mockResolvedValue({
+          status: 'disconnected',
+          accountEmail: null,
+          accountDisplayName: null,
+          lastError: null,
+          isConfigured: true,
+          isFeatureEnabled: true
+        }),
+        getBackupSummary: vi.fn().mockResolvedValue({
+          hasActiveVault: true,
+          activeVaultName: 'Personal Vault',
+          activeVaultPath: 'D:\\Trial\\vault',
+          vaultFileCount: 13,
+          vaultLogicalBytes: 13 * 1024 * 1024,
+          catalogedFileCount: 13,
+          excludedScannedOnlyCount: 0,
+          catalogApproxBytes: 1024,
+          annotationsApproxBytes: 512,
+          estimatedTotalBytes: 13 * 1024 * 1024 + 1536,
+          isCatalogOnly: false,
+          photoCount: 13,
+          videoCount: 0,
+          documentCount: 0,
+          unimportedPhotoCount: 0,
+          unavailableCount: 0
+        }),
+        listUsbDrives,
+        configureBackupDestination,
+        listRecoveryPoints: vi.fn().mockResolvedValue({
+          backupRepoDir: 'E:\\Personal Vault Backup',
+          repositoryId: null,
+          recoveryPoints: []
+        }),
+        onBackupProgress: vi.fn().mockReturnValue(() => {})
+      }
+    })
+
+    // 1. Fresh chooser with Google Drive configured + 0 USB attached: Google Drive equal alongside USB drive and Another location
+    const viewFresh = render(<BackupRestorePanel />)
+    const driveBtn = await screen.findByRole('button', { name: /^Google Drive$/i })
+    const usbBtn = screen.getByRole('button', { name: /^USB drive$/i })
+    const anotherBtn = screen.getByRole('button', { name: /^Another location$/i })
+    expect(driveBtn).toHaveClass('btn-secondary')
+    expect(usbBtn).toHaveClass('btn-secondary')
+    expect(anotherBtn).toHaveClass('btn-secondary')
+    expect(screen.queryByText(/^Recommended$/i)).not.toBeInTheDocument()
+
+    // 0 USB attached -> shows "Plug in a USB drive", reachable Google Drive / Another location
+    fireEvent.click(usbBtn)
+    expect(await screen.findByText(/Plug in a USB drive/i)).toBeInTheDocument()
+    expect(screen.getAllByRole('button', { name: /Google Drive/i }).length).toBeGreaterThanOrEqual(
+      2
+    )
+    expect(
+      screen.getAllByRole('button', { name: /Another location/i }).length
+    ).toBeGreaterThanOrEqual(2)
+
+    // Attach 2 USB drives (flash drive + external USB HDD) -> lets user choose one
+    attachedDrives = [
+      {
+        driveLetter: 'E:',
+        volumeLabel: 'ESD-USB',
+        friendlyName: 'USB drive (E: ESD-USB)',
+        busType: 'Removable',
+        volumeSerial: 'SER-1',
+        totalBytes: 32 * 1024 * 1024 * 1024,
+        availableBytes: 24 * 1024 * 1024 * 1024,
+        suggestedFolderPath: 'E:\\Personal Vault Backup',
+        suggestedFolderExists: false
+      },
+      {
+        driveLetter: 'F:',
+        volumeLabel: 'My Passport',
+        friendlyName: 'USB drive (F: My Passport)',
+        busType: 'USB',
+        volumeSerial: 'SER-2',
+        totalBytes: 1024 * 1024 * 1024 * 1024,
+        availableBytes: 500 * 1024 * 1024 * 1024,
+        suggestedFolderPath: 'F:\\Personal Vault Backup',
+        suggestedFolderExists: false
+      }
+    ]
+    fireEvent.click(screen.getByRole('button', { name: /Check again/i }))
+    expect(await screen.findByText('USB drive (E: ESD-USB)')).toBeInTheDocument()
+    expect(screen.getByText('USB drive (F: My Passport)')).toBeInTheDocument()
+
+    // 1 USB drive attached -> suggested "Personal Vault Backup" + single "Use this folder" goes straight to Review
+    attachedDrives = [attachedDrives[0]!]
+    fireEvent.click(screen.getByRole('button', { name: /^Close$/i }))
+    fireEvent.click(screen.getByRole('button', { name: /^USB drive$/i }))
+    await waitFor(() => {
+      expect(screen.queryByText(/F: My Passport/i)).not.toBeInTheDocument()
+    })
+    fireEvent.click(screen.getByRole('button', { name: /^Use this folder$/i }))
+    await waitFor(() => {
+      expect(configureBackupDestination).toHaveBeenCalledWith(
+        expect.objectContaining({
+          targetPath: 'E:\\Personal Vault Backup',
+          createFolderIfMissing: true,
+          expectedVolumeSerial: 'SER-1'
+        })
+      )
+    })
+    expect(await screen.findByRole('button', { name: /Back up 13 photos/i })).toBeInTheDocument()
+    expect(screen.queryByText(/Review what will be backed up/i)).not.toBeInTheDocument()
+    viewFresh.unmount()
+
+    // 2. Restore with 1 reachable destination (E:\test1) + 1 verified backup + previously recovered libraries + clean result card
+    const test1Dest = {
+      id: 'dest-test1',
+      name: 'Personal Vault Backup',
+      kind: 'local_fs' as const,
+      targetPath: 'E:\\test1',
+      maxBytesPerSecond: null,
+      dailyBudgetBytes: null,
+      encryptionMode: 'none' as const,
+      repositoryId: 'repo-test1',
+      isEnabled: true,
+      lastVerifiedSnapshotId: 'snap-test1',
+      lastVerifiedAtMs: new Date(2026, 11, 4, 9, 15, 0).getTime(),
+      verifiedSnapshots: { 'snap-test1': new Date(2026, 11, 4, 9, 15, 0).getTime() },
+      createdAtMs: 1000,
+      updatedAtMs: 1000
+    }
+    const showItemInFolder = vi.fn().mockResolvedValue({ shown: true })
+    const openRecoveredLibrary = vi.fn().mockResolvedValue({
+      launched: true,
+      restoredProfilePath: 'D:\\Restored\\Run2\\profile'
+    })
+    Object.defineProperty(window, 'api', {
+      configurable: true,
+      writable: true,
+      value: {
+        listBackupDestinations: vi.fn().mockResolvedValue([test1Dest]),
+        getBackupDestinationStatuses: vi.fn().mockResolvedValue([
+          {
+            destinationId: 'dest-test1',
+            name: 'Personal Vault Backup',
+            kind: 'local_fs',
+            targetPath: 'E:\\test1',
+            encryptionMode: 'none',
+            locationType: 'usb_drive',
+            displayLabel: 'USB drive (E: ESD-USB) · test1',
+            folderName: 'test1',
+            driveLetter: 'E:',
+            driveLabel: 'ESD-USB',
+            isConnected: true,
+            deviceMismatchReason: null,
+            freshnessStatus: 'up_to_date',
+            lastVerifiedSnapshotId: 'snap-test1',
+            lastVerifiedAtMs: test1Dest.lastVerifiedAtMs,
+            latestJobId: null,
+            latestJobStatus: null,
+            latestJobErrorCode: null,
+            latestJobErrorMessage: null
+          }
+        ]),
+        listBackupJobs: vi.fn().mockResolvedValue({ items: [], total: 0, limit: 25, offset: 0 }),
+        getActiveBackupJob: vi.fn().mockResolvedValue(null),
+        getGoogleDriveAuthStatus: vi.fn().mockResolvedValue({
+          status: 'disconnected',
+          accountEmail: null,
+          accountDisplayName: null,
+          lastError: null,
+          isConfigured: false,
+          isFeatureEnabled: false
+        }),
+        listRecoveredLibraries: vi.fn().mockResolvedValue({
+          libraries: [
+            {
+              restoredProfilePath: 'D:\\Restores\\Older\\profile',
+              restoredVaultPath: 'D:\\Restores\\Older\\vault',
+              recoveredLibraryLabel: 'Recovered library · Dec 1 backup',
+              sourceLabel: 'USB drive (E: ESD-USB) · test1',
+              backupDateMs: new Date(2026, 11, 1, 10, 0, 0).getTime(),
+              restoredAtMs: new Date(2026, 11, 1, 10, 5, 0).getTime(),
+              verifiedFileCount: 13
+            }
+          ]
+        }),
+        listRecoveryPoints: vi.fn().mockResolvedValue({
+          backupRepoDir: 'E:\\test1',
+          repositoryId: 'repo-test1',
+          recoveryPoints: [
+            {
+              snapshotId: 'snap-test1',
+              isComplete: true,
+              integrityStatus: 'full_verified',
+              reasons: [],
+              repositoryId: 'repo-test1',
+              createdAtMs: test1Dest.lastVerifiedAtMs!,
+              completedAtMs: test1Dest.lastVerifiedAtMs!,
+              verificationScope: 'full_readback',
+              totalObjectCount: 15,
+              totalLogicalBytes: 4096,
+              totalStoredBytes: 4096,
+              vaultName: 'Personal Vault',
+              vaultCopyCount: 13
+            }
+          ]
+        }),
+        restoreRecoveryPoint: vi.fn().mockResolvedValue({
+          restoreJobId: 'rest-test1',
+          repositoryId: 'repo-test1',
+          snapshotId: 'snap-test1',
+          restoredProfilePath: 'D:\\Restored\\Run2\\profile',
+          restoredVaultPath: 'D:\\Restored\\Run2\\vault',
+          catalogSha256: 'e'.repeat(64),
+          verifiedFileCount: 15,
+          recoveredPhotoCount: 13,
+          recoveredVideoCount: 0,
+          recoveredDocumentCount: 0,
+          sourceLabel: 'USB drive (E: ESD-USB) · test1',
+          backupDateMs: test1Dest.lastVerifiedAtMs!,
+          restoredAtMs: Date.now()
+        }),
+        openRecoveredLibrary,
+        showItemInFolder,
+        onBackupProgress: vi.fn().mockReturnValue(() => {})
+      }
+    })
+
+    const viewRecover = render(<BackupRestorePanel initialMode="recover" />)
+    expect(await screen.findByTestId('recover-single-backup-card')).toHaveTextContent(
+      /We found your backup/i
+    )
+    expect(
+      screen.getByText(/Your recovered files will be saved in a new folder on this computer\./i)
+    ).toBeInTheDocument()
+    expect(screen.queryByText(/separate automatic folder/i)).not.toBeInTheDocument()
+    expect(screen.getByTestId('previously-recovered-libraries')).toHaveTextContent(
+      'Recovered library · Dec 1 backup'
+    )
+
+    // Expanding all locations shows "Folder: test1" instead of "Folder: Personal Vault Backup"
+    fireEvent.click(screen.getByRole('button', { name: /Choose a different backup or location/i }))
+    expect(await screen.findByTestId('restore-location-card-dest-test1')).toHaveTextContent(
+      /Folder:\s*test1/i
+    )
+    expect(screen.getByTestId('restore-location-card-dest-test1')).not.toHaveTextContent(
+      /Folder:\s*Personal Vault Backup/i
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: /^Continue$/i }))
+    expect(screen.queryByText(/Skipped \(not needed/i)).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /^Recover my library$/i }))
+
+    expect(
+      await screen.findByRole('heading', { name: /^Recovered 13 photos$/i })
+    ).toBeInTheDocument()
+    expect(
+      screen.queryByRole('group', { name: /Choose Backup or Recover/i })
+    ).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /Show recovered files in File Explorer/i }))
+    expect(showItemInFolder).toHaveBeenCalledWith({ filePath: 'D:\\Restored\\Run2\\vault' })
+
+    fireEvent.click(screen.getByRole('button', { name: /Show details/i }))
+    expect(screen.getByText(/Source backup:/i)).toBeInTheDocument()
+    expect(screen.getByText('D:\\Restored\\Run2\\vault')).toBeInTheDocument()
+    viewRecover.unmount()
+
+    // 3. Header shows distinct recovered library label ("Recovered library · Dec 4 backup")
+    render(
+      <Header
+        searchQuery=""
+        onSearchChange={() => {}}
+        currentTab="all"
+        state={{
+          phase: 'ready',
+          appInfo: {
+            name: 'Personal Vault',
+            version: '0.1.0',
+            platform: 'win32',
+            isPackaged: false,
+            isRecoveredLibrary: true,
+            recoveredLibraryLabel: 'Recovered library · Dec 4 backup'
+          },
+          vaultStatus: { sourceCount: 1, itemCount: 13, isReady: true }
+        }}
+      />
+    )
+    expect(screen.getByTestId('recovered-library-badge')).toHaveTextContent(
+      'Recovered library · Dec 4 backup'
+    )
+  })
+
+  it('simplifies Step 2 older-backup choices, verifies existing key inline before review, isolates Start a new backup, and confirms saved key file cleanly', async () => {
+    const existingDriveDest: BackupDestinationRecordDto = {
+      id: 'dest-step2-inline',
+      name: 'Personal Vault Backup',
+      kind: 'google_drive',
+      targetPath: 'folder-existing-step2',
+      maxBytesPerSecond: null,
+      dailyBudgetBytes: null,
+      encryptionMode: 'aes-256-gcm-v1',
+      repositoryId: 'repo-existing-step2',
+      isEnabled: true,
+      lastVerifiedSnapshotId: null,
+      lastVerifiedAtMs: null,
+      createdAtMs: 1000,
+      updatedAtMs: 1000
+    }
+    let resolveKeyCheck!: (val: {
+      valid: boolean
+      encryptionMode: 'aes-256-gcm-v1'
+      vaultName: string | null
+      vaultCopyCount: number | null
+      reasonCode: 'ok' | 'wrong_key' | 'corrupt_backup' | 'repository_unavailable'
+      message: string | null
+    }) => void
+    let rejectKeyCheck!: (err: Error) => void
+
+    const checkBackupRecoveryKey = vi.fn().mockImplementation(
+      () =>
+        new Promise((res, rej) => {
+          resolveKeyCheck = res
+          rejectKeyCheck = rej
+        })
+    )
+    const createGoogleDriveFolder = vi.fn().mockResolvedValue({
+      id: 'folder-new-isolated',
+      name: 'Personal Vault Backup 2',
+      createdTimeMs: 6000
+    })
+    const configureBackupDestination = vi.fn().mockResolvedValue({
+      id: 'dest-new-isolated',
+      name: 'Personal Vault Backup 2',
+      kind: 'google_drive',
+      targetPath: 'folder-new-isolated',
+      maxBytesPerSecond: null,
+      dailyBudgetBytes: null,
+      encryptionMode: 'aes-256-gcm-v1',
+      repositoryId: null,
+      isEnabled: true,
+      lastVerifiedSnapshotId: null,
+      lastVerifiedAtMs: null,
+      createdAtMs: 6000,
+      updatedAtMs: 6000
+    })
+    const saveRecoveryKeyFile = vi.fn().mockResolvedValue({
+      canceled: false,
+      filePath: 'C:\\Users\\Ron\\Documents\\personal-vault-recovery-key.txt',
+      warnings: ['same_computer']
+    })
+    const showItemInFolder = vi.fn().mockResolvedValue({ shown: true })
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: vi.fn().mockResolvedValue(undefined) }
+    })
+
+    let currentDestinations = [existingDriveDest]
+    Object.defineProperty(window, 'api', {
+      configurable: true,
+      writable: true,
+      value: {
+        listBackupDestinations: vi.fn().mockImplementation(async () => currentDestinations),
+        listBackupJobs: vi.fn().mockResolvedValue({ items: [], total: 0, limit: 25, offset: 0 }),
+        getActiveBackupJob: vi.fn().mockResolvedValue(null),
+        getGoogleDriveAuthStatus: vi.fn().mockResolvedValue({
+          status: 'connected',
+          accountEmail: 'ron@example.com',
+          accountDisplayName: 'Ron',
+          lastError: null,
+          isConfigured: true,
+          isFeatureEnabled: true
+        }),
+        getBackupSummary: vi.fn().mockResolvedValue({
+          hasActiveVault: true,
+          activeVaultName: 'Main Vault',
+          activeVaultPath: 'D:\\Vault',
+          vaultFileCount: 13,
+          vaultLogicalBytes: 1024 * 1024,
+          catalogedFileCount: 13,
+          excludedScannedOnlyCount: 0,
+          catalogApproxBytes: 1024,
+          annotationsApproxBytes: 512,
+          estimatedTotalBytes: 1024 * 1024,
+          isCatalogOnly: false,
+          photoCount: 13,
+          videoCount: 0,
+          documentCount: 0,
+          unimportedPhotoCount: 0,
+          unimportedVideoCount: 0,
+          unimportedDocumentCount: 0,
+          unavailableCount: 0,
+          excludedCount: 0
+        }),
+        listGoogleDriveFolders: vi
+          .fn()
+          .mockResolvedValue([{ id: 'folder-existing-step2', name: 'Personal Vault Backup' }]),
+        listRecoveryPoints: vi.fn().mockImplementation(async ({ driveFolderId }) => ({
+          backupRepoDir: `google-drive://${driveFolderId}`,
+          repositoryId: driveFolderId === 'folder-existing-step2' ? 'repo-existing-step2' : null,
+          recoveryPoints:
+            driveFolderId === 'folder-existing-step2'
+              ? [
+                  {
+                    snapshotId: 'snap-older-c',
+                    isComplete: true,
+                    integrityStatus: 'sealed_unverified' as const,
+                    reasons: [],
+                    repositoryId: 'repo-existing-step2',
+                    createdAtMs: 1700000000000,
+                    completedAtMs: 1700000000000,
+                    verificationScope: 'full_readback' as const,
+                    totalObjectCount: 13,
+                    totalLogicalBytes: 1024 * 1024,
+                    totalStoredBytes: 1024 * 1024,
+                    vaultName: null,
+                    vaultCopyCount: null
+                  }
+                ]
+              : []
+        })),
+        checkBackupRecoveryKey,
+        createGoogleDriveFolder,
+        configureBackupDestination: vi.fn().mockImplementation(async (input) => {
+          const next = await configureBackupDestination(input)
+          currentDestinations = [...currentDestinations, next]
+          return next
+        }),
+        saveRecoveryKeyFile,
+        showItemInFolder,
+        onBackupProgress: vi.fn().mockReturnValue(() => {})
+      }
+    })
+
+    render(<BackupRestorePanel />)
+
+    // Short older-backup date banner; technical verification note hidden behind Show details
+    expect(await screen.findByText(/An older backup from .* is already in/i)).toBeInTheDocument()
+    expect(
+      screen.queryByText(/Verification status hasn’t been checked in this copy/i)
+    ).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /Show details/i }))
+    expect(
+      screen.getByText(/Verification status hasn’t been checked in this copy/i)
+    ).toBeInTheDocument()
+
+    // Choice 1: Use my existing recovery key -> Where do I find my key? + Check recovery key inline states
+    expect(screen.getByRole('button', { name: /Where do I find my key\?/i })).toBeInTheDocument()
+    const continueBtn = screen.getByRole('button', { name: /^Continue to review$/i })
+    expect(continueBtn).toBeDisabled()
+
+    fireEvent.change(screen.getByTestId('backup-recovery-secret-input'), {
+      target: { value: 'wrong-key-value' }
+    })
+    expect(continueBtn).toBeDisabled()
+
+    // Checking state
+    fireEvent.click(screen.getByRole('button', { name: /^Check recovery key$/i }))
+    expect(screen.getByText(/Checking recovery key…/i)).toBeInTheDocument()
+    expect(continueBtn).toBeDisabled()
+
+    // Wrong key response
+    await act(async () => {
+      resolveKeyCheck({
+        valid: false,
+        encryptionMode: 'aes-256-gcm-v1',
+        vaultName: null,
+        vaultCopyCount: null,
+        reasonCode: 'wrong_key',
+        message: 'Wrong recovery key.'
+      })
+    })
+    expect(
+      await screen.findByText(/That recovery key doesn’t match this backup\./i)
+    ).toBeInTheDocument()
+    expect(continueBtn).toBeDisabled()
+
+    // Network/connection failure is distinct from wrong key
+    fireEvent.change(screen.getByTestId('backup-recovery-secret-input'), {
+      target: { value: 'good-key-value' }
+    })
+    fireEvent.click(screen.getByRole('button', { name: /^Check recovery key$/i }))
+    await act(async () => {
+      rejectKeyCheck(new Error('ECONNRESET while contacting Google Drive'))
+    })
+    expect(
+      await screen.findByText(/Could not reach Google Drive to check your key right now\./i)
+    ).toBeInTheDocument()
+    expect(
+      screen.queryByText(/That recovery key doesn’t match this backup\./i)
+    ).not.toBeInTheDocument()
+    expect(continueBtn).toBeDisabled()
+
+    // Valid key verifies in Step 2 and enables Continue to review
+    fireEvent.click(screen.getByRole('button', { name: /^Check recovery key$/i }))
+    await act(async () => {
+      resolveKeyCheck({
+        valid: true,
+        encryptionMode: 'aes-256-gcm-v1',
+        vaultName: 'Main Vault',
+        vaultCopyCount: 13,
+        reasonCode: 'ok',
+        message: null
+      })
+    })
+    expect(await screen.findByText(/Recovery key verified\./i)).toBeInTheDocument()
+    expect(continueBtn).not.toBeDisabled()
+
+    // Choice 2: Start a new backup hides key field & Continue to review, leaving Create folder & new key as single primary action
+    fireEvent.click(screen.getByRole('radio', { name: /Start a new backup/i }))
+    expect(screen.queryByTestId('backup-recovery-secret-input')).not.toBeInTheDocument()
+    expect(screen.getByText(/Your older backup stays in Google Drive\./i)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /^Change name$/i })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /^Continue to review$/i })).not.toBeInTheDocument()
+
+    const createBtn = screen.getByRole('button', { name: /^Create folder & new key$/i })
+    fireEvent.click(createBtn)
+    await screen.findByTestId('generated-recovery-key-display')
+
+    // State D: Save as a file -> Key file saved + Show me the file + single concise off-PC reminder + Copy feedback + collapsed Advanced
+    expect(
+      screen.queryByRole('button', { name: /Use my own recovery phrase instead/i })
+    ).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /^Save as a file$/i }))
+    expect(await screen.findByText(/Key file saved/i)).toBeInTheDocument()
+    expect(
+      screen.getByText(
+        /Keep another copy off this computer, such as in a password manager or printout\./i
+      )
+    ).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /Show me the file/i }))
+    expect(showItemInFolder).toHaveBeenCalledWith({
+      filePath: 'C:\\Users\\Ron\\Documents\\personal-vault-recovery-key.txt'
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: /^Copy$/i }))
+    expect(await screen.findByText(/Copied to clipboard\./i)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /I saved a copy of this recovery key/i }))
+    expect(screen.getByRole('button', { name: /^Continue to review$/i })).not.toBeDisabled()
+  })
+
+  it('preserves Drive sign-in and destination across interrupted setup, reuses empty Drive folders without duplicates, keeps secrets out of localStorage, and blocks encrypted start without a key', async () => {
+    const emptyFolderDest: BackupDestinationRecordDto = {
+      id: 'dest-resume-empty',
+      name: 'Personal Vault Backup 2',
+      kind: 'google_drive',
+      targetPath: 'folder-reused-empty',
+      maxBytesPerSecond: null,
+      dailyBudgetBytes: null,
+      encryptionMode: 'aes-256-gcm-v1',
+      repositoryId: null,
+      isEnabled: true,
+      lastVerifiedSnapshotId: null,
+      lastVerifiedAtMs: null,
+      createdAtMs: 5000,
+      updatedAtMs: 5000
+    }
+    const existingOldDest: BackupDestinationRecordDto = {
+      id: 'dest-old-nonempty',
+      name: 'Personal Vault Backup',
+      kind: 'google_drive',
+      targetPath: 'folder-old-nonempty',
+      maxBytesPerSecond: null,
+      dailyBudgetBytes: null,
+      encryptionMode: 'aes-256-gcm-v1',
+      repositoryId: 'repo-old',
+      isEnabled: true,
+      lastVerifiedSnapshotId: null,
+      lastVerifiedAtMs: null,
+      createdAtMs: 1000,
+      updatedAtMs: 1000
+    }
+
+    const createGoogleDriveFolder = vi.fn().mockResolvedValue({
+      id: 'folder-newly-created',
+      name: 'Personal Vault Backup 2',
+      createdTimeMs: 6000
+    })
+    const startBackup = vi.fn()
+    const listGoogleDriveFolders = vi.fn().mockResolvedValue([
+      { id: 'folder-old-nonempty', name: 'Personal Vault Backup' },
+      { id: 'folder-reused-empty', name: 'Personal Vault Backup 2' }
+    ])
+    let destinationsList: BackupDestinationRecordDto[] = [existingOldDest]
+
+    Object.defineProperty(window, 'api', {
+      configurable: true,
+      writable: true,
+      value: {
+        listBackupDestinations: vi.fn().mockImplementation(async () => destinationsList),
+        listBackupJobs: vi.fn().mockResolvedValue({ items: [], total: 0, limit: 25, offset: 0 }),
+        getActiveBackupJob: vi.fn().mockResolvedValue(null),
+        getGoogleDriveAuthStatus: vi.fn().mockResolvedValue({
+          status: 'connected',
+          accountEmail: 'ron@example.com',
+          accountDisplayName: 'Ron',
+          lastError: null,
+          isConfigured: true,
+          isFeatureEnabled: true
+        }),
+        getBackupSummary: vi.fn().mockResolvedValue({
+          hasActiveVault: true,
+          activeVaultName: 'Main Vault',
+          activeVaultPath: 'D:\\Vault',
+          vaultFileCount: 13,
+          vaultLogicalBytes: 1024,
+          catalogedFileCount: 13,
+          excludedScannedOnlyCount: 0,
+          catalogApproxBytes: 128,
+          annotationsApproxBytes: 64,
+          estimatedTotalBytes: 1024,
+          isCatalogOnly: false,
+          photoCount: 13,
+          videoCount: 0,
+          documentCount: 0,
+          unimportedPhotoCount: 0,
+          unimportedVideoCount: 0,
+          unimportedDocumentCount: 0,
+          unavailableCount: 0,
+          excludedCount: 0
+        }),
+        listGoogleDriveFolders,
+        listRecoveryPoints: vi.fn().mockImplementation(async ({ driveFolderId }) => ({
+          backupRepoDir: `google-drive://${driveFolderId}`,
+          repositoryId: driveFolderId === 'folder-old-nonempty' ? 'repo-old' : null,
+          recoveryPoints:
+            driveFolderId === 'folder-old-nonempty'
+              ? [
+                  {
+                    snapshotId: 'snap-old-1',
+                    isComplete: true,
+                    integrityStatus: 'sealed_unverified' as const,
+                    reasons: [],
+                    repositoryId: 'repo-old',
+                    createdAtMs: 1700000000000,
+                    completedAtMs: 1700000000000,
+                    verificationScope: 'full_readback' as const,
+                    totalObjectCount: 13,
+                    totalLogicalBytes: 1024,
+                    totalStoredBytes: 1024,
+                    vaultName: null,
+                    vaultCopyCount: null
+                  }
+                ]
+              : []
+        })),
+        createGoogleDriveFolder,
+        configureBackupDestination: vi.fn().mockImplementation(async (input) => {
+          const added: BackupDestinationRecordDto = {
+            ...emptyFolderDest,
+            name: input.name,
+            targetPath: input.targetPath ?? 'folder-reused-empty'
+          }
+          destinationsList = [...destinationsList, added]
+          return added
+        }),
+        saveRecoveryKeyFile: vi.fn().mockResolvedValue({
+          canceled: false,
+          filePath: 'C:\\Users\\Ron\\Documents\\pv-key.txt',
+          warnings: ['same_computer']
+        }),
+        startBackup,
+        onBackupProgress: vi.fn().mockReturnValue(() => {})
+      }
+    })
+
+    // 1. Retrying folder creation when 'Personal Vault Backup 2' already exists EMPTY reuses it without duplicate folder creation
+    const firstMount = render(<BackupRestorePanel />)
+    fireEvent.click(await screen.findByRole('radio', { name: /Start a new backup/i }))
+    fireEvent.click(screen.getByRole('button', { name: /^Create folder & new key$/i }))
+
+    expect(
+      await screen.findByText(/Using existing empty folder ‘Personal Vault Backup 2’/i)
+    ).toBeInTheDocument()
+    expect(createGoogleDriveFolder).not.toHaveBeenCalled()
+
+    // Non-secret setup state persisted cleanly without leaking any PVK recovery key
+    const displayedKey = screen.getByTestId('generated-recovery-key-display').textContent ?? ''
+    expect(displayedKey).toMatch(/^PVK-/)
+    const rawStored = window.localStorage.getItem('pv.backup.setupState.v1') ?? ''
+    expect(rawStored).toContain('"stage":"folder_created"')
+    expect(rawStored).not.toContain(displayedKey)
+    expect(JSON.stringify(window.localStorage)).not.toContain('PVK-')
+
+    // Save recovery key file -> updates non-secret stage to 'key_saved' with file path only (no secret)
+    fireEvent.click(screen.getByRole('button', { name: /^Save as a file$/i }))
+    await screen.findByText(/Key file saved/i)
+    const afterSaveRaw = window.localStorage.getItem('pv.backup.setupState.v1') ?? ''
+    expect(afterSaveRaw).toContain('"stage":"key_saved"')
+    expect(afterSaveRaw).not.toContain(displayedKey)
+
+    // 2. Simulate app close / reopen after saving key -> returns to Step 2 with resume guidance & blocks encrypted backup without key
+    firstMount.unmount()
+    render(<BackupRestorePanel />)
+    expect(
+      await screen.findByText(/Setup was interrupted before backup review\./i)
+    ).toBeInTheDocument()
+    expect(screen.getByText(/Google Drive is still signed in and/i)).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: /Recovery key/i })).toBeInTheDocument()
+    expect(startBackup).not.toHaveBeenCalled()
+    expect(
+      screen.getByRole('button', { name: /^Enter the key I already saved$/i })
+    ).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Show saved key file/i })).toBeInTheDocument()
+  })
+
+  it('shows real Upload complete, named pre-index verification state, determinate & retrying photo progress, hides stale key banner, and Continue to photos navigates <App /> to Photos', async () => {
+    const driveDest: BackupDestinationRecordDto = {
+      id: 'dest-app-exit',
+      name: 'Personal Vault Backup',
+      kind: 'google_drive',
+      targetPath: 'folder-app-exit',
+      maxBytesPerSecond: null,
+      dailyBudgetBytes: null,
+      encryptionMode: 'aes-256-gcm-v1',
+      repositoryId: null,
+      isEnabled: true,
+      lastVerifiedSnapshotId: null,
+      lastVerifiedAtMs: null,
+      createdAtMs: 1000,
+      updatedAtMs: 1000
+    }
+    const completedJob = {
+      id: 'job-app-exit',
+      destinationId: 'dest-app-exit',
+      snapshotId: 'snap-app-exit',
+      repositoryId: 'repo-app-exit',
+      status: 'completed' as const,
+      pauseReason: null,
+      stagingDir: null,
+      verificationScope: 'full_readback' as const,
+      totalObjectCount: 15,
+      completedObjectCount: 15,
+      writtenChunkCount: 15,
+      reusedChunkCount: 0,
+      totalLogicalBytes: 1024 * 1024,
+      totalStoredBytes: 1024 * 1024,
+      transferredBytes: 1024 * 1024,
+      manifestSha256: 'e'.repeat(64),
+      abandonedFromJobId: null,
+      errorCode: null,
+      errorMessage: null,
+      createdAtMs: 2000,
+      startedAtMs: 2000,
+      updatedAtMs: 3000,
+      completedAtMs: 3000
+    }
+
+    let progressListener: ((evt: BackupProgressEvent) => void) | null = null
+    let verifyProgressListener: ((evt: BackupVerifyProgressEvent) => void) | null = null
+    let verifyAttempt = 0
+    let resolveSecondVerify!: (res: BackupVerifyRecoveryPointResponse) => void
+    let rejectFirstVerify!: (err: Error) => void
+
+    const verifyRecoveryPoint = vi.fn().mockImplementation(
+      () =>
+        new Promise<BackupVerifyRecoveryPointResponse>((res, rej) => {
+          verifyAttempt += 1
+          if (verifyAttempt === 1) {
+            rejectFirstVerify = rej
+          } else {
+            resolveSecondVerify = res
+          }
+        })
+    )
+
+    let currentDestinations = [driveDest]
+    let currentJobs: (typeof completedJob)[] = []
+
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: vi.fn().mockResolvedValue(undefined) }
+    })
+
+    Object.defineProperty(window, 'api', {
+      configurable: true,
+      writable: true,
+      value: {
+        getAppInfo: vi.fn().mockResolvedValue({
+          name: 'Personal Vault',
+          version: '0.1.0',
+          platform: 'win32',
+          isPackaged: false,
+          isRecoveredLibrary: false
+        }),
+        getVaultStatus: vi.fn().mockResolvedValue({ sourceCount: 1, itemCount: 13, isReady: true }),
+        setTab: vi.fn().mockResolvedValue(true),
+        getActiveScanJob: vi.fn().mockResolvedValue({ job: null }),
+        getLatestScanJob: vi.fn().mockResolvedValue({ job: null }),
+        onScanProgress: vi.fn(() => () => {}),
+        getUpdateState: vi.fn().mockResolvedValue({ status: 'idle', updateAvailable: false }),
+        onUpdateState: vi.fn(() => () => {}),
+        getPhotosPage: vi
+          .fn()
+          .mockResolvedValue({ items: [], totalCount: 0, offset: 0, limit: 60 }),
+        listSavedEvents: vi.fn().mockResolvedValue([]),
+        listSavedPlaces: vi.fn().mockResolvedValue([]),
+        listCameraLabels: vi.fn().mockResolvedValue([]),
+        getSemanticModelStatus: vi
+          .fn()
+          .mockResolvedValue({ status: 'not_installed', modelId: null, detail: null }),
+        onSemanticModelStatus: vi.fn(() => () => {}),
+        getThumbnailPrepProgress: vi.fn().mockResolvedValue(null),
+        onThumbnailPrepProgress: vi.fn(() => () => {}),
+        onMediaLibraryUpdated: vi.fn(() => () => {}),
+        listBackupDestinations: vi.fn().mockImplementation(async () => currentDestinations),
+        listBackupJobs: vi.fn().mockImplementation(async () => ({
+          items: currentJobs,
+          total: currentJobs.length,
+          limit: 25,
+          offset: 0
+        })),
+        getActiveBackupJob: vi.fn().mockResolvedValue(null),
+        getGoogleDriveAuthStatus: vi.fn().mockResolvedValue({
+          status: 'connected',
+          accountEmail: 'ron@example.com',
+          accountDisplayName: 'Ron',
+          lastError: null,
+          isConfigured: true,
+          isFeatureEnabled: true
+        }),
+        getBackupSummary: vi.fn().mockResolvedValue({
+          hasActiveVault: true,
+          activeVaultName: 'Main Vault',
+          activeVaultPath: 'D:\\Vault',
+          vaultFileCount: 13,
+          vaultLogicalBytes: 1024 * 1024,
+          catalogedFileCount: 13,
+          excludedScannedOnlyCount: 0,
+          catalogApproxBytes: 128,
+          annotationsApproxBytes: 64,
+          estimatedTotalBytes: 1024 * 1024,
+          isCatalogOnly: false,
+          photoCount: 13,
+          videoCount: 0,
+          documentCount: 0,
+          unimportedPhotoCount: 0,
+          unimportedVideoCount: 0,
+          unimportedDocumentCount: 0,
+          unavailableCount: 0,
+          excludedCount: 0
+        }),
+        listGoogleDriveFolders: vi
+          .fn()
+          .mockResolvedValue([{ id: 'folder-app-exit', name: 'Personal Vault Backup' }]),
+        listRecoveryPoints: vi.fn().mockResolvedValue({
+          backupRepoDir: 'google-drive://folder-app-exit',
+          repositoryId: null,
+          recoveryPoints: []
+        }),
+        startBackup: vi.fn().mockResolvedValue({
+          ...completedJob,
+          status: 'running',
+          completedAtMs: null
+        }),
+        verifyRecoveryPoint,
+        onBackupProgress: vi.fn().mockImplementation((cb) => {
+          progressListener = cb
+          return () => {
+            progressListener = null
+          }
+        }),
+        onBackupVerifyProgress: vi.fn().mockImplementation((cb) => {
+          verifyProgressListener = cb
+          return () => {
+            verifyProgressListener = null
+          }
+        })
+      }
+    })
+
+    await act(async () => {
+      render(<App />)
+    })
+
+    // Open Backup & Restore via Sidebar
+    fireEvent.click(await screen.findByRole('button', { name: /Backup & Restore/i }))
+    await screen.findByTestId('generated-recovery-key-display')
+
+    fireEvent.click(screen.getByRole('button', { name: /^Copy$/i }))
+    await screen.findByText(/Copied to clipboard\./i)
+    fireEvent.click(screen.getByRole('button', { name: /I saved a copy of this recovery key/i }))
+    fireEvent.click(screen.getByRole('button', { name: /^Continue to review$/i }))
+    fireEvent.click(await screen.findByRole('button', { name: /Back up 13 photos/i }))
+
+    currentJobs = [completedJob]
+    await act(async () => {
+      progressListener?.({ job: completedJob })
+    })
+
+    // Upload complete + named pre-index verification state + indeterminate progressbar
+    const verifBox = await screen.findByTestId('backup-verification-progress')
+    expect(within(verifBox).getByText(/Upload complete\./i)).toBeInTheDocument()
+    await act(async () => {
+      verifyProgressListener?.({
+        snapshotId: 'snap-app-exit',
+        phase: 'reading_index',
+        statusText: 'Reading backup index…',
+        unit: 'unknown',
+        completedCount: 0,
+        totalCount: 0,
+        verifiedBytes: 0,
+        totalBytes: 0
+      })
+    })
+    expect(
+      within(verifBox).getByText(/Checking your backup: Reading backup index…/i)
+    ).toBeInTheDocument()
+    const indeterminateBar = within(verifBox).getByRole('progressbar', {
+      name: /Checking your backup/i
+    })
+    expect(indeterminateBar).not.toHaveAttribute('aria-valuenow')
+    expect(screen.queryByRole('heading', { name: /Backup complete/i })).not.toBeInTheDocument()
+
+    // Real determinate photo count progress + retrying retains measured values
+    await act(async () => {
+      verifyProgressListener?.({
+        snapshotId: 'snap-app-exit',
+        phase: 'checking_files',
+        statusText: '6 of 13 photos verified',
+        unit: 'photos',
+        completedCount: 6,
+        totalCount: 13,
+        verifiedBytes: 512 * 1024,
+        totalBytes: 1024 * 1024
+      })
+    })
+    expect(within(verifBox).getByText(/6 of 13 photos verified/i)).toBeInTheDocument()
+    expect(
+      within(verifBox).getByRole('progressbar', { name: /Checking your backup/i })
+    ).toHaveAttribute('aria-valuenow', '46')
+
+    await act(async () => {
+      verifyProgressListener?.({
+        snapshotId: 'snap-app-exit',
+        phase: 'retrying',
+        statusText: 'Temporary Google Drive hiccup — retrying (attempt 1)… 6 of 13 photos verified',
+        unit: 'photos',
+        completedCount: 6,
+        totalCount: 13,
+        verifiedBytes: 512 * 1024,
+        totalBytes: 1024 * 1024,
+        retryAttempt: 1,
+        retryDelayMs: 2000
+      })
+    })
+    expect(within(verifBox).getByText(/retrying \(attempt 1\)/i)).toBeInTheDocument()
+    expect(
+      within(verifBox).getByRole('progressbar', { name: /Checking your backup/i })
+    ).toHaveAttribute('aria-valuenow', '46')
+
+    // First verify fails -> hides Backup verified, offers Retry check
+    await act(async () => {
+      rejectFirstVerify(new Error('Temporary read failure'))
+    })
+    expect(await screen.findByText(/Verification check failed:/i)).toBeInTheDocument()
+    expect(screen.queryByText(/Backup verified/i)).not.toBeInTheDocument()
+
+    // Retry check -> succeeds
+    fireEvent.click(screen.getByRole('button', { name: /Retry check/i }))
+    currentDestinations = [
+      {
+        ...driveDest,
+        repositoryId: 'repo-app-exit',
+        lastVerifiedSnapshotId: 'snap-app-exit',
+        lastVerifiedAtMs: 5000
+      }
+    ]
+    await act(async () => {
+      resolveSecondVerify({
+        repositoryId: 'repo-app-exit',
+        snapshotId: 'snap-app-exit',
+        schemaVersion: 25,
+        verifiedObjectCount: 15,
+        verifiedFileCount: 15,
+        hasVault: true,
+        hasAnnotations: true,
+        verifiedPhotoCount: 13,
+        verifiedVideoCount: 0,
+        verifiedDocumentCount: 0,
+        verifiedAtMs: 5000
+      })
+    })
+
+    // Clear post-success exit: primary Continue to photos, secondary More options & History, stale key banner removed
+    expect(
+      await screen.findByText(/All set\. Your 13 photos were backed up and checked\./i)
+    ).toBeInTheDocument()
+    expect(
+      screen.queryByText(/Key entered — will be checked when backup starts/i)
+    ).not.toBeInTheDocument()
+    expect(screen.getByText(/Recovery key verified/i)).toBeInTheDocument()
+
+    const continueToPhotosBtn = screen.getByRole('button', { name: /^Continue to photos$/i })
+    expect(continueToPhotosBtn).toHaveClass('btn-primary')
+    expect(screen.getByRole('button', { name: /View backup history \(1\)/i })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /More options/i })).toBeInTheDocument()
+
+    fireEvent.click(continueToPhotosBtn)
+    await waitFor(() => {
+      expect(screen.queryByRole('heading', { name: /Backup & Restore/i })).not.toBeInTheDocument()
+    })
+    const photosNavBtn = within(screen.getByRole('navigation', { name: /Views/i })).getByRole(
+      'button',
+      { name: /^Photos$/i }
+    )
+    expect(photosNavBtn).toHaveAttribute('aria-current', 'page')
   })
 })

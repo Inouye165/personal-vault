@@ -1,28 +1,47 @@
-import { closeSync, fstatSync, openSync, readSync } from 'node:fs'
+import { closeSync, existsSync, fstatSync, openSync, readSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { isSameOrDescendantPath } from '../catalog/path-normalization'
 
 const MAX_RECOVERY_KEY_FILE_BYTES = 8192
 
-function isRecoveryKeyExport(filePath: string): boolean {
+function readSmallTextFile(filePath: string): string | null {
   let file: number | undefined
   try {
     file = openSync(filePath, 'r')
     const stat = fstatSync(file)
-    if (!stat.isFile() || stat.size === 0 || stat.size > MAX_RECOVERY_KEY_FILE_BYTES) return false
+    if (!stat.isFile() || stat.size === 0 || stat.size > MAX_RECOVERY_KEY_FILE_BYTES) return null
     const buffer = Buffer.alloc(stat.size)
     const bytesRead = readSync(file, buffer, 0, buffer.length, 0)
-    const text = buffer.toString('utf8', 0, bytesRead)
-    return (
-      /^Personal Vault [-\u2013\u2014] Backup Recovery Key\r?$/m.test(text) &&
-      /^Recovery key:\s+\S+/m.test(text)
-    )
+    return buffer.toString('utf8', 0, bytesRead)
   } catch {
-    return false
+    return null
   } finally {
     if (file !== undefined) closeSync(file)
   }
+}
+
+function isRecoveryKeyExport(filePath: string): boolean {
+  const text = readSmallTextFile(filePath)
+  if (!text) return false
+  return (
+    /^Personal Vault [-\u2013\u2014] Backup Recovery Key\r?$/m.test(text) &&
+    /^Recovery key:\s+\S+/m.test(text)
+  )
+}
+
+function isRecoveryKeyExportFileName(filePath: string): boolean {
+  return /^personal-vault-recovery-key(?:-[a-z0-9]+|\s*\(\d+\))?\.txt$/i.test(basename(filePath))
+}
+
+function hasPartialRecoveryKeyMarker(filePath: string): boolean {
+  const text = readSmallTextFile(filePath)
+  if (!text) return false
+  return (
+    /Personal Vault\s*[-\u2013\u2014]\s*Backup Recovery Key/i.test(text) ||
+    /^Recovery key:\s*\S+/im.test(text) ||
+    /\bPVK-[A-HJ-NP-Z2-9]{4,}/i.test(text)
+  )
 }
 
 export interface BackupRecoveryKeyFile {
@@ -50,7 +69,12 @@ export function findBackupRecoveryKeyFiles(
     }>
     for (const copy of copies) {
       const filePath = join(vault.vault_path, copy.relative_path)
-      if (isSameOrDescendantPath(vault.vault_path, filePath) && isRecoveryKeyExport(filePath)) {
+      if (
+        isSameOrDescendantPath(vault.vault_path, filePath) &&
+        (isRecoveryKeyExport(filePath) ||
+          (isRecoveryKeyExportFileName(filePath) &&
+            (!existsSync(filePath) || hasPartialRecoveryKeyMarker(filePath))))
+      ) {
         copiedKeys.set(copy.sha256, filePath)
       }
     }
@@ -71,7 +95,11 @@ export function findBackupRecoveryKeyFiles(
   const results: BackupRecoveryKeyFile[] = []
   for (const location of locations) {
     const copyPath = location.sha256 ? copiedKeys.get(location.sha256) : undefined
-    if (!copyPath && !isRecoveryKeyExport(location.path)) continue
+    const matchesScannedKeyFile =
+      isRecoveryKeyExport(location.path) ||
+      (isRecoveryKeyExportFileName(location.path) &&
+        (!existsSync(location.path) || hasPartialRecoveryKeyMarker(location.path)))
+    if (!copyPath && !matchesScannedKeyFile) continue
     if (copyPath && location.sha256) representedCopies.add(location.sha256)
     results.push({
       fileName: basename(location.path),

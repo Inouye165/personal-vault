@@ -266,7 +266,9 @@ export const BackupRestoreCompleteMarkerV1Schema = z
     restoredVaultPath: z.string().min(1).nullable(),
     catalogSha256: BackupSha256HexSchema,
     verifiedFileCount: z.number().int().nonnegative(),
-    restoredAtMs: z.number().int().positive()
+    restoredAtMs: z.number().int().positive(),
+    backupDateMs: z.number().int().positive().nullable().optional(),
+    sourceLabel: z.string().min(1).nullable().optional()
   })
   .strict()
 export type BackupRestoreCompleteMarkerV1 = z.infer<typeof BackupRestoreCompleteMarkerV1Schema>

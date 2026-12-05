@@ -848,11 +848,24 @@ describe('Stage 8B Sub-slice 1B — Migration 17, BackupRepository & BackupCoord
         expect(reconciled2.id).toBe(job.id)
         expect(reconciled2.status).toBe('completed')
 
-        // Destination last_verified_snapshot_id updated, staging cleaned, no new snapshot created
-        const destAfter = coord2.getDestination(dest.id)
-        expect(destAfter?.lastVerifiedSnapshotId).toBe('snap-reconcile-1')
+        // Upload reconciliation does NOT prematurely mark destination verified before verification runs
+        const destAfterReconcile = coord2.getDestination(dest.id)
+        expect(destAfterReconcile?.repositoryId).toBe(reconciled1.repositoryId)
+        expect(destAfterReconcile?.lastVerifiedSnapshotId).toBeNull()
+        expect(destAfterReconcile?.lastVerifiedAtMs).toBeNull()
         expect(existsSync(stagingDir)).toBe(false)
         expect(coord2.listJobs({ destinationId: dest.id }).total).toBe(1)
+
+        // Final verification check persists destination & snapshot verification
+        const verifiedAt = coord2.recordSnapshotVerification({
+          destinationKind: 'local_fs',
+          targetPath: fixture.backupDir,
+          snapshotId: 'snap-reconcile-1',
+          repositoryId: reconciled1.repositoryId
+        })
+        const destAfterVerify = coord2.getDestination(dest.id)
+        expect(destAfterVerify?.lastVerifiedSnapshotId).toBe('snap-reconcile-1')
+        expect(destAfterVerify?.lastVerifiedAtMs).toBe(verifiedAt)
 
         // Backup files on disk untouched
         expect(readFileSync(completePath, 'utf8')).toBe(completeBytesBefore)
@@ -1148,11 +1161,16 @@ describe('Stage 8B Sub-slice 1B — Migration 17, BackupRepository & BackupCoord
       targetPath: fixture.backupDir
     })
 
-    // Force the destination pointer update to fail after the job row update inside the completion transaction
+    // Force the destination update to fail after the job row update inside completeJobAndUpdateDestinationAtomically
     fixture.catalog.getRawDb().exec(`
       CREATE TRIGGER fail_dest_pointer_update
-      BEFORE UPDATE OF last_verified_snapshot_id ON backup_destinations
-      WHEN NEW.last_verified_snapshot_id IS NOT NULL
+      BEFORE UPDATE ON backup_destinations
+      WHEN EXISTS (
+        SELECT 1 FROM backup_jobs
+        WHERE destination_id = NEW.id
+          AND status = 'completed'
+          AND manifest_sha256 IS NOT NULL
+      )
       BEGIN
         SELECT RAISE(ABORT, 'simulated destination pointer failure');
       END;
@@ -1196,8 +1214,18 @@ describe('Stage 8B Sub-slice 1B — Migration 17, BackupRepository & BackupCoord
       expect(reconciled.verificationScope).toBe('full_readback')
 
       const destAfterRecover = coord2.getDestination(dest.id)
-      expect(destAfterRecover?.lastVerifiedSnapshotId).toBe('snap-atomic-rollback-1')
-      expect(destAfterRecover?.lastVerifiedAtMs).toBe(reconciled.completedAtMs)
+      expect(destAfterRecover?.repositoryId).toBe(reconciled.repositoryId)
+      expect(destAfterRecover?.lastVerifiedSnapshotId).toBeNull()
+      expect(destAfterRecover?.lastVerifiedAtMs).toBeNull()
+      const verifiedAt = coord2.recordSnapshotVerification({
+        destinationKind: 'local_fs',
+        targetPath: fixture.backupDir,
+        snapshotId: 'snap-atomic-rollback-1',
+        repositoryId: reconciled.repositoryId
+      })
+      const destAfterVerify = coord2.getDestination(dest.id)
+      expect(destAfterVerify?.lastVerifiedSnapshotId).toBe('snap-atomic-rollback-1')
+      expect(destAfterVerify?.lastVerifiedAtMs).toBe(verifiedAt)
       expect(coord2.listJobs({ destinationId: dest.id }).total).toBe(1)
 
       await coord2.shutdown()
@@ -1973,10 +2001,19 @@ describe('Stage 8B Sub-slice 1B — Migration 17, BackupRepository & BackupCoord
         'never_backed_up'
       )
 
-      // Complete backup to destA -> destA is up_to_date while destB stays never_backed_up
+      // Complete backup to destA -> stays never_backed_up until final verification check runs; destB untouched
       await coord.startBackup(destA.id)
       const finishedA = await coord.waitForCompletion()
       expect(finishedA?.status).toBe('completed')
+      expect(
+        coord.getDestinationStatuses().find((s) => s.destinationId === destA.id)?.lastVerifiedAtMs
+      ).toBeNull()
+      coord.recordSnapshotVerification({
+        destinationKind: 'local_fs',
+        targetPath: f.backupDir,
+        snapshotId: finishedA!.snapshotId,
+        repositoryId: finishedA!.repositoryId
+      })
 
       const afterBackupA = coord.getDestinationStatuses()
       const statusA1 = afterBackupA.find((s) => s.destinationId === destA.id)!
@@ -2017,10 +2054,16 @@ describe('Stage 8B Sub-slice 1B — Migration 17, BackupRepository & BackupCoord
         coord.getDestinationStatuses().find((s) => s.destinationId === destA.id)?.freshnessStatus
       ).toBe('changes_to_back_up')
 
-      // Back up again -> up_to_date again
+      // Back up again -> verify -> up_to_date again
       await coord.startBackup(destA.id)
       const finishedA2 = await coord.waitForCompletion()
       expect(finishedA2?.status).toBe('completed')
+      coord.recordSnapshotVerification({
+        destinationKind: 'local_fs',
+        targetPath: f.backupDir,
+        snapshotId: finishedA2!.snapshotId,
+        repositoryId: finishedA2!.repositoryId
+      })
       expect(
         coord.getDestinationStatuses().find((s) => s.destinationId === destA.id)?.freshnessStatus
       ).toBe('up_to_date')
@@ -2252,6 +2295,15 @@ describe('Stage 8B Sub-slice 1B — Migration 17, BackupRepository & BackupCoord
       expect(completed?.status).toBe('completed')
       expect(
         coord.getDestinationStatuses().find((status) => status.destinationId === dest.id)
+      ).toMatchObject({ freshnessStatus: 'never_backed_up', lastVerifiedAtMs: null })
+      coord.recordSnapshotVerification({
+        destinationKind: 'local_fs',
+        targetPath: f.backupDir,
+        snapshotId: completed!.snapshotId,
+        repositoryId: completed!.repositoryId
+      })
+      expect(
+        coord.getDestinationStatuses().find((status) => status.destinationId === dest.id)
       ).toMatchObject({ freshnessStatus: 'up_to_date' })
 
       // 1. Original source file stayed completely untouched
@@ -2322,6 +2374,346 @@ describe('Stage 8B Sub-slice 1B — Migration 17, BackupRepository & BackupCoord
     } finally {
       await coord.shutdown()
       f.catalog.close()
+    }
+  })
+
+  it('recordSnapshotVerification updates lastVerifiedAtMs and missing or modified scanned key exports do not strand backups', async () => {
+    const f = await createCoordinatorFixture()
+    tempDirs.push(f.rootDir)
+    const now = Date.now()
+    const missingKeyPath = join(f.sourceDir, 'personal-vault-recovery-key.txt')
+    const editedKeyPath = join(f.sourceDir, 'personal-vault-recovery-key (1).txt')
+    const initialKeyBytes = Buffer.from(
+      'Personal Vault — Backup Recovery Key\r\nRecovery key: PVK-DUMM-YKEY-TEST-5678\r\n',
+      'utf8'
+    )
+    writeFileSync(missingKeyPath, initialKeyBytes)
+    writeFileSync(editedKeyPath, initialKeyBytes)
+    f.catalog.persistDiscoveryBatch(f.sourceDir, [
+      {
+        originalPath: missingKeyPath,
+        fileName: 'personal-vault-recovery-key.txt',
+        extension: '.txt',
+        category: 'document',
+        byteSize: initialKeyBytes.length,
+        birthtimeMs: now,
+        mtimeMs: now,
+        discoveredAtMs: now
+      },
+      {
+        originalPath: editedKeyPath,
+        fileName: 'personal-vault-recovery-key (1).txt',
+        extension: '.txt',
+        category: 'document',
+        byteSize: initialKeyBytes.length,
+        birthtimeMs: now,
+        mtimeMs: now,
+        discoveredAtMs: now
+      }
+    ])
+
+    // Simulate user deleting/moving the first key export and editing the second to drop the PVK- line
+    unlinkSync(missingKeyPath)
+    writeFileSync(
+      editedKeyPath,
+      Buffer.from('Personal Vault — Backup Recovery Key\r\n(key removed after backup)\r\n', 'utf8')
+    )
+
+    const coord = new BackupCoordinator({
+      catalog: f.catalog,
+      userDataDir: f.userDataDir,
+      appVersion: '1.0.0'
+    })
+    coord.initialize()
+
+    try {
+      const summary = coord.getBackupSummary()
+      expect(summary.photoCount).toBe(1)
+      expect(summary.documentCount).toBe(0)
+      expect(summary.unavailableCount).toBe(0)
+      expect(summary.flaggedRecoveryKeyFiles?.map((item) => item.fileName).sort()).toEqual([
+        'personal-vault-recovery-key (1).txt',
+        'personal-vault-recovery-key.txt'
+      ])
+
+      const dest = coord.configureDestination({
+        name: 'USB Drive Backup',
+        kind: 'local_fs',
+        targetPath: f.backupDir
+      })
+      await coord.startBackup(dest.id)
+      const completed = await coord.waitForCompletion()
+      expect(completed?.status).toBe('completed')
+
+      const verifiedAtMs = (completed?.completedAtMs ?? now) + 45_000
+      const recordedAt = coord.recordSnapshotVerification({
+        destinationKind: 'local_fs',
+        targetPath: f.backupDir,
+        snapshotId: completed!.snapshotId,
+        verifiedAtMs
+      })
+      expect(recordedAt).toBe(verifiedAtMs)
+
+      const updatedDest = coord.listDestinations().find((d) => d.id === dest.id)
+      const updatedStatus = coord
+        .getDestinationStatuses()
+        .find((status) => status.destinationId === dest.id)
+      expect(updatedDest?.lastVerifiedAtMs).toBe(verifiedAtMs)
+      expect(updatedDest?.lastVerifiedSnapshotId).toBe(completed!.snapshotId)
+      expect(updatedStatus?.lastVerifiedAtMs).toBe(verifiedAtMs)
+    } finally {
+      await coord.shutdown()
+      f.catalog.close()
+    }
+  })
+
+  it('persists per-snapshot verification across reopen only after final verification check, keeps unchecked backups out of history, isolates destinations, and migrates v24 profiles safely', async () => {
+    const f = await createCoordinatorFixture()
+    tempDirs.push(f.rootDir)
+    const backupDirB = join(f.rootDir, 'backup-usb-b')
+    mkdirSync(backupDirB, { recursive: true })
+
+    let coord = new BackupCoordinator({
+      catalog: f.catalog,
+      userDataDir: f.userDataDir,
+      appVersion: '1.0.0'
+    })
+    coord.initialize()
+
+    const destA = coord.configureDestination({
+      name: 'USB A',
+      kind: 'local_fs',
+      targetPath: f.backupDir
+    })
+    const destB = coord.configureDestination({
+      name: 'USB B',
+      kind: 'local_fs',
+      targetPath: backupDirB
+    })
+
+    // 1. Save backup snap-1, stop BEFORE final verification check -> restart DB -> still unverified everywhere
+    const job1 = await coord.startBackup(destA.id, { snapshotId: 'snap-persist-1' })
+    const completed1 = await coord.waitForCompletion()
+    expect(completed1?.status).toBe('completed')
+    expect(completed1?.verifiedAtMs).toBeNull()
+    expect(coord.getDestination(destA.id)?.lastVerifiedSnapshotId).toBeNull()
+    expect(coord.getDestination(destA.id)?.lastVerifiedAtMs).toBeNull()
+    expect(coord.getDestination(destA.id)?.verifiedSnapshots).toEqual({})
+
+    await coord.shutdown()
+    f.catalog.close()
+
+    const reopened1 = await reopenDatabase(f)
+    coord = new BackupCoordinator({
+      catalog: reopened1.catalog,
+      userDataDir: f.userDataDir,
+      appVersion: '1.0.0'
+    })
+    coord.initialize()
+    expect(coord.getJob(job1.id)?.verifiedAtMs).toBeNull()
+    expect(coord.getDestination(destA.id)?.lastVerifiedSnapshotId).toBeNull()
+    expect(coord.getDestination(destA.id)?.lastVerifiedAtMs).toBeNull()
+    expect(coord.getDestination(destA.id)?.verifiedSnapshots).toEqual({})
+
+    // 2. Pass final check for snap-1 -> restart DB -> persisted once with exact verifiedAtMs, destB untouched
+    const verify1 = await verifyRecoveryPoint({
+      backupRepoDir: f.backupDir,
+      snapshotId: 'snap-persist-1'
+    })
+    const verifiedAt1 = (completed1!.completedAtMs ?? Date.now()) + 12_000
+    coord.recordSnapshotVerification({
+      destinationKind: 'local_fs',
+      targetPath: f.backupDir,
+      snapshotId: 'snap-persist-1',
+      repositoryId: verify1.repositoryId,
+      verifiedAtMs: verifiedAt1
+    })
+
+    await coord.shutdown()
+    reopened1.catalog.close()
+
+    const reopened2 = await reopenDatabase(f)
+    coord = new BackupCoordinator({
+      catalog: reopened2.catalog,
+      userDataDir: f.userDataDir,
+      appVersion: '1.0.0'
+    })
+    coord.initialize()
+    expect(coord.getJob(job1.id)?.verifiedAtMs).toBe(verifiedAt1)
+    expect(coord.getDestination(destA.id)?.lastVerifiedSnapshotId).toBe('snap-persist-1')
+    expect(coord.getDestination(destA.id)?.lastVerifiedAtMs).toBe(verifiedAt1)
+    expect(coord.getDestination(destA.id)?.verifiedSnapshots).toEqual({
+      'snap-persist-1': verifiedAt1
+    })
+    expect(coord.getDestination(destB.id)?.lastVerifiedSnapshotId).toBeNull()
+    expect(coord.getDestination(destB.id)?.lastVerifiedAtMs).toBeNull()
+    expect(coord.getDestination(destB.id)?.verifiedSnapshots).toEqual({})
+
+    // 3. Save snap-2 WITHOUT checking it, then save & check snap-3 -> reopen -> snap-1 & snap-3 verified, snap-2 STILL unverified!
+    const job2 = await coord.startBackup(destA.id, { snapshotId: 'snap-unchecked-2' })
+    const completed2 = await coord.waitForCompletion()
+    expect(completed2?.status).toBe('completed')
+
+    const job3 = await coord.startBackup(destA.id, { snapshotId: 'snap-verified-3' })
+    const completed3 = await coord.waitForCompletion()
+    expect(completed3?.status).toBe('completed')
+    const verifiedAt3 = (completed3!.completedAtMs ?? verifiedAt1) + 25_000
+    coord.recordSnapshotVerification({
+      destinationKind: 'local_fs',
+      targetPath: f.backupDir,
+      snapshotId: 'snap-verified-3',
+      repositoryId: completed3!.repositoryId,
+      verifiedAtMs: verifiedAt3
+    })
+
+    // 4. Pause & cancel job4 -> verification records must not change until a verification succeeds
+    const job4 = await coord.startBackup(destA.id, { snapshotId: 'snap-cancel-4' })
+    coord.pauseBackup(job4.id)
+    const paused4 = await coord.waitForCompletion()
+    expect(paused4?.status).toBe('paused')
+    await coord.resumeBackup(job4.id)
+    coord.cancelBackup(job4.id)
+    const canceled4 = await coord.waitForCompletion()
+    expect(canceled4?.status).toBe('cancelled')
+
+    await coord.shutdown()
+    reopened2.catalog.close()
+
+    const reopened3 = await reopenDatabase(f)
+    try {
+      const coordFinal = new BackupCoordinator({
+        catalog: reopened3.catalog,
+        userDataDir: f.userDataDir,
+        appVersion: '1.0.0'
+      })
+      coordFinal.initialize()
+
+      expect(coordFinal.getJob(job1.id)?.verifiedAtMs).toBe(verifiedAt1)
+      expect(coordFinal.getJob(job2.id)?.status).toBe('completed')
+      expect(coordFinal.getJob(job2.id)?.verifiedAtMs).toBeNull()
+      expect(coordFinal.getJob(job3.id)?.verifiedAtMs).toBe(verifiedAt3)
+      expect(coordFinal.getDestination(destA.id)?.verifiedSnapshots).toEqual({
+        'snap-persist-1': verifiedAt1,
+        'snap-verified-3': verifiedAt3
+      })
+      expect(coordFinal.getDestination(destA.id)?.lastVerifiedSnapshotId).toBe('snap-verified-3')
+      expect(coordFinal.getDestination(destA.id)?.lastVerifiedAtMs).toBe(verifiedAt3)
+      expect(coordFinal.getDestination(destB.id)?.lastVerifiedAtMs).toBeNull()
+      expect(coordFinal.getDestination(destB.id)?.verifiedSnapshots).toEqual({})
+
+      // Verify Migration 24 -> 25 preserves an existing profile's verified snapshot without marking older completed jobs verified
+      const v24Db = new DatabaseSync(join(f.rootDir, 'v24-legacy.db'))
+      try {
+        v24Db.exec('PRAGMA foreign_keys = OFF;')
+        v24Db.exec(`
+          CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at_ms INTEGER NOT NULL);
+          CREATE TABLE backup_destinations (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            target_path TEXT,
+            max_bytes_per_second INTEGER,
+            daily_budget_bytes INTEGER,
+            encryption_mode TEXT NOT NULL,
+            repository_id TEXT,
+            is_enabled INTEGER NOT NULL,
+            last_verified_snapshot_id TEXT,
+            last_verified_at_ms INTEGER,
+            last_verified_fingerprint TEXT,
+            created_at_ms INTEGER NOT NULL,
+            updated_at_ms INTEGER NOT NULL
+          );
+          CREATE TABLE backup_jobs (
+            id TEXT PRIMARY KEY,
+            destination_id TEXT NOT NULL,
+            snapshot_id TEXT NOT NULL,
+            repository_id TEXT,
+            status TEXT NOT NULL,
+            pause_reason TEXT,
+            staging_dir TEXT,
+            verification_scope TEXT,
+            total_object_count INTEGER NOT NULL,
+            completed_object_count INTEGER NOT NULL,
+            written_chunk_count INTEGER NOT NULL,
+            reused_chunk_count INTEGER NOT NULL,
+            total_logical_bytes INTEGER NOT NULL,
+            total_stored_bytes INTEGER NOT NULL,
+            transferred_bytes INTEGER NOT NULL,
+            manifest_sha256 TEXT,
+            last_verified_fingerprint TEXT,
+            abandoned_from_job_id TEXT,
+            error_code TEXT,
+            error_message TEXT,
+            created_at_ms INTEGER NOT NULL,
+            started_at_ms INTEGER,
+            updated_at_ms INTEGER NOT NULL,
+            completed_at_ms INTEGER
+          );
+        `)
+        v24Db.exec(`
+          INSERT INTO schema_migrations VALUES (24, 'backup_freshness_and_exclusions', 1000);
+          INSERT INTO backup_destinations VALUES (
+            'd-legacy', 'Legacy Drive', 'google_drive', 'folder-legacy', NULL, NULL, 'aes-256-gcm-v1', 'repo-leg', 1,
+            'snap-leg-2', 9000, 'fp-2', 1000, 9000
+          );
+          INSERT INTO backup_jobs VALUES (
+            'j-leg-1', 'd-legacy', 'snap-leg-1', 'repo-leg', 'completed', NULL, NULL, 'full_readback',
+            5, 5, 5, 0, 100, 100, 100, 'm1', 'fp-1', NULL, NULL, NULL, 1000, 1000, 5000, 5000
+          ), (
+            'j-leg-2', 'd-legacy', 'snap-leg-2', 'repo-leg', 'completed', NULL, NULL, 'full_readback',
+            5, 5, 5, 0, 100, 100, 100, 'm2', 'fp-2', NULL, NULL, NULL, 6000, 6000, 9000, 9000
+          );
+        `)
+        MIGRATIONS.find((m) => m.version === 25)!.up(v24Db)
+        const legRepo = reopened3.catalog.getBackupRepository()
+        void legRepo
+        const jobRow1 = v24Db
+          .prepare('SELECT verified_at_ms FROM backup_jobs WHERE id = ?')
+          .get('j-leg-1') as { verified_at_ms: number | null }
+        const jobRow2 = v24Db
+          .prepare('SELECT verified_at_ms FROM backup_jobs WHERE id = ?')
+          .get('j-leg-2') as { verified_at_ms: number | null }
+        const verifRows = v24Db
+          .prepare('SELECT snapshot_id, verified_at_ms FROM backup_snapshot_verifications')
+          .all() as Array<{ snapshot_id: string; verified_at_ms: number }>
+        expect(jobRow1.verified_at_ms).toBeNull()
+        expect(jobRow2.verified_at_ms).toBe(9000)
+        expect(verifRows).toEqual([{ snapshot_id: 'snap-leg-2', verified_at_ms: 9000 }])
+      } finally {
+        v24Db.close()
+      }
+
+      await coordFinal.shutdown()
+    } finally {
+      reopened3.catalog.close()
+    }
+  })
+
+  it('rejects starting an encrypted backup cleanly without creating a job when no recovery key is provided', async () => {
+    const fx = await createCoordinatorFixture()
+    const coord = new BackupCoordinator({
+      catalog: fx.catalog,
+      userDataDir: fx.userDataDir,
+      appVersion: '0.1.0'
+    })
+    coord.initialize()
+    try {
+      const dest = coord.configureDestination({
+        name: 'Encrypted Drive Dest',
+        kind: 'local_fs',
+        targetPath: join(fx.rootDir, 'encrypted-backup'),
+        encryptionMode: 'aes-256-gcm-v1'
+      })
+
+      await expect(coord.startBackup(dest.id)).rejects.toThrow(
+        /recovery key is required before starting an encrypted backup/i
+      )
+      const jobs = fx.catalog.getBackupRepository().listJobs({ destinationId: dest.id }).items
+      expect(jobs).toHaveLength(0)
+    } finally {
+      await coord.shutdown()
+      fx.catalog.close()
+      rmSync(fx.rootDir, { recursive: true, force: true })
     }
   })
 })

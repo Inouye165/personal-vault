@@ -29,8 +29,11 @@ import {
   BackupListDestinationsResponseSchema,
   BackupListJobsRequestSchema,
   BackupListJobsResponseSchema,
+  BackupListRecoveredLibrariesResponseSchema,
   BackupListRecoveryPointsRequestSchema,
   BackupListRecoveryPointsResponseSchema,
+  BackupListUsbDrivesRequestSchema,
+  BackupListUsbDrivesResponseSchema,
   BackupOpenRecoveredLibraryRequestSchema,
   BackupOpenRecoveredLibraryResponseSchema,
   BackupProgressEventSchema,
@@ -48,6 +51,7 @@ import {
   BackupShowItemInFolderResponseSchema,
   BackupStartRequestSchema,
   BackupSummarySchema,
+  BackupVerifyProgressEventSchema,
   BackupVerifyRecoveryPointRequestSchema,
   BackupVerifyRecoveryPointResponseSchema,
   type BackupCheckRecoveryKeyRequest,
@@ -71,8 +75,11 @@ import {
   type BackupListDestinationsResponse,
   type BackupListJobsRequest,
   type BackupListJobsResponse,
+  type BackupListRecoveredLibrariesResponse,
   type BackupListRecoveryPointsRequest,
   type BackupListRecoveryPointsResponse,
+  type BackupListUsbDrivesRequest,
+  type BackupListUsbDrivesResponse,
   type BackupOpenRecoveredLibraryRequest,
   type BackupOpenRecoveredLibraryResponse,
   type BackupProgressEvent,
@@ -90,6 +97,7 @@ import {
   type BackupShowItemInFolderResponse,
   type BackupStartRequest,
   type BackupSummaryDto,
+  type BackupVerifyProgressEvent,
   type BackupVerifyRecoveryPointRequest,
   type BackupVerifyRecoveryPointResponse
 } from '../shared/validation/backup-ipc-schemas.js'
@@ -2228,6 +2236,19 @@ const api: VaultApi = {
     return result.data
   },
 
+  async listUsbDrives(request?: BackupListUsbDrivesRequest): Promise<BackupListUsbDrivesResponse> {
+    const parsed = validatePayload(BackupListUsbDrivesRequestSchema, request ?? {})
+    if (!parsed.success) {
+      throw new Error(`Invalid listUsbDrives request: ${parsed.error}`)
+    }
+    const raw = await ipcRenderer.invoke(IPC_CHANNELS.BACKUP_LIST_USB_DRIVES, parsed.data)
+    const result = validatePayload(BackupListUsbDrivesResponseSchema, raw)
+    if (!result.success) {
+      throw new Error(`Invalid listUsbDrives response from main: ${result.error}`)
+    }
+    return result.data
+  },
+
   async configureBackupDestination(
     request: BackupConfigureDestinationRequest
   ): Promise<BackupDestinationRecordDto> {
@@ -2577,6 +2598,15 @@ const api: VaultApi = {
     return result.data
   },
 
+  async listRecoveredLibraries(): Promise<BackupListRecoveredLibrariesResponse> {
+    const raw = await ipcRenderer.invoke(IPC_CHANNELS.BACKUP_LIST_RECOVERED_LIBRARIES)
+    const result = validatePayload(BackupListRecoveredLibrariesResponseSchema, raw)
+    if (!result.success) {
+      throw new Error(`Invalid listRecoveredLibraries response from main: ${result.error}`)
+    }
+    return result.data
+  },
+
   async inspectPhotoCopyFolder(
     request?: BackupInspectCopyFolderRequest
   ): Promise<BackupInspectCopyFolderResponse> {
@@ -2617,6 +2647,19 @@ const api: VaultApi = {
     ipcRenderer.on(IPC_CHANNELS.BACKUP_PROGRESS_EVENT, wrapped)
     return () => {
       ipcRenderer.removeListener(IPC_CHANNELS.BACKUP_PROGRESS_EVENT, wrapped)
+    }
+  },
+
+  onBackupVerifyProgress(listener: (event: BackupVerifyProgressEvent) => void): () => void {
+    const wrapped = (_event: Electron.IpcRendererEvent, raw: unknown): void => {
+      const result = validatePayload(BackupVerifyProgressEventSchema, raw)
+      if (result.success) {
+        listener(result.data)
+      }
+    }
+    ipcRenderer.on(IPC_CHANNELS.BACKUP_VERIFY_PROGRESS_EVENT, wrapped)
+    return () => {
+      ipcRenderer.removeListener(IPC_CHANNELS.BACKUP_VERIFY_PROGRESS_EVENT, wrapped)
     }
   },
 

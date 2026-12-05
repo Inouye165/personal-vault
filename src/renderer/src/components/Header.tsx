@@ -176,9 +176,9 @@ export function Header({
           <span
             className="status-badge recovered-library-badge"
             data-testid="recovered-library-badge"
-            title="This window is running from a separately recovered library"
+            title="This window lets you browse a separately recovered copy without affecting your current library."
           >
-            Recovered library
+            {state.appInfo.recoveredLibraryLabel || 'Recovered library'}
           </span>
         )}
         <span className="status-badge" data-testid="header-library-status">
