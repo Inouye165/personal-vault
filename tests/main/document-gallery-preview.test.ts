@@ -138,7 +138,30 @@ describe('document gallery covers', () => {
     }
   )
 
-  it('shows an embedded picture for an image-only Word document', async () => {
+  it.each([
+    { name: 'image-only cover', text: '', pageBreak: false, savedCover: false, showsCover: true },
+    {
+      name: 'cover alongside text',
+      text: 'Garden guide',
+      pageBreak: false,
+      savedCover: false,
+      showsCover: true
+    },
+    {
+      name: 'image on a later page',
+      text: 'Garden guide',
+      pageBreak: true,
+      savedCover: false,
+      showsCover: false
+    },
+    {
+      name: 'stored cover takes precedence',
+      text: 'Garden guide',
+      pageBreak: false,
+      savedCover: true,
+      showsCover: true
+    }
+  ])('previews a Word document with $name', async ({ text, pageBreak, savedCover, showsCover }) => {
     const dir = makeTempDir('pv-word-picture-')
     const db = CatalogDatabase.open({ catalogPath: join(dir, 'catalog.db') })
     dbsToClose.push(db)
@@ -150,12 +173,22 @@ describe('document gallery covers', () => {
     })
       .png()
       .toBuffer()
+    const alternate = await sharp({
+      create: { width: 120, height: 240, channels: 3, background: '#a06326' }
+    })
+      .png()
+      .toBuffer()
     const doc = Buffer.from(
       zipSync({
         'word/document.xml': strToU8(
-          '<w:document><w:body><w:p><w:r><w:drawing/></w:r></w:p></w:body></w:document>'
+          `<w:document><w:body>${text ? `<w:p><w:r><w:t>${text}</w:t></w:r></w:p>` : ''}<w:p><w:r>${pageBreak ? '<w:br w:type="page"/>' : ''}<w:drawing><a:blip r:embed="rIdCover"/></w:drawing></w:r></w:p></w:body></w:document>`
         ),
-        'word/media/image1.png': image
+        'word/_rels/document.xml.rels': strToU8(
+          '<Relationships><Relationship Id="rIdCover" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/image1.png"/></Relationships>'
+        ),
+        'word/media/unused.png': alternate,
+        'word/media/image1.png': image,
+        ...(savedCover ? { 'docProps/thumbnail.png': alternate } : {})
       })
     )
     const id = addDocumentFixture(
@@ -167,11 +200,16 @@ describe('document gallery covers', () => {
       doc
     )
     const tile = await coordinator.getDocumentTile({ fileLocationId: id })
-    expect(tile.text).toBeNull()
+    expect(tile.text).toBe(text || null)
+    if (!showsCover) {
+      expect(tile.image).toBeNull()
+      return
+    }
     expect(tile.image).toMatch(/^data:image\/png;base64,/)
     const output = await sharp(Buffer.from(tile.image!.split(',')[1]!, 'base64')).metadata()
     expect(output.width).toBeLessThanOrEqual(240)
     expect(output.height).toBeLessThanOrEqual(312)
+    expect(output.width! > output.height!).toBe(!savedCover)
   })
 
   it('previews Word and rich text documents before text extraction, with an icon for a malformed file', async () => {

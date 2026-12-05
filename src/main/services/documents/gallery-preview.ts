@@ -1,3 +1,5 @@
+import { posix } from 'node:path'
+import { XMLParser } from 'fast-xml-parser'
 import { unzipSync } from 'fflate'
 import { decodeTextBuffer } from './extractor'
 import { resolveOcrRuntimeAssets } from './ocr/assets'
@@ -6,34 +8,99 @@ const MAX_WIDTH = 240
 const MAX_HEIGHT = 312
 const MAX_EMBEDDED_IMAGE_BYTES = 8 * 1024 * 1024
 const PNG_SIGNATURE = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])
+const DOCX_BODY = 'word/document.xml'
+const DOCX_RELATIONSHIPS = 'word/_rels/document.xml.rels'
+const DOCX_THUMBNAIL = /^docProps\/thumbnail\.(png|jpe?g)$/i
+const DOCX_RASTER_MEDIA = /^word\/media\/[^/\\]+\.(png|jpe?g)$/i
 
-/** Uses a bounded raster image already stored inside a Word document. */
+type OrderedXmlElement = Record<string, unknown> & { ':@'?: Record<string, string> }
+
+function readDocxCoverReference(xml: Uint8Array): string | undefined {
+  const source = Buffer.from(xml).toString('utf8')
+  if (/<!DOCTYPE\b|<!ENTITY\b/i.test(source)) return undefined
+  const parser = new XMLParser({
+    preserveOrder: true,
+    ignoreAttributes: false,
+    attributeNamePrefix: '',
+    processEntities: false
+  })
+  const document = (parser.parse(source) as OrderedXmlElement[]).find(
+    (node) => 'w:document' in node
+  )
+  const children = document?.['w:document'] as OrderedXmlElement[] | undefined
+  const body = children?.find((node) => 'w:body' in node)?.['w:body']
+  if (!Array.isArray(body)) return undefined
+
+  const pending: OrderedXmlElement[] = [...body].reverse()
+  // A DOCX can omit pagination hints. In that case only use a picture in the opening content.
+  let textParagraphs = 0
+  let sawText = false
+  while (pending.length > 0) {
+    const element = pending.pop()!
+    const attrs = element[':@']
+    if (
+      'w:lastRenderedPageBreak' in element ||
+      ('w:br' in element && attrs?.['w:type'] === 'page') ||
+      ('w:pageBreakBefore' in element && !['0', 'false', 'off'].includes(attrs?.['w:val'] ?? ''))
+    ) {
+      return undefined
+    }
+    if ('w:p' in element) {
+      if (sawText && ++textParagraphs >= 3) return undefined
+      sawText = false
+    }
+    if ('w:t' in element) sawText = true
+    if ('a:blip' in element && attrs?.['r:embed']) return attrs['r:embed']
+    for (const value of Object.values(element)) {
+      if (!Array.isArray(value)) continue
+      for (let i = value.length - 1; i >= 0; i--) pending.push(value[i])
+    }
+  }
+  return undefined
+}
+
+function resolveDocxPicture(xml: Uint8Array, id: string): string | undefined {
+  const source = Buffer.from(xml).toString('utf8')
+  if (/<!DOCTYPE\b|<!ENTITY\b/i.test(source)) return undefined
+  const parser = new XMLParser({
+    ignoreAttributes: false,
+    attributeNamePrefix: '',
+    processEntities: false,
+    isArray: (tag) => tag === 'Relationship'
+  })
+  const relations = parser.parse(source).Relationships?.Relationship as
+    Array<{ Id?: string; Type?: string; Target?: string; TargetMode?: string }> | undefined
+  const target = relations?.find(
+    (rel) =>
+      rel.Id === id &&
+      rel.Type?.endsWith('/image') &&
+      (!rel.TargetMode || rel.TargetMode === 'Internal')
+  )?.Target
+  if (!target || !/^(?:\/word\/)?media\/[^/\\]+$/i.test(target)) return undefined
+  const path = target.startsWith('/') ? target.slice(1) : posix.join('word', target)
+  return DOCX_RASTER_MEDIA.test(path) ? path : undefined
+}
+
+/** Prefers a saved cover, then a picture referenced near the start of the Word document. */
 export async function renderDocxPicture(bytes: Buffer): Promise<string | null> {
-  let mediaName: string | undefined
   let thumbnailName: string | undefined
   let entryCount = 0
   const pictures = unzipSync(bytes, {
     filter: ({ name, originalSize }) => {
       if (++entryCount > 2048) throw new Error('Too many DOCX entries')
       if (originalSize <= 0 || originalSize > MAX_EMBEDDED_IMAGE_BYTES) return false
-      if (!thumbnailName && /^docProps\/thumbnail\.(png|jpe?g)$/i.test(name)) {
+      if (!thumbnailName && DOCX_THUMBNAIL.test(name)) {
         thumbnailName = name
         return true
       }
-      if (!mediaName && /^word\/media\/[^/\\]+\.(png|jpe?g)$/i.test(name)) {
-        mediaName = name
-        return true
-      }
-      return false
+      return name === DOCX_BODY || name === DOCX_RELATIONSHIPS
     }
   })
 
-  for (const name of [thumbnailName, mediaName]) {
-    const picture = name ? pictures[name] : undefined
-    if (!picture) continue
+  const render = async (picture: Uint8Array): Promise<string | null> => {
     const input = Buffer.from(picture.buffer, picture.byteOffset, picture.byteLength)
     const isJpeg = input[0] === 0xff && input[1] === 0xd8 && input[2] === 0xff
-    if (!input.subarray(0, 8).equals(PNG_SIGNATURE) && !isJpeg) continue
+    if (!input.subarray(0, 8).equals(PNG_SIGNATURE) && !isJpeg) return null
     try {
       const { default: sharp } = await import('sharp')
       const output = await sharp(input, { limitInputPixels: 16_000_000 })
@@ -44,10 +111,20 @@ export async function renderDocxPicture(bytes: Buffer): Promise<string | null> {
         .toBuffer()
       return `data:image/png;base64,${output.toString('base64')}`
     } catch {
-      // An unusable stored cover can still have a usable embedded picture.
+      return null
     }
   }
-  return null
+
+  const cover = thumbnailName ? await render(pictures[thumbnailName]!) : null
+  if (cover || !pictures[DOCX_BODY] || !pictures[DOCX_RELATIONSHIPS]) return cover
+  const id = readDocxCoverReference(pictures[DOCX_BODY])
+  const mediaName = id && resolveDocxPicture(pictures[DOCX_RELATIONSHIPS], id)
+  if (!mediaName) return null
+  const media = unzipSync(bytes, {
+    filter: ({ name, originalSize }) =>
+      name === mediaName && originalSize > 0 && originalSize <= MAX_EMBEDDED_IMAGE_BYTES
+  })[mediaName]
+  return media ? render(media) : null
 }
 
 /** Renders page 1 of a PDF buffer into a bounded PNG data URL. */

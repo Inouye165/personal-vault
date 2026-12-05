@@ -67,8 +67,8 @@ if (parentPort) {
       const text = result?.text?.trim() || null
       const image = !extension
         ? await renderPdfCover(buf)
-        : extension === '.docx' && result?.status === 'no_text_ocr_required'
-          ? await renderDocxPicture(buf)
+        : extension === '.docx' && (Boolean(text) || result?.status === 'no_text_ocr_required')
+          ? await renderDocxPicture(buf).catch(() => null)
           : null
       parentPort?.postMessage({
         id: msg.id,
