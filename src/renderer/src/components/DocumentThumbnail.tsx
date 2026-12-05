@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { FileSpreadsheet, FileText, Image } from 'lucide-react'
+import { supportsDocumentTile } from '../../../shared/types/document-tile-formats'
 import type { DocumentSummaryItem } from '../../../shared/validation/document-schemas'
 
 let nextTileRequestId = 0
@@ -31,7 +32,7 @@ export function DocumentThumbnail({ document }: { readonly document: DocumentSum
   const [preview, setPreview] = useState<TilePreviewState | null>(null)
   const image = preview?.key === revisionKey ? preview.image : null
   const excerpt = preview?.key === revisionKey ? preview.excerpt : ''
-  const isSheet = fileType === 'CSV' || fileType === 'TSV'
+  const isSheet = ['CSV', 'TSV', 'XLS', 'XLSX', 'ODS'].includes(fileType)
   const isImage = ['PNG', 'JPG', 'JPEG', 'TIFF', 'TIF', 'WEBP', 'BMP'].includes(fileType)
   const Icon = isSheet ? FileSpreadsheet : isImage ? Image : FileText
 
@@ -43,8 +44,7 @@ export function DocumentThumbnail({ document }: { readonly document: DocumentSum
       typeof api?.getDocumentPreview === 'function' &&
       (extractionStatus === 'extracted' || extractionStatus === 'truncated')
     const canReadSourceTile =
-      typeof api?.getDocumentTile === 'function' &&
-      ['PDF', 'TXT', 'MD', 'MARKDOWN', 'CSV', 'TSV'].includes(fileType)
+      typeof api?.getDocumentTile === 'function' && supportsDocumentTile(extension.toLowerCase())
     if (!canReadSourceTile && !canReadExtractedText) return
 
     let active = true
@@ -102,7 +102,7 @@ export function DocumentThumbnail({ document }: { readonly document: DocumentSum
         void api.cancelDocumentTile({ requestId: requestIdToCancel }).catch(() => {})
       }
     }
-  }, [extractionStatus, fileLocationId, fileType, revisionKey])
+  }, [extractionStatus, extension, fileLocationId, revisionKey])
 
   return (
     <span

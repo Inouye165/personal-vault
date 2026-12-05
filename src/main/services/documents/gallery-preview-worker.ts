@@ -1,22 +1,26 @@
 /**
- * Dedicated worker thread for rendering first-page PDF gallery covers off the
+ * Dedicated worker thread for rendering PDF covers and extracting excerpts off the
  * Electron main process. Never echoes document contents in error responses.
  */
 
 import { parentPort } from 'node:worker_threads'
+import { STRUCTURED_TEXT_TILE_EXTENSIONS } from '../../../shared/types/document-tile-formats'
+import { extractDocumentFromBuffer } from './extractor'
 import { renderPdfCover } from './gallery-preview'
 
-export interface GalleryPreviewWorkerRequestMessage {
+export type GalleryPreviewWorkerRequestMessage = {
   readonly id: number
-  readonly type: 'render_pdf'
   readonly bytes: Uint8Array
-}
+} & (
+  { readonly type: 'render_pdf' } | { readonly type: 'extract_text'; readonly extension: string }
+)
 
 export type GalleryPreviewWorkerResponseMessage =
   | {
       readonly id: number
       readonly ok: true
-      readonly image: string
+      readonly image?: string
+      readonly text?: string | null
     }
   | {
       readonly id: number
@@ -28,7 +32,12 @@ export type GalleryPreviewWorkerResponseMessage =
 if (parentPort) {
   parentPort.on('message', async (rawMsg: unknown) => {
     const msg = rawMsg as Partial<GalleryPreviewWorkerRequestMessage> | null
-    if (!msg || typeof msg.id !== 'number' || msg.type !== 'render_pdf') {
+    const extension = msg?.type === 'extract_text' ? msg.extension : undefined
+    if (
+      !msg ||
+      typeof msg.id !== 'number' ||
+      (msg.type !== 'render_pdf' && (!extension || !STRUCTURED_TEXT_TILE_EXTENSIONS.has(extension)))
+    ) {
       if (msg && typeof msg.id === 'number') {
         parentPort?.postMessage({
           id: msg.id,
@@ -45,25 +54,34 @@ if (parentPort) {
         id: msg.id,
         ok: false,
         errorCode: 'INVALID_REQUEST',
-        errorMessage: 'Expected Uint8Array PDF payload'
+        errorMessage: 'Expected Uint8Array document payload'
       } satisfies GalleryPreviewWorkerResponseMessage)
       return
     }
 
     try {
       const buf = Buffer.from(msg.bytes.buffer, msg.bytes.byteOffset, msg.bytes.byteLength)
-      const image = await renderPdfCover(buf)
+      const tile = extension
+        ? {
+            text:
+              (
+                await extractDocumentFromBuffer(buf, extension, {
+                  maxExtractedChars: 220
+                })
+              ).text?.trim() || null
+          }
+        : { image: await renderPdfCover(buf) }
       parentPort?.postMessage({
         id: msg.id,
         ok: true,
-        image
+        ...tile
       } satisfies GalleryPreviewWorkerResponseMessage)
     } catch {
       parentPort?.postMessage({
         id: msg.id,
         ok: false,
-        errorCode: 'PDF_RENDER_FAILED',
-        errorMessage: 'PDF cover render failed'
+        errorCode: 'PREVIEW_FAILED',
+        errorMessage: 'Document preview failed'
       } satisfies GalleryPreviewWorkerResponseMessage)
     }
   })

@@ -87,7 +87,7 @@ describe('Stage 7A — DocumentsPanel UI', () => {
     })
   })
 
-  it('shows a PDF cover and plain-text excerpt without preparing documents first', async () => {
+  it('shows a PDF cover and text and Word excerpts without preparation', async () => {
     vi.stubGlobal(
       'IntersectionObserver',
       class {
@@ -104,13 +104,15 @@ describe('Stage 7A — DocumentsPanel UI', () => {
       .fn()
       .mockResolvedValueOnce({ image, text: null })
       .mockResolvedValueOnce({ image: null, text: 'Weekend plans' })
+      .mockResolvedValueOnce({ image: null, text: 'Application form' })
     window.api = {
       getDocumentsPage: vi.fn().mockResolvedValue({
         items: [
           makeDoc(),
-          makeDoc({ fileLocationId: 2, fileName: 'plans.txt', extension: '.txt' })
+          makeDoc({ fileLocationId: 2, fileName: 'plans.txt', extension: '.txt' }),
+          makeDoc({ fileLocationId: 3, fileName: 'application.docx', extension: '.docx' })
         ],
-        totalCount: 2,
+        totalCount: 3,
         offset: 0,
         limit: 50
       }),
@@ -120,6 +122,7 @@ describe('Stage 7A — DocumentsPanel UI', () => {
 
     render(<DocumentsPanel />)
     expect(await screen.findByText('Weekend plans')).toBeVisible()
+    expect(await screen.findByText('Application form')).toBeVisible()
     expect(
       screen.getByRole('button', { name: /tax_receipt_2025\.pdf/ }).querySelector('img')
     ).toHaveAttribute('src', image)

@@ -2,6 +2,10 @@ import { existsSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { Worker } from 'node:worker_threads'
 import {
+  PLAIN_TEXT_TILE_EXTENSIONS,
+  supportsDocumentTile
+} from '../../../shared/types/document-tile-formats'
+import {
   GetDocumentTileResponseSchema,
   type GetDocumentTileResponse
 } from '../../../shared/validation/document-schemas'
@@ -21,7 +25,6 @@ import {
 
 const PDF_MAX_INPUT_BYTES = 32 * 1024 * 1024
 const TEXT_MAX_INPUT_BYTES = 512 * 1024
-const TEXT_PREVIEW_EXTENSIONS = new Set(['.txt', '.md', '.markdown', '.csv', '.tsv'])
 
 const DEFAULT_PDF_RENDER_TIMEOUT_MS = 5_000
 const DEFAULT_TEXT_READ_TIMEOUT_MS = 5_000
@@ -64,7 +67,8 @@ interface TileCaller {
 
 interface SharedTileJob {
   readonly key: string
-  readonly kind: 'pdf' | 'text'
+  readonly kind: 'worker' | 'text'
+  readonly extension: string
   readonly fileLocationId: number
   readonly maxInputBytes: number
   readonly callers: Map<string, TileCaller>
@@ -157,12 +161,12 @@ export class DocumentGalleryPreviewCoordinator {
     }
 
     const extension = doc.extension.toLowerCase()
-    const isPdf = extension === '.pdf'
-    if (!isPdf && !TEXT_PREVIEW_EXTENSIONS.has(extension)) {
+    if (!supportsDocumentTile(extension)) {
       return Promise.resolve(EMPTY_TILE)
     }
 
-    const maxInputBytes = isPdf ? PDF_MAX_INPUT_BYTES : TEXT_MAX_INPUT_BYTES
+    const kind = PLAIN_TEXT_TILE_EXTENSIONS.has(extension) ? 'text' : 'worker'
+    const maxInputBytes = kind === 'worker' ? PDF_MAX_INPUT_BYTES : TEXT_MAX_INPUT_BYTES
     if (doc.byteSize <= 0 || doc.byteSize > maxInputBytes) {
       return Promise.resolve(EMPTY_TILE)
     }
@@ -187,8 +191,7 @@ export class DocumentGalleryPreviewCoordinator {
       })
     }
 
-    const kind = isPdf ? 'pdf' : 'text'
-    if (kind === 'pdf') {
+    if (kind === 'worker') {
       const pendingPdfCount = this.pdfQueue.length + (this.activePdfJob ? 1 : 0)
       if (pendingPdfCount >= this.maxPendingPdfJobs) {
         return Promise.resolve(EMPTY_TILE)
@@ -204,6 +207,7 @@ export class DocumentGalleryPreviewCoordinator {
       const job: SharedTileJob = {
         key,
         kind,
+        extension,
         fileLocationId: request.fileLocationId,
         maxInputBytes,
         callers: new Map([[callerId, { callerId, resolve: resolvePromise }]]),
@@ -213,7 +217,7 @@ export class DocumentGalleryPreviewCoordinator {
       this.inFlightByKey.set(key, job)
       this.callerToJob.set(callerId, job)
 
-      if (kind === 'pdf') {
+      if (kind === 'worker') {
         this.pdfQueue.push(job)
         this.preemptAbandonedActivePdfIfNeeded()
         this.pumpPdfQueue()
@@ -243,7 +247,7 @@ export class DocumentGalleryPreviewCoordinator {
     if (job.state === 'queued') {
       job.state = 'settled'
       this.inFlightByKey.delete(job.key)
-      const queue = job.kind === 'pdf' ? this.pdfQueue : this.textQueue
+      const queue = job.kind === 'worker' ? this.pdfQueue : this.textQueue
       const idx = queue.indexOf(job)
       if (idx !== -1) {
         queue.splice(idx, 1)
@@ -253,7 +257,7 @@ export class DocumentGalleryPreviewCoordinator {
 
     if (job.state === 'running') {
       job.abandoned = true
-      if (job.kind === 'pdf') {
+      if (job.kind === 'worker') {
         this.preemptAbandonedActivePdfIfNeeded()
       }
     }
@@ -603,11 +607,10 @@ export class DocumentGalleryPreviewCoordinator {
     }
 
     try {
-      const msg: GalleryPreviewWorkerRequestMessage = {
-        id: requestId,
-        type: 'render_pdf',
-        bytes: payload
-      }
+      const msg: GalleryPreviewWorkerRequestMessage =
+        job.extension === '.pdf'
+          ? { id: requestId, type: 'render_pdf', bytes: payload }
+          : { id: requestId, type: 'extract_text', extension: job.extension, bytes: payload }
       worker.postMessage(msg, [payload.buffer])
     } catch {
       if (this.activeWorkerRender?.requestId === requestId) {
@@ -681,10 +684,10 @@ export class DocumentGalleryPreviewCoordinator {
       this.activePdfJob = null
     }
 
-    if (msg.ok && typeof msg.image === 'string') {
+    if (msg.ok) {
       const parsed = GetDocumentTileResponseSchema.safeParse({
-        image: msg.image,
-        text: null
+        image: msg.image ?? null,
+        text: msg.text ?? null
       })
       if (parsed.success && !active.job.abandoned && active.job.callers.size > 0) {
         this.settleJob(active.job, parsed.data, true)

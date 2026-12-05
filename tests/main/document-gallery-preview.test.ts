@@ -13,7 +13,8 @@ import {
   writeFileSync
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { extname, join } from 'node:path'
+import { strToU8, zipSync } from 'fflate'
 import sharp from 'sharp'
 import { afterEach, describe, expect, it } from 'vitest'
 import { CatalogDatabase } from '../../src/main/services/catalog/database'
@@ -111,6 +112,43 @@ afterEach(async () => {
 })
 
 describe('document gallery covers', () => {
+  it('previews Word and rich text documents before text extraction, with an icon for a malformed file', async () => {
+    const dir = makeTempDir('pv-office-covers-')
+    const db = CatalogDatabase.open({ catalogPath: join(dir, 'catalog.db') })
+    dbsToClose.push(db)
+    db.registerSource(dir)
+    const coordinator = new DocumentGalleryPreviewCoordinator({ catalog: db })
+    coordinatorsToClose.push(coordinator)
+    const files = [
+      {
+        name: 'form.docx',
+        content: Buffer.from(
+          zipSync({
+            'word/document.xml': strToU8(
+              '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Application form</w:t></w:r></w:p></w:body></w:document>'
+            )
+          })
+        ),
+        text: 'Application form'
+      },
+      {
+        name: 'form.rtf',
+        content: Buffer.from(String.raw`{\rtf1\ansi Rich text form}`),
+        text: 'Rich text form'
+      },
+      { name: 'bad.docx', content: Buffer.from('Incomplete document'), text: null }
+    ]
+    for (const file of files) {
+      const path = join(dir, file.name)
+      const id = addDocumentFixture(db, dir, path, file.name, extname(file.name), file.content)
+      expect(await coordinator.getDocumentTile({ fileLocationId: id })).toEqual({
+        image: null,
+        text: file.text
+      })
+      expect(readFileSync(path)).toEqual(file.content)
+    }
+  })
+
   it('renders a bounded, nonblank PNG from the first PDF page', async () => {
     const pdf = buildSyntheticPdfBuffer([{ kind: 'native-text', lines: ['Cabin reservation'] }])
     const image = await renderPdfCover(pdf)
