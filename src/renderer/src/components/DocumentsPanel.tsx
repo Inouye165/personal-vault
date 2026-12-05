@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { FileText, FolderPlus, Search, X } from 'lucide-react'
+import { FileText, FolderPlus, LayoutGrid, List, Search, X } from 'lucide-react'
 import { CopyTextButton } from './CopyTextButton'
+import { DocumentThumbnail, getDocumentFileType } from './DocumentThumbnail'
 import { ScanJobsPanel, type ScanJobsPanelProps } from './ScanJobsPanel'
 import type {
   DocumentClutterFilter,
@@ -188,6 +189,7 @@ export function DocumentsPanel({ scanJobs }: { readonly scanJobs?: ScanJobsPanel
   const docSemCoverage = docSemProgress?.coverage
   const [docSearchDraft, setDocSearchDraft] = useState('')
   const [showScanPanel, setShowScanPanel] = useState(false)
+  const [documentView, setDocumentView] = useState<'gallery' | 'list'>('gallery')
   const canBrowse = docs.totalCount > 0 || docs.items.length > 0 || hasActiveFilter
   const isEmpty = !canBrowse && !docs.isLoading && !docs.error
   const documentScanJob =
@@ -788,81 +790,82 @@ export function DocumentsPanel({ scanJobs }: { readonly scanJobs?: ScanJobsPanel
         <div className="documents-workspace">
           {docs.items.length > 0 && (
             <div className="documents-list-pane">
-              <ul className="documents-list" aria-label="Document list">
+              <div className="documents-view-toolbar">
+                <div className="documents-view-toggle" role="group" aria-label="Document view">
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    aria-pressed={documentView === 'gallery'}
+                    onClick={() => setDocumentView('gallery')}
+                  >
+                    <LayoutGrid size={16} aria-hidden="true" /> Gallery
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    aria-pressed={documentView === 'list'}
+                    onClick={() => setDocumentView('list')}
+                  >
+                    <List size={16} aria-hidden="true" /> List
+                  </button>
+                </div>
+                {documentView === 'gallery' &&
+                  !isJobRunning &&
+                  !isJobPausedOrInterrupted &&
+                  docs.items.some(
+                    (doc) =>
+                      doc.extractionStatus === 'not_extracted' || doc.extractionStatus === 'stale'
+                  ) && (
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      title="Read text on this computer so it can appear in the gallery"
+                      onClick={() =>
+                        void docs.startScopeExtraction(hasActiveFilter ? 'filtered' : 'all')
+                      }
+                    >
+                      Prepare text previews
+                    </button>
+                  )}
+              </div>
+              <ul
+                className={'documents-list documents-list--' + documentView}
+                aria-label="Document list"
+              >
                 {docs.items.map((doc) => {
                   const isSelected = docs.selectedFileLocationId === doc.fileLocationId
                   return (
                     <li key={doc.fileLocationId} className="documents-list-item">
                       <button
                         type="button"
-                        className={`documents-row-btn${isSelected ? ' is-selected' : ''}`}
+                        className={'documents-row-btn' + (isSelected ? ' is-selected' : '')}
                         aria-pressed={isSelected}
                         onClick={(e) => {
                           lastRowButtonRef.current = e.currentTarget
                           void docs.selectDocument(doc.fileLocationId)
                         }}
                       >
-                        <span className="documents-row-icon" aria-hidden="true">
-                          <FileText size={18} />
-                        </span>
+                        {documentView === 'gallery' ? (
+                          <DocumentThumbnail
+                            key={doc.discoveryObservationId + ':' + doc.extractionStatus}
+                            document={doc}
+                          />
+                        ) : (
+                          <span className="documents-row-icon" aria-hidden="true">
+                            <FileText size={18} />
+                          </span>
+                        )}
                         <span className="documents-row-main">
                           <span className="documents-row-title">{doc.fileName}</span>
-                          <span className="documents-row-path">{doc.originalPath}</span>
-                        </span>
-                        <span className="documents-row-meta">
-                          <span className="documents-ext-badge">{doc.extension || 'file'}</span>
-                          <span className="documents-size">{formatBytes(doc.byteSize)}</span>
-                          <span className="documents-mtime">
-                            {formatTimestampOrUnknown(doc.filesystemMtimeMs)}
-                          </span>
-                          <span
-                            className={`documents-status-badge status-${doc.extractionStatus}`}
-                            data-testid={`document-status-${doc.fileLocationId}`}
-                          >
-                            {formatExtractionStatusLabel(doc.extractionStatus)}
-                          </span>
-                          {doc.classification && (
-                            <>
-                              <span
-                                className="documents-ext-badge"
-                                data-testid={`document-purpose-${doc.fileLocationId}`}
-                              >
+                          <span className="documents-row-caption">
+                            {getDocumentFileType(doc.extension)} · {formatBytes(doc.byteSize)}
+                            {doc.classification?.effectivePurposeLabels.length ? (
+                              <span data-testid={'document-purpose-' + doc.fileLocationId}>
+                                {' · '}
                                 {formatPurposeSummary(doc.classification)}
                               </span>
-                              {doc.classification.effectiveOriginLabels.length > 0 && (
-                                <span
-                                  className="documents-ext-badge"
-                                  data-testid={`document-origin-${doc.fileLocationId}`}
-                                >
-                                  {formatOriginSummary(doc.classification)}
-                                </span>
-                              )}
-                              {doc.classification.isStale && (
-                                <span
-                                  className="documents-status-badge status-stale"
-                                  data-testid={`document-stale-cls-${doc.fileLocationId}`}
-                                >
-                                  Stale classification
-                                </span>
-                              )}
-                              {doc.classification.hasOverride && (
-                                <span
-                                  className="documents-status-badge status-extracted"
-                                  data-testid={`document-override-badge-${doc.fileLocationId}`}
-                                >
-                                  User override
-                                </span>
-                              )}
-                              {doc.classification.effectiveIsClutter && (
-                                <span
-                                  className="documents-status-badge status-unsupported"
-                                  data-testid={`document-clutter-badge-${doc.fileLocationId}`}
-                                >
-                                  Clutter
-                                </span>
-                              )}
-                            </>
-                          )}
+                            ) : null}
+                          </span>
                         </span>
                       </button>
                     </li>
@@ -907,7 +910,9 @@ export function DocumentsPanel({ scanJobs }: { readonly scanJobs?: ScanJobsPanel
                 aria-modal={isNarrowViewport ? 'true' : undefined}
               >
                 <div className="documents-detail-header">
-                  <h3>Document Details</h3>
+                  <h3 data-testid="document-detail-filename">
+                    {docs.detail?.fileName ?? 'Document details'}
+                  </h3>
                   <button
                     type="button"
                     className="documents-close-btn"
@@ -973,91 +978,164 @@ export function DocumentsPanel({ scanJobs }: { readonly scanJobs?: ScanJobsPanel
                       </button>
                     </div>
 
-                    <dl className="documents-detail-list">
-                      <div className="documents-detail-row">
-                        <dt>Filename</dt>
-                        <dd data-testid="document-detail-filename">{docs.detail.fileName}</dd>
+                    <section className="documents-preview-section" aria-label="Extracted text">
+                      <div className="documents-preview-header">
+                        <h4>Text preview</h4>
+                        {docs.preview && docs.preview.extractedCharCount > 0 && (
+                          <span className="documents-preview-meta">
+                            {docs.preview.previewCharCount.toLocaleString()} /{' '}
+                            {docs.preview.extractedCharCount.toLocaleString()} chars
+                          </span>
+                        )}
                       </div>
-                      <div className="documents-detail-row">
-                        <dt>Type</dt>
-                        <dd>{docs.detail.extension || 'Unknown'}</dd>
-                      </div>
-                      <div className="documents-detail-row">
-                        <dt>Source Root</dt>
-                        <dd className="documents-mono">{docs.detail.sourceRootPath}</dd>
-                      </div>
-                      <div className="documents-detail-row">
-                        <dt>Original Path</dt>
-                        <dd className="documents-mono">{docs.detail.originalPath}</dd>
-                      </div>
-                      <div className="documents-detail-row">
-                        <dt>Recorded Size</dt>
-                        <dd>
-                          {formatBytes(docs.detail.byteSize)} ({docs.detail.byteSize} bytes)
-                        </dd>
-                      </div>
-                      <div className="documents-detail-row">
-                        <dt>Created (Filesystem)</dt>
-                        <dd>{formatTimestampOrUnknown(docs.detail.filesystemBirthtimeMs)}</dd>
-                      </div>
-                      <div className="documents-detail-row">
-                        <dt>Modified (Filesystem)</dt>
-                        <dd>{formatTimestampOrUnknown(docs.detail.filesystemMtimeMs)}</dd>
-                      </div>
-                      <div className="documents-detail-row">
-                        <dt>First Discovered</dt>
-                        <dd>{formatTimestampOrUnknown(docs.detail.firstDiscoveredAtMs)}</dd>
-                      </div>
-                      <div className="documents-detail-row">
-                        <dt>Last Seen</dt>
-                        <dd>{formatTimestampOrUnknown(docs.detail.lastSeenAtMs)}</dd>
-                      </div>
-                      <div className="documents-detail-row">
-                        <dt>Observation ID</dt>
-                        <dd>#{docs.detail.discoveryObservationId}</dd>
-                      </div>
-                      <div className="documents-detail-row">
-                        <dt>SHA-256 Hash</dt>
-                        <dd className="documents-mono">{docs.detail.activeHash ?? 'Unknown'}</dd>
-                      </div>
-                      <div className="documents-detail-row">
-                        <dt>Hash Verified</dt>
-                        <dd>{formatTimestampOrUnknown(docs.detail.activeHashVerifiedAtMs)}</dd>
-                      </div>
-                      <div className="documents-detail-row">
-                        <dt>Text Extraction</dt>
-                        <dd data-testid="document-detail-extraction-status">
-                          {formatExtractionStatusLabel(docs.detail.extractionStatus)}
-                          {docs.detail.recipeVersion ? ` (${docs.detail.recipeVersion})` : ''}
-                        </dd>
-                      </div>
-                      {docs.detail.extractedAtMs && (
-                        <div className="documents-detail-row">
-                          <dt>Extracted At</dt>
-                          <dd>{formatTimestampOrUnknown(docs.detail.extractedAtMs)}</dd>
+
+                      {docs.isPreviewLoading && (
+                        <p className="documents-detail-status" role="status">
+                          Loading extracted text…
+                        </p>
+                      )}
+
+                      {docs.previewError && (
+                        <div className="notice notice-error" role="alert">
+                          {docs.previewError}
                         </div>
                       )}
-                      {docs.detail.pageCount !== null && docs.detail.pageCount !== undefined && (
-                        <div className="documents-detail-row">
-                          <dt>Pages</dt>
-                          <dd>{docs.detail.pageCount}</dd>
-                        </div>
+
+                      {!docs.isPreviewLoading && !docs.previewError && docs.preview && (
+                        <>
+                          {(docs.preview.extractionTruncated || docs.preview.previewTruncated) && (
+                            <div
+                              className="documents-truncation-notice"
+                              role="note"
+                              data-testid="document-preview-truncated-notice"
+                            >
+                              <strong>Truncated:</strong>{' '}
+                              {docs.preview.truncationReason ??
+                                'Preview truncated to bounded display length.'}
+                            </div>
+                          )}
+
+                          {docs.preview.extractedText !== null &&
+                          docs.preview.extractedText.length > 0 ? (
+                            <>
+                              <div className="extracted-text-actions-row">
+                                <CopyTextButton
+                                  text={docs.preview.extractedText}
+                                  testId="document-copy-extracted-text-btn"
+                                  ariaLabel="Copy extracted document text"
+                                />
+                              </div>
+                              <pre
+                                className="documents-extracted-text"
+                                data-testid="document-extracted-text-preview"
+                              >
+                                {docs.preview.extractedText}
+                              </pre>
+                            </>
+                          ) : (
+                            <p
+                              className="documents-preview-empty"
+                              data-testid="document-preview-empty-state"
+                            >
+                              {docs.preview.statusDetail ??
+                                (docs.preview.extractionStatus === 'not_extracted'
+                                  ? 'Not extracted yet. Click "Extract Text" to extract text locally.'
+                                  : `No extracted text available (${formatExtractionStatusLabel(docs.preview.extractionStatus)}).`)}
+                            </p>
+                          )}
+                        </>
                       )}
-                      {docs.detail.detectedEncoding && (
-                        <div className="documents-detail-row">
-                          <dt>Encoding</dt>
-                          <dd>{docs.detail.detectedEncoding}</dd>
-                        </div>
-                      )}
-                      {docs.detail.statusDetail && (
-                        <div className="documents-detail-row">
-                          <dt>Extraction Note</dt>
-                          <dd data-testid="document-detail-status-detail">
-                            {docs.detail.statusDetail}
-                          </dd>
-                        </div>
-                      )}
-                    </dl>
+                    </section>
+
+                    <details className="documents-disclosure">
+                      <summary>File details</summary>
+                      <div className="documents-disclosure-body">
+                        <dl className="documents-detail-list">
+                          <div className="documents-detail-row">
+                            <dt>Type</dt>
+                            <dd>{docs.detail.extension || 'Unknown'}</dd>
+                          </div>
+                          <div className="documents-detail-row">
+                            <dt>Source Root</dt>
+                            <dd className="documents-mono">{docs.detail.sourceRootPath}</dd>
+                          </div>
+                          <div className="documents-detail-row">
+                            <dt>Original Path</dt>
+                            <dd className="documents-mono">{docs.detail.originalPath}</dd>
+                          </div>
+                          <div className="documents-detail-row">
+                            <dt>Recorded Size</dt>
+                            <dd>
+                              {formatBytes(docs.detail.byteSize)} ({docs.detail.byteSize} bytes)
+                            </dd>
+                          </div>
+                          <div className="documents-detail-row">
+                            <dt>Created (Filesystem)</dt>
+                            <dd>{formatTimestampOrUnknown(docs.detail.filesystemBirthtimeMs)}</dd>
+                          </div>
+                          <div className="documents-detail-row">
+                            <dt>Modified (Filesystem)</dt>
+                            <dd>{formatTimestampOrUnknown(docs.detail.filesystemMtimeMs)}</dd>
+                          </div>
+                          <div className="documents-detail-row">
+                            <dt>First Discovered</dt>
+                            <dd>{formatTimestampOrUnknown(docs.detail.firstDiscoveredAtMs)}</dd>
+                          </div>
+                          <div className="documents-detail-row">
+                            <dt>Last Seen</dt>
+                            <dd>{formatTimestampOrUnknown(docs.detail.lastSeenAtMs)}</dd>
+                          </div>
+                          <div className="documents-detail-row">
+                            <dt>Observation ID</dt>
+                            <dd>#{docs.detail.discoveryObservationId}</dd>
+                          </div>
+                          <div className="documents-detail-row">
+                            <dt>SHA-256 Hash</dt>
+                            <dd className="documents-mono">
+                              {docs.detail.activeHash ?? 'Unknown'}
+                            </dd>
+                          </div>
+                          <div className="documents-detail-row">
+                            <dt>Hash Verified</dt>
+                            <dd>{formatTimestampOrUnknown(docs.detail.activeHashVerifiedAtMs)}</dd>
+                          </div>
+                          <div className="documents-detail-row">
+                            <dt>Text Extraction</dt>
+                            <dd data-testid="document-detail-extraction-status">
+                              {formatExtractionStatusLabel(docs.detail.extractionStatus)}
+                              {docs.detail.recipeVersion ? ` (${docs.detail.recipeVersion})` : ''}
+                            </dd>
+                          </div>
+                          {docs.detail.extractedAtMs && (
+                            <div className="documents-detail-row">
+                              <dt>Extracted At</dt>
+                              <dd>{formatTimestampOrUnknown(docs.detail.extractedAtMs)}</dd>
+                            </div>
+                          )}
+                          {docs.detail.pageCount !== null &&
+                            docs.detail.pageCount !== undefined && (
+                              <div className="documents-detail-row">
+                                <dt>Pages</dt>
+                                <dd>{docs.detail.pageCount}</dd>
+                              </div>
+                            )}
+                          {docs.detail.detectedEncoding && (
+                            <div className="documents-detail-row">
+                              <dt>Encoding</dt>
+                              <dd>{docs.detail.detectedEncoding}</dd>
+                            </div>
+                          )}
+                          {docs.detail.statusDetail && (
+                            <div className="documents-detail-row">
+                              <dt>Extraction Note</dt>
+                              <dd data-testid="document-detail-status-detail">
+                                {docs.detail.statusDetail}
+                              </dd>
+                            </div>
+                          )}
+                        </dl>
+                      </div>
+                    </details>
 
                     {docs.detail.classification && (
                       <section
@@ -1322,75 +1400,6 @@ export function DocumentsPanel({ scanJobs }: { readonly scanJobs?: ScanJobsPanel
                         )}
                       </section>
                     )}
-
-                    <section className="documents-preview-section" aria-label="Extracted text">
-                      <div className="documents-preview-header">
-                        <h4>Extracted text</h4>
-                        {docs.preview && docs.preview.extractedCharCount > 0 && (
-                          <span className="documents-preview-meta">
-                            {docs.preview.previewCharCount.toLocaleString()} /{' '}
-                            {docs.preview.extractedCharCount.toLocaleString()} chars
-                          </span>
-                        )}
-                      </div>
-
-                      {docs.isPreviewLoading && (
-                        <p className="documents-detail-status" role="status">
-                          Loading extracted text…
-                        </p>
-                      )}
-
-                      {docs.previewError && (
-                        <div className="notice notice-error" role="alert">
-                          {docs.previewError}
-                        </div>
-                      )}
-
-                      {!docs.isPreviewLoading && !docs.previewError && docs.preview && (
-                        <>
-                          {(docs.preview.extractionTruncated || docs.preview.previewTruncated) && (
-                            <div
-                              className="documents-truncation-notice"
-                              role="note"
-                              data-testid="document-preview-truncated-notice"
-                            >
-                              <strong>Truncated:</strong>{' '}
-                              {docs.preview.truncationReason ??
-                                'Preview truncated to bounded display length.'}
-                            </div>
-                          )}
-
-                          {docs.preview.extractedText !== null &&
-                          docs.preview.extractedText.length > 0 ? (
-                            <>
-                              <div className="extracted-text-actions-row">
-                                <CopyTextButton
-                                  text={docs.preview.extractedText}
-                                  testId="document-copy-extracted-text-btn"
-                                  ariaLabel="Copy extracted document text"
-                                />
-                              </div>
-                              <pre
-                                className="documents-extracted-text"
-                                data-testid="document-extracted-text-preview"
-                              >
-                                {docs.preview.extractedText}
-                              </pre>
-                            </>
-                          ) : (
-                            <p
-                              className="documents-preview-empty"
-                              data-testid="document-preview-empty-state"
-                            >
-                              {docs.preview.statusDetail ??
-                                (docs.preview.extractionStatus === 'not_extracted'
-                                  ? 'Not extracted yet. Click "Extract Text" to extract text locally.'
-                                  : `No extracted text available (${formatExtractionStatusLabel(docs.preview.extractionStatus)}).`)}
-                            </p>
-                          )}
-                        </>
-                      )}
-                    </section>
 
                     <section
                       className="documents-preview-section"

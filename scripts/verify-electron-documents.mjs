@@ -338,6 +338,18 @@ async function main() {
       `!document.body.textContent.includes('synthetic_photo.jpg')`
     )
     record('Documents tab displays 9 cataloged documents and excludes photo', photoExcluded)
+    const galleryAndList = await evaluate(`
+      (() => {
+        const gallery = document.querySelector('.documents-list--gallery');
+        const listButton = [...document.querySelectorAll('[aria-label="Document view"] button')]
+          .find(button => button.textContent?.trim() === 'List');
+        if (!gallery?.querySelector('.document-thumbnail-type') || !listButton) return false;
+        listButton.click();
+        return true;
+      })()
+    `)
+    await waitForCondition(evaluate, `Boolean(document.querySelector('.documents-list--list'))`)
+    record('Document gallery has file tiles and switches to a compact list', galleryAndList)
 
     // Exercise extension filter (.pdf)
     await evaluate(`

@@ -44,6 +44,46 @@ describe('Stage 7A — DocumentsPanel UI', () => {
   afterEach(() => {
     cleanup()
     vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+  })
+
+  it('uses stored text in visible gallery previews and a file-type tile before text is ready', async () => {
+    vi.stubGlobal(
+      'IntersectionObserver',
+      class {
+        constructor(private readonly onIntersect: IntersectionObserverCallback) {}
+        observe() {
+          this.onIntersect([{ isIntersecting: true } as IntersectionObserverEntry], this as never)
+        }
+        disconnect() {}
+      }
+    )
+    const ready = makeDoc({
+      fileName: 'receipt.txt',
+      extension: '.txt',
+      extractionStatus: 'extracted'
+    })
+    const unprepared = makeDoc({ fileLocationId: 2, fileName: 'draft.pdf' })
+    const getDocumentPreview = vi.fn().mockResolvedValue({
+      preview: { fileLocationId: ready.fileLocationId, extractedText: 'Garden center receipt' }
+    })
+    window.api = {
+      getDocumentsPage: vi.fn().mockResolvedValue({
+        items: [ready, unprepared],
+        totalCount: 2,
+        offset: 0,
+        limit: 50
+      }),
+      getDocumentExtensionFacets: vi.fn().mockResolvedValue({ items: [], totalCount: 0 }),
+      getDocumentPreview
+    } as unknown as typeof window.api
+
+    render(<DocumentsPanel />)
+    expect(await screen.findByText('Garden center receipt')).toBeVisible()
+    expect(screen.getByText('PDF')).toBeVisible()
+    expect(getDocumentPreview).toHaveBeenCalledExactlyOnceWith({
+      fileLocationId: ready.fileLocationId
+    })
   })
 
   it('renders already-cataloged documents with honest Not extracted yet status and upcoming Stage 7 notice', async () => {
@@ -79,7 +119,12 @@ describe('Stage 7A — DocumentsPanel UI', () => {
     await waitFor(() => {
       expect(screen.getByText('tax_receipt_2025.pdf')).toBeInTheDocument()
     })
-    expect(screen.getByText('Not extracted')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Gallery' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByText('PDF')).toBeVisible()
+    expect(screen.queryByText('Not extracted')).not.toBeInTheDocument()
+    expect(screen.queryByText(doc1.originalPath)).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'List' }))
+    expect(screen.getByRole('button', { name: 'List' })).toHaveAttribute('aria-pressed', 'true')
     expect(screen.getByRole('searchbox', { name: 'Filter documents by filename' })).toBeVisible()
     expect(screen.getByText('Document tools')).toBeVisible()
     expect(screen.getByTestId('documents-ocr-panel')).not.toBeVisible()
@@ -184,7 +229,7 @@ describe('Stage 7A — DocumentsPanel UI', () => {
 
     render(<DocumentsPanel />)
     await waitFor(() => expect(screen.getByText('notes.md')).toBeInTheDocument())
-    expect(screen.getByTestId('document-status-10')).toHaveTextContent('Truncated')
+    expect(screen.getByRole('button', { name: /notes\.md/i })).toBeVisible()
 
     fireEvent.click(screen.getByRole('button', { name: /notes\.md/i }))
     await waitFor(() => {
