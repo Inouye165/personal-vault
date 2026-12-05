@@ -15,7 +15,7 @@
  * - Capture-window serialization with `VaultImportCoordinator` via `AsyncCaptureGuard`.
  */
 
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import {
   accessSync,
@@ -26,7 +26,7 @@ import {
   rmSync,
   statSync
 } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import {
   BackupSnapshotCompleteMarkerV1Schema,
   BackupSnapshotManifestV1Schema,
@@ -48,7 +48,7 @@ import type { CatalogDatabase } from '../catalog/database'
 import type { VaultImportCoordinator } from '../vault/coordinator'
 import { AsyncCaptureGuard, type BackupCaptureGuard } from './capture-guard'
 import { Aes256GcmObjectCodec } from './codec'
-import { validateBackupDestinationPath } from './containment'
+import { computeRecommendedCopyFolderPath, validateBackupDestinationPath } from './containment'
 import {
   resumeBackupWithTransport,
   resumeLocalBackupFromStaging,
@@ -68,8 +68,16 @@ import {
   createSqlDriveUploadStateStore,
   GoogleDriveTransport
 } from './google-drive-transport'
+import {
+  checkUsbDeviceMismatchReason,
+  describeBackupDestinationLocation,
+  type BackupFreshnessStatus,
+  type BackupLocationType,
+  type DriveVolumeInfo
+} from './location-info'
 import { TransferRateLimiter } from './rate-limiter'
 import { verifyRecoveryPoint, verifyRemoteRecoveryPoint } from './restore'
+import { findBackupRecoveryKeyFiles } from './recovery-key-files'
 import type { CaptureConsistentBackupSnapshotResult } from './snapshot-capture'
 import {
   BACKUP_SNAPSHOT_COMPLETE_FILE,
@@ -105,6 +113,7 @@ export interface BackupCoordinatorOptions {
   readonly recoverySecret?: string
   readonly getRecoverySecret?: (dest: BackupDestinationRecord) => string | undefined
   readonly kdfParams?: BackupEncryptionKdfParams
+  readonly detectDriveInfo?: (targetPath: string) => DriveVolumeInfo | null
 }
 
 export interface ConfigureBackupDestinationInput {
@@ -140,6 +149,45 @@ export interface BackupSummary {
   readonly annotationsApproxBytes: number
   readonly estimatedTotalBytes: number
   readonly isCatalogOnly: boolean
+  readonly photoCount?: number
+  readonly videoCount?: number
+  readonly documentCount?: number
+  readonly unimportedPhotoCount?: number
+  readonly unimportedVideoCount?: number
+  readonly unimportedDocumentCount?: number
+  readonly unimportedLogicalBytes?: number
+  readonly unavailableCount?: number
+  readonly excludedCount?: number
+  readonly flaggedRecoveryKeyFiles?: ReadonlyArray<{
+    readonly fileName: string
+    readonly filePath: string
+    readonly fileLocationId?: string
+    readonly sha256?: string
+    readonly isInVault: boolean
+    readonly isExcludedFromBackup?: boolean
+  }>
+}
+
+export interface BackupDestinationStatus {
+  readonly destinationId: string
+  readonly name: string
+  readonly kind: BackupDestinationKind
+  readonly targetPath: string | null
+  readonly encryptionMode: BackupEncryptionMode
+  readonly locationType: BackupLocationType
+  readonly displayLabel: string
+  readonly folderName: string
+  readonly driveLetter: string | null
+  readonly driveLabel: string | null
+  readonly isConnected: boolean
+  readonly freshnessStatus: BackupFreshnessStatus
+  readonly lastVerifiedSnapshotId: string | null
+  readonly lastVerifiedAtMs: number | null
+  readonly latestJobId: string | null
+  readonly latestJobStatus: BackupJobRecord['status'] | null
+  readonly latestJobErrorCode: string | null
+  readonly latestJobErrorMessage: string | null
+  readonly deviceMismatchReason?: string | null
 }
 
 type AbortIntent = 'pause' | 'cancel' | 'shutdown' | null
@@ -178,6 +226,7 @@ export class BackupCoordinator {
   private readonly recoverySecret?: string
   private readonly getRecoverySecret?: (dest: BackupDestinationRecord) => string | undefined
   private readonly kdfParams?: BackupEncryptionKdfParams
+  private readonly detectDriveInfo?: (targetPath: string) => DriveVolumeInfo | null
   private readonly secretCache = new Map<string, string>()
   private readonly events = new EventEmitter()
 
@@ -202,6 +251,7 @@ export class BackupCoordinator {
     this.recoverySecret = options.recoverySecret
     this.getRecoverySecret = options.getRecoverySecret
     this.kdfParams = options.kdfParams
+    this.detectDriveInfo = options.detectDriveInfo
 
     if (options.vaultImportCoordinator) {
       options.vaultImportCoordinator.setCaptureGuard(this.captureGuard)
@@ -323,11 +373,13 @@ export class BackupCoordinator {
         throw new BackupContainmentError('Local backup destination requires a non-empty targetPath')
       }
       const { sourceRoots, vaultRoots } = this.getSourceAndVaultRoots()
+      const effectiveVaultRoots =
+        vaultRoots.length > 0 ? vaultRoots : [computeRecommendedCopyFolderPath(this.userDataDir)]
       try {
         validateBackupDestinationPath({
           destinationDir: trimmedTarget,
           sourceRoots,
-          vaultRoots,
+          vaultRoots: effectiveVaultRoots,
           userDataDir: this.userDataDir,
           allowUnavailableDestination: true
         })
@@ -360,16 +412,28 @@ export class BackupCoordinator {
       )
       .get() as { vault_id: string; vault_path: string; name: string } | undefined
 
+    const recoveryKeyFiles = findBackupRecoveryKeyFiles(db, vaultRow)
+    const recoveryKeyIds = new Set(recoveryKeyFiles.map((file) => file.fileLocationId))
+    const recoveryKeyCopyShas = recoveryKeyFiles.flatMap((file) =>
+      file.sha256 ? [file.sha256] : []
+    )
+
     let vaultFileCount = 0
     let vaultLogicalBytes = 0
+    let excludedShaSet = new Set<string>()
     if (vaultRow) {
-      const vaultStats = db
-        .prepare(
-          'SELECT COUNT(*) AS cnt, COALESCE(SUM(byte_size), 0) AS total_bytes FROM vault_copies WHERE vault_id = ?'
-        )
-        .get(vaultRow.vault_id) as { cnt: number; total_bytes: number } | undefined
-      vaultFileCount = Number(vaultStats?.cnt ?? 0)
-      vaultLogicalBytes = Number(vaultStats?.total_bytes ?? 0)
+      excludedShaSet = new Set([
+        ...this.catalog.getBackupRepository().listExcludedVaultCopySha256s(vaultRow.vault_id),
+        ...recoveryKeyCopyShas
+      ])
+      const vaultCopyRows = db
+        .prepare('SELECT lower(sha256) AS sha256, byte_size FROM vault_copies WHERE vault_id = ?')
+        .all(vaultRow.vault_id) as Array<{ sha256: string; byte_size: number }>
+      for (const vcRow of vaultCopyRows) {
+        if (excludedShaSet.has(vcRow.sha256)) continue
+        vaultFileCount += 1
+        vaultLogicalBytes += Number(vcRow.byte_size ?? 0)
+      }
     }
 
     const catalogedRow = db
@@ -418,6 +482,76 @@ export class BackupCoordinator {
       readFileSizeBestEffort(join(annotationsDir, '.pv_annotations_owner')) +
       readFileSizeBestEffort(join(annotationsDir, 'review-journal.jsonl'))
 
+    const mediaRows = db
+      .prepare(
+        `SELECT
+           fl.id AS file_location_id,
+           COALESCE(fl.media_kind, fl.category) AS effective_kind,
+           fl.original_path AS original_path,
+           d.byte_size AS byte_size,
+           ${vaultRow ? "LOWER(COALESCE(h.sha256, vc.sha256, ''))" : "LOWER(COALESCE(h.sha256, ''))"} AS file_sha256,
+           ${vaultRow ? 'CASE WHEN vc.id IS NOT NULL THEN 1 ELSE 0 END' : '0'} AS is_imported
+         FROM file_locations fl
+         JOIN discovery_observations d ON d.file_location_id = fl.id AND d.is_current = 1
+         LEFT JOIN hash_observations h
+           ON h.discovery_observation_id = d.id
+          AND h.is_active = 1
+          AND h.observed_byte_size = d.byte_size
+         ${
+           vaultRow
+             ? `LEFT JOIN vault_copies vc
+                  ON vc.vault_id = ?
+                 AND vc.sha256 = h.sha256
+                 AND vc.byte_size = d.byte_size`
+             : ''
+         }`
+      )
+      .all(...(vaultRow ? [vaultRow.vault_id] : [])) as Array<{
+      file_location_id: string
+      effective_kind: string
+      original_path: string
+      byte_size: number
+      file_sha256: string
+      is_imported: number
+    }>
+
+    let photoCount = 0
+    let videoCount = 0
+    let documentCount = 0
+    let unimportedPhotoCount = 0
+    let unimportedVideoCount = 0
+    let unimportedDocumentCount = 0
+    let unimportedLogicalBytes = 0
+    let unavailableCount = 0
+    const unavailableFileLocationIds: string[] = []
+    for (const row of mediaRows) {
+      const fileSha = row.file_sha256 ? row.file_sha256.toLowerCase() : ''
+      if (recoveryKeyIds.has(String(row.file_location_id))) {
+        if (!row.is_imported) excludedScannedOnlyCount -= 1
+        continue
+      }
+      if (row.is_imported && excludedShaSet.has(fileSha)) continue
+
+      if (row.effective_kind === 'video') {
+        videoCount += 1
+        if (!row.is_imported) unimportedVideoCount += 1
+      } else if (row.effective_kind === 'document') {
+        documentCount += 1
+        if (!row.is_imported) unimportedDocumentCount += 1
+      } else {
+        photoCount += 1
+        if (!row.is_imported) unimportedPhotoCount += 1
+      }
+      if (!row.is_imported) {
+        if (!existsSync(row.original_path)) {
+          unavailableCount += 1
+          unavailableFileLocationIds.push(String(row.file_location_id))
+        } else {
+          unimportedLogicalBytes += Math.max(0, Number(row.byte_size ?? 0))
+        }
+      }
+    }
+
     return {
       hasActiveVault: Boolean(vaultRow),
       activeVaultName: vaultRow?.name ?? null,
@@ -429,7 +563,21 @@ export class BackupCoordinator {
       catalogApproxBytes,
       annotationsApproxBytes,
       estimatedTotalBytes: vaultLogicalBytes + catalogApproxBytes + annotationsApproxBytes,
-      isCatalogOnly: vaultFileCount === 0
+      isCatalogOnly: vaultFileCount === 0,
+      photoCount,
+      videoCount,
+      documentCount,
+      unimportedPhotoCount,
+      unimportedVideoCount,
+      unimportedDocumentCount,
+      unimportedLogicalBytes,
+      unavailableCount,
+      ...(unavailableFileLocationIds.length > 0 ? { unavailableFileLocationIds } : {}),
+      excludedCount: excludedScannedOnlyCount,
+      flaggedRecoveryKeyFiles: recoveryKeyFiles.map((file) => ({
+        ...file,
+        isExcludedFromBackup: true
+      }))
     }
   }
 
@@ -451,6 +599,294 @@ export class BackupCoordinator {
 
   public getJobUnits(jobId: string): BackupJobUnitRecord[] {
     return this.catalog.getBackupRepository().listJobUnits(jobId)
+  }
+
+  public computeCurrentLibraryFingerprint(): string {
+    const db = this.catalog.getRawDb()
+    const vaultRow = db
+      .prepare(
+        'SELECT vault_id, vault_path, name FROM vaults WHERE is_active = 1 ORDER BY updated_at_ms DESC LIMIT 1'
+      )
+      .get() as { vault_id: string; vault_path: string; name: string } | undefined
+
+    const recoveryKeyFiles = findBackupRecoveryKeyFiles(db, vaultRow)
+    const recoveryKeyIds = new Set(recoveryKeyFiles.map((file) => file.fileLocationId))
+    const excludedShas = Array.from(
+      new Set([
+        ...(vaultRow
+          ? this.catalog.getBackupRepository().listExcludedVaultCopySha256s(vaultRow.vault_id)
+          : []),
+        ...recoveryKeyFiles.flatMap((file) => (file.sha256 ? [file.sha256] : []))
+      ])
+    ).sort()
+    const excludedSet = new Set(excludedShas)
+
+    const vaultCopies = vaultRow
+      ? (
+          db
+            .prepare(
+              `SELECT lower(sha256) AS sha256, byte_size, relative_path, manifest_relative_path
+               FROM vault_copies
+               WHERE vault_id = ?
+               ORDER BY sha256 ASC, relative_path ASC`
+            )
+            .all(vaultRow.vault_id) as Array<{
+            sha256: string
+            byte_size: number
+            relative_path: string
+            manifest_relative_path: string
+          }>
+        ).filter((row) => !excludedSet.has(row.sha256))
+      : []
+
+    const fileRows = (
+      db
+        .prepare(
+          `SELECT
+             fl.id AS file_location_id,
+             fl.original_path AS original_path,
+             fl.category AS category,
+             COALESCE(fl.media_kind, fl.category) AS media_kind,
+             d.byte_size AS byte_size,
+             d.filesystem_mtime_ms AS filesystem_mtime_ms,
+             LOWER(COALESCE(h.sha256, '')) AS sha256
+           FROM file_locations fl
+           JOIN discovery_observations d ON d.file_location_id = fl.id AND d.is_current = 1
+           LEFT JOIN hash_observations h
+             ON h.discovery_observation_id = d.id
+            AND h.is_active = 1
+           ORDER BY fl.id ASC`
+        )
+        .all() as Array<{
+        file_location_id: number
+        original_path: string
+        category: string
+        media_kind: string
+        byte_size: number
+        filesystem_mtime_ms: number | null
+        sha256: string
+      }>
+    ).filter(
+      (row) => !recoveryKeyIds.has(String(row.file_location_id)) && !excludedSet.has(row.sha256)
+    )
+
+    const existingTables = new Set(
+      (
+        db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{
+          name: string
+        }>
+      ).map((r) => r.name)
+    )
+
+    const safeAll = <T>(tableName: string, sql: string): T[] => {
+      if (!existingTables.has(tableName)) return []
+      return db.prepare(sql).all() as T[]
+    }
+
+    const annotationsJournalPath = join(this.userDataDir, 'annotations', 'review-journal.jsonl')
+    let journalDigest: { size: number; sha256: string } | null = null
+    if (existsSync(annotationsJournalPath)) {
+      try {
+        const buf = readFileSync(annotationsJournalPath)
+        journalDigest = {
+          size: buf.length,
+          sha256: createHash('sha256').update(buf).digest('hex')
+        }
+      } catch {
+        journalDigest = null
+      }
+    }
+
+    const journalOpsRow = safeAll<{ cnt: number; max_seq: number }>(
+      'journal_operations',
+      'SELECT COUNT(*) AS cnt, COALESCE(MAX(entry_seq), 0) AS max_seq FROM journal_operations'
+    )[0]
+    const journalCheckpointRow = safeAll<{ last_applied_seq: number }>(
+      'journal_checkpoints',
+      'SELECT last_applied_seq FROM journal_checkpoints WHERE singleton_id = 1'
+    )[0]
+
+    const metadataDigest = {
+      annotations: safeAll(
+        'photo_annotations',
+        'SELECT file_location_id, rating, flag, version, updated_at_ms FROM photo_annotations WHERE is_current = 1 ORDER BY file_location_id ASC'
+      ),
+      collections: safeAll(
+        'collections',
+        'SELECT id, name, updated_at_ms FROM collections ORDER BY id ASC'
+      ),
+      collectionMembers: safeAll(
+        'collection_memberships',
+        'SELECT collection_id, file_location_id, updated_at_ms FROM collection_memberships WHERE is_current = 1 ORDER BY collection_id ASC, file_location_id ASC'
+      ),
+      docExtractions: safeAll(
+        'document_extractions',
+        'SELECT file_location_id, content_sha256, extraction_status, extracted_char_count, extracted_at_ms FROM document_extractions WHERE is_current = 1 ORDER BY file_location_id ASC'
+      ),
+      docOcr: safeAll(
+        'document_ocr_extractions',
+        'SELECT file_location_id, content_sha256, ocr_status, extracted_char_count, extracted_at_ms FROM document_ocr_extractions WHERE is_current = 1 ORDER BY file_location_id ASC'
+      ),
+      docClassifications: safeAll(
+        'document_classifications',
+        'SELECT file_location_id, content_sha256, purpose_status, origin_status, is_clutter_candidate, has_personal_veto, created_at_ms FROM document_classifications WHERE is_current = 1 ORDER BY file_location_id ASC'
+      ),
+      docOverrides: safeAll(
+        'document_classification_overrides',
+        'SELECT file_location_id, content_sha256, clutter_override, override_version, updated_at_ms FROM document_classification_overrides WHERE is_current = 1 ORDER BY file_location_id ASC'
+      ),
+      savedEvents: safeAll(
+        'saved_events',
+        'SELECT id, name, date_from, date_to, updated_at_ms FROM saved_events ORDER BY id ASC'
+      ),
+      savedPlaces: safeAll(
+        'saved_places',
+        'SELECT id, name, updated_at_ms FROM saved_places ORDER BY id ASC'
+      ),
+      photoUserPlaces: safeAll(
+        'photo_user_places',
+        'SELECT file_location_id, place_id, place_label, updated_at_ms FROM photo_user_places ORDER BY file_location_id ASC'
+      )
+    }
+
+    const payload = {
+      version: 1,
+      activeVault: vaultRow ?? null,
+      excludedShas,
+      vaultCopies,
+      fileRows,
+      journalDigest,
+      journalOps: journalOpsRow ?? null,
+      journalCheckpointSeq: journalCheckpointRow?.last_applied_seq ?? 0,
+      metadataDigest
+    }
+
+    return createHash('sha256').update(JSON.stringify(payload)).digest('hex')
+  }
+
+  public setVaultCopyExclusion(input: {
+    readonly sha256: string
+    readonly excluded: boolean
+    readonly fileName?: string
+  }): { readonly excluded: boolean; readonly sha256: string } {
+    const db = this.catalog.getRawDb()
+    const vaultRow = db
+      .prepare(
+        'SELECT vault_id FROM vaults WHERE is_active = 1 ORDER BY updated_at_ms DESC LIMIT 1'
+      )
+      .get() as { vault_id: string } | undefined
+    if (!vaultRow) {
+      throw new Error('No active library copy folder is configured yet.')
+    }
+    const normalizedSha = input.sha256.trim().toLowerCase()
+    this.catalog.getBackupRepository().setVaultCopyExclusion({
+      vaultId: vaultRow.vault_id,
+      sha256: normalizedSha,
+      excluded: input.excluded,
+      fileName: input.fileName
+    })
+    return {
+      excluded: input.excluded,
+      sha256: normalizedSha
+    }
+  }
+
+  public getDestinationStatuses(): BackupDestinationStatus[] {
+    const repo = this.catalog.getBackupRepository()
+    const destinations = repo.listDestinations({ enabledOnly: true })
+    const currentFingerprint = this.computeCurrentLibraryFingerprint()
+
+    return destinations.map((dest) => {
+      const deviceMismatchReason =
+        dest.kind === 'local_fs'
+          ? checkUsbDeviceMismatchReason(dest, {
+              userDataDir: this.userDataDir,
+              detectDriveInfo: this.detectDriveInfo
+            })
+          : null
+      let available: boolean
+      try {
+        available = deviceMismatchReason ? false : this.checkDestinationAvailable(dest)
+      } catch {
+        available = false
+      }
+
+      const described = describeBackupDestinationLocation(dest, {
+        detectDriveInfo: this.detectDriveInfo,
+        isConnected: available
+      })
+
+      const latestJob =
+        repo.listJobs({ destinationId: dest.id, limit: 1, offset: 0 }).items[0] ?? null
+
+      let freshnessStatus: BackupFreshnessStatus
+      if (dest.kind !== 'google_drive' && !described.isConnected) {
+        freshnessStatus = 'disconnected'
+      } else if (!dest.lastVerifiedSnapshotId || !dest.lastVerifiedAtMs) {
+        freshnessStatus = 'never_backed_up'
+      } else if (!dest.lastVerifiedFingerprint) {
+        freshnessStatus = 'unknown'
+      } else if (dest.lastVerifiedFingerprint === currentFingerprint) {
+        freshnessStatus = 'up_to_date'
+      } else {
+        freshnessStatus = 'changes_to_back_up'
+      }
+
+      return {
+        destinationId: dest.id,
+        name: dest.name,
+        kind: dest.kind,
+        targetPath: dest.targetPath,
+        encryptionMode: dest.encryptionMode,
+        locationType: described.locationType,
+        displayLabel: described.displayLabel,
+        folderName: described.folderName,
+        driveLetter: described.driveLetter,
+        driveLabel: described.driveLabel,
+        isConnected: described.isConnected,
+        freshnessStatus,
+        lastVerifiedSnapshotId: dest.lastVerifiedSnapshotId,
+        lastVerifiedAtMs: dest.lastVerifiedAtMs,
+        latestJobId: latestJob?.id ?? null,
+        latestJobStatus: latestJob?.status ?? null,
+        latestJobErrorCode: latestJob?.errorCode ?? null,
+        latestJobErrorMessage: latestJob?.errorMessage ?? null,
+        deviceMismatchReason
+      }
+    })
+  }
+
+  public recordSnapshotVerification(input: {
+    readonly destinationKind: 'local_fs' | 'google_drive'
+    readonly targetPath: string
+    readonly snapshotId: string
+    readonly repositoryId?: string | null
+    readonly verifiedAtMs?: number
+  }): number {
+    const verifiedAtMs = input.verifiedAtMs ?? Date.now()
+    const repo = this.catalog.getBackupRepository()
+    const destinations = repo.listDestinations({ enabledOnly: true })
+    const normalizedTarget =
+      input.destinationKind === 'local_fs'
+        ? resolve(input.targetPath).toLowerCase()
+        : input.targetPath.trim()
+
+    for (const dest of destinations) {
+      if (!dest.targetPath) continue
+      const matches =
+        input.destinationKind === 'google_drive'
+          ? dest.kind === 'google_drive' && dest.targetPath.trim() === normalizedTarget
+          : (dest.kind === 'local_fs' || dest.kind === 'drive_for_desktop') &&
+            resolve(dest.targetPath).toLowerCase() === normalizedTarget
+      if (!matches) continue
+      repo.recordSnapshotVerificationAtomically({
+        destinationId: dest.id,
+        snapshotId: input.snapshotId,
+        repositoryId: input.repositoryId,
+        verifiedAtMs
+      })
+    }
+    return verifiedAtMs
   }
 
   // ---------------------------------------------------------------------------
@@ -475,6 +911,16 @@ export class BackupCoordinator {
       return false
     }
     if (!dest.targetPath) {
+      return false
+    }
+
+    if (
+      dest.kind === 'local_fs' &&
+      checkUsbDeviceMismatchReason(dest, {
+        userDataDir: this.userDataDir,
+        detectDriveInfo: this.detectDriveInfo
+      }) !== null
+    ) {
       return false
     }
 
@@ -595,8 +1041,19 @@ export class BackupCoordinator {
     if (!dest.isEnabled) {
       throw new Error(`Backup destination "${dest.name}" is disabled`)
     }
+    if (dest.encryptionMode === 'aes-256-gcm-v1') {
+      const effectiveSecret =
+        options?.recoverySecret?.trim() ||
+        this.secretCache.get(dest.id)?.trim() ||
+        this.getRecoverySecret?.(dest)?.trim() ||
+        this.recoverySecret?.trim()
+      if (!effectiveSecret) {
+        throw new Error('A recovery key is required before starting an encrypted backup.')
+      }
+    }
 
     const snapshotId = options?.snapshotId ?? generateSnapshotId()
+    const snapshotFingerprint = this.computeCurrentLibraryFingerprint()
     const available = this.checkDestinationAvailable(dest)
     if (!available) {
       const queued = repo.createJob({
@@ -605,7 +1062,8 @@ export class BackupCoordinator {
         repositoryId: dest.repositoryId,
         status: 'queued_destination_unavailable',
         pauseReason: 'destination_unavailable',
-        stagingDir: null
+        stagingDir: null,
+        lastVerifiedFingerprint: snapshotFingerprint
       })
       this.emitProgress(queued)
       return queued
@@ -622,6 +1080,7 @@ export class BackupCoordinator {
         repositoryId: dest.repositoryId,
         status: 'capturing',
         stagingDir,
+        lastVerifiedFingerprint: snapshotFingerprint,
         startedAtMs: Date.now()
       })
 
@@ -931,6 +1390,7 @@ export class BackupCoordinator {
         const newJobId = randomUUID()
         const newSnapshotId = options?.snapshotId ?? generateSnapshotId()
         const newStagingDir = this.getJobStagingDir(newJobId)
+        const replacementFingerprint = this.computeCurrentLibraryFingerprint()
         const replacement = repo.createJob({
           id: newJobId,
           destinationId: dest.id,
@@ -938,6 +1398,7 @@ export class BackupCoordinator {
           repositoryId: dest.repositoryId,
           status: 'capturing',
           stagingDir: newStagingDir,
+          lastVerifiedFingerprint: replacementFingerprint,
           abandonedFromJobId: job.id,
           startedAtMs: Date.now()
         })
@@ -1022,6 +1483,14 @@ export class BackupCoordinator {
             repo.updateDestination(dest.id, { repositoryId })
           }
         },
+        onPlanReady: (plan: { totalObjectCount: number; totalLogicalBytes: number }) => {
+          const runningJob = repo.updateJobState(initialJob.id, {
+            status: 'running',
+            totalObjectCount: plan.totalObjectCount,
+            totalLogicalBytes: plan.totalLogicalBytes
+          })
+          this.emitProgress(runningJob)
+        },
         onChunkVerified: (chunk: BackupChunkRef, action: 'written' | 'reused') => {
           if (!verifiedChunkIds.has(chunk.objectId)) {
             verifiedChunkIds.add(chunk.objectId)
@@ -1063,8 +1532,6 @@ export class BackupCoordinator {
         if (verifiedStaging) {
           result = await resumeBackupWithTransport({ ...sharedOptions, transport }, verifiedStaging)
         } else {
-          const runningJob = repo.updateJobState(initialJob.id, { status: 'running' })
-          this.emitProgress(runningJob)
           result = await this.captureGuard.runExclusive(() =>
             runBackupWithTransport({ ...sharedOptions, transport }, hooks)
           )
@@ -1077,8 +1544,6 @@ export class BackupCoordinator {
         if (verifiedStaging) {
           result = await resumeLocalBackupFromStaging(localOptions, verifiedStaging, hooks)
         } else {
-          const runningJob = repo.updateJobState(initialJob.id, { status: 'running' })
-          this.emitProgress(runningJob)
           result = await this.captureGuard.runExclusive(() => runLocalBackup(localOptions, hooks))
         }
       }
@@ -1154,6 +1619,17 @@ export class BackupCoordinator {
         return paused
       }
 
+      if (classifiedCode === 'destination_rate_limited') {
+        const paused = repo.updateJobState(initialJob.id, {
+          status: 'paused',
+          pauseReason: 'provider_quota',
+          errorCode: 'destination_rate_limited',
+          errorMessage: message
+        })
+        this.emitProgress(paused)
+        return paused
+      }
+
       if (classifiedCode === 'destination_access_denied') {
         const paused = repo.updateJobState(initialJob.id, {
           status: 'paused',
@@ -1192,6 +1668,7 @@ export class BackupCoordinator {
       totalLogicalBytes: result.totalLogicalBytes,
       totalStoredBytes: result.totalStoredBytes,
       manifestSha256: result.manifestSha256,
+      lastVerifiedFingerprint: initialJob.lastVerifiedFingerprint ?? null,
       completedAtMs: Date.now()
     })
     this.emitProgress(completed)

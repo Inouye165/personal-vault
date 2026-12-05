@@ -20,6 +20,7 @@ import {
   GetDuplicateGroupMembersResponseSchema,
   SetDuplicateReviewRequestSchema,
   SetDuplicateReviewResponseSchema,
+  SelectVaultDirectoryRequestSchema,
   SelectVaultDirectoryResponseSchema,
   InitializeVaultRequestSchema,
   InitializeVaultResponseSchema,
@@ -236,10 +237,16 @@ export interface IpcHandlerOptions {
   readonly googleDriveAuth?: GoogleDriveAuthService
   readonly updateCoordinator?: UpdateCoordinator
   readonly userDataDir?: string
+  readonly isRecoveredLibrary?: boolean
+  readonly recoveredLibraryLabel?: string | null
+  readonly recoveredBackupDateMs?: number | null
   readonly getMainWindow?: () => BrowserWindow | null
   readonly selectDocSemanticModelDirectory?: () => Promise<string | null>
   readonly selectDirectories?: () => Promise<{ cancelled: boolean; filePaths: string[] }>
-  readonly selectVaultDirectory?: () => Promise<{ cancelled: boolean; filePaths: string[] }>
+  readonly selectVaultDirectory?: (options?: {
+    title?: string
+    defaultPath?: string
+  }) => Promise<{ cancelled: boolean; filePaths: string[] }>
   readonly selectDirectory?: () => Promise<string | null>
   readonly selectOcrModelDirectory?: () => Promise<string | null>
   readonly selectExportDestinationDirectory?: () => Promise<{
@@ -279,6 +286,9 @@ export function registerIpcHandlers({
   googleDriveAuth,
   updateCoordinator,
   userDataDir,
+  isRecoveredLibrary = false,
+  recoveredLibraryLabel = null,
+  recoveredBackupDateMs = null,
   getMainWindow,
   selectDirectories,
   selectDocSemanticModelDirectory,
@@ -323,7 +333,10 @@ export function registerIpcHandlers({
       name: 'Personal Vault',
       version: app.getVersion(),
       platform: process.platform,
-      isPackaged: app.isPackaged
+      isPackaged: app.isPackaged,
+      isRecoveredLibrary,
+      recoveredLibraryLabel,
+      recoveredBackupDateMs
     })
     if (!result.success) throw new Error(`Invalid AppInfo in main process: ${result.error}`)
     return result.data
@@ -610,35 +623,45 @@ export function registerIpcHandlers({
   // Stage 4: Vault & Verified Import Handlers
   // ==========================================
 
-  handle(IPC_CHANNELS.VAULT_SELECT_DIRECTORY, async (): Promise<SelectVaultDirectoryResponse> => {
-    const dialogFn =
-      selectVaultDirectory ||
-      (async () => {
-        const win = getMainWindow ? getMainWindow() : null
-        return win
-          ? dialog.showOpenDialog(win, {
-              title: 'Select Vault Storage Directory',
-              properties: ['openDirectory', 'createDirectory']
-            })
-          : dialog.showOpenDialog({
-              title: 'Select Vault Storage Directory',
-              properties: ['openDirectory', 'createDirectory']
-            })
-      })
+  handle(
+    IPC_CHANNELS.VAULT_SELECT_DIRECTORY,
+    async (raw?: unknown): Promise<SelectVaultDirectoryResponse> => {
+      let title = 'Choose a folder for your photo copies'
+      let defaultPath: string | undefined
+      if (raw !== undefined) {
+        const parsedReq = validatePayload(SelectVaultDirectoryRequestSchema, raw)
+        if (!parsedReq.success) {
+          throw new Error(`Invalid selectVaultDirectory request: ${parsedReq.error}`)
+        }
+        if (parsedReq.data.title) title = parsedReq.data.title
+        if (parsedReq.data.defaultPath) defaultPath = parsedReq.data.defaultPath
+      }
+      const dialogFn =
+        selectVaultDirectory ||
+        (async (opts?: { title?: string; defaultPath?: string }) => {
+          const win = getMainWindow ? getMainWindow() : null
+          const openOpts: Electron.OpenDialogOptions = {
+            title: opts?.title ?? 'Choose a folder for your photo copies',
+            ...(opts?.defaultPath ? { defaultPath: opts.defaultPath } : {}),
+            properties: ['openDirectory', 'createDirectory']
+          }
+          return win ? dialog.showOpenDialog(win, openOpts) : dialog.showOpenDialog(openOpts)
+        })
 
-    const dialogResult = await dialogFn()
-    const cancelled =
-      'canceled' in dialogResult
-        ? (dialogResult as { canceled: boolean }).canceled
-        : (dialogResult as { cancelled: boolean }).cancelled
-    const filePaths = dialogResult.filePaths
-    const selectedDirectory = !cancelled && filePaths.length > 0 ? filePaths[0] : null
-    const validated = validatePayload(SelectVaultDirectoryResponseSchema, { selectedDirectory })
-    if (!validated.success) {
-      throw new Error(`Invalid outgoing SelectVaultDirectoryResponse in main: ${validated.error}`)
+      const dialogResult = await dialogFn({ title, defaultPath })
+      const cancelled =
+        'canceled' in dialogResult
+          ? (dialogResult as { canceled: boolean }).canceled
+          : (dialogResult as { cancelled: boolean }).cancelled
+      const filePaths = dialogResult.filePaths
+      const selectedDirectory = !cancelled && filePaths.length > 0 ? filePaths[0] : null
+      const validated = validatePayload(SelectVaultDirectoryResponseSchema, { selectedDirectory })
+      if (!validated.success) {
+        throw new Error(`Invalid outgoing SelectVaultDirectoryResponse in main: ${validated.error}`)
+      }
+      return validated.data
     }
-    return validated.data
-  })
+  )
 
   handle(IPC_CHANNELS.VAULT_INITIALIZE, (raw: unknown): InitializeVaultResponse => {
     if (updateCoordinator?.isInstallPending()) {

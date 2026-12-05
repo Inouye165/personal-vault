@@ -47,6 +47,7 @@ import { BackupCoordinator } from './services/backup/coordinator'
 import { GoogleDriveAuthService } from './services/backup/google-drive-auth'
 import { RestoreIncompleteError } from './services/backup/errors'
 import { inspectRestoredProfileStatus } from './services/backup/restore'
+import { formatRecoveredLibraryLabel } from './services/backup/location-info'
 import { withProfileStartupCoordination } from './services/backup/catalog-recovery'
 import { createElectronUpdaterAdapter, UpdateCoordinator } from './services/updater'
 import { AppWorkerBudget } from './services/worker-budget'
@@ -127,8 +128,14 @@ let videoPlaybackCoordinator: VideoPlaybackCoordinator | null = null
 let videoMediaReconciler: VideoMediaReconciler | null = null
 let disposeScanVideoReconcile: (() => void) | null = null
 
-function createWindow(): BrowserWindow {
+function createWindow(
+  isRecoveredLibrary = false,
+  recoveredLibraryLabel: string | null = null
+): BrowserWindow {
   logStartup('createWindow: initializing BrowserWindow')
+  const windowTitle = isRecoveredLibrary
+    ? `Personal Vault — ${recoveredLibraryLabel || 'Recovered Library'}`
+    : 'Personal Vault'
   const window = new BrowserWindow({
     width: 1200,
     height: 800,
@@ -136,7 +143,7 @@ function createWindow(): BrowserWindow {
     minHeight: 480,
     show: false,
     autoHideMenuBar: true,
-    title: 'Personal Vault',
+    title: windowTitle,
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
       sandbox: true,
@@ -365,6 +372,11 @@ if (!app.requestSingleInstanceLock()) {
           `Refusing startup: restored profile at "${userDataDir}" is ${restoreStatus.status}${restoreStatus.reason ? ` (${restoreStatus.reason})` : ''}`
         )
       }
+      const isRecoveredLibrary = restoreStatus.status === 'complete'
+      const recoveredBackupDateMs = isRecoveredLibrary ? (restoreStatus.backupDateMs ?? null) : null
+      const recoveredLibraryLabel = isRecoveredLibrary
+        ? formatRecoveredLibraryLabel(recoveredBackupDateMs)
+        : null
       const openedCatalog = await withProfileStartupCoordination(userDataDir, async () => {
         const catalogPath = join(userDataDir, 'vault-catalog.db')
         logStartup(`Opening catalog at ${catalogPath}`)
@@ -736,16 +748,21 @@ if (!app.requestSingleInstanceLock()) {
         googleDriveAuth,
         updateCoordinator,
         userDataDir,
+        isRecoveredLibrary,
+        recoveredLibraryLabel,
+        recoveredBackupDateMs,
         getMainWindow: () => mainWindow
       })
       logStartup('registerIpcHandlers completed')
 
-      createWindow()
+      createWindow(isRecoveredLibrary, recoveredLibraryLabel)
       updateCoordinator.scheduleStartupCheck()
 
       app.on('activate', () => {
         logStartup('app activate event')
-        if (BrowserWindow.getAllWindows().length === 0) createWindow()
+        if (BrowserWindow.getAllWindows().length === 0) {
+          createWindow(isRecoveredLibrary, recoveredLibraryLabel)
+        }
       })
     })
     .catch((err) => {

@@ -7,6 +7,7 @@
  */
 
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { dirname, join, normalize, resolve } from 'node:path'
 import { BackupRepositoryIdentityV1Schema } from '../../../shared/validation/backup-schemas'
 import { canonicalizeWithAncestorPolicySync, JournalSecurityError } from '../annotations/journal'
@@ -26,6 +27,33 @@ export interface ValidateBackupStagingDirParams {
   readonly userDataDir: string
   readonly sourceRoots: readonly string[]
   readonly vaultRoots: readonly string[]
+}
+
+function isIsolatedProfileUserDataDir(userDataDir: string | undefined): boolean {
+  if (!userDataDir) return false
+  if (process.env.PV_RESTORED_LIBRARIES_ROOT?.trim()) return true
+  const resolved = resolve(userDataDir).toLowerCase()
+  const appData = process.env.APPDATA?.trim().toLowerCase()
+  const localAppData = process.env.LOCALAPPDATA?.trim().toLowerCase()
+  if (appData && resolved.startsWith(appData)) return false
+  if (localAppData && resolved.startsWith(localAppData)) return false
+  return true
+}
+
+/**
+ * Computes the default local folder path where Personal Vault stores its verified library copies.
+ */
+export function computeRecommendedCopyFolderPath(
+  userDataDir: string | undefined,
+  documentsDir?: string | null
+): string {
+  if (userDataDir && isIsolatedProfileUserDataDir(userDataDir)) {
+    return join(dirname(resolve(userDataDir)), 'vault')
+  }
+  if (documentsDir && documentsDir.trim().length > 0) {
+    return join(documentsDir, 'Personal Vault')
+  }
+  return join(homedir(), 'Documents', 'Personal Vault')
 }
 
 function assertNoSymlinkOrJunctionInChain(targetPath: string, label: string): void {

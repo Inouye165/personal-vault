@@ -72,6 +72,10 @@ export interface RunLocalBackupOptions {
   readonly appPath?: string | null
   readonly isPackaged?: boolean
   readonly onRepositoryResolved?: (repositoryId: string) => void
+  readonly onPlanReady?: (plan: {
+    readonly totalObjectCount: number
+    readonly totalLogicalBytes: number
+  }) => void
   readonly onChunkVerified?: (chunk: BackupChunkRef, action: 'written' | 'reused') => void
 }
 
@@ -857,6 +861,29 @@ async function executeTransferFromStaging(
   }
 
   const sm = captured.stagingManifest
+  const countFileChunks = (byteSize: number): number =>
+    byteSize === 0 ? 0 : Math.max(1, Math.ceil(byteSize / BACKUP_CHUNK_SIZE_BYTES))
+  let plannedObjectCount = countFileChunks(sm.catalog.byteSize)
+  let plannedLogicalBytes = sm.catalog.byteSize
+  if (sm.annotations) {
+    plannedObjectCount += countFileChunks(sm.annotations.ownerMarkerByteSize)
+    plannedObjectCount += countFileChunks(sm.annotations.journalByteSize)
+    plannedLogicalBytes += sm.annotations.ownerMarkerByteSize + sm.annotations.journalByteSize
+  }
+  if (sm.vault) {
+    plannedObjectCount += countFileChunks(sm.vault.identityByteSize)
+    plannedLogicalBytes += sm.vault.identityByteSize
+    for (const copy of sm.vault.copies) {
+      plannedObjectCount += countFileChunks(copy.byteSize)
+      plannedObjectCount += countFileChunks(copy.manifestByteSize)
+      plannedLogicalBytes += copy.byteSize + copy.manifestByteSize
+    }
+  }
+  options.onPlanReady?.({
+    totalObjectCount: plannedObjectCount,
+    totalLogicalBytes: plannedLogicalBytes
+  })
+
   const catalogFile = await processFileInChunks(
     ctx,
     join(captured.canonicalStagingDir, sm.catalog.stagedRelativePath),

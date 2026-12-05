@@ -5,6 +5,7 @@ export function useScanJobs() {
   const [job, setJob] = useState<ScanJobProgress | null>(null)
   const [selectedRoots, setSelectedRoots] = useState<string[]>([])
   const [actionError, setActionError] = useState<string | null>(null)
+  const [isStarting, setIsStarting] = useState(false)
 
   useEffect(() => {
     let active = true
@@ -61,6 +62,7 @@ export function useScanJobs() {
   const startScan = useCallback(async () => {
     const api = window.api
     if (!api || selectedRoots.length === 0) return
+    setIsStarting(true)
     setActionError(null)
     try {
       const res = await api.startScan({ roots: selectedRoots })
@@ -72,6 +74,8 @@ export function useScanJobs() {
       }
     } catch (err) {
       setActionError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setIsStarting(false)
     }
   }, [selectedRoots])
 
@@ -141,6 +145,7 @@ export function useScanJobs() {
     job,
     selectedRoots,
     actionError,
+    isStarting,
     selectRoots,
     startScan,
     pauseScan,
