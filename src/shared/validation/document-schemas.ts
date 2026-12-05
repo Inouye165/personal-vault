@@ -149,6 +149,17 @@ export type DocumentPreviewPayload = z.infer<typeof DocumentPreviewPayloadSchema
 export const GetDocumentPreviewResponseSchema = z.object({
   preview: DocumentPreviewPayloadSchema.nullable()
 })
+
+export const GetDocumentTileResponseSchema = z.object({
+  image: z
+    .string()
+    .max(500_000)
+    .regex(/^data:image\/png;base64,[A-Za-z0-9+/]+={0,2}$/)
+    .nullable(),
+  text: z.string().max(220).nullable()
+})
+
+export type GetDocumentTileResponse = z.infer<typeof GetDocumentTileResponseSchema>
 export type GetDocumentPreviewResponse = z.infer<typeof GetDocumentPreviewResponseSchema>
 
 export const ExtractSelectedDocumentsRequestSchema = z.object({

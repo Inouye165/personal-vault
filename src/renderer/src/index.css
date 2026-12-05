@@ -4621,10 +4621,26 @@ select:focus-visible {
   --document-ink: var(--accent-primary);
   display: grid;
   place-items: center;
-  min-height: 9.5rem;
-  padding: 0.875rem;
+  height: 9.5rem;
+  padding: 0.6rem;
   background: color-mix(in srgb, var(--document-ink) 7%, var(--bg-surface));
   border-bottom: 1px solid var(--border-subtle);
+}
+
+.document-thumbnail-image {
+  display: block;
+  max-width: 100%;
+  max-height: 8.3rem;
+  object-fit: contain;
+  box-shadow: var(--shadow-sm);
+}
+
+.document-thumbnail-page.is-placeholder {
+  width: auto;
+  height: auto;
+  box-shadow: none;
+  border: 0;
+  background: transparent;
 }
 
 .document-thumbnail[data-file-kind='pdf'] {

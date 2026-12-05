@@ -809,24 +809,6 @@ export function DocumentsPanel({ scanJobs }: { readonly scanJobs?: ScanJobsPanel
                     <List size={16} aria-hidden="true" /> List
                   </button>
                 </div>
-                {documentView === 'gallery' &&
-                  !isJobRunning &&
-                  !isJobPausedOrInterrupted &&
-                  docs.items.some(
-                    (doc) =>
-                      doc.extractionStatus === 'not_extracted' || doc.extractionStatus === 'stale'
-                  ) && (
-                    <button
-                      type="button"
-                      className="btn btn-secondary"
-                      title="Read text on this computer so it can appear in the gallery"
-                      onClick={() =>
-                        void docs.startScopeExtraction(hasActiveFilter ? 'filtered' : 'all')
-                      }
-                    >
-                      Prepare text previews
-                    </button>
-                  )}
               </div>
               <ul
                 className={'documents-list documents-list--' + documentView}
@@ -873,27 +855,29 @@ export function DocumentsPanel({ scanJobs }: { readonly scanJobs?: ScanJobsPanel
                 })}
               </ul>
 
-              <div className="documents-pagination">
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  disabled={docs.offset === 0 || docs.isLoading}
-                  onClick={() => docs.goToPage(docs.offset - docs.limit)}
-                >
-                  Previous
-                </button>
-                <span className="documents-page-indicator">
-                  Page {currentPage} of {totalPages}
-                </span>
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  disabled={docs.offset + docs.limit >= docs.totalCount || docs.isLoading}
-                  onClick={() => docs.goToPage(docs.offset + docs.limit)}
-                >
-                  Next
-                </button>
-              </div>
+              {(totalPages > 1 || docs.offset > 0) && (
+                <div className="documents-pagination">
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    disabled={docs.offset === 0 || docs.isLoading}
+                    onClick={() => docs.goToPage(docs.offset - docs.limit)}
+                  >
+                    Previous
+                  </button>
+                  <span className="documents-page-indicator">
+                    Page {currentPage} of {totalPages}
+                  </span>
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    disabled={docs.offset + docs.limit >= docs.totalCount || docs.isLoading}
+                    onClick={() => docs.goToPage(docs.offset + docs.limit)}
+                  >
+                    Next
+                  </button>
+                </div>
+              )}
             </div>
           )}
 

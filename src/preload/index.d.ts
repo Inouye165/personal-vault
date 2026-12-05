@@ -138,6 +138,7 @@ import type {
   GetDocumentExtensionFacetsResponse,
   GetDocumentPreviewRequest,
   GetDocumentPreviewResponse,
+  GetDocumentTileResponse,
   ExtractSelectedDocumentsRequest,
   StartDocumentExtractionRequest,
   DocumentExtractionProgressDto,
@@ -308,6 +309,7 @@ export interface VaultApi {
     request?: GetDocumentExtensionFacetsRequest
   ) => Promise<GetDocumentExtensionFacetsResponse>
   getDocumentPreview: (request: GetDocumentPreviewRequest) => Promise<GetDocumentPreviewResponse>
+  getDocumentTile: (request: GetDocumentPreviewRequest) => Promise<GetDocumentTileResponse>
   extractSelectedDocuments: (
     request: ExtractSelectedDocumentsRequest
   ) => Promise<DocumentExtractionProgressDto>

@@ -199,6 +199,7 @@ import {
   GetDocumentExtensionFacetsResponseSchema,
   GetDocumentPreviewRequestSchema,
   GetDocumentPreviewResponseSchema,
+  GetDocumentTileResponseSchema,
   ExtractSelectedDocumentsRequestSchema,
   StartDocumentExtractionRequestSchema,
   DocumentExtractionProgressSchema,
@@ -344,6 +345,7 @@ import {
   type GetDocumentExtensionFacetsResponse,
   type GetDocumentPreviewRequest,
   type GetDocumentPreviewResponse,
+  type GetDocumentTileResponse,
   type ExtractSelectedDocumentsRequest,
   type StartDocumentExtractionRequest,
   type DocumentExtractionProgressDto,
@@ -1489,6 +1491,12 @@ const api: VaultApi = {
       throw new Error(`Invalid getDocumentPreview response from main: ${result.error}`)
     }
     return result.data
+  },
+
+  async getDocumentTile(request: GetDocumentPreviewRequest): Promise<GetDocumentTileResponse> {
+    const parsed = GetDocumentPreviewRequestSchema.parse(request)
+    const raw = await ipcRenderer.invoke(IPC_CHANNELS.DOCUMENTS_GET_TILE, parsed)
+    return GetDocumentTileResponseSchema.parse(raw)
   },
 
   async extractSelectedDocuments(

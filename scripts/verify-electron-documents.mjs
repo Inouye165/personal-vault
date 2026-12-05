@@ -338,12 +338,21 @@ async function main() {
       `!document.body.textContent.includes('synthetic_photo.jpg')`
     )
     record('Documents tab displays 9 cataloged documents and excludes photo', photoExcluded)
+    await evaluate(`
+      document.querySelector('.documents-list--gallery')?.scrollIntoView({ block: 'start' })
+    `)
+    await waitForCondition(
+      evaluate,
+      `[...document.querySelectorAll('.documents-list--gallery .document-thumbnail-image')].some(img => img.complete && img.naturalWidth > 0)`,
+      15000
+    )
+    record('At least one real PDF cover loads in the gallery', true)
     const galleryAndList = await evaluate(`
       (() => {
         const gallery = document.querySelector('.documents-list--gallery');
         const listButton = [...document.querySelectorAll('[aria-label="Document view"] button')]
           .find(button => button.textContent?.trim() === 'List');
-        if (!gallery?.querySelector('.document-thumbnail-type') || !listButton) return false;
+        if (!gallery || !listButton) return false;
         listButton.click();
         return true;
       })()

@@ -86,6 +86,45 @@ describe('Stage 7A — DocumentsPanel UI', () => {
     })
   })
 
+  it('shows a PDF cover and plain-text excerpt without preparing documents first', async () => {
+    vi.stubGlobal(
+      'IntersectionObserver',
+      class {
+        constructor(private readonly onIntersect: IntersectionObserverCallback) {}
+        observe() {
+          this.onIntersect([{ isIntersecting: true } as IntersectionObserverEntry], this as never)
+        }
+        disconnect() {}
+      }
+    )
+    const image =
+      'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j56sAAAAASUVORK5CYII='
+    const getDocumentTile = vi
+      .fn()
+      .mockResolvedValueOnce({ image, text: null })
+      .mockResolvedValueOnce({ image: null, text: 'Weekend plans' })
+    window.api = {
+      getDocumentsPage: vi.fn().mockResolvedValue({
+        items: [
+          makeDoc(),
+          makeDoc({ fileLocationId: 2, fileName: 'plans.txt', extension: '.txt' })
+        ],
+        totalCount: 2,
+        offset: 0,
+        limit: 50
+      }),
+      getDocumentExtensionFacets: vi.fn().mockResolvedValue({ items: [], totalCount: 0 }),
+      getDocumentTile
+    } as unknown as typeof window.api
+
+    render(<DocumentsPanel />)
+    expect(await screen.findByText('Weekend plans')).toBeVisible()
+    expect(
+      screen.getByRole('button', { name: /tax_receipt_2025\.pdf/ }).querySelector('img')
+    ).toHaveAttribute('src', image)
+    expect(screen.queryByRole('button', { name: 'Prepare text previews' })).not.toBeInTheDocument()
+  })
+
   it('renders already-cataloged documents with honest Not extracted yet status and upcoming Stage 7 notice', async () => {
     const doc1 = makeDoc()
     const detail1: DocumentDetailItem = {

@@ -25,6 +25,8 @@ import {
   GetDocumentOcrStateResponseSchema,
   GetDocumentPreviewRequestSchema,
   GetDocumentPreviewResponseSchema,
+  GetDocumentTileResponseSchema,
+  type GetDocumentTileResponse,
   GetDocumentsPageRequestSchema,
   GetDocumentsPageResponseSchema,
   IndexSelectedDocumentsRequestSchema,
@@ -39,6 +41,9 @@ import {
 } from '../../shared/validation/document-schemas'
 import { validatePayload } from '../../shared/validation/ipc-schemas'
 import type { CatalogDatabase } from '../services/catalog'
+import { resolveReadableFileLocation } from '../services/backup/recovered-file-resolver'
+import { readTextCover, renderPdfCover } from '../services/documents/gallery-preview'
+import { readAndVerifySourceWithExplicitLimit } from '../services/documents/source-reader'
 import type { DocumentExtractionCoordinator } from '../services/documents'
 import type { DocumentClassificationCoordinator } from '../services/documents/classification/coordinator'
 import type { DocumentOcrCoordinator, OcrModelManager } from '../services/documents/ocr'
@@ -123,6 +128,10 @@ export function registerDocumentIpcHandlers({
   selectOcrModelDirectory,
   selectDocSemanticModelDirectory
 }: DocumentIpcHandlerDeps): void {
+  const tileCache = new Map<string, GetDocumentTileResponse>()
+  const pendingTiles = new Map<string, Promise<GetDocumentTileResponse>>()
+  const emptyTile = { image: null, text: null }
+  let tileQueue = Promise.resolve()
   handle(IPC_CHANNELS.DOCUMENTS_GET_PAGE, (rawRequest: unknown) => {
     const req = validatePayload(GetDocumentsPageRequestSchema, rawRequest)
     if (!req.success) {
@@ -191,6 +200,55 @@ export function registerDocumentIpcHandlers({
       throw new Error(`Invalid documents:get-preview response: ${res.error}`)
     }
     return res.data
+  })
+
+  handle(IPC_CHANNELS.DOCUMENTS_GET_TILE, async (rawRequest: unknown) => {
+    const req = GetDocumentPreviewRequestSchema.parse(rawRequest)
+    const doc = catalog?.getDocumentDetail(req.fileLocationId)
+    if (!catalog || !doc) return emptyTile
+    const extension = doc.extension.toLowerCase()
+    const isPdf = extension === '.pdf'
+    if (!isPdf && !['.txt', '.md', '.markdown', '.csv', '.tsv'].includes(extension))
+      return emptyTile
+    const maxInputBytes = isPdf ? 32 * 1024 * 1024 : 512 * 1024
+    if (doc.byteSize <= 0 || doc.byteSize > maxInputBytes) return emptyTile
+    const key = `${doc.fileLocationId}:${doc.discoveryObservationId}:${doc.filesystemMtimeMs}:${doc.activeHash}`
+    const cached = tileCache.get(key)
+    if (cached) return cached
+    const pending = pendingTiles.get(key)
+    if (pending) return pending
+    if (pendingTiles.size >= 64) return emptyTile
+
+    const next = tileQueue
+      .then(async () => {
+        const resolved = resolveReadableFileLocation(catalog, req.fileLocationId, {
+          verifyPayloadHash: false,
+          allowVaultCopyFallbackForUnavailableSource: true
+        })
+        if (!resolved.ok) return emptyTile
+        const read = await readAndVerifySourceWithExplicitLimit({
+          sourcePath: resolved.filePath,
+          approvedRoots: resolved.approvedRoots,
+          expectedByteSize: doc.byteSize,
+          expectedMtimeMs: resolved.expectedMtimeMs,
+          expectedSha256: resolved.expectedSha256,
+          maxInputBytes
+        })
+        if (!read.ok || !read.buffer) return emptyTile
+        const tile = GetDocumentTileResponseSchema.safeParse({
+          image: isPdf ? await renderPdfCover(read.buffer) : null,
+          text: isPdf ? null : readTextCover(read.buffer)
+        })
+        if (!tile.success) return emptyTile
+        tileCache.set(key, tile.data)
+        if (tileCache.size > 48) tileCache.delete(tileCache.keys().next().value!)
+        return tile.data
+      })
+      .catch(() => emptyTile)
+      .finally(() => pendingTiles.delete(key))
+    pendingTiles.set(key, next)
+    tileQueue = next.then(() => {})
+    return next
   })
 
   handle(IPC_CHANNELS.DOCUMENTS_EXTRACT_SELECTED, async (rawRequest: unknown) => {
