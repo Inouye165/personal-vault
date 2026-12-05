@@ -126,15 +126,26 @@ describe('document gallery covers', () => {
       const bytes = Buffer.from('Native app launch test')
       const id = addDocumentFixture(db, dir, path, file, extension, bytes)
       const openPath = vi.fn().mockResolvedValue('')
-      expect(await openCatalogedDocument(db, id, openPath)).toEqual({ error: null })
-      expect(openPath).toHaveBeenCalledTimes(1)
-      expect(normalizePathForComparison(openPath.mock.calls[0]![0])).toBe(
+      const openPdf = vi.fn().mockResolvedValue(null)
+      expect(await openCatalogedDocument(db, id, openPath, openPdf)).toEqual({ error: null })
+      const usesDraw = extension === '.pdf' && process.platform === 'win32'
+      const launch = usesDraw ? openPdf : openPath
+      expect(usesDraw ? openPath : openPdf).not.toHaveBeenCalled()
+      expect(launch).toHaveBeenCalledTimes(1)
+      expect(normalizePathForComparison(launch.mock.calls[0]![0])).toBe(
         normalizePathForComparison(path)
       )
       expect(readFileSync(path)).toEqual(bytes)
+      if (usesDraw) {
+        const missingDraw = vi.fn().mockResolvedValue('LibreOffice Draw is unavailable.')
+        expect(await openCatalogedDocument(db, id, openPath, missingDraw)).toEqual({
+          error: 'LibreOffice Draw is unavailable.'
+        })
+        expect(openPath).not.toHaveBeenCalled()
+      }
       rmSync(path)
-      expect((await openCatalogedDocument(db, id, openPath)).error).toMatch(/unavailable/)
-      expect(openPath).toHaveBeenCalledTimes(1)
+      expect((await openCatalogedDocument(db, id, openPath, openPdf)).error).toMatch(/unavailable/)
+      expect(launch).toHaveBeenCalledTimes(1)
     }
   )
 

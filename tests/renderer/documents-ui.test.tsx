@@ -249,6 +249,7 @@ describe('Stage 7A — DocumentsPanel UI', () => {
   })
 
   it('renders already-cataloged documents with honest Not extracted yet status and upcoming Stage 7 notice', async () => {
+    vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (Windows NT 10.0)')
     const doc1 = makeDoc()
     const detail1: DocumentDetailItem = {
       ...doc1,
@@ -263,7 +264,7 @@ describe('Stage 7A — DocumentsPanel UI', () => {
       limit: 50
     })
     const getDocumentDetail = vi.fn().mockResolvedValue({ item: detail1 })
-    const openDocument = vi.fn().mockResolvedValue({ error: 'Choose a default app for PDF files.' })
+    const openDocument = vi.fn().mockResolvedValue({ error: 'LibreOffice Draw was not found.' })
     const getDocumentExtensionFacets = vi.fn().mockResolvedValue({
       items: [{ extension: '.pdf', count: 1 }],
       totalCount: 1,
@@ -300,10 +301,12 @@ describe('Stage 7A — DocumentsPanel UI', () => {
     })
     expect(screen.getAllByText('Unknown').length).toBeGreaterThanOrEqual(2)
     expect(screen.getByText('#11')).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: 'Open document' }))
-    expect(await screen.findByRole('alert')).toHaveTextContent(
-      'Choose a default app for PDF files.'
+    const openButton = screen.getByRole('button', { name: 'Open in LibreOffice Draw' })
+    expect(openButton.closest('.documents-detail-toolbar')).toContainElement(
+      screen.getByRole('button', { name: 'Extract Text' })
     )
+    fireEvent.click(openButton)
+    expect(await screen.findByRole('alert')).toHaveTextContent('LibreOffice Draw was not found.')
     expect(openDocument).toHaveBeenCalledWith({ fileLocationId: doc1.fileLocationId })
   })
 

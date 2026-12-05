@@ -1,12 +1,41 @@
-import { basename, extname, isAbsolute } from 'node:path'
+import { spawn } from 'node:child_process'
+import { stat } from 'node:fs/promises'
+import { basename, extname, isAbsolute, join } from 'node:path'
 import type { CatalogDatabase } from '../catalog'
 import { DEFAULT_DOCUMENT_EXTENSIONS } from '../discovery/policy'
 import { assertSourcePathAllowed, DEFAULT_SOURCE_READER_FS_DEPS } from './source-reader'
 
+async function openPdfInDraw(path: string): Promise<string | null> {
+  const programFolders = new Set([
+    process.env.ProgramW6432,
+    process.env.ProgramFiles,
+    process.env['ProgramFiles(x86)']
+  ])
+
+  for (const folder of programFolders) {
+    if (!folder || !isAbsolute(folder)) continue
+    const draw = join(folder, 'LibreOffice', 'program', 'sdraw.exe')
+    const file = await stat(draw).catch(() => null)
+    if (!file?.isFile()) continue
+
+    await new Promise<void>((resolve, reject) => {
+      const child = spawn(draw, [path], { detached: true, stdio: 'ignore' })
+      child.once('error', reject)
+      child.once('spawn', () => {
+        child.unref()
+        resolve()
+      })
+    })
+    return null
+  }
+  return 'LibreOffice Draw was not found in the standard install folders.'
+}
+
 export async function openCatalogedDocument(
   catalog: CatalogDatabase,
   fileLocationId: number,
-  openPath: (path: string) => Promise<string>
+  openPath: (path: string) => Promise<string>,
+  openPdf: (path: string) => Promise<string | null> = openPdfInDraw
 ): Promise<{ error: string | null }> {
   const doc = catalog.getDocumentDetail(fileLocationId)
   const source = catalog.getLocationReadResolutionContext(fileLocationId)
@@ -39,6 +68,14 @@ export async function openCatalogedDocument(
     path = canonicalSource
   } catch {
     return { error: 'The original is unavailable. Check that its folder or drive is connected.' }
+  }
+
+  if (extension === '.pdf' && process.platform === 'win32') {
+    try {
+      return { error: await openPdf(path) }
+    } catch {
+      return { error: "LibreOffice Draw couldn't start. Try opening it from the Start menu." }
+    }
   }
 
   try {

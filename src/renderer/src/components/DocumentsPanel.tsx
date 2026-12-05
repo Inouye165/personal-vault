@@ -148,6 +148,8 @@ export function DocumentsPanel({ scanJobs }: { readonly scanJobs?: ScanJobsPanel
   }, [docs])
 
   const isDetailOpen = docs.selectedFileLocationId !== null
+  const opensInDraw =
+    docs.detail?.extension.toLowerCase() === '.pdf' && navigator.userAgent.includes('Windows')
 
   useFocusTrap({
     isOpen: isDetailOpen,
@@ -917,94 +919,107 @@ export function DocumentsPanel({ scanJobs }: { readonly scanJobs?: ScanJobsPanel
                 role={isNarrowViewport ? 'dialog' : undefined}
                 aria-modal={isNarrowViewport ? 'true' : undefined}
               >
-                <div className="documents-detail-header">
-                  <h3 data-testid="document-detail-filename">
-                    {docs.detail?.fileName ?? 'Document details'}
-                  </h3>
-                  <button
-                    type="button"
-                    className="documents-close-btn"
-                    onClick={closeDetail}
-                    aria-label="Close document details"
-                  >
-                    <X size={16} aria-hidden="true" />
-                  </button>
-                </div>
-
-                {docs.isDetailLoading && (
-                  <p className="documents-detail-status" role="status">
-                    Loading document provenance…
-                  </p>
-                )}
-
-                {docs.detailError && (
-                  <div className="notice notice-error" role="alert">
-                    {docs.detailError}
+                <div className="documents-detail-toolbar">
+                  <div className="documents-detail-header">
+                    <h3 data-testid="document-detail-filename">
+                      {docs.detail?.fileName ?? 'Document details'}
+                    </h3>
+                    <button
+                      type="button"
+                      className="documents-close-btn"
+                      onClick={closeDetail}
+                      aria-label="Close document details"
+                    >
+                      <X size={16} aria-hidden="true" />
+                    </button>
                   </div>
-                )}
 
+                  {docs.isDetailLoading && (
+                    <p className="documents-detail-status" role="status">
+                      Loading document provenance…
+                    </p>
+                  )}
+
+                  {docs.detailError && (
+                    <div className="notice notice-error" role="alert">
+                      {docs.detailError}
+                    </div>
+                  )}
+
+                  {!docs.isDetailLoading && !docs.detailError && docs.detail && (
+                    <>
+                      <div className="documents-detail-actions">
+                        <button
+                          type="button"
+                          className="btn btn-primary"
+                          disabled={openingDocument}
+                          onClick={() => void openDocument(docs.detail!.fileLocationId)}
+                        >
+                          <ExternalLink size={16} aria-hidden="true" />
+                          {openingDocument
+                            ? 'Opening document…'
+                            : opensInDraw
+                              ? 'Open in LibreOffice Draw'
+                              : 'Open document'}
+                        </button>
+                      </div>
+                      <p className="documents-detail-status">
+                        {opensInDraw
+                          ? 'Export as PDF from Draw to save your changes.'
+                          : 'Opens the original in your usual app. Saving edits there changes the original.'}
+                      </p>
+                      {openDocumentError?.fileLocationId === docs.detail.fileLocationId && (
+                        <p className="notice notice-error" role="alert">
+                          {openDocumentError.message}
+                        </p>
+                      )}
+                      <div className="documents-detail-actions">
+                        <button
+                          type="button"
+                          className="btn btn-secondary"
+                          data-testid="document-extract-selected-btn"
+                          disabled={isJobRunning}
+                          onClick={() =>
+                            void docs.extractDocument(docs.detail!.fileLocationId, true)
+                          }
+                        >
+                          {docs.detail.extractionStatus === 'not_extracted'
+                            ? 'Extract Text'
+                            : 'Re-extract Text'}
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-secondary"
+                          data-testid="document-ocr-selected-btn"
+                          disabled={!isOcrModelReady || isOcrRunning}
+                          title={
+                            isOcrModelReady
+                              ? 'Run offline OCR on this document'
+                              : 'Install or import the verified English OCR model first'
+                          }
+                          onClick={() => void docs.ocrDocument(docs.detail!.fileLocationId, true)}
+                        >
+                          {docs.ocrState && docs.ocrState.ocrStatus !== 'not_processed'
+                            ? 'Re-run OCR'
+                            : 'Run OCR'}
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-secondary"
+                          data-testid="document-classify-selected-btn"
+                          disabled={isClsRunning}
+                          onClick={() =>
+                            void docs.classifyDocument(docs.detail!.fileLocationId, true)
+                          }
+                        >
+                          {docs.detail.classification?.isClassified ? 'Reclassify' : 'Classify'}
+                        </button>
+                      </div>
+                    </>
+                  )}
+                </div>
                 {!docs.isDetailLoading && !docs.detailError && docs.detail && (
                   <>
-                    <div className="documents-detail-actions">
-                      <button
-                        type="button"
-                        className="btn btn-primary"
-                        disabled={openingDocument}
-                        onClick={() => void openDocument(docs.detail!.fileLocationId)}
-                      >
-                        <ExternalLink size={16} aria-hidden="true" />
-                        {openingDocument ? 'Opening document…' : 'Open document'}
-                      </button>
-                    </div>
-                    <p className="documents-detail-status">
-                      Opens the original in your usual app. Saving edits there changes the original.
-                    </p>
-                    {openDocumentError?.fileLocationId === docs.detail.fileLocationId && (
-                      <p className="notice notice-error" role="alert">
-                        {openDocumentError.message}
-                      </p>
-                    )}
-                    <div className="documents-detail-actions">
-                      <button
-                        type="button"
-                        className="btn btn-secondary"
-                        data-testid="document-extract-selected-btn"
-                        disabled={isJobRunning}
-                        onClick={() => void docs.extractDocument(docs.detail!.fileLocationId, true)}
-                      >
-                        {docs.detail.extractionStatus === 'not_extracted'
-                          ? 'Extract Text'
-                          : 'Re-extract Text'}
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-secondary"
-                        data-testid="document-ocr-selected-btn"
-                        disabled={!isOcrModelReady || isOcrRunning}
-                        title={
-                          isOcrModelReady
-                            ? 'Run offline OCR on this document'
-                            : 'Install or import the verified English OCR model first'
-                        }
-                        onClick={() => void docs.ocrDocument(docs.detail!.fileLocationId, true)}
-                      >
-                        {docs.ocrState && docs.ocrState.ocrStatus !== 'not_processed'
-                          ? 'Re-run OCR'
-                          : 'Run OCR'}
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-secondary"
-                        data-testid="document-classify-selected-btn"
-                        disabled={isClsRunning}
-                        onClick={() =>
-                          void docs.classifyDocument(docs.detail!.fileLocationId, true)
-                        }
-                      >
-                        {docs.detail.classification?.isClassified ? 'Reclassify' : 'Classify'}
-                      </button>
-                    </div>
-
                     <section className="documents-preview-section" aria-label="Extracted text">
                       <div className="documents-preview-header">
                         <h4>Text preview</h4>

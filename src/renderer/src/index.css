@@ -4792,12 +4792,16 @@ select:focus-visible {
 }
 
 .documents-detail-drawer {
+  position: sticky;
+  top: 0.75rem;
   flex: 0 0 22rem;
   max-width: 100%;
+  max-height: calc(100dvh - 6rem);
+  overflow-y: auto;
   background: var(--bg-card);
   border: 1px solid var(--border-subtle);
   border-radius: 10px;
-  padding: 1rem;
+  padding: 0 1rem 1rem;
   display: flex;
   flex-direction: column;
   gap: 0.75rem;
@@ -4809,9 +4813,28 @@ select:focus-visible {
   right: 0;
   bottom: 0;
   width: min(24rem, 100vw);
+  max-height: none;
   z-index: 60;
   border-radius: 0;
   overflow-y: auto;
+}
+
+.documents-detail-toolbar {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  flex: 0 0 auto;
+  margin-inline: -1rem;
+  padding: 1rem;
+  background: var(--bg-card);
+  border-bottom: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.documents-detail-toolbar .documents-detail-status {
+  margin: 0;
 }
 
 .documents-detail-header {
