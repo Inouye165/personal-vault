@@ -225,6 +225,26 @@ describe('Stage 7A — DocumentsPanel UI', () => {
     })
   })
 
+  it('exposes the full filename via title tooltip for long filenames in Gallery and List views', async () => {
+    const longName = 'quarterly_financial_summary_2026_final_revised_copy.pdf'
+    window.api = {
+      getDocumentsPage: vi.fn().mockResolvedValue({
+        items: [makeDoc({ fileName: longName })],
+        totalCount: 1,
+        offset: 0,
+        limit: 50
+      }),
+      getDocumentExtensionFacets: vi.fn().mockResolvedValue({ items: [], totalCount: 0 })
+    } as unknown as typeof window.api
+
+    render(<DocumentsPanel />)
+    const titleEl = await screen.findByText(longName)
+    expect(titleEl).toHaveAttribute('title', longName)
+
+    fireEvent.click(screen.getByRole('button', { name: 'List' }))
+    expect(screen.getByText(longName)).toHaveAttribute('title', longName)
+  })
+
   it('renders already-cataloged documents with honest Not extracted yet status and upcoming Stage 7 notice', async () => {
     const doc1 = makeDoc()
     const detail1: DocumentDetailItem = {

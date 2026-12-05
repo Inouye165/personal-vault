@@ -4609,7 +4609,7 @@ select:focus-visible {
 
 .documents-list--gallery .documents-row-title,
 .documents-detail-header h3 {
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
 }
 
 .documents-row-caption {
@@ -4751,7 +4751,7 @@ select:focus-visible {
 
 .documents-row-title {
   font-weight: 600;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
 }
 
 .documents-row-path {

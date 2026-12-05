@@ -13,13 +13,19 @@ import type {
   GalleryPreviewWorkerRequestMessage,
   GalleryPreviewWorkerResponseMessage
 } from './gallery-preview-worker'
-import { readAndVerifySourceWithExplicitLimit } from './source-reader'
+import {
+  DEFAULT_SOURCE_READER_FS_DEPS,
+  readAndVerifySourceWithExplicitLimit,
+  type DocumentSourceReaderFsDeps
+} from './source-reader'
 
 const PDF_MAX_INPUT_BYTES = 32 * 1024 * 1024
 const TEXT_MAX_INPUT_BYTES = 512 * 1024
 const TEXT_PREVIEW_EXTENSIONS = new Set(['.txt', '.md', '.markdown', '.csv', '.tsv'])
 
 const DEFAULT_PDF_RENDER_TIMEOUT_MS = 5_000
+const DEFAULT_TEXT_READ_TIMEOUT_MS = 5_000
+const DEFAULT_MAX_ORPHANED_READS = 16
 const DEFAULT_MAX_CACHE_ENTRIES = 128
 const DEFAULT_MAX_CACHE_BYTES = 32 * 1024 * 1024
 const DEFAULT_MAX_PENDING_PDF_JOBS = 64
@@ -35,12 +41,15 @@ export interface DocumentGalleryPreviewCoordinatorOptions {
   readonly appPath?: string | null
   readonly isPackaged?: boolean
   readonly pdfRenderTimeoutMs?: number
+  readonly textReadTimeoutMs?: number
+  readonly maxOrphanedReads?: number
   readonly maxCacheEntries?: number
   readonly maxCacheBytes?: number
   readonly maxPendingPdfJobs?: number
   readonly maxPendingTextJobs?: number
   readonly maxConcurrentTextReads?: number
   readonly idleWorkerTimeoutMs?: number
+  readonly fsDeps?: DocumentSourceReaderFsDeps
 }
 
 interface CacheEntry {
@@ -76,12 +85,15 @@ export class DocumentGalleryPreviewCoordinator {
   private readonly appPathOverride?: string | null
   private readonly isPackagedOverride?: boolean
   private readonly pdfRenderTimeoutMs: number
+  private readonly textReadTimeoutMs: number
+  private readonly maxOrphanedReads: number
   private readonly maxCacheEntries: number
   private readonly maxCacheBytes: number
   private readonly maxPendingPdfJobs: number
   private readonly maxPendingTextJobs: number
   private readonly maxConcurrentTextReads: number
   private readonly idleWorkerTimeoutMs: number
+  private readonly fsDeps: DocumentSourceReaderFsDeps
 
   private readonly tileCache = new Map<string, CacheEntry>()
   private tileCacheBytes = 0
@@ -92,8 +104,10 @@ export class DocumentGalleryPreviewCoordinator {
   private readonly textQueue: SharedTileJob[] = []
 
   private activePdfJob: SharedTileJob | null = null
+  private activePdfReadAbort: AbortController | null = null
   private activeWorkerRender: ActiveWorkerRender | null = null
   private activeTextJobs = 0
+  private orphanedReads = 0
 
   private worker: Worker | null = null
   private idleTimer: ReturnType<typeof setTimeout> | null = null
@@ -109,6 +123,8 @@ export class DocumentGalleryPreviewCoordinator {
     this.appPathOverride = options.appPath
     this.isPackagedOverride = options.isPackaged
     this.pdfRenderTimeoutMs = options.pdfRenderTimeoutMs ?? DEFAULT_PDF_RENDER_TIMEOUT_MS
+    this.textReadTimeoutMs = options.textReadTimeoutMs ?? DEFAULT_TEXT_READ_TIMEOUT_MS
+    this.maxOrphanedReads = Math.max(1, options.maxOrphanedReads ?? DEFAULT_MAX_ORPHANED_READS)
     this.maxCacheEntries = Math.max(1, options.maxCacheEntries ?? DEFAULT_MAX_CACHE_ENTRIES)
     this.maxCacheBytes = Math.max(1024, options.maxCacheBytes ?? DEFAULT_MAX_CACHE_BYTES)
     this.maxPendingPdfJobs = Math.max(1, options.maxPendingPdfJobs ?? DEFAULT_MAX_PENDING_PDF_JOBS)
@@ -124,6 +140,7 @@ export class DocumentGalleryPreviewCoordinator {
       0,
       options.idleWorkerTimeoutMs ?? DEFAULT_IDLE_WORKER_TIMEOUT_MS
     )
+    this.fsDeps = options.fsDeps ?? DEFAULT_SOURCE_READER_FS_DEPS
   }
 
   public getDocumentTile(request: {
@@ -198,6 +215,7 @@ export class DocumentGalleryPreviewCoordinator {
 
       if (kind === 'pdf') {
         this.pdfQueue.push(job)
+        this.preemptAbandonedActivePdfIfNeeded()
         this.pumpPdfQueue()
       } else {
         this.textQueue.push(job)
@@ -235,6 +253,9 @@ export class DocumentGalleryPreviewCoordinator {
 
     if (job.state === 'running') {
       job.abandoned = true
+      if (job.kind === 'pdf') {
+        this.preemptAbandonedActivePdfIfNeeded()
+      }
     }
     return true
   }
@@ -245,6 +266,7 @@ export class DocumentGalleryPreviewCoordinator {
     readonly queuedPdfCount: number
     readonly queuedTextCount: number
     readonly activeTextJobs: number
+    readonly orphanedReads: number
     readonly hasActivePdfJob: boolean
     readonly hasLiveWorker: boolean
   } {
@@ -254,6 +276,7 @@ export class DocumentGalleryPreviewCoordinator {
       queuedPdfCount: this.pdfQueue.length,
       queuedTextCount: this.textQueue.length,
       activeTextJobs: this.activeTextJobs,
+      orphanedReads: this.orphanedReads,
       hasActivePdfJob: this.activePdfJob !== null,
       hasLiveWorker: this.worker !== null
     }
@@ -262,6 +285,8 @@ export class DocumentGalleryPreviewCoordinator {
   public async shutdown(): Promise<void> {
     this.isShutdown = true
     this.clearIdleTimer()
+    this.activePdfReadAbort?.abort()
+    this.activePdfReadAbort = null
 
     if (this.activeWorkerRender) {
       clearTimeout(this.activeWorkerRender.timer)
@@ -348,7 +373,8 @@ export class DocumentGalleryPreviewCoordinator {
   }
 
   private async readVerifiedDocumentBuffer(
-    job: SharedTileJob
+    job: SharedTileJob,
+    signal?: AbortSignal
   ): Promise<{ readonly ok: true; readonly buffer: Buffer } | { readonly ok: false }> {
     const resolved = resolveReadableFileLocation(this.catalog, job.fileLocationId, {
       verifyPayloadHash: false,
@@ -360,18 +386,93 @@ export class DocumentGalleryPreviewCoordinator {
     if (resolved.expectedByteSize <= 0 || resolved.expectedByteSize > job.maxInputBytes) {
       return { ok: false }
     }
-    const read = await readAndVerifySourceWithExplicitLimit({
-      sourcePath: resolved.filePath,
-      approvedRoots: resolved.approvedRoots,
-      expectedByteSize: resolved.expectedByteSize,
-      expectedMtimeMs: resolved.expectedMtimeMs,
-      expectedSha256: resolved.expectedSha256,
-      maxInputBytes: job.maxInputBytes
-    })
+    const read = await readAndVerifySourceWithExplicitLimit(
+      {
+        sourcePath: resolved.filePath,
+        approvedRoots: resolved.approvedRoots,
+        expectedByteSize: resolved.expectedByteSize,
+        expectedMtimeMs: resolved.expectedMtimeMs,
+        expectedSha256: resolved.expectedSha256,
+        maxInputBytes: job.maxInputBytes,
+        signal
+      },
+      this.fsDeps
+    )
     if (!read.ok || !read.buffer) {
       return { ok: false }
     }
     return { ok: true, buffer: read.buffer }
+  }
+
+  private readVerifiedDocumentBufferWithDeadline(
+    job: SharedTileJob,
+    timeoutMs: number,
+    externalAbort?: AbortController
+  ): Promise<{ readonly ok: true; readonly buffer: Buffer } | { readonly ok: false }> {
+    if (this.orphanedReads >= this.maxOrphanedReads) {
+      return Promise.resolve({ ok: false })
+    }
+    const abortController = externalAbort ?? new AbortController()
+    if (abortController.signal.aborted) {
+      return Promise.resolve({ ok: false })
+    }
+
+    let readSettled = false
+    const readPromise = this.readVerifiedDocumentBuffer(job, abortController.signal)
+      .catch(() => ({ ok: false as const }))
+      .finally(() => {
+        readSettled = true
+      })
+
+    return new Promise((resolvePromise) => {
+      let resolved = false
+      const cleanup = () => {
+        clearTimeout(timer)
+        abortController.signal.removeEventListener('abort', onAbort)
+      }
+      const finishTimedOut = () => {
+        if (resolved) return
+        resolved = true
+        cleanup()
+        abortController.abort()
+        if (!readSettled) {
+          this.orphanedReads += 1
+          void readPromise.finally(() => {
+            this.orphanedReads = Math.max(0, this.orphanedReads - 1)
+          })
+        }
+        resolvePromise({ ok: false })
+      }
+      const onAbort = () => finishTimedOut()
+      const timer = setTimeout(finishTimedOut, Math.max(1, timeoutMs))
+      abortController.signal.addEventListener('abort', onAbort, { once: true })
+
+      void readPromise.then((res) => {
+        if (resolved) return
+        resolved = true
+        cleanup()
+        resolvePromise(res)
+      })
+    })
+  }
+
+  private preemptAbandonedActivePdfIfNeeded(): void {
+    if (
+      this.isShutdown ||
+      !this.activePdfJob ||
+      !this.activePdfJob.abandoned ||
+      this.pdfQueue.length === 0
+    ) {
+      return
+    }
+    const activeJob = this.activePdfJob
+    if (this.activeWorkerRender && this.activeWorkerRender.job === activeJob) {
+      this.handlePdfWorkerFailure(this.activeWorkerRender.worker, activeJob, true)
+      return
+    }
+    if (this.activePdfReadAbort) {
+      this.activePdfReadAbort.abort()
+    }
   }
 
   private pumpTextQueue(): void {
@@ -397,7 +498,10 @@ export class DocumentGalleryPreviewCoordinator {
         this.settleJob(job, EMPTY_TILE, false)
         return
       }
-      const fileRead = await this.readVerifiedDocumentBuffer(job)
+      const fileRead = await this.readVerifiedDocumentBufferWithDeadline(
+        job,
+        this.textReadTimeoutMs
+      )
       if (!fileRead.ok || this.isShutdown || job.abandoned || job.callers.size === 0) {
         this.settleJob(job, EMPTY_TILE, false)
         return
@@ -436,15 +540,28 @@ export class DocumentGalleryPreviewCoordinator {
   }
 
   private async runPdfJob(job: SharedTileJob): Promise<void> {
+    const startedAtMs = Date.now()
+    const readAbort = new AbortController()
+    this.activePdfReadAbort = readAbort
     let fileRead: { readonly ok: true; readonly buffer: Buffer } | { readonly ok: false }
     try {
-      fileRead = await this.readVerifiedDocumentBuffer(job)
+      fileRead = await this.readVerifiedDocumentBufferWithDeadline(
+        job,
+        this.pdfRenderTimeoutMs,
+        readAbort
+      )
     } catch {
       fileRead = { ok: false }
+    } finally {
+      if (this.activePdfReadAbort === readAbort) {
+        this.activePdfReadAbort = null
+      }
     }
 
+    const remainingMs = this.pdfRenderTimeoutMs - (Date.now() - startedAtMs)
     if (
       !fileRead.ok ||
+      remainingMs <= 0 ||
       this.isShutdown ||
       job.state === 'settled' ||
       job.abandoned ||
@@ -476,7 +593,7 @@ export class DocumentGalleryPreviewCoordinator {
     const timer = setTimeout(() => {
       if (this.activeWorkerRender?.requestId !== requestId) return
       this.handlePdfWorkerFailure(worker, job, true)
-    }, this.pdfRenderTimeoutMs)
+    }, remainingMs)
 
     this.activeWorkerRender = {
       requestId,

@@ -5,8 +5,10 @@ import {
   mkdtempSync,
   mkdirSync,
   readFileSync,
+  rmdirSync,
   rmSync,
   statSync,
+  symlinkSync,
   utimesSync,
   writeFileSync
 } from 'node:fs'
@@ -17,6 +19,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { CatalogDatabase } from '../../src/main/services/catalog/database'
 import { readTextCover, renderPdfCover } from '../../src/main/services/documents/gallery-preview'
 import { DocumentGalleryPreviewCoordinator } from '../../src/main/services/documents/gallery-preview-coordinator'
+import { DEFAULT_SOURCE_READER_FS_DEPS } from '../../src/main/services/documents/source-reader'
 import { buildSyntheticPdfBuffer } from '../helpers/ocr-synthetic-fixtures'
 
 const tempDirs: string[] = []
@@ -556,5 +559,274 @@ describe('DocumentGalleryPreviewCoordinator', () => {
       image: null,
       text: 'Recovered from verified vault copy'
     })
+
+    // Tampered vault copy must fail closed (same byte length, altered payload)
+    const tamperedText = Buffer.from('Original vault content 123')
+    const tamperedSha = sha256Hex(tamperedText)
+    const tamperedOrig = join(rootDir, 'tampered.txt')
+    const tamperedId = addDocumentFixture(
+      db,
+      rootDir,
+      tamperedOrig,
+      'tampered.txt',
+      '.txt',
+      tamperedText,
+      { hash: tamperedSha }
+    )
+    rmSync(tamperedOrig)
+    const tamperedRel = `files/${tamperedSha.slice(0, 2)}/${tamperedSha}/tampered.txt`
+    mkdirSync(join(vaultDir, 'files', tamperedSha.slice(0, 2), tamperedSha), { recursive: true })
+    writeFileSync(join(vaultDir, tamperedRel), Buffer.from('TAMPERED vault content 123'))
+    db.recordVaultCopy({
+      vaultId: 'v-1',
+      sha256: tamperedSha,
+      byteSize: tamperedText.byteLength,
+      relativePath: tamperedRel,
+      manifestRelativePath: `files/${tamperedSha.slice(0, 2)}/${tamperedSha}/manifest.json`,
+      verifiedAtMs: Date.now()
+    })
+    expect(await coord.getDocumentTile({ fileLocationId: tamperedId })).toEqual({
+      image: null,
+      text: null
+    })
   })
+
+  it('bounds stalled file reads on removable/network paths, recovers later PDFs and text, and prevents orphan buildup', async () => {
+    const dir = makeTempDir('pv-coord-stalled-read-')
+    const rootDir = join(dir, 'docs')
+    mkdirSync(rootDir)
+    const workerLog = join(dir, 'worker-calls.jsonl')
+    const workerPath = writeControllableWorker(dir, workerLog)
+
+    const db = CatalogDatabase.open({ catalogPath: join(dir, 'catalog.db') })
+    dbsToClose.push(db)
+    db.registerSource(rootDir)
+
+    const stalledPdfPath = join(rootDir, 'slow-share.pdf')
+    const healthyPdfPath = join(rootDir, 'healthy-next.pdf')
+    const stalledTxtPath = join(rootDir, 'slow-share.txt')
+    const healthyTxtPath = join(rootDir, 'healthy-note.txt')
+
+    const stalledPdfId = addDocumentFixture(
+      db,
+      rootDir,
+      stalledPdfPath,
+      'slow-share.pdf',
+      '.pdf',
+      Buffer.from('%PDF-1.4 SLOW_SHARE')
+    )
+    const healthyPdfId = addDocumentFixture(
+      db,
+      rootDir,
+      healthyPdfPath,
+      'healthy-next.pdf',
+      '.pdf',
+      Buffer.from('%PDF-1.4 HEALTHY_NEXT')
+    )
+    const stalledTxtId = addDocumentFixture(
+      db,
+      rootDir,
+      stalledTxtPath,
+      'slow-share.txt',
+      '.txt',
+      Buffer.from('Slow share text')
+    )
+    const healthyTxtId = addDocumentFixture(
+      db,
+      rootDir,
+      healthyTxtPath,
+      'healthy-note.txt',
+      '.txt',
+      Buffer.from('Fast local note')
+    )
+
+    const releaseStalls: Array<() => void> = []
+    const fsDeps = {
+      ...DEFAULT_SOURCE_READER_FS_DEPS,
+      open: (async (
+        targetPath: Parameters<typeof DEFAULT_SOURCE_READER_FS_DEPS.open>[0],
+        flags: string
+      ) => {
+        const p = String(targetPath)
+        if (p === stalledPdfPath || p === stalledTxtPath) {
+          await new Promise<void>((resolve) => {
+            releaseStalls.push(resolve)
+          })
+        }
+        return DEFAULT_SOURCE_READER_FS_DEPS.open(targetPath, flags)
+      }) as typeof DEFAULT_SOURCE_READER_FS_DEPS.open
+    }
+
+    const coord = new DocumentGalleryPreviewCoordinator({
+      catalog: db,
+      workerScriptPath: workerPath,
+      pdfRenderTimeoutMs: 120,
+      textReadTimeoutMs: 120,
+      maxOrphanedReads: 2,
+      fsDeps
+    })
+    coordinatorsToClose.push(coord)
+
+    const stalledPdfPromise = coord.getDocumentTile({
+      fileLocationId: stalledPdfId,
+      requestId: 'stall-pdf-1'
+    })
+    const healthyPdfPromise = coord.getDocumentTile({
+      fileLocationId: healthyPdfId,
+      requestId: 'healthy-pdf'
+    })
+
+    // Text preview continues promptly while the PDF file read is stalled.
+    expect(await coord.getDocumentTile({ fileLocationId: healthyTxtId })).toEqual({
+      image: null,
+      text: 'Fast local note'
+    })
+
+    // Stalled PDF falls back to empty icon tile and healthy PDF behind it still renders.
+    expect(await stalledPdfPromise).toEqual({ image: null, text: null })
+    expect(await healthyPdfPromise).toEqual({ image: VALID_1X1_PNG, text: null })
+
+    // Stalled text read also times out and repeated stalls respect maxOrphanedReads = 2.
+    expect(
+      await coord.getDocumentTile({ fileLocationId: stalledTxtId, requestId: 'stall-txt-1' })
+    ).toEqual({
+      image: null,
+      text: null
+    })
+    expect(coord.getDiagnostics().orphanedReads).toBe(2)
+
+    // A third stalled request is rejected fast because maxOrphanedReads is reached.
+    const fastRejectStart = Date.now()
+    expect(
+      await coord.getDocumentTile({
+        fileLocationId: stalledPdfId,
+        requestId: 'stall-pdf-over-cap'
+      })
+    ).toEqual({ image: null, text: null })
+    expect(Date.now() - fastRejectStart).toBeLessThan(60)
+    expect(coord.getDiagnostics().orphanedReads).toBe(2)
+
+    // When stalled I/O unblocks, aborted reads clean up and orphanedReads returns to 0.
+    while (releaseStalls.length > 0) {
+      releaseStalls.pop()!()
+    }
+    await new Promise((r) => setTimeout(r, 30))
+    expect(coord.getDiagnostics().orphanedReads).toBe(0)
+  })
+
+  it('preempts an abandoned active PDF render when another visible PDF is waiting', async () => {
+    const dir = makeTempDir('pv-coord-preempt-')
+    const rootDir = join(dir, 'docs')
+    mkdirSync(rootDir)
+    const workerPath = join(dir, 'preempt-worker.cjs')
+    writeFileSync(
+      workerPath,
+      `
+      const { parentPort } = require('node:worker_threads');
+      const VALID_PNG = ${JSON.stringify(VALID_1X1_PNG)};
+      parentPort.on('message', (msg) => {
+        const text = Buffer.from(msg.bytes).toString('utf8');
+        if (text.includes('VERY_SLOW_ABANDONED')) {
+          setTimeout(() => {
+            parentPort.postMessage({ id: msg.id, ok: true, image: VALID_PNG });
+          }, 3000);
+          return;
+        }
+        parentPort.postMessage({ id: msg.id, ok: true, image: VALID_PNG });
+      });
+      `,
+      'utf8'
+    )
+
+    const db = CatalogDatabase.open({ catalogPath: join(dir, 'catalog.db') })
+    dbsToClose.push(db)
+    db.registerSource(rootDir)
+
+    const slowId = addDocumentFixture(
+      db,
+      rootDir,
+      join(rootDir, 'abandoned.pdf'),
+      'abandoned.pdf',
+      '.pdf',
+      Buffer.from('%PDF-1.4 VERY_SLOW_ABANDONED')
+    )
+    const fastId = addDocumentFixture(
+      db,
+      rootDir,
+      join(rootDir, 'visible.pdf'),
+      'visible.pdf',
+      '.pdf',
+      Buffer.from('%PDF-1.4 FAST_VISIBLE')
+    )
+
+    const coord = new DocumentGalleryPreviewCoordinator({
+      catalog: db,
+      workerScriptPath: workerPath,
+      pdfRenderTimeoutMs: 5_000
+    })
+    coordinatorsToClose.push(coord)
+
+    const abandonedPromise = coord.getDocumentTile({
+      fileLocationId: slowId,
+      requestId: 'abandoned'
+    })
+    await new Promise((r) => setTimeout(r, 40))
+
+    const visibleStart = Date.now()
+    const visiblePromise = coord.getDocumentTile({ fileLocationId: fastId, requestId: 'visible' })
+    expect(coord.cancelTileRequest('abandoned')).toBe(true)
+
+    expect(await abandonedPromise).toEqual({ image: null, text: null })
+    expect(await visiblePromise).toEqual({ image: VALID_1X1_PNG, text: null })
+    expect(Date.now() - visibleStart).toBeLessThan(1_000)
+  })
+
+  it.skipIf(process.platform !== 'win32')(
+    'rejects live Windows NTFS directory junctions outside approved source roots without altering target',
+    async () => {
+      const dir = makeTempDir('pv-coord-junction-')
+      const rootDir = join(dir, 'approved-root')
+      const outsideDir = join(dir, 'outside-secret')
+      const junctionDir = join(rootDir, 'junction-link')
+      mkdirSync(rootDir)
+      mkdirSync(outsideDir)
+
+      const secretPath = join(outsideDir, 'secret.txt')
+      writeFileSync(secretPath, 'OUTSIDE SECRET DATA')
+      symlinkSync(outsideDir, junctionDir, 'junction')
+
+      try {
+        const db = CatalogDatabase.open({ catalogPath: join(dir, 'catalog.db') })
+        dbsToClose.push(db)
+        db.registerSource(rootDir)
+
+        const viaJunctionPath = join(junctionDir, 'secret.txt')
+        const st = statSync(viaJunctionPath)
+        db.persistDiscoveryBatch(rootDir, [
+          {
+            originalPath: viaJunctionPath,
+            fileName: 'secret.txt',
+            extension: '.txt',
+            category: 'document',
+            byteSize: st.size,
+            birthtimeMs: st.birthtimeMs,
+            mtimeMs: st.mtimeMs,
+            discoveredAtMs: Date.now()
+          }
+        ])
+        const rec = db.getFileLocationByPath(viaJunctionPath)!
+
+        const coord = new DocumentGalleryPreviewCoordinator({ catalog: db })
+        coordinatorsToClose.push(coord)
+
+        expect(await coord.getDocumentTile({ fileLocationId: rec.id })).toEqual({
+          image: null,
+          text: null
+        })
+        expect(readFileSync(secretPath, 'utf8')).toBe('OUTSIDE SECRET DATA')
+      } finally {
+        rmdirSync(junctionDir)
+      }
+    }
+  )
 })

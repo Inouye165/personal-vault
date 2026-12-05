@@ -34,6 +34,7 @@ export interface ExplicitSourceReadRequest {
   readonly expectedMtimeMs: number | null
   readonly expectedSha256: string | null
   readonly maxInputBytes: number
+  readonly signal?: AbortSignal
 }
 
 export type ExplicitSourceReadResult =
@@ -108,11 +109,26 @@ export async function readAndVerifySourceWithExplicitLimit(
     }
   }
 
+  if (req.signal?.aborted) {
+    return {
+      ok: false,
+      errorCode: 'ABORTED',
+      errorMessage: 'Source read aborted'
+    }
+  }
+
   const maxInputBytes = req.maxInputBytes
   let handle: Awaited<ReturnType<typeof open>> | null = null
 
   try {
     handle = await fsDeps.open(req.sourcePath, 'r')
+    if (req.signal?.aborted) {
+      return {
+        ok: false,
+        errorCode: 'ABORTED',
+        errorMessage: 'Source read aborted'
+      }
+    }
     const preStat = await handle.stat({ bigint: false })
     if (!preStat.isFile()) {
       return {
@@ -165,6 +181,13 @@ export async function readAndVerifySourceWithExplicitLimit(
     let totalRead = 0
 
     while (true) {
+      if (req.signal?.aborted) {
+        return {
+          ok: false,
+          errorCode: 'ABORTED',
+          errorMessage: 'Source read aborted'
+        }
+      }
       const { bytesRead } = await handle.read(chunkBuf, 0, STREAM_CHUNK_BYTES, totalRead)
       if (bytesRead === 0) break
       const slice = chunkBuf.subarray(0, bytesRead)

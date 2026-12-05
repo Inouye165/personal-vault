@@ -838,7 +838,9 @@ export function DocumentsPanel({ scanJobs }: { readonly scanJobs?: ScanJobsPanel
                           </span>
                         )}
                         <span className="documents-row-main">
-                          <span className="documents-row-title">{doc.fileName}</span>
+                          <span className="documents-row-title" title={doc.fileName}>
+                            {doc.fileName}
+                          </span>
                           <span className="documents-row-caption">
                             {getDocumentFileType(doc.extension)} · {formatBytes(doc.byteSize)}
                             {doc.classification?.effectivePurposeLabels.length ? (
