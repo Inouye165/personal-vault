@@ -346,6 +346,7 @@ async function main() {
         'onSemanticModelStatus',
         'onThumbnailPrepProgress',
         'onUpdateState',
+        'openDocument',
         'openMediaInDefaultPlayer',
         'pauseBackup',
         'pauseDocumentClassification',

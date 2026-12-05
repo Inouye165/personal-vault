@@ -52,7 +52,7 @@ export type ExplicitSourceReadResult =
       readonly errorMessage: string
     }
 
-async function assertSourcePathAllowed(
+export async function assertSourcePathAllowed(
   sourcePath: string,
   approvedRoots: readonly string[],
   fsDeps: DocumentSourceReaderFsDeps

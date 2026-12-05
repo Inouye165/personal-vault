@@ -666,6 +666,7 @@ export class DocumentGalleryPreviewCoordinator {
         'electron',
         'esbuild',
         '@napi-rs/canvas',
+        'sharp',
         'pdfjs-dist',
         'pdfjs-dist/legacy/build/pdf.mjs'
       ]

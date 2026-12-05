@@ -16,10 +16,12 @@ import { tmpdir } from 'node:os'
 import { extname, join } from 'node:path'
 import { strToU8, zipSync } from 'fflate'
 import sharp from 'sharp'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { CatalogDatabase } from '../../src/main/services/catalog/database'
 import { readTextCover, renderPdfCover } from '../../src/main/services/documents/gallery-preview'
 import { DocumentGalleryPreviewCoordinator } from '../../src/main/services/documents/gallery-preview-coordinator'
+import { openCatalogedDocument } from '../../src/main/services/documents/open-document'
+import { normalizePathForComparison } from '../../src/main/services/hashing/path-security'
 import { DEFAULT_SOURCE_READER_FS_DEPS } from '../../src/main/services/documents/source-reader'
 import { buildSyntheticPdfBuffer } from '../helpers/ocr-synthetic-fixtures'
 
@@ -112,6 +114,66 @@ afterEach(async () => {
 })
 
 describe('document gallery covers', () => {
+  it.each(['.txt', '.pdf', '.docx', '.doc', '.xlsx'])(
+    'opens a cataloged %s document independently of preview support',
+    async (extension) => {
+      const dir = makeTempDir('pv-open-document-')
+      const db = CatalogDatabase.open({ catalogPath: join(dir, 'catalog.db') })
+      dbsToClose.push(db)
+      db.registerSource(dir)
+      const file = `original${extension}`
+      const path = join(dir, file)
+      const bytes = Buffer.from('Native app launch test')
+      const id = addDocumentFixture(db, dir, path, file, extension, bytes)
+      const openPath = vi.fn().mockResolvedValue('')
+      expect(await openCatalogedDocument(db, id, openPath)).toEqual({ error: null })
+      expect(openPath).toHaveBeenCalledTimes(1)
+      expect(normalizePathForComparison(openPath.mock.calls[0]![0])).toBe(
+        normalizePathForComparison(path)
+      )
+      expect(readFileSync(path)).toEqual(bytes)
+      rmSync(path)
+      expect((await openCatalogedDocument(db, id, openPath)).error).toMatch(/unavailable/)
+      expect(openPath).toHaveBeenCalledTimes(1)
+    }
+  )
+
+  it('shows an embedded picture for an image-only Word document', async () => {
+    const dir = makeTempDir('pv-word-picture-')
+    const db = CatalogDatabase.open({ catalogPath: join(dir, 'catalog.db') })
+    dbsToClose.push(db)
+    db.registerSource(dir)
+    const coordinator = new DocumentGalleryPreviewCoordinator({ catalog: db })
+    coordinatorsToClose.push(coordinator)
+    const image = await sharp({
+      create: { width: 480, height: 240, channels: 3, background: '#2663a0' }
+    })
+      .png()
+      .toBuffer()
+    const doc = Buffer.from(
+      zipSync({
+        'word/document.xml': strToU8(
+          '<w:document><w:body><w:p><w:r><w:drawing/></w:r></w:p></w:body></w:document>'
+        ),
+        'word/media/image1.png': image
+      })
+    )
+    const id = addDocumentFixture(
+      db,
+      dir,
+      join(dir, 'pictures.docx'),
+      'pictures.docx',
+      '.docx',
+      doc
+    )
+    const tile = await coordinator.getDocumentTile({ fileLocationId: id })
+    expect(tile.text).toBeNull()
+    expect(tile.image).toMatch(/^data:image\/png;base64,/)
+    const output = await sharp(Buffer.from(tile.image!.split(',')[1]!, 'base64')).metadata()
+    expect(output.width).toBeLessThanOrEqual(240)
+    expect(output.height).toBeLessThanOrEqual(312)
+  })
+
   it('previews Word and rich text documents before text extraction, with an icon for a malformed file', async () => {
     const dir = makeTempDir('pv-office-covers-')
     const db = CatalogDatabase.open({ catalogPath: join(dir, 'catalog.db') })

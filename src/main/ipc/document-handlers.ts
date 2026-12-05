@@ -1,4 +1,4 @@
-import { dialog, type BrowserWindow } from 'electron'
+import { dialog, shell, type BrowserWindow } from 'electron'
 import { IPC_CHANNELS } from '../../shared/contracts/channels'
 import {
   CancelDocumentTileRequestSchema,
@@ -34,6 +34,7 @@ import {
   IndexSelectedDocumentsRequestSchema,
   OcrModelStatusSchema,
   OcrSelectedDocumentsRequestSchema,
+  OpenDocumentResponseSchema,
   ResetDocumentClassificationOverrideRequestSchema,
   SetDocumentClassificationOverrideRequestSchema,
   StartDocSemanticIndexRequestSchema,
@@ -46,6 +47,7 @@ import type { CatalogDatabase } from '../services/catalog'
 import type { DocumentExtractionCoordinator } from '../services/documents'
 import type { DocumentClassificationCoordinator } from '../services/documents/classification/coordinator'
 import { DocumentGalleryPreviewCoordinator } from '../services/documents/gallery-preview-coordinator'
+import { openCatalogedDocument } from '../services/documents/open-document'
 import type { DocumentOcrCoordinator, OcrModelManager } from '../services/documents/ocr'
 import type {
   DocSemanticModelManager,
@@ -133,6 +135,16 @@ export function registerDocumentIpcHandlers({
   const galleryPreviewCoordinator =
     documentGalleryPreviewCoordinator ??
     (catalog ? new DocumentGalleryPreviewCoordinator({ catalog }) : null)
+  handle(IPC_CHANNELS.DOCUMENTS_OPEN, async (rawRequest: unknown) => {
+    const req = validatePayload(GetDocumentDetailRequestSchema, rawRequest)
+    if (!req.success) throw new Error(`Invalid documents:open request: ${req.error}`)
+    const result = catalog
+      ? await openCatalogedDocument(catalog, req.data.fileLocationId, (path) =>
+          shell.openPath(path)
+        )
+      : { error: 'The document library is unavailable.' }
+    return OpenDocumentResponseSchema.parse(result)
+  })
   handle(IPC_CHANNELS.DOCUMENTS_GET_PAGE, (rawRequest: unknown) => {
     const req = validatePayload(GetDocumentsPageRequestSchema, rawRequest)
     if (!req.success) {

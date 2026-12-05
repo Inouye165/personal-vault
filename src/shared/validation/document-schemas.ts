@@ -98,6 +98,9 @@ export const GetDocumentDetailResponseSchema = z.object({
 })
 export type GetDocumentDetailResponse = z.infer<typeof GetDocumentDetailResponseSchema>
 
+export const OpenDocumentResponseSchema = z.object({ error: z.string().nullable() })
+export type OpenDocumentResponse = z.infer<typeof OpenDocumentResponseSchema>
+
 export const GetDocumentExtensionFacetsRequestSchema = z.object({
   offset: z.number().int().nonnegative().default(0),
   limit: z.number().int().min(1).max(100).default(50)

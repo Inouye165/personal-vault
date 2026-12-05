@@ -151,6 +151,7 @@ import type {
   GetDocumentOcrPreviewRequest,
   GetDocumentOcrPreviewResponse,
   OcrSelectedDocumentsRequest,
+  OpenDocumentResponse,
   StartDocumentOcrRequest,
   DocumentOcrProgressDto,
   DocSemanticModelStatusDto,
@@ -308,6 +309,7 @@ export interface VaultApi {
   deleteCameraLabel: (id: number) => Promise<boolean>
   getDocumentsPage: (request: GetDocumentsPageRequest) => Promise<GetDocumentsPageResponse>
   getDocumentDetail: (request: GetDocumentDetailRequest) => Promise<GetDocumentDetailResponse>
+  openDocument: (request: GetDocumentDetailRequest) => Promise<OpenDocumentResponse>
   getDocumentExtensionFacets: (
     request?: GetDocumentExtensionFacetsRequest
   ) => Promise<GetDocumentExtensionFacetsResponse>

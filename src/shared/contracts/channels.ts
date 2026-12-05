@@ -78,6 +78,7 @@ export const IPC_CHANNELS = {
   SEMANTIC_SEARCH_CANCEL: 'semantic:search-cancel',
   DOCUMENTS_GET_PAGE: 'documents:get-page',
   DOCUMENTS_GET_DETAIL: 'documents:get-detail',
+  DOCUMENTS_OPEN: 'documents:open',
   DOCUMENTS_GET_EXTENSION_FACETS: 'documents:get-extension-facets',
   DOCUMENTS_GET_PREVIEW: 'documents:get-preview',
   DOCUMENTS_GET_TILE: 'documents:get-tile',

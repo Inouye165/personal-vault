@@ -263,6 +263,7 @@ describe('Stage 7A — DocumentsPanel UI', () => {
       limit: 50
     })
     const getDocumentDetail = vi.fn().mockResolvedValue({ item: detail1 })
+    const openDocument = vi.fn().mockResolvedValue({ error: 'Choose a default app for PDF files.' })
     const getDocumentExtensionFacets = vi.fn().mockResolvedValue({
       items: [{ extension: '.pdf', count: 1 }],
       totalCount: 1,
@@ -273,6 +274,7 @@ describe('Stage 7A — DocumentsPanel UI', () => {
     ;(window as unknown as { api: Record<string, unknown> }).api = {
       getDocumentsPage,
       getDocumentDetail,
+      openDocument,
       getDocumentExtensionFacets
     }
 
@@ -298,6 +300,11 @@ describe('Stage 7A — DocumentsPanel UI', () => {
     })
     expect(screen.getAllByText('Unknown').length).toBeGreaterThanOrEqual(2)
     expect(screen.getByText('#11')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Open document' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Choose a default app for PDF files.'
+    )
+    expect(openDocument).toHaveBeenCalledWith({ fileLocationId: doc1.fileLocationId })
   })
 
   it('renders inert Extracted text preview, truncation banner, and explicit Extract Text controls', async () => {

@@ -1,8 +1,54 @@
+import { unzipSync } from 'fflate'
 import { decodeTextBuffer } from './extractor'
 import { resolveOcrRuntimeAssets } from './ocr/assets'
 
 const MAX_WIDTH = 240
 const MAX_HEIGHT = 312
+const MAX_EMBEDDED_IMAGE_BYTES = 8 * 1024 * 1024
+const PNG_SIGNATURE = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])
+
+/** Uses a bounded raster image already stored inside a Word document. */
+export async function renderDocxPicture(bytes: Buffer): Promise<string | null> {
+  let mediaName: string | undefined
+  let thumbnailName: string | undefined
+  let entryCount = 0
+  const pictures = unzipSync(bytes, {
+    filter: ({ name, originalSize }) => {
+      if (++entryCount > 2048) throw new Error('Too many DOCX entries')
+      if (originalSize <= 0 || originalSize > MAX_EMBEDDED_IMAGE_BYTES) return false
+      if (!thumbnailName && /^docProps\/thumbnail\.(png|jpe?g)$/i.test(name)) {
+        thumbnailName = name
+        return true
+      }
+      if (!mediaName && /^word\/media\/[^/\\]+\.(png|jpe?g)$/i.test(name)) {
+        mediaName = name
+        return true
+      }
+      return false
+    }
+  })
+
+  for (const name of [thumbnailName, mediaName]) {
+    const picture = name ? pictures[name] : undefined
+    if (!picture) continue
+    const input = Buffer.from(picture.buffer, picture.byteOffset, picture.byteLength)
+    const isJpeg = input[0] === 0xff && input[1] === 0xd8 && input[2] === 0xff
+    if (!input.subarray(0, 8).equals(PNG_SIGNATURE) && !isJpeg) continue
+    try {
+      const { default: sharp } = await import('sharp')
+      const output = await sharp(input, { limitInputPixels: 16_000_000 })
+        .rotate()
+        .resize(MAX_WIDTH, MAX_HEIGHT, { fit: 'inside', withoutEnlargement: true })
+        .removeAlpha()
+        .png()
+        .toBuffer()
+      return `data:image/png;base64,${output.toString('base64')}`
+    } catch {
+      // An unusable stored cover can still have a usable embedded picture.
+    }
+  }
+  return null
+}
 
 /** Renders page 1 of a PDF buffer into a bounded PNG data URL. */
 export async function renderPdfCover(bytes: Buffer): Promise<string> {

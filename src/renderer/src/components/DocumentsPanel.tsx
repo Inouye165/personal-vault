@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { FileText, FolderPlus, LayoutGrid, List, Search, X } from 'lucide-react'
+import { ExternalLink, FileText, FolderPlus, LayoutGrid, List, Search, X } from 'lucide-react'
 import { CopyTextButton } from './CopyTextButton'
 import { DocumentThumbnail, getDocumentFileType } from './DocumentThumbnail'
 import { ScanJobsPanel, type ScanJobsPanelProps } from './ScanJobsPanel'
@@ -120,8 +120,30 @@ export function DocumentsPanel({ scanJobs }: { readonly scanJobs?: ScanJobsPanel
   const isNarrowViewport = useMediaQuery('(max-width: 900px)')
   const detailDrawerRef = useRef<HTMLElement>(null)
   const lastRowButtonRef = useRef<HTMLButtonElement | null>(null)
+  const [openingDocument, setOpeningDocument] = useState(false)
+  const [openDocumentError, setOpenDocumentError] = useState<{
+    fileLocationId: number
+    message: string
+  } | null>(null)
+
+  const openDocument = async (fileLocationId: number) => {
+    setOpeningDocument(true)
+    setOpenDocumentError(null)
+    try {
+      const result = await window.api.openDocument({ fileLocationId })
+      if (result.error) setOpenDocumentError({ fileLocationId, message: result.error })
+    } catch {
+      setOpenDocumentError({
+        fileLocationId,
+        message: 'Personal Vault couldn’t open this document.'
+      })
+    } finally {
+      setOpeningDocument(false)
+    }
+  }
 
   const closeDetail = useCallback(() => {
+    setOpenDocumentError(null)
     void docs.selectDocument(null)
   }, [docs])
 
@@ -927,6 +949,25 @@ export function DocumentsPanel({ scanJobs }: { readonly scanJobs?: ScanJobsPanel
                       <button
                         type="button"
                         className="btn btn-primary"
+                        disabled={openingDocument}
+                        onClick={() => void openDocument(docs.detail!.fileLocationId)}
+                      >
+                        <ExternalLink size={16} aria-hidden="true" />
+                        {openingDocument ? 'Opening document…' : 'Open document'}
+                      </button>
+                    </div>
+                    <p className="documents-detail-status">
+                      Opens the original in your usual app. Saving edits there changes the original.
+                    </p>
+                    {openDocumentError?.fileLocationId === docs.detail.fileLocationId && (
+                      <p className="notice notice-error" role="alert">
+                        {openDocumentError.message}
+                      </p>
+                    )}
+                    <div className="documents-detail-actions">
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
                         data-testid="document-extract-selected-btn"
                         disabled={isJobRunning}
                         onClick={() => void docs.extractDocument(docs.detail!.fileLocationId, true)}

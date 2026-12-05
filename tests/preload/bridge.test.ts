@@ -131,6 +131,7 @@ describe('preload bridge', () => {
         'deleteCameraLabel',
         'getDocumentsPage',
         'getDocumentDetail',
+        'openDocument',
         'getDocumentExtensionFacets',
         'getDocumentPreview',
         'getDocumentTile',

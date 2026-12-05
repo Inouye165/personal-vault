@@ -6,7 +6,7 @@
 import { parentPort } from 'node:worker_threads'
 import { STRUCTURED_TEXT_TILE_EXTENSIONS } from '../../../shared/types/document-tile-formats'
 import { extractDocumentFromBuffer } from './extractor'
-import { renderPdfCover } from './gallery-preview'
+import { renderDocxPicture, renderPdfCover } from './gallery-preview'
 
 export type GalleryPreviewWorkerRequestMessage = {
   readonly id: number
@@ -19,7 +19,7 @@ export type GalleryPreviewWorkerResponseMessage =
   | {
       readonly id: number
       readonly ok: true
-      readonly image?: string
+      readonly image?: string | null
       readonly text?: string | null
     }
   | {
@@ -61,20 +61,20 @@ if (parentPort) {
 
     try {
       const buf = Buffer.from(msg.bytes.buffer, msg.bytes.byteOffset, msg.bytes.byteLength)
-      const tile = extension
-        ? {
-            text:
-              (
-                await extractDocumentFromBuffer(buf, extension, {
-                  maxExtractedChars: 220
-                })
-              ).text?.trim() || null
-          }
-        : { image: await renderPdfCover(buf) }
+      const result = extension
+        ? await extractDocumentFromBuffer(buf, extension, { maxExtractedChars: 220 })
+        : null
+      const text = result?.text?.trim() || null
+      const image = !extension
+        ? await renderPdfCover(buf)
+        : extension === '.docx' && result?.status === 'no_text_ocr_required'
+          ? await renderDocxPicture(buf)
+          : null
       parentPort?.postMessage({
         id: msg.id,
         ok: true,
-        ...tile
+        image,
+        text
       } satisfies GalleryPreviewWorkerResponseMessage)
     } catch {
       parentPort?.postMessage({

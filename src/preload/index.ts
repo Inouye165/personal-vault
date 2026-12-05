@@ -212,6 +212,7 @@ import {
   GetDocumentOcrPreviewRequestSchema,
   GetDocumentOcrPreviewResponseSchema,
   OcrSelectedDocumentsRequestSchema,
+  OpenDocumentResponseSchema,
   StartDocumentOcrRequestSchema,
   DocumentOcrProgressSchema,
   DocSemanticModelStatusSchema,
@@ -361,6 +362,7 @@ import {
   type GetDocumentOcrPreviewRequest,
   type GetDocumentOcrPreviewResponse,
   type OcrSelectedDocumentsRequest,
+  type OpenDocumentResponse,
   type StartDocumentOcrRequest,
   type DocumentOcrProgressDto,
   type DocSemanticModelStatusDto,
@@ -1454,6 +1456,12 @@ const api: VaultApi = {
       throw new Error(`Invalid getDocumentsPage response from main: ${result.error}`)
     }
     return result.data
+  },
+
+  async openDocument(request: GetDocumentDetailRequest): Promise<OpenDocumentResponse> {
+    const parsed = GetDocumentDetailRequestSchema.parse(request)
+    const raw: unknown = await ipcRenderer.invoke(IPC_CHANNELS.DOCUMENTS_OPEN, parsed)
+    return OpenDocumentResponseSchema.parse(raw)
   },
 
   async getDocumentDetail(request: GetDocumentDetailRequest): Promise<GetDocumentDetailResponse> {
