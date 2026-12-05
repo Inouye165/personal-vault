@@ -134,6 +134,7 @@ describe('preload bridge', () => {
         'getDocumentExtensionFacets',
         'getDocumentPreview',
         'getDocumentTile',
+        'cancelDocumentTile',
         'extractSelectedDocuments',
         'startDocumentExtraction',
         'pauseDocumentExtraction',

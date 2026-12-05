@@ -199,7 +199,10 @@ import {
   GetDocumentExtensionFacetsResponseSchema,
   GetDocumentPreviewRequestSchema,
   GetDocumentPreviewResponseSchema,
+  GetDocumentTileRequestSchema,
   GetDocumentTileResponseSchema,
+  CancelDocumentTileRequestSchema,
+  CancelDocumentTileResponseSchema,
   ExtractSelectedDocumentsRequestSchema,
   StartDocumentExtractionRequestSchema,
   DocumentExtractionProgressSchema,
@@ -345,7 +348,10 @@ import {
   type GetDocumentExtensionFacetsResponse,
   type GetDocumentPreviewRequest,
   type GetDocumentPreviewResponse,
+  type GetDocumentTileRequest,
   type GetDocumentTileResponse,
+  type CancelDocumentTileRequest,
+  type CancelDocumentTileResponse,
   type ExtractSelectedDocumentsRequest,
   type StartDocumentExtractionRequest,
   type DocumentExtractionProgressDto,
@@ -1493,10 +1499,32 @@ const api: VaultApi = {
     return result.data
   },
 
-  async getDocumentTile(request: GetDocumentPreviewRequest): Promise<GetDocumentTileResponse> {
-    const parsed = GetDocumentPreviewRequestSchema.parse(request)
-    const raw = await ipcRenderer.invoke(IPC_CHANNELS.DOCUMENTS_GET_TILE, parsed)
-    return GetDocumentTileResponseSchema.parse(raw)
+  async getDocumentTile(request: GetDocumentTileRequest): Promise<GetDocumentTileResponse> {
+    const parsed = validatePayload(GetDocumentTileRequestSchema, request)
+    if (!parsed.success) {
+      throw new Error(`Invalid getDocumentTile request: ${parsed.error}`)
+    }
+    const raw = await ipcRenderer.invoke(IPC_CHANNELS.DOCUMENTS_GET_TILE, parsed.data)
+    const result = validatePayload(GetDocumentTileResponseSchema, raw)
+    if (!result.success) {
+      throw new Error(`Invalid getDocumentTile response from main: ${result.error}`)
+    }
+    return result.data
+  },
+
+  async cancelDocumentTile(
+    request: CancelDocumentTileRequest
+  ): Promise<CancelDocumentTileResponse> {
+    const parsed = validatePayload(CancelDocumentTileRequestSchema, request)
+    if (!parsed.success) {
+      throw new Error(`Invalid cancelDocumentTile request: ${parsed.error}`)
+    }
+    const raw = await ipcRenderer.invoke(IPC_CHANNELS.DOCUMENTS_CANCEL_TILE, parsed.data)
+    const result = validatePayload(CancelDocumentTileResponseSchema, raw)
+    if (!result.success) {
+      throw new Error(`Invalid cancelDocumentTile response from main: ${result.error}`)
+    }
+    return result.data
   },
 
   async extractSelectedDocuments(

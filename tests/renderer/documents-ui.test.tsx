@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { App } from '../../src/renderer/src/App'
 import { DocumentsPanel } from '../../src/renderer/src/components/DocumentsPanel'
+import { DocumentThumbnail } from '../../src/renderer/src/components/DocumentThumbnail'
 import { PhotoSelectedOcrSection } from '../../src/renderer/src/components/PhotoSelectedOcrSection'
 import type {
   DocumentDetailItem,
@@ -123,6 +124,105 @@ describe('Stage 7A — DocumentsPanel UI', () => {
       screen.getByRole('button', { name: /tax_receipt_2025\.pdf/ }).querySelector('img')
     ).toHaveAttribute('src', image)
     expect(screen.queryByRole('button', { name: 'Prepare text previews' })).not.toBeInTheDocument()
+  })
+
+  it('discards stale previews when DocumentThumbnail props change without a parent key', async () => {
+    vi.stubGlobal(
+      'IntersectionObserver',
+      class {
+        constructor(private readonly onIntersect: IntersectionObserverCallback) {}
+        observe() {
+          this.onIntersect([{ isIntersecting: true } as IntersectionObserverEntry], this as never)
+        }
+        disconnect() {}
+      }
+    )
+    const image =
+      'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j56sAAAAASUVORK5CYII='
+    let resolveFirst!: (tile: { image: string | null; text: string | null }) => void
+    const getDocumentTile = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise<{ image: string | null; text: string | null }>((r) => {
+            resolveFirst = r
+          })
+      )
+      .mockResolvedValueOnce({ image: null, text: 'Second revision text' })
+
+    window.api = {
+      getDocumentTile,
+      cancelDocumentTile: vi.fn().mockResolvedValue({ cancelled: true })
+    } as unknown as typeof window.api
+
+    const firstDoc = makeDoc({ fileLocationId: 1, fileName: 'a.pdf', extension: '.pdf' })
+    const secondDoc = makeDoc({
+      fileLocationId: 2,
+      fileName: 'b.txt',
+      extension: '.txt',
+      discoveryObservationId: 22
+    })
+    const unsupportedDoc = makeDoc({
+      fileLocationId: 3,
+      fileName: 'c.doc',
+      extension: '.doc',
+      discoveryObservationId: 33
+    })
+
+    const { rerender, container } = render(<DocumentThumbnail document={firstDoc} />)
+    rerender(<DocumentThumbnail document={secondDoc} />)
+
+    expect(await screen.findByText('Second revision text')).toBeVisible()
+    // Late response from firstDoc must be discarded.
+    await act(async () => {
+      resolveFirst({ image, text: null })
+      await Promise.resolve()
+    })
+    expect(container.querySelector('img')).toBeNull()
+    expect(screen.getByText('Second revision text')).toBeVisible()
+
+    // Switching to an unsupported document without a parent key clears previous excerpt.
+    rerender(<DocumentThumbnail document={unsupportedDoc} />)
+    expect(screen.queryByText('Second revision text')).not.toBeInTheDocument()
+    expect(screen.getByText('DOC')).toBeVisible()
+  })
+
+  it('cancels in-flight tile requests when switching views or unmounting', async () => {
+    vi.stubGlobal(
+      'IntersectionObserver',
+      class {
+        constructor(private readonly onIntersect: IntersectionObserverCallback) {}
+        observe() {
+          this.onIntersect([{ isIntersecting: true } as IntersectionObserverEntry], this as never)
+        }
+        disconnect() {}
+      }
+    )
+    const cancelDocumentTile = vi.fn().mockResolvedValue({ cancelled: true })
+    const getDocumentTile = vi.fn().mockImplementation(() => new Promise(() => {}))
+    window.api = {
+      getDocumentsPage: vi.fn().mockResolvedValue({
+        items: [makeDoc()],
+        totalCount: 1,
+        offset: 0,
+        limit: 50
+      }),
+      getDocumentExtensionFacets: vi.fn().mockResolvedValue({ items: [], totalCount: 0 }),
+      getDocumentTile,
+      cancelDocumentTile
+    } as unknown as typeof window.api
+
+    render(<DocumentsPanel />)
+    await waitFor(() => {
+      expect(getDocumentTile).toHaveBeenCalledTimes(1)
+    })
+    const requestId = getDocumentTile.mock.calls[0]?.[0]?.requestId as string
+    expect(requestId).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: 'List' }))
+    await waitFor(() => {
+      expect(cancelDocumentTile).toHaveBeenCalledWith({ requestId })
+    })
   })
 
   it('renders already-cataloged documents with honest Not extracted yet status and upcoming Stage 7 notice', async () => {

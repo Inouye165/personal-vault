@@ -81,6 +81,7 @@ export const IPC_CHANNELS = {
   DOCUMENTS_GET_EXTENSION_FACETS: 'documents:get-extension-facets',
   DOCUMENTS_GET_PREVIEW: 'documents:get-preview',
   DOCUMENTS_GET_TILE: 'documents:get-tile',
+  DOCUMENTS_CANCEL_TILE: 'documents:cancel-tile',
   DOCUMENTS_EXTRACT_SELECTED: 'documents:extract-selected',
   DOCUMENTS_START_EXTRACTION: 'documents:start-extraction',
   DOCUMENTS_PAUSE_EXTRACTION: 'documents:pause-extraction',

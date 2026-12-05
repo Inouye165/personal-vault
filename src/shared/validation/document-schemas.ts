@@ -150,6 +150,12 @@ export const GetDocumentPreviewResponseSchema = z.object({
   preview: DocumentPreviewPayloadSchema.nullable()
 })
 
+export const GetDocumentTileRequestSchema = z.object({
+  fileLocationId: z.number().int().positive(),
+  requestId: z.string().min(1).max(128).optional()
+})
+export type GetDocumentTileRequest = z.infer<typeof GetDocumentTileRequestSchema>
+
 export const GetDocumentTileResponseSchema = z.object({
   image: z
     .string()
@@ -158,6 +164,16 @@ export const GetDocumentTileResponseSchema = z.object({
     .nullable(),
   text: z.string().max(220).nullable()
 })
+
+export const CancelDocumentTileRequestSchema = z.object({
+  requestId: z.string().min(1).max(128)
+})
+export type CancelDocumentTileRequest = z.infer<typeof CancelDocumentTileRequestSchema>
+
+export const CancelDocumentTileResponseSchema = z.object({
+  cancelled: z.boolean()
+})
+export type CancelDocumentTileResponse = z.infer<typeof CancelDocumentTileResponseSchema>
 
 export type GetDocumentTileResponse = z.infer<typeof GetDocumentTileResponseSchema>
 export type GetDocumentPreviewResponse = z.infer<typeof GetDocumentPreviewResponseSchema>

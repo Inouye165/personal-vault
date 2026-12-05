@@ -189,6 +189,7 @@ import type {
 import { METADATA_PARSER_RECIPE_VERSION, type PhotoMetadataCoordinator } from '../services/metadata'
 import type { DocumentExtractionCoordinator } from '../services/documents'
 import type { DocumentClassificationCoordinator } from '../services/documents/classification/coordinator'
+import type { DocumentGalleryPreviewCoordinator } from '../services/documents/gallery-preview-coordinator'
 import type { DocumentOcrCoordinator, OcrModelManager } from '../services/documents/ocr'
 import type {
   DocSemanticModelManager,
@@ -230,6 +231,7 @@ export interface IpcHandlerOptions {
   readonly unifiedSearchCoordinator?: UnifiedSearchCoordinator
   readonly photoSearchCoordinator?: PhotoSearchCoordinator
   readonly documentClassificationCoordinator?: DocumentClassificationCoordinator
+  readonly documentGalleryPreviewCoordinator?: DocumentGalleryPreviewCoordinator
   readonly exportCoordinator?: ExportCoordinator
   readonly backupCoordinator?: BackupCoordinator
   readonly videoPlaybackCoordinator?: VideoPlaybackCoordinator
@@ -273,6 +275,7 @@ export function registerIpcHandlers({
   unifiedSearchCoordinator,
   photoSearchCoordinator,
   documentClassificationCoordinator,
+  documentGalleryPreviewCoordinator,
   exportCoordinator,
   backupCoordinator,
   videoPlaybackCoordinator,
@@ -2302,6 +2305,7 @@ export function registerIpcHandlers({
     docSearchCoordinator,
     unifiedSearchCoordinator: resolvedUnifiedSearchCoordinator,
     documentClassificationCoordinator,
+    documentGalleryPreviewCoordinator,
     getMainWindow,
     selectOcrModelDirectory,
     selectDocSemanticModelDirectory

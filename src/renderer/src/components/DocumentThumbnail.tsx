@@ -2,17 +2,35 @@ import { useEffect, useRef, useState } from 'react'
 import { FileSpreadsheet, FileText, Image } from 'lucide-react'
 import type { DocumentSummaryItem } from '../../../shared/validation/document-schemas'
 
+let nextTileRequestId = 0
+
 export function getDocumentFileType(extension: string): string {
   const suffix = extension.replace(/^\./, '').toUpperCase()
   return suffix || 'Document'
 }
 
+interface TilePreviewState {
+  readonly key: string
+  readonly image: string | null
+  readonly excerpt: string
+}
+
 export function DocumentThumbnail({ document }: { readonly document: DocumentSummaryItem }) {
   const ref = useRef<HTMLSpanElement>(null)
-  const [excerpt, setExcerpt] = useState('')
-  const [image, setImage] = useState<string | null>(null)
-  const { fileLocationId, extractionStatus, extension } = document
+  const {
+    fileLocationId,
+    extractionStatus,
+    extension,
+    discoveryObservationId,
+    byteSize,
+    filesystemMtimeMs,
+    activeHash
+  } = document
   const fileType = getDocumentFileType(extension)
+  const revisionKey = `${fileLocationId}:${discoveryObservationId}:${byteSize}:${filesystemMtimeMs}:${activeHash}:${extractionStatus}:${fileType}`
+  const [preview, setPreview] = useState<TilePreviewState | null>(null)
+  const image = preview?.key === revisionKey ? preview.image : null
+  const excerpt = preview?.key === revisionKey ? preview.excerpt : ''
   const isSheet = fileType === 'CSV' || fileType === 'TSV'
   const isImage = ['PNG', 'JPG', 'JPEG', 'TIFF', 'TIF', 'WEBP', 'BMP'].includes(fileType)
   const Icon = isSheet ? FileSpreadsheet : isImage ? Image : FileText
@@ -29,25 +47,43 @@ export function DocumentThumbnail({ document }: { readonly document: DocumentSum
       ['PDF', 'TXT', 'MD', 'MARKDOWN', 'CSV', 'TSV'].includes(fileType)
     if (!canReadSourceTile && !canReadExtractedText) return
 
+    let active = true
+    let inFlightRequestId: string | null = null
+
     const load = async () => {
       if (canReadSourceTile) {
-        const tile = await api.getDocumentTile({ fileLocationId }).catch(() => null)
+        const requestId = `doc-tile-${++nextTileRequestId}`
+        inFlightRequestId = requestId
+        const tile = await api
+          .getDocumentTile({ fileLocationId, requestId })
+          .catch(() => null)
+          .finally(() => {
+            if (inFlightRequestId === requestId) {
+              inFlightRequestId = null
+            }
+          })
         if (!active) return
         if (tile?.image || tile?.text) {
-          setImage(tile.image)
-          setExcerpt(tile.text ?? '')
+          setPreview({
+            key: revisionKey,
+            image: tile.image,
+            excerpt: tile.text ?? ''
+          })
           return
         }
       }
       if (canReadExtractedText) {
-        const { preview } = await api.getDocumentPreview({ fileLocationId })
-        if (active && preview?.fileLocationId === fileLocationId) {
-          setExcerpt(preview.extractedText?.slice(0, 220).trim() ?? '')
+        const { preview: stored } = await api.getDocumentPreview({ fileLocationId })
+        if (active && stored?.fileLocationId === fileLocationId) {
+          setPreview({
+            key: revisionKey,
+            image: null,
+            excerpt: stored.extractedText?.slice(0, 220).trim() ?? ''
+          })
         }
       }
     }
 
-    let active = true
     const observer = new IntersectionObserver(
       (entries) => {
         if (!entries.some((entry) => entry.isIntersecting)) return
@@ -60,8 +96,13 @@ export function DocumentThumbnail({ document }: { readonly document: DocumentSum
     return () => {
       active = false
       observer.disconnect()
+      if (inFlightRequestId && typeof api?.cancelDocumentTile === 'function') {
+        const requestIdToCancel = inFlightRequestId
+        inFlightRequestId = null
+        void api.cancelDocumentTile({ requestId: requestIdToCancel }).catch(() => {})
+      }
     }
-  }, [extractionStatus, fileLocationId, fileType])
+  }, [extractionStatus, fileLocationId, fileType, revisionKey])
 
   return (
     <span
@@ -75,7 +116,7 @@ export function DocumentThumbnail({ document }: { readonly document: DocumentSum
           className="document-thumbnail-image"
           src={image}
           alt=""
-          onError={() => setImage(null)}
+          onError={() => setPreview({ key: revisionKey, image: null, excerpt: '' })}
         />
       ) : (
         <span className={`document-thumbnail-page${excerpt ? ' has-excerpt' : ' is-placeholder'}`}>

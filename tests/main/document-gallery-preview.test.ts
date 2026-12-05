@@ -1,7 +1,111 @@
+// @vitest-environment node
+
+import { createHash } from 'node:crypto'
+import {
+  mkdtempSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  utimesSync,
+  writeFileSync
+} from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import sharp from 'sharp'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
+import { CatalogDatabase } from '../../src/main/services/catalog/database'
 import { readTextCover, renderPdfCover } from '../../src/main/services/documents/gallery-preview'
+import { DocumentGalleryPreviewCoordinator } from '../../src/main/services/documents/gallery-preview-coordinator'
 import { buildSyntheticPdfBuffer } from '../helpers/ocr-synthetic-fixtures'
+
+const tempDirs: string[] = []
+const coordinatorsToClose: DocumentGalleryPreviewCoordinator[] = []
+const dbsToClose: CatalogDatabase[] = []
+
+function makeTempDir(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix))
+  tempDirs.push(dir)
+  return dir
+}
+
+function sha256Hex(buf: Buffer): string {
+  return createHash('sha256').update(buf).digest('hex').toLowerCase()
+}
+
+function buildEncryptedPdf(): Buffer {
+  const objects = [
+    '1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n',
+    '2 0 obj\n<< /Type /Pages /Kids [] /Count 0 >>\nendobj\n',
+    '3 0 obj\n<< /Filter /Standard /V 1 /R 2 /O <0000000000000000000000000000000000000000000000000000000000000000> /U <0000000000000000000000000000000000000000000000000000000000000000> /P -4 >>\nendobj\n'
+  ]
+  let pdf = '%PDF-1.4\n'
+  const offsets = [0]
+  for (const obj of objects) {
+    offsets.push(Buffer.byteLength(pdf, 'latin1'))
+    pdf += obj
+  }
+  const xrefOffset = Buffer.byteLength(pdf, 'latin1')
+  pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`
+  for (let i = 1; i < offsets.length; i++) {
+    pdf += `${String(offsets[i]).padStart(10, '0')} 00000 n \n`
+  }
+  pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R /Encrypt 3 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`
+  return Buffer.from(pdf, 'latin1')
+}
+
+function addDocumentFixture(
+  db: CatalogDatabase,
+  sourceRoot: string,
+  filePath: string,
+  fileName: string,
+  ext: string,
+  content: Buffer,
+  options?: { hash?: string; mtimeMsOverride?: number }
+): number {
+  writeFileSync(filePath, content)
+  const st = statSync(filePath)
+  const mtimeMs = options?.mtimeMsOverride ?? st.mtimeMs
+  db.persistDiscoveryBatch(sourceRoot, [
+    {
+      originalPath: filePath,
+      fileName,
+      extension: ext,
+      category: 'document',
+      byteSize: content.byteLength,
+      birthtimeMs: st.birthtimeMs,
+      mtimeMs,
+      discoveredAtMs: Date.now()
+    }
+  ])
+  const rec = db.getFileLocationByPath(filePath)!
+  if (options?.hash) {
+    db.recordHashObservation({
+      originalPath: filePath,
+      sha256: options.hash,
+      observedByteSize: content.byteLength,
+      observedMtimeMs: mtimeMs,
+      hashedAtMs: Date.now()
+    })
+  }
+  return rec.id
+}
+
+afterEach(async () => {
+  while (coordinatorsToClose.length > 0) {
+    await coordinatorsToClose.pop()!.shutdown()
+  }
+  while (dbsToClose.length > 0) {
+    dbsToClose.pop()!.close()
+  }
+  while (tempDirs.length > 0) {
+    try {
+      rmSync(tempDirs.pop()!, { recursive: true, force: true })
+    } catch {
+      // ignore
+    }
+  }
+})
 
 describe('document gallery covers', () => {
   it('renders a bounded, nonblank PNG from the first PDF page', async () => {
@@ -16,11 +120,441 @@ describe('document gallery covers', () => {
     expect(stats.channels[0]?.stdev).toBeGreaterThan(0)
   })
 
-  it('reads a small plain-text excerpt and supports Windows Unicode text', () => {
+  it('reads a small plain-text excerpt and supports UTF-16, Windows-1252, and binary NUL rejection', () => {
     expect(readTextCover(Buffer.from('  Weekend checklist\nWater the plants'))).toBe(
       'Weekend checklist\nWater the plants'
     )
     expect(readTextCover(Buffer.from('\uFEFFReceipt', 'utf16le'))).toBe('Receipt')
     expect(readTextCover(Buffer.from('a'.repeat(500)))).toHaveLength(220)
+
+    // Windows-1252 / Latin-1 fallback when invalid UTF-8 bytes exist
+    const latin1Text = Buffer.from([
+      0x43, 0x61, 0x66, 0xe9, 0x20, 0xa9, 0x20, 0x32, 0x30, 0x32, 0x35
+    ])
+    expect(readTextCover(latin1Text)).toBe('Café © 2025')
+    const win1252Quotes = Buffer.from([0x93, 0x52, 0x65, 0x63, 0x65, 0x69, 0x70, 0x74, 0x94])
+    expect(readTextCover(win1252Quotes)).toContain('Receipt')
+
+    // Reject binary payloads containing NUL bytes
+    expect(readTextCover(Buffer.from('Hello\0World'))).toBeNull()
+  })
+
+  it('rejects malformed or encrypted PDFs cleanly', async () => {
+    await expect(renderPdfCover(Buffer.from('not a pdf'))).rejects.toThrow()
+    await expect(renderPdfCover(buildEncryptedPdf())).rejects.toThrow()
+  })
+})
+
+describe('DocumentGalleryPreviewCoordinator', () => {
+  const VALID_1X1_PNG =
+    'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j56sAAAAASUVORK5CYII='
+
+  function writeControllableWorker(dir: string, logPath: string): string {
+    const workerPath = join(dir, 'test-tile-worker.cjs')
+    writeFileSync(
+      workerPath,
+      `
+      const { appendFileSync } = require('node:fs');
+      const { parentPort, threadId } = require('node:worker_threads');
+      const VALID_PNG = ${JSON.stringify(VALID_1X1_PNG)};
+      parentPort.on('message', (msg) => {
+        const text = Buffer.from(msg.bytes).toString('utf8');
+        appendFileSync(${JSON.stringify(logPath)}, JSON.stringify({ id: msg.id, threadId, tag: text.slice(0, 24) }) + '\\n');
+        if (text.includes('STALL_FOREVER')) {
+          // Deliberately never reply so the coordinator deadline terminates and replaces this worker.
+          return;
+        }
+        if (text.includes('DELAY_SHORT')) {
+          setTimeout(() => {
+            parentPort.postMessage({ id: msg.id, ok: true, image: VALID_PNG });
+          }, 80);
+          return;
+        }
+        parentPort.postMessage({ id: msg.id, ok: true, image: VALID_PNG });
+      });
+      `,
+      'utf8'
+    )
+    return workerPath
+  }
+
+  it('recovers from a stalled PDF via deadline, keeps text previews independent, and keeps main thread responsive', async () => {
+    const dir = makeTempDir('pv-coord-stall-')
+    const rootDir = join(dir, 'docs')
+    mkdirSync(rootDir)
+    const workerLog = join(dir, 'worker-calls.jsonl')
+    const workerPath = writeControllableWorker(dir, workerLog)
+
+    const db = CatalogDatabase.open({ catalogPath: join(dir, 'catalog.db') })
+    dbsToClose.push(db)
+    db.registerSource(rootDir)
+
+    const stalledPdfId = addDocumentFixture(
+      db,
+      rootDir,
+      join(rootDir, 'stalled.pdf'),
+      'stalled.pdf',
+      '.pdf',
+      Buffer.from('%PDF-1.4 STALL_FOREVER')
+    )
+    const fastTxtId = addDocumentFixture(
+      db,
+      rootDir,
+      join(rootDir, 'quick.txt'),
+      'quick.txt',
+      '.txt',
+      Buffer.from('Quick plain-text preview')
+    )
+    const nextPdfId = addDocumentFixture(
+      db,
+      rootDir,
+      join(rootDir, 'healthy.pdf'),
+      'healthy.pdf',
+      '.pdf',
+      Buffer.from('%PDF-1.4 HEALTHY_PDF')
+    )
+
+    const coord = new DocumentGalleryPreviewCoordinator({
+      catalog: db,
+      workerScriptPath: workerPath,
+      pdfRenderTimeoutMs: 120
+    })
+    coordinatorsToClose.push(coord)
+
+    const stalledStart = Date.now()
+    const stalledPromise = coord.getDocumentTile({
+      fileLocationId: stalledPdfId,
+      requestId: 'r-stall'
+    })
+    const nextPdfPromise = coord.getDocumentTile({ fileLocationId: nextPdfId, requestId: 'r-next' })
+
+    // Text preview must complete immediately without waiting for the stalled PDF deadline.
+    const txtStart = Date.now()
+    const txtTile = await coord.getDocumentTile({ fileLocationId: fastTxtId, requestId: 'r-txt' })
+    const txtElapsed = Date.now() - txtStart
+    expect(txtTile).toEqual({ image: null, text: 'Quick plain-text preview' })
+    expect(txtElapsed).toBeLessThan(100)
+
+    // Event loop stays responsive while the stalled PDF is running.
+    let timerFiredBeforeDeadline = false
+    await new Promise<void>((resolve) =>
+      setTimeout(() => {
+        timerFiredBeforeDeadline = true
+        resolve()
+      }, 15)
+    )
+    expect(timerFiredBeforeDeadline).toBe(true)
+
+    const [stalledTile, nextTile] = await Promise.all([stalledPromise, nextPdfPromise])
+    expect(Date.now() - stalledStart).toBeGreaterThanOrEqual(90)
+    expect(stalledTile).toEqual({ image: null, text: null })
+    expect(nextTile).toEqual({ image: VALID_1X1_PNG, text: null })
+  })
+
+  it('supports shared in-flight request cancellation without canceling other visible tiles and drops queued requests', async () => {
+    const dir = makeTempDir('pv-coord-cancel-')
+    const rootDir = join(dir, 'docs')
+    mkdirSync(rootDir)
+    const workerLog = join(dir, 'worker-calls.jsonl')
+    const workerPath = writeControllableWorker(dir, workerLog)
+
+    const db = CatalogDatabase.open({ catalogPath: join(dir, 'catalog.db') })
+    dbsToClose.push(db)
+    db.registerSource(rootDir)
+
+    const sharedPdfId = addDocumentFixture(
+      db,
+      rootDir,
+      join(rootDir, 'shared.pdf'),
+      'shared.pdf',
+      '.pdf',
+      Buffer.from('%PDF-1.4 DELAY_SHORT')
+    )
+    const queuedPdfId = addDocumentFixture(
+      db,
+      rootDir,
+      join(rootDir, 'queued.pdf'),
+      'queued.pdf',
+      '.pdf',
+      Buffer.from('%PDF-1.4 QUEUED_SHOULD_DROP')
+    )
+
+    const coord = new DocumentGalleryPreviewCoordinator({
+      catalog: db,
+      workerScriptPath: workerPath,
+      pdfRenderTimeoutMs: 2_000
+    })
+    coordinatorsToClose.push(coord)
+
+    const callerA = coord.getDocumentTile({ fileLocationId: sharedPdfId, requestId: 'tile-a' })
+    const callerB = coord.getDocumentTile({ fileLocationId: sharedPdfId, requestId: 'tile-b' })
+    const queuedCaller = coord.getDocumentTile({
+      fileLocationId: queuedPdfId,
+      requestId: 'tile-queued'
+    })
+
+    // Cancel caller A (shared) and the queued caller before the active render completes.
+    expect(coord.cancelTileRequest('tile-a')).toBe(true)
+    expect(coord.cancelTileRequest('tile-queued')).toBe(true)
+    expect(coord.cancelTileRequest('non-existent')).toBe(false)
+
+    expect(await callerA).toEqual({ image: null, text: null })
+    expect(await queuedCaller).toEqual({ image: null, text: null })
+    expect(await callerB).toEqual({ image: VALID_1X1_PNG, text: null })
+
+    // Verify queued.pdf was dropped before ever reaching the worker.
+    const logContent = statSync(workerLog).size > 0 ? readFileSync(workerLog, 'utf8') : ''
+    expect(logContent).toContain('DELAY_SHORT')
+    expect(logContent).not.toContain('QUEUED_SHOULD_DROP')
+  })
+
+  it('evicts LRU entries by entry count and byte cap and invalidates on file revision changes', async () => {
+    const dir = makeTempDir('pv-coord-lru-')
+    const rootDir = join(dir, 'docs')
+    mkdirSync(rootDir)
+
+    const db = CatalogDatabase.open({ catalogPath: join(dir, 'catalog.db') })
+    dbsToClose.push(db)
+    db.registerSource(rootDir)
+
+    const f1 = join(rootDir, 'doc1.txt')
+    const f2 = join(rootDir, 'doc2.txt')
+    const f3 = join(rootDir, 'doc3.txt')
+    const id1 = addDocumentFixture(
+      db,
+      rootDir,
+      f1,
+      'doc1.txt',
+      '.txt',
+      Buffer.from('First doc text')
+    )
+    const id2 = addDocumentFixture(
+      db,
+      rootDir,
+      f2,
+      'doc2.txt',
+      '.txt',
+      Buffer.from('Second doc text')
+    )
+    const id3 = addDocumentFixture(
+      db,
+      rootDir,
+      f3,
+      'doc3.txt',
+      '.txt',
+      Buffer.from('Third doc text')
+    )
+
+    const coord = new DocumentGalleryPreviewCoordinator({
+      catalog: db,
+      maxCacheEntries: 2,
+      maxCacheBytes: 1024 * 1024
+    })
+    coordinatorsToClose.push(coord)
+
+    expect(await coord.getDocumentTile({ fileLocationId: id1 })).toEqual({
+      image: null,
+      text: 'First doc text'
+    })
+    expect(await coord.getDocumentTile({ fileLocationId: id2 })).toEqual({
+      image: null,
+      text: 'Second doc text'
+    })
+
+    // Refresh id1 recency via cache hit, then add id3 -> id2 (LRU) should be evicted, not id1.
+    expect(await coord.getDocumentTile({ fileLocationId: id1 })).toEqual({
+      image: null,
+      text: 'First doc text'
+    })
+    expect(await coord.getDocumentTile({ fileLocationId: id3 })).toEqual({
+      image: null,
+      text: 'Third doc text'
+    })
+    expect(coord.getDiagnostics().cacheEntries).toBe(2)
+
+    // Delete doc2 on disk: if evicted, requesting id2 returns emptyTile; if id1 is still cached, deleting f1 still hits cache.
+    rmSync(f1)
+    rmSync(f2)
+    expect(await coord.getDocumentTile({ fileLocationId: id1 })).toEqual({
+      image: null,
+      text: 'First doc text'
+    })
+    expect(await coord.getDocumentTile({ fileLocationId: id2 })).toEqual({
+      image: null,
+      text: null
+    })
+
+    // Default cache holds >= 100 entries (two full 50-document pages) without evicting the first entry.
+    const largeCoord = new DocumentGalleryPreviewCoordinator({ catalog: db })
+    coordinatorsToClose.push(largeCoord)
+    const hundredIds: number[] = []
+    for (let i = 0; i < 100; i++) {
+      hundredIds.push(
+        addDocumentFixture(
+          db,
+          rootDir,
+          join(rootDir, `page-${i}.txt`),
+          `page-${i}.txt`,
+          '.txt',
+          Buffer.from(`Page item ${i}`)
+        )
+      )
+    }
+    for (const id of hundredIds) {
+      await largeCoord.getDocumentTile({ fileLocationId: id })
+    }
+    expect(largeCoord.getDiagnostics().cacheEntries).toBe(100)
+
+    // Byte-cap eviction respects maxCacheBytes
+    const byteCappedCoord = new DocumentGalleryPreviewCoordinator({
+      catalog: db,
+      maxCacheEntries: 128,
+      maxCacheBytes: 1024
+    })
+    coordinatorsToClose.push(byteCappedCoord)
+    for (let i = 0; i < 10; i++) {
+      const longBuf = Buffer.from(`${i}-` + 'x'.repeat(210))
+      const longId = addDocumentFixture(
+        db,
+        rootDir,
+        join(rootDir, `long-${i}.txt`),
+        `long-${i}.txt`,
+        '.txt',
+        longBuf
+      )
+      await byteCappedCoord.getDocumentTile({ fileLocationId: longId })
+    }
+    expect(byteCappedCoord.getDiagnostics().cacheBytes).toBeLessThanOrEqual(1024)
+    expect(byteCappedCoord.getDiagnostics().cacheEntries).toBeLessThan(10)
+
+    // Revision change on id3 invalidates cache key and serves new text.
+    const newText = Buffer.from('Third doc updated revision')
+    writeFileSync(f3, newText)
+    const updatedTime = new Date(Date.now() + 5_000)
+    utimesSync(f3, updatedTime, updatedTime)
+    const stUpdated = statSync(f3)
+    db.persistDiscoveryBatch(rootDir, [
+      {
+        originalPath: f3,
+        fileName: 'doc3.txt',
+        extension: '.txt',
+        category: 'document',
+        byteSize: newText.byteLength,
+        birthtimeMs: stUpdated.birthtimeMs,
+        mtimeMs: stUpdated.mtimeMs,
+        discoveredAtMs: Date.now()
+      }
+    ])
+    expect(await coord.getDocumentTile({ fileLocationId: id3 })).toEqual({
+      image: null,
+      text: 'Third doc updated revision'
+    })
+  })
+
+  it('handles real worker PDF rendering, password/malformed/unsupported files, and verified vault-copy fallback', async () => {
+    const dir = makeTempDir('pv-coord-real-')
+    const rootDir = join(dir, 'docs')
+    const vaultDir = join(dir, 'vault')
+    mkdirSync(rootDir)
+    mkdirSync(vaultDir)
+
+    const db = CatalogDatabase.open({ catalogPath: join(dir, 'catalog.db') })
+    dbsToClose.push(db)
+    db.registerSource(rootDir)
+
+    const realPdfId = addDocumentFixture(
+      db,
+      rootDir,
+      join(rootDir, 'real.pdf'),
+      'real.pdf',
+      '.pdf',
+      buildSyntheticPdfBuffer([{ kind: 'native-text', lines: ['Real PDF Worker Cover'] }])
+    )
+    const encryptedPdfId = addDocumentFixture(
+      db,
+      rootDir,
+      join(rootDir, 'locked.pdf'),
+      'locked.pdf',
+      '.pdf',
+      buildEncryptedPdf()
+    )
+    const corruptPdfId = addDocumentFixture(
+      db,
+      rootDir,
+      join(rootDir, 'bad.pdf'),
+      'bad.pdf',
+      '.pdf',
+      Buffer.from('not really a pdf')
+    )
+    const unsupportedId = addDocumentFixture(
+      db,
+      rootDir,
+      join(rootDir, 'legacy.doc'),
+      'legacy.doc',
+      '.doc',
+      Buffer.from('legacy binary doc')
+    )
+
+    // Vault copy fallback when original is missing, plus tampered vault copy fail-closed
+    const vaultText = Buffer.from('Recovered from verified vault copy')
+    const vaultSha = sha256Hex(vaultText)
+    const missingOrigPath = join(rootDir, 'vaulted.txt')
+    const vaultedId = addDocumentFixture(
+      db,
+      rootDir,
+      missingOrigPath,
+      'vaulted.txt',
+      '.txt',
+      vaultText,
+      {
+        hash: vaultSha
+      }
+    )
+    rmSync(missingOrigPath)
+
+    const relPath = `files/${vaultSha.slice(0, 2)}/${vaultSha}/vaulted.txt`
+    mkdirSync(join(vaultDir, 'files', vaultSha.slice(0, 2), vaultSha), { recursive: true })
+    writeFileSync(join(vaultDir, relPath), vaultText)
+    db.registerVault({
+      vaultId: 'v-1',
+      vaultPath: vaultDir,
+      name: 'Test Vault',
+      createdAtMs: Date.now()
+    })
+    db.recordVaultCopy({
+      vaultId: 'v-1',
+      sha256: vaultSha,
+      byteSize: vaultText.byteLength,
+      relativePath: relPath,
+      manifestRelativePath: `files/${vaultSha.slice(0, 2)}/${vaultSha}/manifest.json`,
+      verifiedAtMs: Date.now()
+    })
+
+    const coord = new DocumentGalleryPreviewCoordinator({
+      catalog: db,
+      pdfRenderTimeoutMs: 10_000
+    })
+    coordinatorsToClose.push(coord)
+
+    const realTile = await coord.getDocumentTile({ fileLocationId: realPdfId })
+    expect(realTile.image).toMatch(/^data:image\/png;base64,/)
+    expect(realTile.text).toBeNull()
+
+    expect(await coord.getDocumentTile({ fileLocationId: encryptedPdfId })).toEqual({
+      image: null,
+      text: null
+    })
+    expect(await coord.getDocumentTile({ fileLocationId: corruptPdfId })).toEqual({
+      image: null,
+      text: null
+    })
+    expect(await coord.getDocumentTile({ fileLocationId: unsupportedId })).toEqual({
+      image: null,
+      text: null
+    })
+    expect(await coord.getDocumentTile({ fileLocationId: vaultedId })).toEqual({
+      image: null,
+      text: 'Recovered from verified vault copy'
+    })
   })
 })
