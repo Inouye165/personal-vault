@@ -9,7 +9,7 @@ import {
   GetDocumentTileResponseSchema,
   type GetDocumentTileResponse
 } from '../../../shared/validation/document-schemas'
-import { resolveReadableFileLocation } from '../backup/recovered-file-resolver'
+import { resolveDocumentPreviewLocation } from '../backup/recovered-file-resolver'
 import type { CatalogDatabase } from '../catalog'
 import { resolveMainWorkerScriptPath } from '../worker-path'
 import { readTextCover } from './gallery-preview'
@@ -380,11 +380,8 @@ export class DocumentGalleryPreviewCoordinator {
     job: SharedTileJob,
     signal?: AbortSignal
   ): Promise<{ readonly ok: true; readonly buffer: Buffer } | { readonly ok: false }> {
-    const resolved = resolveReadableFileLocation(this.catalog, job.fileLocationId, {
-      verifyPayloadHash: false,
-      allowVaultCopyFallbackForUnavailableSource: true
-    })
-    if (!resolved.ok) {
+    const resolved = await resolveDocumentPreviewLocation(this.catalog, job.fileLocationId, signal)
+    if (!resolved || signal?.aborted) {
       return { ok: false }
     }
     if (resolved.expectedByteSize <= 0 || resolved.expectedByteSize > job.maxInputBytes) {

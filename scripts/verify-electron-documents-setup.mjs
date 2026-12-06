@@ -429,10 +429,10 @@ async function main() {
     if (
       beforeSetupChecks.badges !== 0 ||
       !beforeSetupChecks.card.includes(
-        'One-time download · about 35 MB from Hugging Face. Your documents stay on this computer.'
+        'Your documents stay on this computer. One-time download: about 35 MB.'
       ) ||
       !beforeSetupChecks.card.includes('Pictures and charts') ||
-      !beforeSetupChecks.ocrDisclosure.includes('about 4 MB from GitHub')
+      !beforeSetupChecks.ocrDisclosure.includes('about 4 MB for reading scanned pages')
     ) {
       throw new Error(`Unexpected before-setup UI state: ${JSON.stringify(beforeSetupChecks)}`)
     }

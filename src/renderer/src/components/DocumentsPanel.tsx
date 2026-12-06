@@ -236,6 +236,9 @@ export function DocumentsPanel({ scanJobs }: { readonly scanJobs?: ScanJobsPanel
     ocrModel?.requiredBytes && ocrModel.requiredBytes > 0
       ? ocrModel.requiredBytes
       : OCR_MODEL_TOTAL_BYTES
+  const setupDownloadBytes =
+    (isDocSemModelReady ? 0 : searchModelBytes) +
+    (docs.setupState.includeScannedPages && !isOcrModelReady ? ocrModelBytes : 0)
 
   const isContentSearchAvailable = isDocSemModelReady && (docSemCoverage?.indexedDocuments ?? 0) > 0
   const effectiveSearchMode: 'content' | 'filename' = !isContentSearchAvailable
@@ -257,7 +260,10 @@ export function DocumentsPanel({ scanJobs }: { readonly scanJobs?: ScanJobsPanel
   const isSetupWorking = setup.isRunning || isBackendRunning
   const isSetupPausedOrInterrupted =
     !isSetupWorking &&
-    (isJobPausedOrInterrupted || isOcrPausedOrInterrupted || isDocSemPausedOrInterrupted)
+    (setup.resumePending ||
+      isJobPausedOrInterrupted ||
+      isOcrPausedOrInterrupted ||
+      isDocSemPausedOrInterrupted)
 
   const rawBackendError =
     setup.failure?.detail ??
@@ -290,8 +296,9 @@ export function DocumentsPanel({ scanJobs }: { readonly scanJobs?: ScanJobsPanel
     !isSetupWorking &&
     !hasSetupFailure &&
     !isSetupPausedOrInterrupted &&
-    ((isDocSemModelReady && indexedDocs > 0 && !hasRemainingWork) ||
-      (setup.completedRun && isDocSemModelReady))
+    !hasRemainingWork &&
+    isDocSemModelReady &&
+    (indexedDocs > 0 || setup.completedRun || docSemProgress?.status === 'completed')
 
   const unpreparedCount = Math.max(0, libraryCount - indexedDocs)
   const scannedNoTextCount = Math.max(
@@ -343,7 +350,7 @@ export function DocumentsPanel({ scanJobs }: { readonly scanJobs?: ScanJobsPanel
   } else if (setup.activeStep === 'indexing' || isDocSemRunning) {
     const total = docSemProgress?.totalItems || libraryCount
     const done = docSemProgress?.processedItems ?? 0
-    activeLabel = `Indexing for search · ${done} of ${total} ${total === 1 ? 'document' : 'documents'}`
+    activeLabel = `Preparing search · ${done} of ${total} text sources`
     activeValue = done
     activeMax = Math.max(1, total)
   } else if (setup.isRunning) {
@@ -356,7 +363,7 @@ export function DocumentsPanel({ scanJobs }: { readonly scanJobs?: ScanJobsPanel
   } else if (isOcrPausedOrInterrupted && ocrProgress) {
     interruptedSummary = `Reading scanned pages stopped at ${ocrProgress.processedItems} of ${ocrProgress.totalItems} documents. Your progress is saved.`
   } else if (isDocSemPausedOrInterrupted && docSemProgress) {
-    interruptedSummary = `Indexing stopped at ${docSemProgress.processedItems} of ${docSemProgress.totalItems} documents. Your progress is saved.`
+    interruptedSummary = `Search preparation stopped at ${docSemProgress.processedItems} of ${docSemProgress.totalItems} text sources. Your progress is saved.`
   }
 
   return (
@@ -416,7 +423,7 @@ export function DocumentsPanel({ scanJobs }: { readonly scanJobs?: ScanJobsPanel
                   type="search"
                   className="documents-search-input"
                   data-testid="doc-semantic-search-input"
-                  placeholder="Search your documents, e.g. ‘my lease’"
+                  placeholder="Search words inside documents, e.g. ‘my lease’"
                   aria-label="Search your documents"
                   maxLength={500}
                   value={docSearchDraft}
@@ -808,8 +815,8 @@ export function DocumentsPanel({ scanJobs }: { readonly scanJobs?: ScanJobsPanel
                         )}
                       {truncatedTrackCount > 0 && (
                         <li>
-                          {truncatedTrackCount} long{' '}
-                          {truncatedTrackCount === 1 ? 'document was' : 'documents were'} partially
+                          {truncatedTrackCount} text{' '}
+                          {truncatedTrackCount === 1 ? 'source was' : 'sources were'} partially
                           indexed
                         </li>
                       )}
@@ -837,13 +844,10 @@ export function DocumentsPanel({ scanJobs }: { readonly scanJobs?: ScanJobsPanel
                 </button>
               </div>
               <p className="documents-subtitle">
-                {isDocSemModelReady
-                  ? 'Search files are already installed on this computer. Your documents stay on this computer.'
-                  : `One-time download · about ${formatApproxMb(searchModelBytes)} from Hugging Face. Your documents stay on this computer.`}
-              </p>
-              <p className="documents-subtitle">
-                Searches document text and words read from scans. Pictures and charts without words
-                aren’t analyzed yet.
+                Search the words inside your documents.{' '}
+                <strong>Your documents stay on this computer.</strong>
+                {setupDownloadBytes > 0 &&
+                  ` One-time download: about ${formatApproxMb(setupDownloadBytes)}. Search works offline after setup.`}
               </p>
               <details
                 className="documents-prepare-options"
@@ -860,16 +864,23 @@ export function DocumentsPanel({ scanJobs }: { readonly scanJobs?: ScanJobsPanel
                   <span>Read scanned pages</span>
                 </label>
                 <p className="documents-subtitle">
-                  Reads printed words on scanned pages, such as captions and chart labels. Pictures
-                  and charts without words need separate image analysis.
+                  Turn this on if you have scanned PDFs. You can add them later.
                 </p>
                 {setup.includeScannedPages && (
                   <p className="documents-subtitle" data-testid="documents-ocr-download-disclosure">
                     {isOcrModelReady
-                      ? 'Scan-reading files are already installed on this computer. Your documents stay on this computer.'
-                      : `Additional one-time download · about ${formatApproxMb(ocrModelBytes)} from GitHub. Your documents stay on this computer.`}
+                      ? 'The scan-reading files are already installed.'
+                      : `The total above includes about ${formatApproxMb(ocrModelBytes)} for reading scanned pages.`}
                   </p>
                 )}
+                <details>
+                  <summary>Search details</summary>
+                  <p className="documents-subtitle">
+                    Search covers words, including captions and chart labels that can be read from
+                    scanned PDFs. Picture-only matches are unavailable. The text-search files come
+                    from Hugging Face and the scan-reading files come from GitHub.
+                  </p>
+                </details>
               </details>
             </div>
           )}
@@ -972,6 +983,26 @@ export function DocumentsPanel({ scanJobs }: { readonly scanJobs?: ScanJobsPanel
         <div className="documents-workspace">
           {(docs.items.length > 0 || showContentSearchResults) && (
             <div className="documents-list-pane">
+              <div className="documents-view-toolbar">
+                <div className="documents-view-toggle" role="group" aria-label="Document view">
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    aria-pressed={documentView === 'gallery'}
+                    onClick={() => setDocumentView('gallery')}
+                  >
+                    <LayoutGrid size={16} aria-hidden="true" /> Gallery
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    aria-pressed={documentView === 'list'}
+                    onClick={() => setDocumentView('list')}
+                  >
+                    <List size={16} aria-hidden="true" /> List
+                  </button>
+                </div>
+              </div>
               {showContentSearchResults ? (
                 <div className="documents-content-results-pane">
                   {docs.docSearchError && (
@@ -993,11 +1024,7 @@ export function DocumentsPanel({ scanJobs }: { readonly scanJobs?: ScanJobsPanel
                       <div className="doc-semantic-results-header">
                         <span>
                           {docs.docSearchResults.totalMatched} matching{' '}
-                          {docs.docSearchResults.totalMatched === 1 ? 'document' : 'documents'} ·{' '}
-                          {docs.docSearchResults.queryLatencyMs} ms
-                          {docs.docSearchResults.queryTruncated
-                            ? ` (query truncated at ${docs.docSearchResults.queryTokenCount} tokens)`
-                            : ''}
+                          {docs.docSearchResults.totalMatched === 1 ? 'document' : 'documents'}
                         </span>
                         {docs.docSearchResults.corruptChunkCount > 0 && (
                           <span className="notice-inline-warning">
@@ -1020,6 +1047,45 @@ export function DocumentsPanel({ scanJobs }: { readonly scanJobs?: ScanJobsPanel
                         <p className="doc-semantic-empty" data-testid="doc-semantic-search-empty">
                           No matching document text found.
                         </p>
+                      ) : documentView === 'gallery' ? (
+                        <ul
+                          className="documents-list documents-list--gallery"
+                          aria-label="Best matching documents"
+                        >
+                          {docs.docSearchResults.items.map((item) => {
+                            const selected = docs.selectedFileLocationId === item.fileLocationId
+                            return (
+                              <li
+                                key={item.fileLocationId}
+                                className="documents-list-item"
+                                data-testid={`doc-semantic-result-${item.fileLocationId}`}
+                              >
+                                <button
+                                  type="button"
+                                  className={`documents-row-btn${selected ? ' is-selected' : ''}`}
+                                  aria-pressed={selected}
+                                  onClick={(event) => {
+                                    lastRowButtonRef.current = event.currentTarget
+                                    void docs.selectDocument(item.fileLocationId)
+                                  }}
+                                >
+                                  <DocumentThumbnail
+                                    document={item}
+                                    fallbackExcerpt={item.winningSnippet.slice(0, 220)}
+                                  />
+                                  <span className="documents-row-main">
+                                    <span className="documents-row-title" title={item.fileName}>
+                                      {item.fileName}
+                                    </span>
+                                    <span className="documents-row-caption">
+                                      {getDocumentFileType(item.extension)}
+                                    </span>
+                                  </span>
+                                </button>
+                              </li>
+                            )
+                          })}
+                        </ul>
                       ) : (
                         <ul className="doc-semantic-result-list">
                           {docs.docSearchResults.items.map((item) => (
@@ -1099,26 +1165,6 @@ export function DocumentsPanel({ scanJobs }: { readonly scanJobs?: ScanJobsPanel
                 </div>
               ) : (
                 <>
-                  <div className="documents-view-toolbar">
-                    <div className="documents-view-toggle" role="group" aria-label="Document view">
-                      <button
-                        type="button"
-                        className="btn btn-secondary"
-                        aria-pressed={documentView === 'gallery'}
-                        onClick={() => setDocumentView('gallery')}
-                      >
-                        <LayoutGrid size={16} aria-hidden="true" /> Gallery
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-secondary"
-                        aria-pressed={documentView === 'list'}
-                        onClick={() => setDocumentView('list')}
-                      >
-                        <List size={16} aria-hidden="true" /> List
-                      </button>
-                    </div>
-                  </div>
                   <ul
                     className={'documents-list documents-list--' + documentView}
                     aria-label="Document list"
@@ -1151,7 +1197,8 @@ export function DocumentsPanel({ scanJobs }: { readonly scanJobs?: ScanJobsPanel
                                 {doc.fileName}
                               </span>
                               <span className="documents-row-caption">
-                                {getDocumentFileType(doc.extension)} · {formatBytes(doc.byteSize)}
+                                {getDocumentFileType(doc.extension)} ·{' '}
+                                {doc.byteSize < 1024 ? 'Under 1 KB' : formatBytes(doc.byteSize)}
                                 {doc.classification?.effectivePurposeLabels.length ? (
                                   <span data-testid={'document-purpose-' + doc.fileLocationId}>
                                     {' · '}

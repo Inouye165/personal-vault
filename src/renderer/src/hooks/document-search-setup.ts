@@ -21,6 +21,18 @@ export interface DocumentSetupSnapshot {
   readonly includeScannedPages: boolean
   readonly failure: DocumentSetupFailure | null
   readonly completedRun: boolean
+  readonly resumePending: boolean
+}
+
+const pendingSetupKey = 'personal-vault:pending-document-search-setup'
+
+function pendingSetup(): 'text' | 'scans' | null {
+  try {
+    const value = window.localStorage.getItem(pendingSetupKey)
+    return value === 'text' || value === 'scans' ? value : null
+  } catch {
+    return null
+  }
 }
 
 export function formatApproxMb(bytes: number): string {
@@ -176,12 +188,14 @@ const isOcrModelTerminal = (s: OcrModelStatusDto | null | undefined): boolean =>
   s.state === 'missing'
 
 export class DocumentSearchSetupController {
+  private readonly interruptedSetup = pendingSetup()
   private state: DocumentSetupSnapshot = {
     isRunning: false,
     activeStep: 'idle',
-    includeScannedPages: false,
+    includeScannedPages: this.interruptedSetup === 'scans',
     failure: null,
-    completedRun: false
+    completedRun: false,
+    resumePending: this.interruptedSetup !== null
   }
   private readonly listeners = new Set<(snapshot: DocumentSetupSnapshot) => void>()
   private readonly refreshCallbacks = new Set<() => void>()
@@ -275,11 +289,17 @@ export class DocumentSearchSetupController {
     const isRetry = options?.isRetry === true
     const ocrOnly = options?.ocrOnly === true
     this.stopRequested = false
+    try {
+      window.localStorage.setItem(pendingSetupKey, includeScans ? 'scans' : 'text')
+    } catch {
+      // The backend jobs remain resumable if renderer storage is unavailable.
+    }
     this.setState({
       isRunning: true,
       includeScannedPages: includeScans,
       failure: null,
-      completedRun: false
+      completedRun: false,
+      resumePending: true
     })
 
     const run = async (): Promise<void> => {
@@ -541,11 +561,17 @@ export class DocumentSearchSetupController {
           return
         }
 
+        try {
+          window.localStorage.removeItem(pendingSetupKey)
+        } catch {
+          // Setup completed even if renderer storage is unavailable.
+        }
         this.setState({
           isRunning: false,
           activeStep: 'idle',
           failure: null,
-          completedRun: true
+          completedRun: true,
+          resumePending: false
         })
         this.notifyRefresh()
       } catch (err) {

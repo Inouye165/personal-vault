@@ -16,7 +16,25 @@ interface TilePreviewState {
   readonly excerpt: string
 }
 
-export function DocumentThumbnail({ document }: { readonly document: DocumentSummaryItem }) {
+type ThumbnailDocument = Pick<DocumentSummaryItem, 'fileLocationId' | 'extension'> &
+  Partial<
+    Pick<
+      DocumentSummaryItem,
+      | 'discoveryObservationId'
+      | 'activeHash'
+      | 'filesystemMtimeMs'
+      | 'byteSize'
+      | 'extractionStatus'
+    >
+  >
+
+export function DocumentThumbnail({
+  document,
+  fallbackExcerpt = ''
+}: {
+  readonly document: ThumbnailDocument
+  readonly fallbackExcerpt?: string
+}) {
   const ref = useRef<HTMLSpanElement>(null)
   const {
     fileLocationId,
@@ -31,7 +49,7 @@ export function DocumentThumbnail({ document }: { readonly document: DocumentSum
   const revisionKey = `${fileLocationId}:${discoveryObservationId}:${byteSize}:${filesystemMtimeMs}:${activeHash}:${extractionStatus}:${fileType}`
   const [preview, setPreview] = useState<TilePreviewState | null>(null)
   const image = preview?.key === revisionKey ? preview.image : null
-  const excerpt = preview?.key === revisionKey ? preview.excerpt : ''
+  const excerpt = (preview?.key === revisionKey ? preview.excerpt : '') || fallbackExcerpt
   const isSheet = ['CSV', 'TSV', 'XLS', 'XLSX', 'ODS'].includes(fileType)
   const isImage = ['PNG', 'JPG', 'JPEG', 'TIFF', 'TIF', 'WEBP', 'BMP'].includes(fileType)
   const Icon = isSheet ? FileSpreadsheet : isImage ? Image : FileText

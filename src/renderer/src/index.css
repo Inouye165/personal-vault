@@ -4909,6 +4909,10 @@ select:focus-visible {
   color: var(--text-muted);
 }
 
+.documents-search-input::-webkit-search-cancel-button {
+  appearance: none;
+}
+
 .documents-detail-drawer {
   position: sticky;
   top: 0.75rem;

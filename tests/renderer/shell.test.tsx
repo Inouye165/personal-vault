@@ -133,7 +133,7 @@ describe('shell: confirmed empty state', () => {
   it('shows the product name, the five views and an honest empty state', async () => {
     await mount()
     expect(screen.getByRole('heading', { name: 'Personal Vault', level: 1 })).toBeInTheDocument()
-    for (const name of ['All Items', 'Photos', 'Documents', 'Review', 'Duplicates']) {
+    for (const name of ['All Items', 'Photos', 'Documents', 'Similar photos', 'Duplicate files']) {
       expect(screen.getByRole('button', { name })).toBeInTheDocument()
     }
     expect(emptyHeading()).toBeInTheDocument()

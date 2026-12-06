@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DocumentsPanel } from '../../src/renderer/src/components/DocumentsPanel'
+import { DocumentSearchSetupController } from '../../src/renderer/src/hooks/document-search-setup'
 import type {
   DocSemanticModelStatusDto,
   DocumentExtractionProgressDto,
@@ -333,6 +334,7 @@ function createApiHarness(
 
 describe('Documents simplified search setup and primary search box', () => {
   beforeEach(() => {
+    window.localStorage.removeItem('personal-vault:pending-document-search-setup')
     window.matchMedia = vi.fn().mockImplementation((query: string) => ({
       matches: false,
       media: query,
@@ -347,6 +349,27 @@ describe('Documents simplified search setup and primary search box', () => {
     cleanup()
     vi.restoreAllMocks()
     vi.unstubAllGlobals()
+  })
+
+  it('remembers the scan-reading choice if the app closes before OCR starts', async () => {
+    const harness = createApiHarness({ totalCount: 2 })
+    harness.api.getDocumentExtractionProgress.mockResolvedValue(
+      makeExtractionProgress({ status: 'interrupted' })
+    )
+    harness.api.resumeDocumentExtraction.mockResolvedValue(
+      makeExtractionProgress({ status: 'paused' })
+    )
+    window.api = harness.api as unknown as typeof window.api
+
+    const beforeRestart = new DocumentSearchSetupController()
+    await beforeRestart.startOrResume({ includeScannedPages: true })
+    const afterRestart = new DocumentSearchSetupController()
+    expect(afterRestart.getSnapshot()).toMatchObject({
+      includeScannedPages: true,
+      resumePending: true,
+      isRunning: false
+    })
+    expect(harness.api.downloadOcrModel).not.toHaveBeenCalled()
   })
 
   it('first-time setup runs text extraction -> download -> optional OCR -> indexing with one status area and shrinks to one line', async () => {
@@ -393,10 +416,9 @@ describe('Documents simplified search setup and primary search box', () => {
     )
     const setupCard = screen.getByTestId('documents-search-setup-card')
     expect(setupCard).toHaveTextContent(
-      'One-time download · about 35 MB from Hugging Face. Your documents stay on this computer.'
+      'Your documents stay on this computer. One-time download: about 35 MB.'
     )
-    expect(setupCard).toHaveTextContent(/Searches document text and words read from scans/i)
-    expect(setupCard).toHaveTextContent(/Pictures and charts/i)
+    expect(setupCard).toHaveTextContent(/Search the words inside your documents/i)
 
     // Library count stays 62 even while a filename filter narrows visible list
     const filenameInput = screen.getByRole('searchbox', { name: 'Filter documents by filename' })
@@ -415,7 +437,8 @@ describe('Documents simplified search setup and primary search box', () => {
     const readScansCheckbox = screen.getByTestId('documents-option-read-scans')
     expect(readScansCheckbox).not.toBeChecked()
     fireEvent.click(readScansCheckbox)
-    expect(options).toHaveTextContent(/about 4 MB from GitHub/i)
+    expect(options).toHaveTextContent(/about 4 MB for reading scanned pages/i)
+    expect(setupCard).toHaveTextContent(/One-time download: about 39 MB/i)
     // Uncheck for the non-OCR first-time pass
     fireEvent.click(readScansCheckbox)
 
@@ -496,7 +519,7 @@ describe('Documents simplified search setup and primary search box', () => {
     })
     await waitFor(() => {
       expect(screen.getByTestId('documents-setup-status')).toHaveTextContent(
-        'Indexing for search · 20 of 62 documents'
+        'Preparing search · 20 of 62 text sources'
       )
     })
 
@@ -1127,7 +1150,7 @@ describe('Documents simplified search setup and primary search box', () => {
     // Select Read scanned pages under Options
     fireEvent.click(screen.getByTestId('documents-option-read-scans'))
     expect(screen.getByTestId('documents-ocr-download-disclosure')).toHaveTextContent(
-      'Additional one-time download · about 4 MB from GitHub. Your documents stay on this computer.'
+      'The total above includes about 4 MB for reading scanned pages.'
     )
 
     fireEvent.click(screen.getByTestId('documents-make-searchable-btn'))

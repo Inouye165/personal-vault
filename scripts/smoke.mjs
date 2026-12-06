@@ -447,8 +447,8 @@ async function main() {
         'All Items',
         'Photos',
         'Documents',
-        'Review',
-        'Duplicates',
+        'Similar photos',
+        'Duplicate files',
         'Backup & Restore'
       ])
     ) {
