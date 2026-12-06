@@ -1,189 +1,110 @@
-import { useEffect, useRef, useState } from 'react'
-import type { NavigationTab } from '../../../shared/validation/ipc-schemas'
-import {
-  getDocumentSearchSetupController,
-  runAndAwaitTerminal
-} from '../hooks/document-search-setup'
-import type { ScanSearchOptions } from '../hooks/useScanJobs'
-import { useSemanticIndex } from '../hooks/useSemanticIndex'
+import { useState, type ReactElement } from 'react'
+import { AlertTriangle, CheckCircle2, Loader2, X } from 'lucide-react'
+import type { ScanSearchPreparationState } from '../hooks/useScanSearchPreparation'
 
-function PhotoPreparation() {
-  const { modelStatus, indexProgress, refreshAll } = useSemanticIndex()
-  const [phase, setPhase] = useState<'starting' | 'watching' | 'empty' | 'failed'>('starting')
-  const started = useRef(false)
-
-  useEffect(() => {
-    if (started.current) return
-    started.current = true
-    const prepare = async () => {
-      try {
-        const api = window.api
-        const photos = await api.getPhotosPage({ offset: 0, limit: 1, mediaKindFilter: 'photo' })
-        if (!photos.totalCount) {
-          setPhase('empty')
-          return
-        }
-
-        const currentModel = await api.getSemanticModelStatus()
-        const model =
-          currentModel.state === 'ready'
-            ? currentModel
-            : await runAndAwaitTerminal(
-                api.onSemanticModelStatus?.bind(api),
-                () => api.downloadSemanticModel(),
-                (status) => status?.state !== 'installing'
-              )
-        if (model?.state !== 'ready') {
-          setPhase('failed')
-          return
-        }
-
-        const progress = await api.getSemanticIndexProgress()
-        if (progress.status === 'paused') {
-          await api.resumeSemanticIndexing()
-        } else if (
-          progress.status !== 'running' &&
-          progress.currentIndexedPhotos < photos.totalCount
-        ) {
-          await api.startSemanticIndexing()
-        }
-        await refreshAll()
-        setPhase('watching')
-      } catch {
-        setPhase('failed')
-      }
-    }
-    void prepare()
-  }, [refreshAll])
-
-  if (phase === 'empty') return <p>There are no photos to prepare for search.</p>
-  if (phase === 'failed' || (phase === 'watching' && indexProgress.status === 'failed')) {
-    return <p>Photo search setup needs attention. Open Photos to try again.</p>
-  }
-  if (phase === 'starting' && modelStatus.state === 'installing') {
-    return (
-      <div>
-        <p>Downloading photo search files…</p>
-        {modelStatus.requiredBytes > 0 && (
-          <progress
-            aria-label="Photo search download"
-            max={modelStatus.requiredBytes}
-            value={modelStatus.downloadedBytes}
-          />
-        )}
-      </div>
-    )
-  }
-  if (phase === 'starting' || indexProgress.status === 'running') {
-    return (
-      <div>
-        <p>Preparing photos for search…</p>
-        {indexProgress.status === 'running' && indexProgress.totalPhotos > 0 && (
-          <progress
-            aria-label="Preparing photos for search"
-            max={indexProgress.totalPhotos}
-            value={indexProgress.processedPhotos}
-          />
-        )}
-      </div>
-    )
-  }
-  if (indexProgress.status === 'paused' || indexProgress.status === 'cancelled') {
-    return <p>Photo search setup stopped. Open Photos to continue.</p>
-  }
-  return (
-    <p>
-      {indexProgress.currentIndexedPhotos} of {indexProgress.totalCatalogPhotos} photos ready for
-      content search.
-    </p>
-  )
+export interface CompactSearchPrepBannerProps {
+  readonly searchPrep: ScanSearchPreparationState
+  readonly onDismiss?: () => void
 }
 
-function DocumentPreparation() {
-  const controller = getDocumentSearchSetupController()
-  const [status, setStatus] = useState(() => controller.getSnapshot())
-  const [phase, setPhase] = useState<'checking' | 'watching' | 'empty' | 'failed'>('checking')
-  const started = useRef(false)
-
-  useEffect(() => {
-    const unsubscribe = controller.subscribe(setStatus)
-    if (!started.current) {
-      started.current = true
-      void window.api
-        .getDocumentsPage({ offset: 0, limit: 1 })
-        .then((page) => {
-          if (!page.totalCount) {
-            setPhase('empty')
-            return
-          }
-          const run = controller.startOrResume({ includeScannedPages: true })
-          setPhase('watching')
-          return run
-        })
-        .catch(() => setPhase('failed'))
-    }
-    return unsubscribe
-  }, [controller])
-
-  if (phase === 'empty') return <p>There are no documents to prepare for search.</p>
-  if (phase === 'failed' || status.failure)
-    return <p>Document search setup needs attention. Open Documents to try again.</p>
-  if (phase === 'checking' || status.isRunning) return <p>Preparing document text for search…</p>
-  if (status.completedRun) return <p>Document search setup finished. See coverage in Documents.</p>
-  return <p>Document search setup stopped. Open Documents to continue.</p>
-}
-
-export function ScanSearchPreparation({
-  options,
-  phase,
-  onNavigate,
+export function CompactSearchPrepBanner({
+  searchPrep,
   onDismiss
-}: {
-  readonly options: ScanSearchOptions
-  readonly phase: 'waiting' | 'ready' | 'stopped'
-  readonly onNavigate: (tab: NavigationTab) => void
-  readonly onDismiss: () => void
-}) {
-  const waitingMessage =
-    options.photos && options.documents
-      ? 'Photo and document search setup will start after the scan.'
-      : options.photos
-        ? 'Photo search setup will start after the scan.'
-        : 'Document search setup will start after the scan.'
+}: CompactSearchPrepBannerProps): ReactElement | null {
+  const { plan, photos, documents, summary } = searchPrep
+  const [dismissedJobId, setDismissedJobId] = useState<number | null>(null)
+
+  if (!plan || !summary.hasRequestedSetup) return null
+  if (dismissedJobId === plan.jobId && !summary.isActive && !summary.needsAttention) {
+    return null
+  }
+
+  const handleDismiss = () => {
+    setDismissedJobId(plan.jobId)
+    onDismiss?.()
+  }
+
+  const pillClass =
+    summary.pillTone === 'success'
+      ? 'backup-status-pill backup-status-pill-success'
+      : summary.pillTone === 'warn'
+        ? 'backup-status-pill backup-status-pill-warn'
+        : summary.pillTone === 'error'
+          ? 'backup-status-pill backup-status-pill-error'
+          : 'backup-status-pill'
+
+  const activePhotoStep =
+    plan.options.photos && (photos.kind === 'downloading' || photos.kind === 'preparing')
+      ? photos.message
+      : null
+  const activeDocStep =
+    plan.options.documents && documents.kind === 'preparing' ? documents.message : null
 
   return (
-    <section className="backup-restore-step scan-search-preparation" aria-label="Search setup">
-      <div role="status">
-        {phase === 'waiting' && <p>{waitingMessage}</p>}
-        {phase === 'stopped' && <p>Search setup didn’t start because the scan stopped.</p>}
-        {phase === 'ready' && options.photos && <PhotoPreparation />}
-        {phase === 'ready' && options.documents && <DocumentPreparation />}
+    <section
+      className="backup-restore-step compact-search-prep-banner"
+      data-testid="compact-search-prep-banner"
+      aria-label="Search preparation status"
+    >
+      <div className="compact-search-prep-row">
+        <div className="compact-search-prep-main" role="status">
+          {summary.isActive ? (
+            <Loader2 size={15} className="spin" aria-hidden="true" />
+          ) : summary.isComplete ? (
+            <CheckCircle2 size={15} aria-hidden="true" />
+          ) : (
+            <AlertTriangle size={15} aria-hidden="true" />
+          )}
+          <span className={pillClass}>{summary.pillLabel}</span>
+          <span className="compact-search-prep-text">{summary.headline}</span>
+        </div>
+
+        <div className="compact-search-prep-actions">
+          {plan.options.photos && photos.canRetry && (
+            <button
+              type="button"
+              className="btn btn-secondary btn-xs"
+              data-testid="compact-retry-photo-search-btn"
+              onClick={searchPrep.retryPhotos}
+            >
+              Retry photo search
+            </button>
+          )}
+          {plan.options.documents && documents.canRetry && (
+            <button
+              type="button"
+              className="btn btn-secondary btn-xs"
+              data-testid="compact-retry-doc-search-btn"
+              onClick={searchPrep.retryDocuments}
+            >
+              Retry document search
+            </button>
+          )}
+          {!summary.isActive && (
+            <button
+              type="button"
+              className="btn btn-secondary btn-xs"
+              data-testid="compact-search-prep-dismiss-btn"
+              aria-label="Hide search status"
+              onClick={handleDismiss}
+            >
+              <X size={14} aria-hidden="true" />
+              <span>Dismiss</span>
+            </button>
+          )}
+        </div>
       </div>
-      <div className="scan-actions-row">
-        {phase === 'ready' && options.photos && (
-          <button
-            type="button"
-            className="btn btn-secondary btn-sm"
-            onClick={() => onNavigate('photos')}
-          >
-            Open Photos
-          </button>
+
+      {activePhotoStep && <p className="compact-search-prep-detail">{activePhotoStep}</p>}
+      {activeDocStep && <p className="compact-search-prep-detail">{activeDocStep}</p>}
+
+      {plan.options.documents &&
+        documents.kind === 'ready' &&
+        documents.verifiedSearchableCount !== null && (
+          <p className="compact-search-prep-detail">Document search: {documents.message}</p>
         )}
-        {phase === 'ready' && options.documents && (
-          <button
-            type="button"
-            className="btn btn-secondary btn-sm"
-            onClick={() => onNavigate('documents')}
-          >
-            Open Documents
-          </button>
-        )}
-        {phase !== 'waiting' && (
-          <button type="button" className="btn btn-secondary btn-sm" onClick={onDismiss}>
-            Hide search status
-          </button>
-        )}
-      </div>
     </section>
   )
 }
+
+export { CompactSearchPrepBanner as ScanSearchPreparation }

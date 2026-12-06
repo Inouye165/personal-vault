@@ -1,18 +1,20 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { AllItemsLibraryPanel } from './components/AllItemsLibraryPanel'
 import { DuplicateReviewPanel } from './components/DuplicateReviewPanel'
 import { DocumentsPanel } from './components/DocumentsPanel'
 import { EmptyState } from './components/EmptyState'
 import { Header } from './components/Header'
 import { LibraryPhotoPickerModal } from './components/LibraryPhotoPickerModal'
 import { PhotosPanel } from './components/PhotosPanel'
-import { ScanJobsPanel } from './components/ScanJobsPanel'
-import { ScanSearchPreparation } from './components/ScanSearchPreparation'
+import { ScanCompletionCard } from './components/ScanCompletionCard'
+import { CompactSearchPrepBanner } from './components/ScanSearchPreparation'
 import { Sidebar } from './components/Sidebar'
 import { UnifiedSearchPanel } from './components/UnifiedSearchPanel'
 import { UpdateBanner } from './components/UpdateBanner'
 import { BackupRestorePanel } from './components/BackupRestorePanel'
 import { useAppUpdater } from './hooks/useAppUpdater'
 import { useScanJobs } from './hooks/useScanJobs'
+import { useScanSearchPreparation } from './hooks/useScanSearchPreparation'
 import { useMediaQuery } from './hooks/useMediaQuery'
 import { useTheme } from './hooks/useTheme'
 import { useUnifiedSearch } from './hooks/useUnifiedSearch'
@@ -42,6 +44,9 @@ export function App() {
   const { theme, setTheme } = useTheme()
   const updater = useAppUpdater()
   const scanJobs = useScanJobs()
+  const searchPrep = useScanSearchPreparation(scanJobs.searchPreparation)
+  const queuedSearchMessage =
+    scanJobs.searchPreparation?.phase === 'waiting' ? searchPrep.summary.headline : null
   const isDuplicateReviewOpen = duplicateReview !== null
   const isAllSurfaceActive =
     state.phase === 'ready' &&
@@ -132,7 +137,7 @@ export function App() {
     if (scanJobs.job?.status === 'completed') {
       void refreshStatus()
     }
-  }, [scanJobs.job?.status, refreshStatus])
+  }, [scanJobs.job?.jobId, scanJobs.job?.status, scanJobs.job?.updatedAtMs, refreshStatus])
 
   const scanPanelProps = {
     job: scanJobs.job,
@@ -205,17 +210,6 @@ export function App() {
           onDismissError={() => void updater.dismissUpdateError()}
         />
         <div className="content-area">
-          {scanJobs.searchPreparation &&
-            !isDuplicateReviewOpen &&
-            (currentTab === 'all' || currentTab === 'photos' || currentTab === 'documents') && (
-              <ScanSearchPreparation
-                key={scanJobs.searchPreparation.jobId}
-                options={scanJobs.searchPreparation.options}
-                phase={scanJobs.searchPreparation.phase}
-                onNavigate={selectTab}
-                onDismiss={scanJobs.dismissSearchPreparation}
-              />
-            )}
           {state.phase === 'loading' && (
             <div className="notice" role="status">
               Connecting to Personal Vault…
@@ -230,8 +224,17 @@ export function App() {
           {state.phase === 'ready' && currentTab === 'backup' && <BackupRestorePanel />}
           {state.phase === 'ready' &&
             currentTab !== 'backup' &&
-            state.vaultStatus.sourceCount === 0 && (
-              <EmptyState currentTab={currentTab} scanJobsProps={scanPanelProps} />
+            state.vaultStatus.sourceCount === 0 &&
+            !(
+              currentTab === 'all' &&
+              !isDuplicateReviewOpen &&
+              scanJobs.job?.status === 'completed'
+            ) && (
+              <EmptyState
+                currentTab={currentTab}
+                scanJobsProps={scanPanelProps}
+                queuedSearchMessage={queuedSearchMessage}
+              />
             )}
           {photoSearchError && !isDuplicateReviewOpen && (
             <div className="notice notice-error" role="alert">
@@ -273,32 +276,60 @@ export function App() {
           {state.phase === 'ready' &&
             state.vaultStatus.sourceCount > 0 &&
             currentTab === 'documents' && <DocumentsPanel scanJobs={scanPanelProps} />}
-          {state.phase === 'ready' && state.vaultStatus.sourceCount > 0 && currentTab === 'all' && (
-            <div className="origin-view-preserve" hidden={isDuplicateReviewOpen}>
-              {unifiedSearch.hasActiveSearch ? (
-                <UnifiedSearchPanel
-                  search={unifiedSearch}
-                  isMobileViewport={isMobileViewport}
-                  isBackgroundHidden={isDuplicateReviewOpen}
-                  onNavigateTab={selectTab}
-                  onFindSimilarPhoto={handleFindSimilarPhoto}
-                />
-              ) : (
-                <div className="catalog-populated-view">
-                  <ScanJobsPanel {...scanPanelProps} />
-                  <div className="populated-summary-card">
-                    <h2>Catalog Inventory</h2>
-                    <p>
-                      Connected Sources: <strong>{state.vaultStatus.sourceCount}</strong>
-                    </p>
-                    <p>
-                      Cataloged Files: <strong>{state.vaultStatus.itemCount}</strong>
-                    </p>
+          {state.phase === 'ready' &&
+            currentTab === 'all' &&
+            (state.vaultStatus.sourceCount > 0 || scanJobs.job?.status === 'completed') && (
+              <div className="origin-view-preserve" hidden={isDuplicateReviewOpen}>
+                {unifiedSearch.hasActiveSearch && state.vaultStatus.sourceCount > 0 ? (
+                  <>
+                    <CompactSearchPrepBanner
+                      searchPrep={searchPrep}
+                      onDismiss={scanJobs.dismissSearchPreparation}
+                    />
+                    <UnifiedSearchPanel
+                      search={unifiedSearch}
+                      isMobileViewport={isMobileViewport}
+                      isBackgroundHidden={isDuplicateReviewOpen}
+                      onNavigateTab={selectTab}
+                      onFindSimilarPhoto={handleFindSimilarPhoto}
+                    />
+                  </>
+                ) : scanJobs.job?.status === 'completed' ? (
+                  <div className="scan-handoff-stage">
+                    <ScanCompletionCard
+                      job={scanJobs.job}
+                      vaultStatus={state.vaultStatus}
+                      searchPrep={searchPrep}
+                      onContinueToLibrary={() => {
+                        if (scanJobs.job) {
+                          void scanJobs.dismissJob(scanJobs.job.jobId)
+                        }
+                      }}
+                      onAddFolders={() => {
+                        const jobId = scanJobs.job?.jobId
+                        void scanJobs.selectRoots().then((added) => {
+                          if (added && jobId !== undefined) {
+                            void scanJobs.dismissJob(jobId)
+                          }
+                        })
+                      }}
+                    />
                   </div>
-                </div>
-              )}
-            </div>
-          )}
+                ) : (
+                  <AllItemsLibraryPanel
+                    vaultStatus={state.vaultStatus}
+                    scanJobs={scanPanelProps}
+                    queuedSearchMessage={queuedSearchMessage}
+                    searchPrep={searchPrep}
+                    viewMode={unifiedSearch.viewMode}
+                    onSetViewMode={unifiedSearch.setViewMode}
+                    isBackgroundHidden={isDuplicateReviewOpen}
+                    onFindSimilarPhoto={handleFindSimilarPhoto}
+                    onDismissPrepBanner={scanJobs.dismissSearchPreparation}
+                  />
+                )}
+              </div>
+            )}
         </div>
       </main>
       <LibraryPhotoPickerModal

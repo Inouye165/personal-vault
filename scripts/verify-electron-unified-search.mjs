@@ -1354,8 +1354,8 @@ async function main() {
     )
     await waitForCondition(
       cdp.evaluate,
-      `!document.querySelector('[data-testid="unified-search-panel"]') && document.body.innerText.includes('Catalog Inventory')`,
-      'Clear restores Catalog Inventory'
+      `!document.querySelector('[data-testid="unified-search-panel"]') && (Boolean(document.querySelector('[data-testid="all-items-library-view"]')) || Boolean(document.querySelector('[data-testid="scan-completion-card"]')))`,
+      'Clear restores All Items library view'
     )
     const clearFocusOk = await cdp.evaluate(
       `document.activeElement === document.querySelector('header input[type="search"]')`
@@ -1396,8 +1396,8 @@ async function main() {
     })()`)
     await waitForCondition(
       cdp.evaluate,
-      `!document.querySelector('[data-testid="unified-search-panel"]') && document.body.innerText.includes('Catalog Inventory')`,
-      'Escape restores Catalog Inventory'
+      `!document.querySelector('[data-testid="unified-search-panel"]') && (Boolean(document.querySelector('[data-testid="all-items-library-view"]')) || Boolean(document.querySelector('[data-testid="scan-completion-card"]')))`,
+      'Escape restores All Items library view'
     )
     const escapeFocusOk = await cdp.evaluate(
       `document.activeElement === document.querySelector('header input[type="search"]')`
@@ -1495,7 +1495,7 @@ async function main() {
       )
       await waitForCondition(
         cdp.evaluate,
-        `!document.querySelector('[data-testid="unified-search-panel"]') && document.body.innerText.includes('Catalog Inventory')`,
+        `!document.querySelector('[data-testid="unified-search-panel"]') && (Boolean(document.querySelector('[data-testid="all-items-library-view"]')) || Boolean(document.querySelector('[data-testid="scan-completion-card"]')))`,
         'Clear after returning from Photos tab'
       )
     }
@@ -1510,7 +1510,7 @@ async function main() {
     )
     await waitForCondition(
       cdp.evaluate,
-      `!document.querySelector('[data-testid="unified-search-panel"]') && document.body.innerText.includes('Catalog Inventory')`,
+      `!document.querySelector('[data-testid="unified-search-panel"]') && (Boolean(document.querySelector('[data-testid="all-items-library-view"]')) || Boolean(document.querySelector('[data-testid="scan-completion-card"]')))`,
       'Clear remounted search before viewport checks'
     )
     console.log(
@@ -1704,7 +1704,7 @@ async function main() {
       })
       await waitForCondition(
         cdp.evaluate,
-        `!document.querySelector('[data-testid="unified-search-panel"]') && document.body.innerText.includes('Catalog Inventory')`,
+        `!document.querySelector('[data-testid="unified-search-panel"]') && (Boolean(document.querySelector('[data-testid="all-items-library-view"]')) || Boolean(document.querySelector('[data-testid="scan-completion-card"]')))`,
         `Escape clear at ${vp.label}`
       )
       const escFocusOk = await cdp.evaluate(

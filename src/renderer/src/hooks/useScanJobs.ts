@@ -6,6 +6,12 @@ export interface ScanSearchOptions {
   readonly documents: boolean
 }
 
+export interface ScanSearchPreparationPlan {
+  readonly jobId: number
+  readonly options: ScanSearchOptions
+  readonly phase: 'waiting' | 'ready' | 'stopped'
+}
+
 const BASIC_SEARCH: ScanSearchOptions = { photos: false, documents: false }
 
 function preparationPhase(job: ScanJobProgress): 'waiting' | 'ready' | 'stopped' {
@@ -19,11 +25,7 @@ export function useScanJobs() {
   const [selectedRoots, setSelectedRoots] = useState<string[]>([])
   const [actionError, setActionError] = useState<string | null>(null)
   const [searchOptions, setSearchOptions] = useState(BASIC_SEARCH)
-  const [searchPreparation, setSearchPreparation] = useState<{
-    readonly jobId: number
-    readonly options: ScanSearchOptions
-    readonly phase: 'waiting' | 'ready' | 'stopped'
-  } | null>(null)
+  const [searchPreparation, setSearchPreparation] = useState<ScanSearchPreparationPlan | null>(null)
 
   const latestProgress = useRef<ScanJobProgress | null>(null)
 
@@ -76,17 +78,20 @@ export function useScanJobs() {
     }
   }, [applyProgress])
 
-  const selectRoots = useCallback(async () => {
+  const selectRoots = useCallback(async (): Promise<boolean> => {
     const api = window.api
-    if (!api) return
+    if (!api) return false
     setActionError(null)
     try {
       const res = await api.selectRoots()
       if (!res.cancelled && res.rootPaths.length > 0) {
         setSelectedRoots((roots) => [...new Set([...roots, ...res.rootPaths])])
+        return true
       }
+      return false
     } catch (err) {
       setActionError(err instanceof Error ? err.message : String(err))
+      return false
     }
   }, [])
 
@@ -106,14 +111,16 @@ export function useScanJobs() {
               : startedJob
           applyProgress(progress)
           setSelectedRoots((roots) => roots.filter((root) => !rootsToScan.includes(root)))
-          if (optionsForPrep && (optionsForPrep.photos || optionsForPrep.documents)) {
-            setSearchPreparation({
-              jobId: startedJob.jobId,
-              options: optionsForPrep,
-              phase: preparationPhase(progress)
-            })
-          }
           if (optionsForPrep) {
+            if (optionsForPrep.photos || optionsForPrep.documents) {
+              setSearchPreparation({
+                jobId: startedJob.jobId,
+                options: optionsForPrep,
+                phase: preparationPhase(progress)
+              })
+            } else {
+              setSearchPreparation(null)
+            }
             setSearchOptions(BASIC_SEARCH)
           }
         } else if (res.error) {

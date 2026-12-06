@@ -5,9 +5,10 @@ import { ScanJobsPanel, type ScanJobsPanelProps } from './ScanJobsPanel'
 export interface EmptyStateProps {
   readonly currentTab: NavigationTab
   readonly scanJobsProps?: ScanJobsPanelProps
+  readonly queuedSearchMessage?: string | null
 }
 
-export function EmptyState({ currentTab, scanJobsProps }: EmptyStateProps) {
+export function EmptyState({ currentTab, scanJobsProps, queuedSearchMessage }: EmptyStateProps) {
   return (
     <section className="empty-state-container" aria-labelledby="empty-state-heading">
       <div className="empty-state-card">
@@ -28,6 +29,7 @@ export function EmptyState({ currentTab, scanJobsProps }: EmptyStateProps) {
           <div className="empty-state-scan-section">
             <ScanJobsPanel
               {...scanJobsProps}
+              queuedSearchMessage={queuedSearchMessage}
               selectButtonLabel={
                 currentTab === 'photos'
                   ? 'Add photos'

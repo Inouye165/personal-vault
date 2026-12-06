@@ -20,6 +20,7 @@ export interface ScanJobProgress {
   readonly totalBytes: number
   readonly hashedBytes: number
   readonly skippedCount: number
+  readonly skippedReasons?: Readonly<Record<string, number>>
   readonly errorCount: number
   readonly currentPath?: string
   readonly errors: readonly ScanJobStructuredError[]

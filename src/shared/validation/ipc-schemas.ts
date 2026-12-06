@@ -63,6 +63,7 @@ export const ScanJobProgressSchema = z.object({
   totalBytes: z.number().int().nonnegative(),
   hashedBytes: z.number().int().nonnegative(),
   skippedCount: z.number().int().nonnegative(),
+  skippedReasons: z.record(z.string(), z.number().int().nonnegative()).optional(),
   errorCount: z.number().int().nonnegative(),
   currentPath: z.string().optional(),
   errors: z.array(ScanJobStructuredErrorSchema),

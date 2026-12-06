@@ -5848,6 +5848,235 @@ select:focus-visible {
   margin: 12px auto;
 }
 
+.scan-queued-search-note {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background-color: var(--bg-surface);
+  font-size: 13px;
+  color: var(--text-muted);
+}
+
+.scan-handoff-stage {
+  max-width: 960px;
+  margin: 0 auto;
+  padding: 24px;
+}
+
+.scan-completion-card {
+  gap: 16px;
+}
+
+.scan-completion-search-box {
+  gap: 10px;
+}
+
+.scan-completion-search-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.scan-completion-search-summary {
+  margin: 0;
+  font-size: 13.5px;
+  color: var(--text-main);
+  line-height: 1.45;
+}
+
+.scan-completion-search-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.scan-completion-search-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background-color: var(--bg-card);
+}
+
+.scan-completion-search-row-main {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex: 1 1 240px;
+  min-width: 0;
+}
+
+.scan-completion-search-row-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 13px;
+  color: var(--text-main);
+}
+
+.scan-completion-search-row-msg {
+  margin: 0;
+  font-size: 13px;
+  color: var(--text-muted);
+}
+
+.scan-prep-progress {
+  width: 100%;
+  max-width: 340px;
+  height: 8px;
+  accent-color: var(--accent-primary);
+}
+
+.scan-problems-callout {
+  align-items: flex-start;
+}
+
+.scan-problems-content {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.scan-problems-content p {
+  margin: 0;
+}
+
+.scan-completion-details > summary {
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-muted);
+  user-select: none;
+}
+
+.scan-completion-details > summary:hover {
+  color: var(--text-main);
+}
+
+.scan-completion-details-grid {
+  margin-top: 10px;
+}
+
+.scan-detail-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.scan-skip-reasons-list {
+  list-style: none;
+  margin: 2px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12.5px;
+  color: var(--text-muted);
+}
+
+.compact-search-prep-banner {
+  margin: 0 0 12px;
+  padding: 10px 14px;
+  gap: 6px;
+}
+
+.compact-search-prep-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.compact-search-prep-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+  flex: 1 1 220px;
+}
+
+.compact-search-prep-main > svg {
+  flex-shrink: 0;
+  color: var(--text-muted);
+}
+
+.compact-search-prep-text {
+  font-size: 13px;
+  color: var(--text-main);
+}
+
+.compact-search-prep-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.compact-search-prep-detail {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--text-muted);
+}
+
+.all-items-library-view {
+  padding: 20px 24px 28px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.all-items-scan-inline {
+  margin-bottom: 4px;
+}
+
+.all-items-library-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.all-items-library-heading {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+  color: var(--text-main);
+}
+
+.all-items-library-subtitle {
+  margin: 2px 0 0;
+  font-size: 13px;
+  color: var(--text-muted);
+}
+
+.all-items-library-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+@media (max-width: 767px) {
+  .scan-handoff-stage,
+  .all-items-library-view {
+    padding: 14px 12px 24px;
+  }
+}
+
 @media (max-width: 767px) {
   .header-search-form {
     flex: 1 1 0;

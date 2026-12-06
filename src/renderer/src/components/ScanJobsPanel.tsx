@@ -29,6 +29,7 @@ export interface ScanJobsPanelProps {
   readonly selectButtonLabel?: string
   readonly searchOptions?: ScanSearchOptions
   readonly onSearchOptionsChange?: (options: ScanSearchOptions) => void
+  readonly queuedSearchMessage?: string | null
 }
 
 export function ScanJobsPanel({
@@ -45,7 +46,8 @@ export function ScanJobsPanel({
   onClearJob,
   selectButtonLabel = 'Select Source Folders',
   searchOptions,
-  onSearchOptionsChange
+  onSearchOptionsChange,
+  queuedSearchMessage
 }: ScanJobsPanelProps) {
   if (!job) {
     return (
@@ -272,6 +274,12 @@ export function ScanJobsPanel({
           <span className="current-label">Processing:</span>
           <span className="current-path">{job.currentPath}</span>
         </div>
+      )}
+
+      {queuedSearchMessage && !isCompleted && (
+        <p className="scan-queued-search-note" role="status">
+          {queuedSearchMessage}
+        </p>
       )}
 
       <div className="scan-controls-row">

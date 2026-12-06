@@ -481,7 +481,8 @@ describe('All Items Library Search Redesign & Regressions', () => {
 
     const populatedApi = installMockApi()
     await mountApp()
-    expect(screen.getByRole('heading', { name: 'Catalog Inventory' })).toBeInTheDocument()
+    expect(screen.getByTestId('all-items-library-view')).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Your library' })).toBeInTheDocument()
 
     const searchInput = screen.getByRole('searchbox', { name: /search/i })
     await act(async () => {

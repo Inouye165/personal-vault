@@ -400,8 +400,8 @@ describe('Stage 2D — Scan Job UI Integration', () => {
     expect(screen.getAllByText(/completed with errors/i).length).toBeGreaterThanOrEqual(1)
     expect(screen.getByText(/1 file\(s\) encountered errors/i)).toBeInTheDocument()
 
-    // Dismiss button is present and clickable
-    const dismissBtn = screen.getByRole('button', { name: /dismiss/i })
+    // Continue to library button is present and dismisses the terminal card
+    const dismissBtn = screen.getByRole('button', { name: /continue to library/i })
     expect(dismissBtn).toBeInTheDocument()
 
     await act(async () => {

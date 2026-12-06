@@ -10,7 +10,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { MigrationError, UnsupportedSchemaVersionError } from './errors'
 
-export const CURRENT_SCHEMA_VERSION = 23
+export const CURRENT_SCHEMA_VERSION = 24
 
 export interface Migration {
   readonly version: number
@@ -1925,6 +1925,16 @@ export const MIGRATIONS: readonly Migration[] = [
           inspected_at_ms INTEGER NOT NULL
         );
       `)
+    }
+  },
+  {
+    version: 24,
+    name: 'add_scan_job_skipped_reasons',
+    up: (db: DatabaseSync) => {
+      const cols = getTableColumns(db, 'scan_jobs')
+      if (!cols.includes('skipped_reasons_json')) {
+        db.exec(`ALTER TABLE scan_jobs ADD COLUMN skipped_reasons_json TEXT;`)
+      }
     }
   }
 ]

@@ -49,6 +49,7 @@ interface ActiveJobState {
   totalBytes: number
   hashedBytes: number
   skippedCount: number
+  skippedReasons: Record<string, number>
   errorCount: number
   currentPath?: string
   errors: ScanJobStructuredError[]
@@ -355,6 +356,7 @@ export class ScanJobCoordinator {
       totalBytes: existing?.totalBytes ?? 0,
       hashedBytes: existing?.hashedBytes ?? 0,
       skippedCount: existing?.skippedCount ?? 0,
+      skippedReasons: existing?.skippedReasons ? { ...existing.skippedReasons } : {},
       errorCount: existing?.errorCount ?? 0,
       errors: existingErrors,
       startedAtMs,
@@ -425,6 +427,8 @@ export class ScanJobCoordinator {
           discoveredCount: state.discoveredCount,
           totalBytes: state.totalBytes,
           skippedCount: state.skippedCount,
+          skippedReasons:
+            Object.keys(state.skippedReasons).length > 0 ? { ...state.skippedReasons } : undefined,
           errorCount: state.errorCount
         })
       }
@@ -505,6 +509,8 @@ export class ScanJobCoordinator {
           }
         } else if (event.kind === 'skip') {
           state.skippedCount++
+          const reason = event.skip.reason
+          state.skippedReasons[reason] = (state.skippedReasons[reason] ?? 0) + 1
         } else if (event.kind === 'error') {
           pushError({
             path: event.error.path,
@@ -785,6 +791,7 @@ export class ScanJobCoordinator {
   }
 
   private toProgress(state: ActiveJobState): ScanJobProgress {
+    const hasSkippedReasons = Object.keys(state.skippedReasons).length > 0
     return {
       jobId: state.jobId,
       status: state.status,
@@ -796,6 +803,7 @@ export class ScanJobCoordinator {
       totalBytes: state.totalBytes,
       hashedBytes: state.hashedBytes,
       skippedCount: state.skippedCount,
+      ...(hasSkippedReasons ? { skippedReasons: { ...state.skippedReasons } } : {}),
       errorCount: state.errorCount,
       currentPath: state.currentPath,
       errors: state.errors.slice(-MAX_RETAINED_ERRORS),
@@ -815,6 +823,9 @@ export class ScanJobCoordinator {
         message: e.message,
         phase: e.phase
       }))
+    const hasSkippedReasons = Boolean(
+      job.skippedReasons && Object.keys(job.skippedReasons).length > 0
+    )
     return {
       jobId: job.id,
       status: job.status,
@@ -826,6 +837,7 @@ export class ScanJobCoordinator {
       totalBytes: job.totalBytes,
       hashedBytes: job.hashedBytes,
       skippedCount: job.skippedCount,
+      ...(hasSkippedReasons ? { skippedReasons: { ...job.skippedReasons } } : {}),
       errorCount: job.errorCount,
       errors,
       errorMessage: job.errorMessage ?? undefined,

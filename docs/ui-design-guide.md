@@ -96,6 +96,7 @@ Use **Review duplicates**, **Exact duplicates**, and **Bursts & similar photos**
 
 - Keep the folders already selected. Make **Add more folders** clear and show what will be scanned.
 - Before scanning, say what people can find immediately and offer optional content search. If selected, begin search preparation after the scan and show when it starts.
+- After a scan completes, show one completion card (`Your library is ready to browse`) with verified item/folder counts, independent photo and document search readiness, **Continue to library** as the primary action, and **Add folders** as a secondary action (putting skipped counts/reasons, scan metrics, and diagnostics behind **Details**). Do not repeat sidebar destination links on this card.
 - Within document content setup, offer **Read text in scanned pages** as the recommended default in **Options**. Explain in one line what it adds.
 
 ## 9. Similar photos, duplicate files, and backup
