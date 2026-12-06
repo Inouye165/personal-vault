@@ -264,6 +264,7 @@ describe('Stage 7A — DocumentsPanel UI', () => {
       limit: 50
     })
     const getDocumentDetail = vi.fn().mockResolvedValue({ item: detail1 })
+    const startDocumentExtraction = vi.fn().mockResolvedValue(null)
     const openDocument = vi.fn().mockResolvedValue({ error: 'LibreOffice Draw was not found.' })
     const getDocumentExtensionFacets = vi.fn().mockResolvedValue({
       items: [{ extension: '.pdf', count: 1 }],
@@ -275,6 +276,7 @@ describe('Stage 7A — DocumentsPanel UI', () => {
     ;(window as unknown as { api: Record<string, unknown> }).api = {
       getDocumentsPage,
       getDocumentDetail,
+      startDocumentExtraction,
       openDocument,
       getDocumentExtensionFacets
     }
@@ -288,6 +290,8 @@ describe('Stage 7A — DocumentsPanel UI', () => {
     expect(screen.getByText('PDF')).toBeVisible()
     expect(screen.queryByText('Not extracted')).not.toBeInTheDocument()
     expect(screen.queryByText(doc1.originalPath)).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Read document text' }))
+    expect(startDocumentExtraction).toHaveBeenCalledWith(expect.objectContaining({ scope: 'all' }))
     fireEvent.click(screen.getByRole('button', { name: 'List' }))
     expect(screen.getByRole('button', { name: 'List' })).toHaveAttribute('aria-pressed', 'true')
     expect(screen.getByRole('searchbox', { name: 'Filter documents by filename' })).toBeVisible()
@@ -535,6 +539,8 @@ describe('Stage 7A — DocumentsPanel UI', () => {
 
     await waitFor(() => {
       expect(screen.getByRole('heading', { name: 'No documents yet' })).toBeVisible()
+      expect(screen.getByRole('heading', { name: 'Add documents' })).toBeVisible()
+      expect(screen.getByText(/make their text searchable after/)).toBeVisible()
       expect(screen.queryByRole('searchbox')).not.toBeInTheDocument()
       expect(screen.queryByText('Document tools')).not.toBeInTheDocument()
     })

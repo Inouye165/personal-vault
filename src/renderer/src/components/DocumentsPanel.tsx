@@ -240,19 +240,28 @@ export function DocumentsPanel({ scanJobs }: { readonly scanJobs?: ScanJobsPanel
             type="button"
             className="btn btn-secondary"
             aria-expanded={showScanPanel}
-            onClick={() => {
-              if (!showScanPanel && !documentScanJob) scanJobs.onSelectRoots()
-              setShowScanPanel(!showScanPanel)
-            }}
+            onClick={() => setShowScanPanel(!showScanPanel)}
           >
             <FolderPlus size={16} aria-hidden="true" />
-            {showScanPanel ? 'Hide folder scan' : 'Add documents'}
+            {showScanPanel ? 'Hide add documents' : 'Add documents'}
           </button>
         )}
       </div>
 
-      {scanJobs && showScanPanel && !isEmpty && (
-        <ScanJobsPanel {...scanJobs} job={documentScanJob} selectButtonLabel="Choose folders" />
+      {scanJobs && (showScanPanel || isEmpty || documentScanJob?.status === 'running') && (
+        <section className="backup-restore-step" aria-labelledby="documents-add-heading">
+          <div className="backup-restore-step-header">
+            <span className="backup-step-badge" aria-hidden="true">
+              1
+            </span>
+            <h3 id="documents-add-heading">Add documents</h3>
+          </div>
+          <p className="documents-subtitle">
+            Choose folders on this computer. You can make their text searchable after Personal Vault
+            finds the documents, including words on scanned pages.
+          </p>
+          <ScanJobsPanel {...scanJobs} job={documentScanJob} selectButtonLabel="Choose folders" />
+        </section>
       )}
       {canBrowse && (
         <div className="documents-toolbar">
@@ -407,41 +416,164 @@ export function DocumentsPanel({ scanJobs }: { readonly scanJobs?: ScanJobsPanel
         </div>
       )}
 
-      {canBrowse && docSemModel && !isDocSemModelReady && (
-        <details className="documents-disclosure">
-          <summary>Search document contents</summary>
-          <div className="documents-disclosure-body">
-            <p>
-              A one-time download lets Personal Vault search the text of your documents on this
-              computer.
-            </p>
-            {isDocSemModelBusy ? (
-              <p role="status">
-                Setting up content search…
-                {docSemModel.totalBytes > 0 &&
-                  ` ${formatBytes(docSemModel.downloadedBytes)} of ${formatBytes(docSemModel.totalBytes)}`}
-              </p>
-            ) : (
+      {canBrowse && (
+        <section className="backup-restore-step" aria-labelledby="documents-prepare-heading">
+          <div className="backup-restore-step-header">
+            <span className="backup-step-badge" aria-hidden="true">
+              2
+            </span>
+            <h3 id="documents-prepare-heading">Make documents searchable</h3>
+          </div>
+          <p className="documents-subtitle">
+            Read the text first, set up search if needed, then prepare the documents. The setup
+            downloads search files. Your documents stay on this computer.
+          </p>
+          <div className="documents-prepare-controls">
+            {!isJobRunning && !isJobPausedOrInterrupted && (
               <button
                 type="button"
                 className="btn btn-secondary"
+                onClick={() => void docs.startScopeExtraction('all')}
+              >
+                Read document text
+              </button>
+            )}
+            {isJobPausedOrInterrupted && (
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => void docs.resumeExtraction()}
+              >
+                Resume reading text
+              </button>
+            )}
+            {docSemModel && !isDocSemModelReady && !isDocSemModelBusy && (
+              <button
+                type="button"
+                className="btn btn-primary"
                 onClick={() => void docs.downloadDocSemanticModel()}
               >
                 {docs.docSemanticModelActionError
-                  ? 'Try setup again'
-                  : 'Download for content search'}
+                  ? 'Retry search setup'
+                  : 'Set up search by meaning'}
               </button>
             )}
-            {docs.docSemanticModelActionError && (
-              <p role="alert">Personal Vault couldn’t finish setting up content search.</p>
+            {isDocSemModelReady &&
+              !isJobRunning &&
+              !isOcrRunning &&
+              !isDocSemRunning &&
+              !isJobPausedOrInterrupted &&
+              !isOcrPausedOrInterrupted &&
+              !isDocSemPausedOrInterrupted && (
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={() => void docs.startDocSemanticIndexing()}
+                >
+                  Prepare documents for search
+                </button>
+              )}
+            {isDocSemPausedOrInterrupted && (
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => void docs.resumeDocSemanticIndexing()}
+              >
+                Resume search preparation
+              </button>
             )}
           </div>
-        </details>
+          {isDocSemModelBusy && (
+            <p role="status" className="documents-subtitle">
+              Setting up search.
+              {docSemModel.totalBytes > 0 &&
+                ` ${formatBytes(docSemModel.downloadedBytes)} of ${formatBytes(docSemModel.totalBytes)}`}
+            </p>
+          )}
+          {isJobRunning && (
+            <p role="status" className="documents-subtitle">
+              Reading document text ({progress.processedDocuments} of {progress.totalDocuments}).
+            </p>
+          )}
+          {isDocSemRunning && (
+            <p role="status" className="documents-subtitle">
+              Preparing documents for search ({docSemProgress.processedItems} of{' '}
+              {docSemProgress.totalItems}).
+            </p>
+          )}
+          {docSemProgress?.coverageReady && docSemCoverage && (
+            <p className="documents-subtitle">
+              {docSemCoverage.indexedDocuments}{' '}
+              {docSemCoverage.indexedDocuments === 1 ? 'document' : 'documents'} ready for content
+              search.
+            </p>
+          )}
+          {(docs.extractionActionError ||
+            docs.docSemanticModelActionError ||
+            docs.docSemanticIndexError) && (
+            <p role="alert">Search preparation couldn’t finish. Open Document tools for details.</p>
+          )}
+          {ocrModel && (
+            <details className="documents-prepare-scans">
+              <summary>Read words from scanned pages</summary>
+              <p className="documents-subtitle">
+                Use this for scanned PDFs. It reads words such as captions and chart labels.
+              </p>
+              {!isOcrModelReady && !isOcrModelInstalling && (
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={() => void docs.downloadOcrModel()}
+                >
+                  Set up reading for scans
+                </button>
+              )}
+              {isOcrModelReady && !isOcrRunning && !isOcrPausedOrInterrupted && (
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={() => void docs.startScopeOcr()}
+                >
+                  Read scanned pages
+                </button>
+              )}
+              {isOcrPausedOrInterrupted && (
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={() => void docs.resumeOcr()}
+                >
+                  Resume reading scanned pages
+                </button>
+              )}
+              {(isOcrModelInstalling || isOcrRunning) && (
+                <p role="status">
+                  {isOcrModelInstalling
+                    ? 'Setting up reading for scans.'
+                    : 'Reading scanned pages.'}
+                </p>
+              )}
+              {docs.ocrActionError && (
+                <p role="alert">
+                  Reading scanned pages couldn’t finish. See Document tools for details.
+                </p>
+              )}
+            </details>
+          )}
+        </section>
       )}
       {canBrowse && isDocSemModelReady && (
         <details className="documents-disclosure" data-testid="documents-content-search">
-          <summary>Search document contents</summary>
+          <summary>
+            <span className="backup-step-badge" aria-hidden="true">
+              3
+            </span>{' '}
+            Search document contents
+          </summary>
           <div className="documents-disclosure-body">
+            <p className="documents-subtitle">
+              Search by meaning in document text and words read from scans.
+            </p>
             <form
               className="doc-semantic-search-form"
               data-testid="doc-semantic-search-form"
@@ -801,12 +933,8 @@ export function DocumentsPanel({ scanJobs }: { readonly scanJobs?: ScanJobsPanel
           </div>
           <h3 className="empty-title">No documents yet</h3>
           <p className="empty-description">
-            Choose a folder with PDFs, receipts, or other documents. Personal Vault will find them
-            and leave the originals where they are.
+            Your documents will appear here after you add a folder.
           </p>
-          {scanJobs && (
-            <ScanJobsPanel {...scanJobs} job={documentScanJob} selectButtonLabel="Choose folders" />
-          )}
         </div>
       )}
 

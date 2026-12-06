@@ -4574,6 +4574,26 @@ select:focus-visible {
   gap: 0.5rem;
 }
 
+.documents-panel .backup-restore-step-header h3 {
+  margin: 0;
+  font-size: inherit;
+}
+
+.documents-prepare-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.documents-prepare-scans > summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.documents-prepare-scans > .btn {
+  margin-top: 0.5rem;
+}
+
 .documents-view-toolbar {
   justify-content: space-between;
   margin-bottom: 0.75rem;
