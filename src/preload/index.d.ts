@@ -138,6 +138,10 @@ import type {
   GetDocumentExtensionFacetsResponse,
   GetDocumentPreviewRequest,
   GetDocumentPreviewResponse,
+  GetDocumentTileRequest,
+  GetDocumentTileResponse,
+  CancelDocumentTileRequest,
+  CancelDocumentTileResponse,
   ExtractSelectedDocumentsRequest,
   StartDocumentExtractionRequest,
   DocumentExtractionProgressDto,
@@ -147,6 +151,7 @@ import type {
   GetDocumentOcrPreviewRequest,
   GetDocumentOcrPreviewResponse,
   OcrSelectedDocumentsRequest,
+  OpenDocumentResponse,
   StartDocumentOcrRequest,
   DocumentOcrProgressDto,
   DocSemanticModelStatusDto,
@@ -304,10 +309,13 @@ export interface VaultApi {
   deleteCameraLabel: (id: number) => Promise<boolean>
   getDocumentsPage: (request: GetDocumentsPageRequest) => Promise<GetDocumentsPageResponse>
   getDocumentDetail: (request: GetDocumentDetailRequest) => Promise<GetDocumentDetailResponse>
+  openDocument: (request: GetDocumentDetailRequest) => Promise<OpenDocumentResponse>
   getDocumentExtensionFacets: (
     request?: GetDocumentExtensionFacetsRequest
   ) => Promise<GetDocumentExtensionFacetsResponse>
   getDocumentPreview: (request: GetDocumentPreviewRequest) => Promise<GetDocumentPreviewResponse>
+  getDocumentTile: (request: GetDocumentTileRequest) => Promise<GetDocumentTileResponse>
+  cancelDocumentTile: (request: CancelDocumentTileRequest) => Promise<CancelDocumentTileResponse>
   extractSelectedDocuments: (
     request: ExtractSelectedDocumentsRequest
   ) => Promise<DocumentExtractionProgressDto>
@@ -341,6 +349,7 @@ export interface VaultApi {
   downloadDocSemanticModel: () => Promise<DocSemanticModelStatusDto>
   importDocSemanticModel: () => Promise<DocSemanticModelStatusDto>
   cancelDocSemanticModel: () => Promise<DocSemanticModelStatusDto>
+  onDocSemanticModelStatus: (callback: (status: DocSemanticModelStatusDto) => void) => () => void
   indexSelectedDocuments: (
     request: IndexSelectedDocumentsRequest
   ) => Promise<DocumentSemanticProgressDto>
@@ -351,6 +360,9 @@ export interface VaultApi {
   resumeDocumentSemanticIndexing: () => Promise<DocumentSemanticProgressDto>
   cancelDocumentSemanticIndexing: () => Promise<DocumentSemanticProgressDto>
   getDocumentSemanticProgress: () => Promise<DocumentSemanticProgressDto>
+  onDocumentSemanticProgress: (
+    callback: (progress: DocumentSemanticProgressDto) => void
+  ) => () => void
   searchDocumentsSemantic: (
     request: DocSemanticSearchRequest
   ) => Promise<DocSemanticSearchResponseDto>

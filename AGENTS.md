@@ -9,6 +9,8 @@ Work from the active repository checkout. Use an isolated checkout for new work 
 
 ## User experience
 
+- For tasks that change the UI or user-facing wording, read [UI Design Guide](docs/ui-design-guide.md) before making changes.
+
 - Write for someone using Personal Vault for the first time. Use plain language that tells them what they can do, what is happening, and what to do next.
 - Give each setup or recovery state one clear action where the user encounters it. Keep implementation terms in advanced settings or details. Distinguish optional setup, work in progress, and a failure that needs attention.
 - Show controls when they are usable. If a control must stay visible while unavailable, explain why and offer the next action. Keep already-available work accessible during setup.

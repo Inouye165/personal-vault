@@ -403,6 +403,73 @@ describe('DocSemanticModelManager', () => {
       0
     )
   })
+
+  it('emits live downloading progress and terminal status updates via onStatusChange and stops after unsubscribe', async () => {
+    const fileMap = new Map<string, Buffer>()
+    for (const spec of artifacts) {
+      fileMap.set(spec.relativePath, readFileSync(join(sourceModelDir, spec.relativePath)))
+    }
+    let failOnMissing = false
+    const server = createServer((req, res) => {
+      const urlPath = (req.url ?? '').replace(/^\/+/, '')
+      if (failOnMissing && urlPath === 'onnx/model_quantized.onnx') {
+        res.writeHead(500)
+        res.end('Upstream error')
+        return
+      }
+      const data = fileMap.get(urlPath)
+      if (!data) {
+        res.writeHead(404)
+        res.end('Not found')
+        return
+      }
+      res.writeHead(200, { 'Content-Length': String(data.byteLength) })
+      res.end(data)
+    })
+    servers.push(server)
+    await new Promise<void>((resolveListen) => server.listen(0, '127.0.0.1', () => resolveListen()))
+    const addr = server.address()
+    if (!addr || typeof addr === 'string') throw new Error('Expected TCP address')
+
+    const manager = new DocSemanticModelManager({
+      modelsRootDir: modelsRoot,
+      getApprovedRoots: () => [approvedRoot],
+      getVaultRoot: () => vaultRoot,
+      artifacts,
+      baseDownloadUrl: `http://127.0.0.1:${addr.port}`,
+      allowedHosts: ['127.0.0.1'],
+      allowLoopbackHttpForTests: true
+    })
+    await manager.initialize()
+
+    const emitted: Array<{ state: string; downloadedBytes: number; totalBytes: number }> = []
+    const unsubscribe = manager.onStatusChange((status) => {
+      emitted.push({
+        state: status.state,
+        downloadedBytes: status.downloadedBytes,
+        totalBytes: status.totalBytes
+      })
+    })
+
+    const ready = await manager.downloadModel()
+    expect(ready.state).toBe('ready')
+    expect(emitted.some((e) => e.state === 'downloading')).toBe(true)
+    expect(emitted.some((e) => e.state === 'downloading' && e.downloadedBytes > 0)).toBe(true)
+    expect(emitted[emitted.length - 1]?.state).toBe('ready')
+
+    // Unsubscribe stops further notifications; error download emits 'error' for active listeners
+    unsubscribe()
+    const countAfterUnsub = emitted.length
+    await manager.removeModel()
+    expect(emitted.length).toBe(countAfterUnsub)
+
+    const errorEvents: string[] = []
+    const unsubError = manager.onStatusChange((s) => errorEvents.push(s.state))
+    failOnMissing = true
+    await expect(manager.downloadModel()).rejects.toThrow()
+    expect(errorEvents).toContain('error')
+    unsubError()
+  })
 })
 
 describe('DocumentSemanticWorkerRunner', () => {

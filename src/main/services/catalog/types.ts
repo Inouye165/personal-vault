@@ -182,6 +182,7 @@ export interface QueryFileLocationsOptions extends PaginationOptions {
   readonly fileTypeBasis?: 'detected_format' | 'filename_extension'
   readonly fileTypeValue?: string | null
   readonly onlyUnknownDetectedFormat?: boolean
+  readonly filenameQuery?: string
 }
 
 export type ScanJobStatus =

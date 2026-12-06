@@ -36,7 +36,7 @@ function statusLabel(state: BridgeState): string {
     case 'ready':
       return state.vaultStatus.sourceCount === 0
         ? 'No sources connected'
-        : `${state.vaultStatus.itemCount} items`
+        : `${state.vaultStatus.itemCount} items in library`
   }
 }
 
@@ -168,7 +168,9 @@ export function Header({
 
       <div className="top-status">
         <span className="status-badge">
-          <span className={`status-dot ${state.phase}`} aria-hidden="true" />
+          {state.phase !== 'ready' && (
+            <span className={`status-dot ${state.phase}`} aria-hidden="true" />
+          )}
           <span>{statusLabel(state)}</span>
         </span>
 

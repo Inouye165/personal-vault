@@ -51,6 +51,7 @@ export default defineConfig({
           search_worker: resolve('src/main/services/semantic/search-worker.ts'),
           documents: resolve('src/main/services/documents/index.ts'),
           document_worker: resolve('src/main/services/documents/worker.ts'),
+          document_tile_worker: resolve('src/main/services/documents/gallery-preview-worker.ts'),
           document_snapshot_worker: resolve('src/main/services/documents/snapshot-worker.ts'),
           document_ocr: resolve('src/main/services/documents/ocr/index.ts'),
           document_ocr_worker: resolve('src/main/services/documents/ocr/worker.ts'),

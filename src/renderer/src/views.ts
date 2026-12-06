@@ -9,8 +9,8 @@ export const VIEWS: readonly ViewDefinition[] = [
   { id: 'all', label: 'All Items' },
   { id: 'photos', label: 'Photos' },
   { id: 'documents', label: 'Documents' },
-  { id: 'review', label: 'Review' },
-  { id: 'duplicates', label: 'Duplicates' },
+  { id: 'review', label: 'Similar photos' },
+  { id: 'duplicates', label: 'Duplicate files' },
   { id: 'backup', label: 'Backup & Restore' }
 ]
 

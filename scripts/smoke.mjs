@@ -238,6 +238,7 @@ async function main() {
         'cancelDocumentOcr',
         'cancelDocumentSemanticIndexing',
         'cancelDocumentSemanticSearch',
+        'cancelDocumentTile',
         'cancelExport',
         'cancelImport',
         'cancelOcrModel',
@@ -286,6 +287,7 @@ async function main() {
         'getDocumentOcrState',
         'getDocumentPreview',
         'getDocumentSemanticProgress',
+        'getDocumentTile',
         'getDocumentsPage',
         'getDuplicateGroupMembers',
         'getDuplicateGroups',
@@ -331,9 +333,11 @@ async function main() {
         'listSavedPlaces',
         'ocrSelectedDocuments',
         'onBackupProgress',
+        'onDocSemanticModelStatus',
         'onDocumentClassificationProgress',
         'onDocumentExtractionProgress',
         'onDocumentOcrProgress',
+        'onDocumentSemanticProgress',
         'onExportProgress',
         'onImportProgress',
         'onMediaLibraryUpdated',
@@ -344,6 +348,7 @@ async function main() {
         'onSemanticModelStatus',
         'onThumbnailPrepProgress',
         'onUpdateState',
+        'openDocument',
         'openMediaInDefaultPlayer',
         'pauseBackup',
         'pauseDocumentClassification',
@@ -434,7 +439,7 @@ async function main() {
     if (dom.alert !== null) fail(`UI shows an error: ${dom.alert}`)
     if (dom.status !== null) fail(`UI is still loading: ${dom.status}`)
     if (dom.title !== 'Personal Vault') fail(`h1 was ${dom.title}`)
-    if (!/no sources connected/i.test(dom.emptyHeading ?? ''))
+    if (!/no sources connected|add folders to your library/i.test(dom.emptyHeading ?? ''))
       fail(`empty heading was ${dom.emptyHeading}`)
     if (
       JSON.stringify(dom.navigation) !==
@@ -442,8 +447,8 @@ async function main() {
         'All Items',
         'Photos',
         'Documents',
-        'Review',
-        'Duplicates',
+        'Similar photos',
+        'Duplicate files',
         'Backup & Restore'
       ])
     ) {

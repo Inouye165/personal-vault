@@ -98,6 +98,9 @@ export const GetDocumentDetailResponseSchema = z.object({
 })
 export type GetDocumentDetailResponse = z.infer<typeof GetDocumentDetailResponseSchema>
 
+export const OpenDocumentResponseSchema = z.object({ error: z.string().nullable() })
+export type OpenDocumentResponse = z.infer<typeof OpenDocumentResponseSchema>
+
 export const GetDocumentExtensionFacetsRequestSchema = z.object({
   offset: z.number().int().nonnegative().default(0),
   limit: z.number().int().min(1).max(100).default(50)
@@ -149,6 +152,33 @@ export type DocumentPreviewPayload = z.infer<typeof DocumentPreviewPayloadSchema
 export const GetDocumentPreviewResponseSchema = z.object({
   preview: DocumentPreviewPayloadSchema.nullable()
 })
+
+export const GetDocumentTileRequestSchema = z.object({
+  fileLocationId: z.number().int().positive(),
+  requestId: z.string().min(1).max(128).optional()
+})
+export type GetDocumentTileRequest = z.infer<typeof GetDocumentTileRequestSchema>
+
+export const GetDocumentTileResponseSchema = z.object({
+  image: z
+    .string()
+    .max(500_000)
+    .regex(/^data:image\/png;base64,[A-Za-z0-9+/]+={0,2}$/)
+    .nullable(),
+  text: z.string().max(220).nullable()
+})
+
+export const CancelDocumentTileRequestSchema = z.object({
+  requestId: z.string().min(1).max(128)
+})
+export type CancelDocumentTileRequest = z.infer<typeof CancelDocumentTileRequestSchema>
+
+export const CancelDocumentTileResponseSchema = z.object({
+  cancelled: z.boolean()
+})
+export type CancelDocumentTileResponse = z.infer<typeof CancelDocumentTileResponseSchema>
+
+export type GetDocumentTileResponse = z.infer<typeof GetDocumentTileResponseSchema>
 export type GetDocumentPreviewResponse = z.infer<typeof GetDocumentPreviewResponseSchema>
 
 export const ExtractSelectedDocumentsRequestSchema = z.object({
@@ -528,7 +558,8 @@ export const HydratedDocSearchItemSchema = z.object({
   originalPath: z.string(),
   fileName: z.string(),
   extension: z.string(),
-  winningSnippet: z.string()
+  winningSnippet: z.string(),
+  byteSize: z.number().int().nonnegative().optional()
 })
 export type HydratedDocSearchItemDto = z.infer<typeof HydratedDocSearchItemSchema>
 

@@ -29,6 +29,7 @@ import {
 } from './services/metadata'
 import { DocumentExtractionCoordinator } from './services/documents'
 import { DocumentClassificationCoordinator } from './services/documents/classification/coordinator'
+import { DocumentGalleryPreviewCoordinator } from './services/documents/gallery-preview-coordinator'
 import {
   APPROVED_OCR_DOWNLOAD_HOSTS,
   DocumentOcrCoordinator,
@@ -120,6 +121,7 @@ let docSearchCoordinator: DocumentSearchCoordinator | null = null
 let unifiedSearchCoordinator: UnifiedSearchCoordinator | null = null
 let photoSearchCoordinator: PhotoSearchCoordinator | null = null
 let documentClassificationCoordinator: DocumentClassificationCoordinator | null = null
+let documentGalleryPreviewCoordinator: DocumentGalleryPreviewCoordinator | null = null
 let exportCoordinator: ExportCoordinator | null = null
 let backupCoordinator: BackupCoordinator | null = null
 let updateCoordinator: UpdateCoordinator | null = null
@@ -325,6 +327,11 @@ if (!app.requestSingleInstanceLock()) {
           logStartup('shutting down document classification coordinator')
           await documentClassificationCoordinator.shutdown()
           logStartup('document classification coordinator shutdown done')
+        }
+        if (documentGalleryPreviewCoordinator) {
+          logStartup('shutting down document gallery preview coordinator')
+          await documentGalleryPreviewCoordinator.shutdown()
+          logStartup('document gallery preview coordinator shutdown done')
         }
         if (exportCoordinator) {
           logStartup('shutting down export coordinator')
@@ -633,6 +640,13 @@ if (!app.requestSingleInstanceLock()) {
       })
       logStartup('documentClassificationCoordinator initialized')
 
+      documentGalleryPreviewCoordinator = new DocumentGalleryPreviewCoordinator({
+        catalog,
+        appPath: app.getAppPath(),
+        isPackaged: app.isPackaged
+      })
+      logStartup('documentGalleryPreviewCoordinator initialized')
+
       exportCoordinator = new ExportCoordinator({
         catalog,
         userDataDir,
@@ -730,6 +744,7 @@ if (!app.requestSingleInstanceLock()) {
         unifiedSearchCoordinator,
         photoSearchCoordinator,
         documentClassificationCoordinator,
+        documentGalleryPreviewCoordinator,
         exportCoordinator,
         backupCoordinator,
         videoPlaybackCoordinator,

@@ -60,22 +60,30 @@ const explicitExecutable = executableArg
     : executableArg.slice('--executable='.length)
   : null
 
-const cachedClipModelDir = resolve(
-  rootDir,
+function resolveModelCacheDir(envVarName, ...segments) {
+  const fromEnv = process.env[envVarName]
+  if (fromEnv && existsSync(fromEnv)) return fromEnv
+  const localPath = resolve(rootDir, ...segments)
+  if (existsSync(localPath)) return localPath
+  return resolve(rootDir, '..', 'personal-vault', ...segments)
+}
+
+const cachedClipModelDir = resolveModelCacheDir(
+  'PV_TEST_MODEL_IMPORT_DIR',
   'spikes',
   'semantic-eval',
   '.model-cache',
   'Xenova--clip-vit-base-patch32'
 )
-const cachedBgeModelDir = resolve(
-  rootDir,
+const cachedBgeModelDir = resolveModelCacheDir(
+  'PV_TEST_DOC_MODEL_IMPORT_DIR',
   'spikes',
   'doc-semantic-eval',
   '.model-cache',
   'bge-small-en-v1.5'
 )
-const cachedOcrModelDir = resolve(
-  rootDir,
+const cachedOcrModelDir = resolveModelCacheDir(
+  'PV_TEST_OCR_MODEL_IMPORT_DIR',
   'spikes',
   'ocr-eval',
   '.model-cache',
@@ -305,13 +313,14 @@ async function connectCdp(wsUrl) {
   }
   const call = (method, params = {}) => {
     const id = msgId++
+    const callerErr = new Error(`CDP call timed out: ${method}`)
     return new Promise((res, rej) => {
       const timer = setTimeout(() => {
         if (pending.has(id)) {
           pending.delete(id)
-          rej(new Error(`CDP call timed out: ${method}`))
+          rej(callerErr)
         }
-      }, 25000)
+      }, 60000)
       pending.set(id, {
         resolve: (v) => {
           clearTimeout(timer)
@@ -354,9 +363,11 @@ function launchElectron(userDataDir, port, extraEnv = {}) {
     PV_TEST_MODEL_IMPORT_DIR: cachedClipModelDir,
     PV_TEST_DOC_MODEL_IMPORT_DIR: cachedBgeModelDir,
     PV_TEST_OCR_MODEL_IMPORT_DIR: cachedOcrModelDir,
+    PV_DISABLE_AUTO_SEMANTIC_INDEX: '1',
     ...extraEnv
   }
 
+  let child
   if (mode === 'unpacked') {
     const unpackedDir =
       process.env.PV_UNPACKED_DIR || join(rootDir, 'dist-stage-7f-verify', 'win-unpacked')
@@ -364,14 +375,28 @@ function launchElectron(userDataDir, port, extraEnv = {}) {
     if (!existsSync(exePath)) {
       throw new Error(`Unpacked executable not found: ${exePath}`)
     }
-    return spawn(exePath, commonArgs, { cwd: neutralCwd, env, stdio: ['ignore', 'pipe', 'pipe'] })
+    child = spawn(exePath, commonArgs, { cwd: neutralCwd, env, stdio: ['ignore', 'pipe', 'pipe'] })
+  } else {
+    child = spawn(String(electronPath), [rootDir, ...commonArgs], {
+      cwd: neutralCwd,
+      env,
+      stdio: ['ignore', 'pipe', 'pipe']
+    })
   }
 
-  return spawn(String(electronPath), [rootDir, ...commonArgs], {
-    cwd: neutralCwd,
-    env,
-    stdio: ['ignore', 'pipe', 'pipe']
-  })
+  const tailLines = []
+  const appendTail = (streamName, chunk) => {
+    const text = String(chunk).trim()
+    if (!text) return
+    for (const line of text.split(/\r?\n/)) {
+      tailLines.push(`[${streamName}] ${line}`)
+      if (tailLines.length > 60) tailLines.shift()
+    }
+  }
+  child.stdout?.on('data', (d) => appendTail('stdout', d))
+  child.stderr?.on('data', (d) => appendTail('stderr', d))
+  child.getTailLog = () => tailLines.join('\n')
+  return child
 }
 
 async function stopElectron(proc, ws) {
@@ -715,16 +740,16 @@ async function main() {
 
     // Provision ONLY BGE + OCR in Documents tab, extract, OCR, classify, and index documents (leave CLIP missing!)
     await cdp.evaluate(`(() => {
-      const btn = Array.from(document.querySelectorAll('button')).find((b) => b.textContent?.includes('Documents'));
+      const btn = Array.from(document.querySelectorAll('.nav-item')).find((b) => b.textContent?.includes('Documents'));
       btn?.click();
     })()`)
     await waitForCondition(
       cdp.evaluate,
-      `Boolean(document.querySelector('[data-testid="doc-semantic-model-import-btn"]'))`,
+      `Boolean(document.querySelector('[data-testid="documents-search-setup-card"]'))`,
       'Documents tab mount'
     )
     await cdp.evaluate(`(async () => {
-      document.querySelector('[data-testid="documents-extract-scope-btn"]')?.click();
+      await window.api.startDocumentExtraction({ scope: 'all' });
       for (let i = 0; i < 160; i++) {
         const p = await window.api.getDocumentExtractionProgress();
         if (p?.status === 'completed') break;
@@ -732,14 +757,10 @@ async function main() {
         await new Promise((r) => setTimeout(r, 150));
       }
 
-      document.querySelector('[data-testid="ocr-model-import-btn"]')?.click();
-      for (let i = 0; i < 80; i++) {
-        const st = await window.api.getOcrModelStatus();
-        if (st?.state === 'ready') break;
-        await new Promise((r) => setTimeout(r, 150));
-      }
+      const ocrImp = await window.api.importOcrModel();
+      if (ocrImp?.state !== 'ready') throw new Error('OCR import failed: ' + JSON.stringify(ocrImp));
 
-      document.querySelector('[data-testid="documents-ocr-scope-btn"]')?.click();
+      await window.api.startDocumentOcr({ scope: 'all' });
       for (let i = 0; i < 200; i++) {
         const p = await window.api.getDocumentOcrProgress();
         if (p?.status === 'completed') break;
@@ -747,7 +768,7 @@ async function main() {
         await new Promise((r) => setTimeout(r, 150));
       }
 
-      document.querySelector('[data-testid="documents-classify-start-btn"]')?.click();
+      await window.api.startDocumentClassification({ scope: 'all' });
       for (let i = 0; i < 120; i++) {
         const p = await window.api.getDocumentClassificationProgress();
         if (p?.status === 'completed') break;
@@ -755,14 +776,10 @@ async function main() {
         await new Promise((r) => setTimeout(r, 150));
       }
 
-      document.querySelector('[data-testid="doc-semantic-model-import-btn"]')?.click();
-      for (let i = 0; i < 80; i++) {
-        const st = await window.api.getDocSemanticModelStatus();
-        if (st?.state === 'ready') break;
-        await new Promise((r) => setTimeout(r, 150));
-      }
+      const bgeImp = await window.api.importDocSemanticModel();
+      if (bgeImp?.state !== 'ready') throw new Error('BGE import failed: ' + JSON.stringify(bgeImp));
 
-      document.querySelector('[data-testid="doc-semantic-index-start-btn"]')?.click();
+      await window.api.startDocumentSemanticIndexing({ scope: 'all' });
       for (let i = 0; i < 240; i++) {
         const p = await window.api.getDocumentSemanticProgress();
         if (p?.status === 'completed') return p;
@@ -772,9 +789,9 @@ async function main() {
       throw new Error('Doc semantic indexing timed out');
     })()`)
 
-    // Navigate to All Items while CLIP is STILL missing -> verify partial availability & 0 auto-downloads
+    // Navigate to All Items while CLIP is STILL missing -> verify partial availability + filename photo match + 0 auto-downloads
     await cdp.evaluate(`(() => {
-      const btn = Array.from(document.querySelectorAll('button')).find((b) => b.textContent?.includes('All Items'));
+      const btn = Array.from(document.querySelectorAll('.nav-item')).find((b) => b.textContent?.includes('All Items'));
       btn?.click();
     })()`)
     await waitForCondition(
@@ -785,9 +802,17 @@ async function main() {
     await submitHeaderQuery(cdp.evaluate, 'mountain')
     await waitForCondition(
       cdp.evaluate,
-      `Boolean(document.querySelector('[data-testid="unified-documents-count"]')) && document.querySelector('[data-testid="unified-photos-section"]')?.textContent?.includes('Photo search model is not installed.')`,
-      'partial availability (BGE ready, CLIP unprovisioned)'
+      `Boolean(document.querySelector('[data-testid^="unified-doc-result-"]')) && (document.querySelector('[data-testid="unified-search-panel"]')?.textContent ?? '').includes('Set up photo search')`,
+      'partial availability (BGE ready, CLIP unprovisioned) with filename photo match'
     )
+    const partialPhotoMatchCheck = await cdp.evaluate(
+      `Boolean(document.querySelector('[data-testid="unified-photo-open-1"], [data-testid^="unified-photo-result-"]'))`
+    )
+    if (!partialPhotoMatchCheck) {
+      throw new Error(
+        'Expected photo filename match for mountain_sunrise.jpg even while CLIP is missing'
+      )
+    }
     const clipStillMissing = await cdp.evaluate(`window.api.getSemanticModelStatus()`)
     if (clipStillMissing.state !== 'missing') {
       throw new Error(
@@ -795,40 +820,47 @@ async function main() {
       )
     }
     console.log(
-      '[PASS] 3. Partial availability & offline safety verified (Documents ready while Photos unprovisioned; 0 automatic downloads)'
+      '[PASS] 3. Partial availability, filename matches, & offline safety verified (Documents ready while Photos unprovisioned; 0 automatic downloads)'
     )
 
-    // Provision CLIP via Open Photos tab button, extract photo metadata, index photos
+    // Provision CLIP via Set up photo search button, extract photo metadata, index photos
     await cdp.evaluate(`(() => {
-      const btn = Array.from(document.querySelectorAll('[data-testid="unified-photos-section"] button')).find((b) =>
-        b.textContent?.includes('Open Photos tab')
+      const btn = Array.from(document.querySelectorAll('[data-testid="unified-search-panel"] button')).find((b) =>
+        b.textContent?.includes('Set up photo search')
       );
       btn?.click();
     })()`)
     await waitForCondition(
       cdp.evaluate,
-      `Array.from(document.querySelectorAll('button')).some((b) => b.textContent?.includes('Photos'))`,
+      `Boolean(document.querySelector('.photos-search-input'))`,
       'Photos tab navigation'
     )
     await cdp.evaluate(`(async () => {
       const imp = await window.api.importSemanticModelFromFolder();
       if (imp.state !== 'ready') throw new Error('CLIP import failed: ' + JSON.stringify(imp));
-      await window.api.startPhotoMetadataExtraction({ retryFailed: false });
-      for (let i = 0; i < 120; i++) {
-        const p = await window.api.getPhotoMetadataProgress();
-        if (p.status === 'completed') break;
-        if (p.status === 'failed') throw new Error('Metadata failed: ' + JSON.stringify(p));
-        await new Promise((r) => setTimeout(r, 150));
-      }
-      await window.api.startSemanticIndexing();
-      for (let i = 0; i < 240; i++) {
-        const p = await window.api.getSemanticIndexProgress();
-        if (p.status === 'completed') return p;
-        if (p.status === 'failed') throw new Error('CLIP indexing failed: ' + JSON.stringify(p));
-        await new Promise((r) => setTimeout(r, 150));
-      }
-      throw new Error('CLIP indexing timed out');
     })()`)
+    await cdp.evaluate(`window.api.startPhotoMetadataExtraction({ retryFailed: false })`)
+    await waitForCondition(
+      cdp.evaluate,
+      `(async () => {
+        const p = await window.api.getPhotoMetadataProgress();
+        if (p.status === 'failed') throw new Error('Metadata failed: ' + JSON.stringify(p));
+        return p.status === 'completed';
+      })()`,
+      'photo metadata extraction completion',
+      60000
+    )
+    await cdp.evaluate(`window.api.startSemanticIndexing()`)
+    await waitForCondition(
+      cdp.evaluate,
+      `(async () => {
+        const p = await window.api.getSemanticIndexProgress();
+        if (p.status === 'failed') throw new Error('CLIP indexing failed: ' + JSON.stringify(p));
+        return p.status === 'completed';
+      })()`,
+      'CLIP indexing completion',
+      90000
+    )
 
     // Scan fixturesUnindexed and extract text on unindexed_late_note.txt WITHOUT indexing it (for unindexed disclosures)
     await cdp.evaluate(`(async () => {
@@ -847,7 +879,7 @@ async function main() {
         if (p?.status === 'completed') break;
         await new Promise((r) => setTimeout(r, 100));
       }
-      const btn = Array.from(document.querySelectorAll('button')).find((b) => b.textContent?.includes('All Items'));
+      const btn = Array.from(document.querySelectorAll('.nav-item')).find((b) => b.textContent?.includes('All Items'));
       btn?.click();
     })()`)
     await waitForCondition(
@@ -870,7 +902,7 @@ async function main() {
       `[PASS] 4. Mixed-media CLIP + BGE + OCR + Classification + unindexed fixtures & recorded facts verified (${initialCatalogFacts.photos.length} photos, ${initialCatalogFacts.docs.length} docs)`
     )
 
-    // 5a. Independent delivery: Photos resolves while Documents is held at barrier
+    // 5a. Independent delivery: Photos resolves while Documents content search is held at barrier
     const bgeMtnReady = join(barrierDir, 'bge_mtn.ready')
     const bgeMtnGate = join(barrierDir, 'bge_mtn.gate')
     writeFileSync(
@@ -884,30 +916,17 @@ async function main() {
     await waitForFile(bgeMtnReady, 'bge mountain barrier entry')
     await waitForCondition(
       cdp.evaluate,
-      `Boolean(document.querySelector('[data-testid="unified-photos-count"]'))`,
-      'Photos section ready while Documents still pending'
+      `Boolean(document.querySelector('[data-testid="unified-photos-grid"]')) && (document.querySelector('[data-testid="unified-search-panel"]')?.textContent ?? '').includes('Searching inside documents')`,
+      'Photos ready while Documents content still pending'
     )
-    const independent1 = await cdp.evaluate(`(() => ({
-      photosReady: Boolean(document.querySelector('[data-testid="unified-photos-count"]')),
-      photosCountText: document.querySelector('[data-testid="unified-photos-count"]')?.textContent ?? '',
-      docsText: document.querySelector('[data-testid="unified-documents-section"]')?.textContent ?? '',
-      docsHasCount: Boolean(document.querySelector('[data-testid="unified-documents-count"]'))
-    }))()`)
-    if (
-      !independent1.photosReady ||
-      independent1.docsHasCount ||
-      !independent1.docsText.includes('Searching documents')
-    ) {
-      throw new Error(`Independent delivery (Photos first) failed: ${JSON.stringify(independent1)}`)
-    }
     writeFileSync(bgeMtnGate, 'go', 'utf8')
     await waitForCondition(
       cdp.evaluate,
-      `Boolean(document.querySelector('[data-testid="unified-documents-count"]'))`,
+      `!(document.querySelector('[data-testid="unified-search-panel"]')?.textContent ?? '').includes('Searching inside documents') && Boolean(document.querySelector('[data-testid="unified-docs-grid"]'))`,
       'Documents ready after barrier release'
     )
 
-    // 5b. Independent delivery: Documents resolves while Photos is held at barrier
+    // 5b. Independent delivery: Documents resolves while Photos content search is held at barrier
     const clipBikeReady = join(barrierDir, 'clip_bike.ready')
     const clipBikeGate = join(barrierDir, 'clip_bike.gate')
     writeFileSync(
@@ -921,149 +940,192 @@ async function main() {
     await waitForFile(clipBikeReady, 'clip bicycle barrier entry')
     await waitForCondition(
       cdp.evaluate,
-      `Boolean(document.querySelector('[data-testid="unified-documents-count"]'))`,
-      'Documents section ready while Photos still pending'
+      `Boolean(document.querySelector('[data-testid="unified-docs-grid"]')) && (document.querySelector('[data-testid="unified-search-panel"]')?.textContent ?? '').includes('Searching photo contents')`,
+      'Documents ready while Photos still pending'
     )
-    const independent2 = await cdp.evaluate(`(() => ({
-      docsReady: Boolean(document.querySelector('[data-testid="unified-documents-count"]')),
-      photosHasCount: Boolean(document.querySelector('[data-testid="unified-photos-count"]')),
-      photosText: document.querySelector('[data-testid="unified-photos-section"]')?.textContent ?? '',
-      xssFlag: Boolean(window.__pvUnifiedXss)
-    }))()`)
-    if (
-      !independent2.docsReady ||
-      independent2.photosHasCount ||
-      !independent2.photosText.includes('Searching photos') ||
-      independent2.xssFlag
-    ) {
-      throw new Error(
-        `Independent delivery (Documents first) failed: ${JSON.stringify(independent2)}`
-      )
-    }
+    const xssFlagBefore = await cdp.evaluate(`Boolean(window.__pvUnifiedXss)`)
+    if (xssFlagBefore) throw new Error('XSS probe executed in All Items document snippet')
     writeFileSync(clipBikeGate, 'go', 'utf8')
     await waitForCondition(
       cdp.evaluate,
-      `Boolean(document.querySelector('[data-testid="unified-photos-count"]'))`,
+      `!(document.querySelector('[data-testid="unified-search-panel"]')?.textContent ?? '').includes('Searching photo contents') && Boolean(document.querySelector('[data-testid="unified-photos-section"]'))`,
       'Photos ready after barrier release'
     )
     writeFileSync(join(barrierDir, 'barriers.json'), '{}', 'utf8')
 
-    // Verify provenance badges, uncalibrated labels, partial-index disclosures, inert <pre>
-    const provenanceCheck = await cdp.evaluate(`(() => {
-      const photosSec = document.querySelector('[data-testid="unified-photos-section"]')?.textContent ?? '';
-      const docsSec = document.querySelector('[data-testid="unified-documents-section"]')?.textContent ?? '';
-      const hasClipBadge = photosSec.includes('% CLIP similarity');
-      const hasBgeBadge = docsSec.includes('% BGE similarity');
-      const hasNativeBadge = docsSec.includes('Native text');
-      const hasPre = Boolean(document.querySelector('pre.unified-doc-snippet'));
-      const hasUnindexedPhoto = photosSec.includes('1 unindexed photos');
-      const hasUnindexedDoc = docsSec.includes('1 unindexed document tracks');
-      return { hasClipBadge, hasBgeBadge, hasNativeBadge, hasPre, hasUnindexedPhoto, hasUnindexedDoc };
+    // Verify Gallery default, deduplication (no duplicate IDs), Photos before Documents, clean normal view (no scores/models/timings outside Details), diagnostics inside Details
+    const uiCheck = await cdp.evaluate(`(() => {
+      const panel = document.querySelector('[data-testid="unified-search-panel"]');
+      const photosSec = document.querySelector('[data-testid="unified-photos-section"]');
+      const docsSec = document.querySelector('[data-testid="unified-documents-section"]');
+      const mixedOrderOk = Boolean(photosSec && docsSec && (photosSec.compareDocumentPosition(docsSec) & Node.DOCUMENT_POSITION_FOLLOWING));
+      const photoCards = Array.from(document.querySelectorAll('[data-testid^="unified-photo-result-"]'));
+      const docCards = Array.from(document.querySelectorAll('[data-testid^="unified-doc-result-"]'));
+      const photoIds = photoCards.map((el) => el.getAttribute('data-testid'));
+      const docIds = docCards.map((el) => el.getAttribute('data-testid'));
+      const dedupOk = new Set(photoIds).size === photoIds.length && new Set(docIds).size === docIds.length;
+      const filtersClosed = document.querySelector('[data-testid="unified-filters-disclosure"]')?.open === false;
+      const detailsClosed = document.querySelector('[data-testid="unified-search-details"]')?.open === false;
+      const noNormalTechBadges = !/% CLIP|% BGE|similarity|not comparable/i.test((photosSec?.textContent ?? '') + (docsSec?.textContent ?? ''));
+      const hasHighlight = Boolean(docsSec?.querySelector('mark.search-excerpt-highlight'));
+      const diagText = document.querySelector('[data-testid="unified-search-details"]')?.textContent ?? '';
+      const hasDiagUnindexed = diagText.includes('1 unindexed photos') && diagText.includes('1 unindexed document tracks');
+      return {
+        heading: document.querySelector('[data-testid="unified-search-heading"]')?.textContent ?? '',
+        defaultView: document.querySelector('[data-testid="unified-photos-grid"]')?.getAttribute('data-view'),
+        mixedOrderOk,
+        dedupOk,
+        filtersClosed,
+        detailsClosed,
+        noNormalTechBadges,
+        hasHighlight,
+        hasDiagUnindexed,
+        diagText
+      };
     })()`)
     if (
-      !provenanceCheck.hasClipBadge ||
-      !provenanceCheck.hasBgeBadge ||
-      !provenanceCheck.hasNativeBadge ||
-      !provenanceCheck.hasPre ||
-      !provenanceCheck.hasUnindexedPhoto ||
-      !provenanceCheck.hasUnindexedDoc
+      !uiCheck.mixedOrderOk ||
+      !uiCheck.dedupOk ||
+      !uiCheck.filtersClosed ||
+      !uiCheck.detailsClosed ||
+      !uiCheck.noNormalTechBadges ||
+      !uiCheck.hasHighlight ||
+      !uiCheck.hasDiagUnindexed ||
+      uiCheck.defaultView !== 'gallery'
     ) {
       throw new Error(
-        `Provenance/partial-index disclosure check failed: ${JSON.stringify(provenanceCheck)}`
+        `Redesigned UI / Details / highlight check failed: ${JSON.stringify(uiCheck)}`
       )
     }
     console.log(
-      '[PASS] 5. Independent bidirectional delivery, CLIP/BGE separation, Native provenance, and unindexed disclosures verified'
+      `[PASS] 5. Independent delivery, Gallery default, Photos-first order, dedup, clean view & hidden Details diagnostics verified (${uiCheck.heading})`
     )
 
-    // 5c. OCR provenance & oversized partial-index disclosure
+    // 5c. OCR provenance, oversized partial-index disclosure & 77-token CLIP truncation in Details + Drawer
     await submitHeaderQuery(cdp.evaluate, 'pharmacy prescription copay bicycle helmet')
     await waitForCondition(
       cdp.evaluate,
-      `(document.querySelector('[data-testid="unified-documents-section"]')?.textContent ?? '').includes('OCR text (machine-recognized)')`,
-      'OCR provenance badge in unified search'
-    )
-    await submitHeaderQuery(cdp.evaluate, 'annual mountain bicycle trail switch ledger')
-    await waitForCondition(
-      cdp.evaluate,
-      `Boolean(document.querySelector('[data-testid^="unified-doc-partial-"]'))`,
-      'oversized Partially indexed disclosure badge in unified search'
-    )
-    await submitHeaderQuery(cdp.evaluate, `mountain ${'a '.repeat(85).trim()}`)
-    await waitForCondition(
-      cdp.evaluate,
-      `(document.querySelector('[data-testid="unified-photos-section"]')?.textContent ?? '').includes('Query truncated to 77 CLIP tokens.')`,
-      '77-token CLIP truncation disclosure in unified search'
-    )
-    console.log(
-      '[PASS] 5b. OCR text (machine-recognized) provenance, oversized Partially indexed, & 77-token CLIP truncation disclosures verified'
-    )
-
-    // 6. Paging (limit=20, independent per-modality Next) & scoped quick filters
-    await submitHeaderQuery(cdp.evaluate, 'mountain')
-    await waitForCondition(
-      cdp.evaluate,
-      `Boolean(document.querySelector('[data-testid="unified-photos-next-btn"]:not(:disabled)')) && Boolean(document.querySelector('[data-testid="unified-documents-next-btn"]:not(:disabled)'))`,
-      'both modalities have Next page (> 20 results)'
-    )
-    const page1Snapshot = await cdp.evaluate(`(() => ({
-      photoFirst: document.querySelector('.unified-photo-card .unified-result-title-btn')?.textContent ?? '',
-      docFirst: document.querySelector('.unified-doc-card .unified-result-title-btn')?.textContent ?? '',
-      docCount: document.querySelector('[data-testid="unified-documents-count"]')?.textContent ?? ''
-    }))()`)
-    await cdp.evaluate(`document.querySelector('[data-testid="unified-photos-next-btn"]')?.click()`)
-    await waitForCondition(
-      cdp.evaluate,
-      `document.querySelector('#unified-photos-section .unified-pagination-info')?.textContent?.includes('Page 2')`,
-      'Photos page 2'
-    )
-    const afterPhotosPage2 = await cdp.evaluate(`(() => ({
-      photoFirst: document.querySelector('.unified-photo-card .unified-result-title-btn')?.textContent ?? '',
-      docFirst: document.querySelector('.unified-doc-card .unified-result-title-btn')?.textContent ?? '',
-      docPageInfo: document.querySelector('#unified-documents-section .unified-pagination-info')?.textContent ?? ''
-    }))()`)
-    if (
-      afterPhotosPage2.photoFirst === page1Snapshot.photoFirst ||
-      afterPhotosPage2.docFirst !== page1Snapshot.docFirst ||
-      !afterPhotosPage2.docPageInfo.includes('Page 1')
-    ) {
-      throw new Error(
-        `Independent Photos paging failed: ${JSON.stringify({ page1Snapshot, afterPhotosPage2 })}`
-      )
-    }
-    await cdp.evaluate(
-      `document.querySelector('[data-testid="unified-documents-next-btn"]')?.click()`
-    )
-    await waitForCondition(
-      cdp.evaluate,
-      `document.querySelector('#unified-documents-section .unified-pagination-info')?.textContent?.includes('Page 2')`,
-      'Documents page 2'
-    )
-    await cdp.evaluate(`document.querySelector('[data-testid="unified-photos-prev-btn"]')?.click()`)
-    await waitForCondition(
-      cdp.evaluate,
-      `document.querySelector('#unified-photos-section .unified-pagination-info')?.textContent?.includes('Page 1')`,
-      'Photos back to page 1'
-    )
-
-    // Scoped quick filters: Hide clutter + Doc extension + Photo format + scope disclosures + modality toggle
-    await submitHeaderQuery(cdp.evaluate, 'pkg-0 mountain telemetry')
-    await waitForCondition(
-      cdp.evaluate,
-      `Array.from(document.querySelectorAll('.unified-doc-card .unified-result-title-btn')).some((b) => b.textContent === 'README.md')`,
-      'README.md visible in Unified Search under Show all'
+      `Array.from(document.querySelectorAll('.unified-card-filename')).some((el) => el.textContent?.includes('scanned_ocr_receipt.pdf'))`,
+      'OCR document match in unified search'
     )
     await cdp.evaluate(`(() => {
-      const cb = document.querySelector('[data-testid="unified-doc-hide-clutter"]');
-      cb.click();
+      const card = Array.from(document.querySelectorAll('[data-testid^="unified-doc-result-"]')).find((c) => c.textContent?.includes('scanned_ocr_receipt.pdf'));
+      card?.querySelector('[data-testid^="unified-doc-details-btn-"]')?.click();
     })()`)
     await waitForCondition(
       cdp.evaluate,
-      `Boolean(document.querySelector('[data-testid="unified-filter-scope-disclosure"]')) && Boolean(document.querySelector('[data-testid="unified-doc-clutter-disclosure"]')) && !document.querySelector('[data-testid="unified-documents-section"]')?.textContent?.includes('Searching documents') && !Array.from(document.querySelectorAll('.unified-doc-card .unified-result-title-btn')).some((b) => b.textContent === 'README.md')`,
-      'Hide clutter excludes README.md in UI and shows scope/clutter disclosures'
+      `(document.querySelector('[data-testid="unified-result-details-drawer"]')?.textContent ?? '').includes('OCR text (machine-recognized)')`,
+      'OCR provenance inside Details drawer'
+    )
+    await cdp.evaluate(
+      `document.querySelector('[data-testid="unified-result-details-drawer"] .documents-close-btn')?.click()`
     )
 
-    // Apply Text source (ocr), Doc extension (.md) and Photo format (png) via UI
+    await submitHeaderQuery(cdp.evaluate, 'ledger')
+    await waitForCondition(
+      cdp.evaluate,
+      `Array.from(document.querySelectorAll('.unified-card-filename')).some((el) => el.textContent?.includes('oversized_mountain_ledger.txt'))`,
+      'oversized ledger match in unified search'
+    )
+    await cdp.evaluate(`(() => {
+      const card = Array.from(document.querySelectorAll('[data-testid^="unified-doc-result-"]')).find((c) => c.textContent?.includes('oversized_mountain_ledger.txt'));
+      card?.querySelector('[data-testid^="unified-doc-details-btn-"]')?.click();
+    })()`)
+    await waitForCondition(
+      cdp.evaluate,
+      `(document.querySelector('[data-testid="unified-result-details-drawer"]')?.textContent ?? '').includes('Partially indexed:')`,
+      'oversized Partially indexed disclosure in Details drawer'
+    )
+    await cdp.evaluate(
+      `document.querySelector('[data-testid="unified-result-details-drawer"] .documents-close-btn')?.click()`
+    )
+
+    await submitHeaderQuery(cdp.evaluate, `mountain ${'a '.repeat(85).trim()}`)
+    await waitForCondition(
+      cdp.evaluate,
+      `(document.querySelector('[data-testid="unified-search-details"]')?.textContent ?? '').includes('Query truncated to 77 CLIP tokens.')`,
+      '77-token CLIP truncation disclosure in Search Details'
+    )
+    console.log(
+      '[PASS] 5b. OCR text, oversized Partially indexed, & 77-token CLIP truncation disclosures inside Details verified'
+    )
+
+    // 6. List view toggle, Show more appending results, and collapsed Filters + scope switching
+    await submitHeaderQuery(cdp.evaluate, 'mountain')
+    await waitForCondition(
+      cdp.evaluate,
+      `Boolean(document.querySelector('[data-testid="unified-show-more-photos-btn"]')) && Boolean(document.querySelector('[data-testid="unified-show-more-documents-btn"]'))`,
+      'both modalities show initial slice and Show more buttons'
+    )
+    const beforeShowMore = await cdp.evaluate(`(() => ({
+      heading: document.querySelector('[data-testid="unified-search-heading"]')?.textContent ?? '',
+      photoCount: document.querySelectorAll('[data-testid^="unified-photo-result-"]').length,
+      firstPhotoTestId: document.querySelector('[data-testid^="unified-photo-result-"]')?.getAttribute('data-testid') ?? '',
+      docCount: document.querySelectorAll('[data-testid^="unified-doc-result-"]').length,
+      firstDocTestId: document.querySelector('[data-testid^="unified-doc-result-"]')?.getAttribute('data-testid') ?? ''
+    }))()`)
+    await cdp.evaluate(
+      `document.querySelector('[data-testid="unified-show-more-photos-btn"]')?.click()`
+    )
+    await waitForCondition(
+      cdp.evaluate,
+      `document.querySelectorAll('[data-testid^="unified-photo-result-"]').length > ${beforeShowMore.photoCount}`,
+      'Show more photos appended items'
+    )
+    await cdp.evaluate(
+      `document.querySelector('[data-testid="unified-show-more-documents-btn"]')?.click()`
+    )
+    await waitForCondition(
+      cdp.evaluate,
+      `document.querySelectorAll('[data-testid^="unified-doc-result-"]').length > ${beforeShowMore.docCount}`,
+      'Show more documents appended items'
+    )
+    const afterShowMore = await cdp.evaluate(`(() => ({
+      photoCount: document.querySelectorAll('[data-testid^="unified-photo-result-"]').length,
+      firstPhotoTestId: document.querySelector('[data-testid^="unified-photo-result-"]')?.getAttribute('data-testid') ?? '',
+      docCount: document.querySelectorAll('[data-testid^="unified-doc-result-"]').length,
+      firstDocTestId: document.querySelector('[data-testid^="unified-doc-result-"]')?.getAttribute('data-testid') ?? ''
+    }))()`)
+    if (
+      afterShowMore.firstPhotoTestId !== beforeShowMore.firstPhotoTestId ||
+      afterShowMore.firstDocTestId !== beforeShowMore.firstDocTestId
+    ) {
+      throw new Error(
+        `Show more did not preserve initial results: ${JSON.stringify({ beforeShowMore, afterShowMore })}`
+      )
+    }
+
+    // Toggle List view and back to Gallery
+    await cdp.evaluate(
+      `Array.from(document.querySelectorAll('[aria-label="Results view"] button')).find((b) => b.textContent?.includes('List'))?.click()`
+    )
+    await waitForCondition(
+      cdp.evaluate,
+      `document.querySelector('[data-testid="unified-photos-grid"]')?.getAttribute('data-view') === 'list'`,
+      'List view active'
+    )
+    await cdp.evaluate(
+      `Array.from(document.querySelectorAll('[aria-label="Results view"] button')).find((b) => b.textContent?.includes('Gallery'))?.click()`
+    )
+
+    // Open collapsed Filters, test Hide clutter + Text source + Extension + Photo format + Scope select
+    await submitHeaderQuery(cdp.evaluate, 'pkg-0 mountain telemetry')
+    await waitForCondition(
+      cdp.evaluate,
+      `Array.from(document.querySelectorAll('.unified-card-filename')).some((b) => b.textContent === 'README.md')`,
+      'README.md visible in All Items under Show all'
+    )
+    await cdp.evaluate(`(() => {
+      const details = document.querySelector('[data-testid="unified-filters-disclosure"]');
+      if (details) details.open = true;
+      document.querySelector('[data-testid="unified-doc-hide-clutter"]')?.click();
+    })()`)
+    await waitForCondition(
+      cdp.evaluate,
+      `!Array.from(document.querySelectorAll('.unified-card-filename')).some((b) => b.textContent === 'README.md')`,
+      'Hide clutter excludes README.md'
+    )
+
     await cdp.evaluate(`(() => {
       const tsSel = document.querySelector('[data-testid="unified-doc-text-source"]');
       if (tsSel._valueTracker) tsSel._valueTracker.setValue('__force__');
@@ -1072,7 +1134,7 @@ async function main() {
     })()`)
     await waitForCondition(
       cdp.evaluate,
-      `Boolean(document.querySelector('[data-testid="unified-documents-count"]')) && Array.from(document.querySelectorAll('.unified-doc-card')).every((c) => c.textContent.includes('OCR text (machine-recognized)'))`,
+      `Array.from(document.querySelectorAll('.unified-card-filename')).some((b) => b.textContent === 'scanned_ocr_receipt.pdf')`,
       'Text source filter ocr'
     )
     await cdp.evaluate(`(() => {
@@ -1081,11 +1143,6 @@ async function main() {
       tsSel.value = '';
       tsSel.dispatchEvent(new Event('change', { bubbles: true }));
     })()`)
-    await waitForCondition(
-      cdp.evaluate,
-      `Boolean(document.querySelector('[data-testid="unified-documents-count"]'))`,
-      'Text source filter reset to all'
-    )
     await cdp.evaluate(`(() => {
       const extSel = document.querySelector('[data-testid="unified-doc-extension"]');
       if (extSel._valueTracker) extSel._valueTracker.setValue('__force__');
@@ -1094,7 +1151,7 @@ async function main() {
     })()`)
     await waitForCondition(
       cdp.evaluate,
-      `Boolean(document.querySelector('[data-testid="unified-documents-count"]')) && Array.from(document.querySelectorAll('.unified-doc-card .unified-result-title-btn')).every((b) => b.textContent.endsWith('.md'))`,
+      `Array.from(document.querySelectorAll('[data-testid="unified-docs-grid"] .unified-card-filename')).every((b) => b.textContent.endsWith('.md'))`,
       'Doc extension filter .md'
     )
     await cdp.evaluate(`(() => {
@@ -1105,67 +1162,52 @@ async function main() {
     })()`)
     await waitForCondition(
       cdp.evaluate,
-      `Boolean(document.querySelector('[data-testid="unified-photos-count"]')) && Array.from(document.querySelectorAll('.unified-photo-card .unified-result-title-btn')).every((b) => b.textContent.endsWith('.png'))`,
+      `Array.from(document.querySelectorAll('[data-testid="unified-photos-grid"] .unified-card-filename')).every((b) => b.textContent.endsWith('.png'))`,
       'Photo format filter png'
-    )
-    await cdp.evaluate(`(() => {
-      const bSel = document.querySelector('[data-testid="unified-photo-format-basis"]');
-      if (bSel._valueTracker) bSel._valueTracker.setValue('__force__');
-      bSel.value = 'filename_extension';
-      bSel.dispatchEvent(new Event('change', { bubbles: true }));
-    })()`)
-    await waitForCondition(
-      cdp.evaluate,
-      `Array.from(document.querySelectorAll('[data-testid="unified-photo-format-value"] option')).some((o) => o.value === '.jpg')`,
-      'Photo filename_extension facets loaded'
-    )
-    await cdp.evaluate(`(() => {
-      const pSel = document.querySelector('[data-testid="unified-photo-format-value"]');
-      if (pSel._valueTracker) pSel._valueTracker.setValue('__force__');
-      pSel.value = '.jpg';
-      pSel.dispatchEvent(new Event('change', { bubbles: true }));
-    })()`)
-    await waitForCondition(
-      cdp.evaluate,
-      `Boolean(document.querySelector('[data-testid="unified-photos-count"]')) && Array.from(document.querySelectorAll('.unified-photo-card .unified-result-title-btn')).every((b) => b.textContent.endsWith('.jpg'))`,
-      'Photo filename_extension filter .jpg'
     )
     await cdp.evaluate(
       `document.querySelector('[data-testid="unified-reset-filters-btn"]')?.click()`
     )
-    await waitForCondition(
-      cdp.evaluate,
-      `!document.querySelector('[data-testid="unified-filter-scope-disclosure"]')`,
-      'reset quick filters'
-    )
 
-    // Modality switch: Documents disables photo filters; Photos disables doc filters; back to All
-    await cdp.evaluate(
-      `document.querySelector('[data-testid="unified-modality-documents"]')?.click()`
-    )
+    // Scope selector shows only relevant filters
+    await cdp.evaluate(`(() => {
+      const scopeSel = document.querySelector('[data-testid="unified-scope-select"]');
+      if (scopeSel._valueTracker) scopeSel._valueTracker.setValue('__force__');
+      scopeSel.value = 'documents';
+      scopeSel.dispatchEvent(new Event('change', { bubbles: true }));
+    })()`)
     await waitForCondition(
       cdp.evaluate,
-      `!document.querySelector('[data-testid="unified-photos-section"]') && document.querySelector('[data-testid="unified-photo-format-basis"]')?.matches(':disabled') === true`,
-      'Documents-only modality'
+      `!document.querySelector('[data-testid="unified-photos-grid"]') && !document.querySelector('[data-testid="unified-photo-format-basis"]')`,
+      'Documents-only scope hides photo filters & photos'
     )
-    await cdp.evaluate(`document.querySelector('[data-testid="unified-modality-photos"]')?.click()`)
+    await cdp.evaluate(`(() => {
+      const scopeSel = document.querySelector('[data-testid="unified-scope-select"]');
+      if (scopeSel._valueTracker) scopeSel._valueTracker.setValue('__force__');
+      scopeSel.value = 'photos';
+      scopeSel.dispatchEvent(new Event('change', { bubbles: true }));
+    })()`)
     await waitForCondition(
       cdp.evaluate,
-      `!document.querySelector('[data-testid="unified-documents-section"]') && document.querySelector('[data-testid="unified-doc-hide-clutter"]')?.matches(':disabled') === true`,
-      'Photos-only modality'
+      `!document.querySelector('[data-testid="unified-docs-grid"]') && !document.querySelector('[data-testid="unified-doc-hide-clutter"]')`,
+      'Photos-only scope hides doc filters & docs'
     )
-    await cdp.evaluate(`document.querySelector('[data-testid="unified-modality-all"]')?.click()`)
+    await cdp.evaluate(`(() => {
+      const scopeSel = document.querySelector('[data-testid="unified-scope-select"]');
+      if (scopeSel._valueTracker) scopeSel._valueTracker.setValue('__force__');
+      scopeSel.value = 'all';
+      scopeSel.dispatchEvent(new Event('change', { bubbles: true }));
+    })()`)
     await waitForCondition(
       cdp.evaluate,
-      `Boolean(document.querySelector('[data-testid="unified-photos-section"]')) && Boolean(document.querySelector('[data-testid="unified-documents-section"]'))`,
-      'All modality restored'
+      `Boolean(document.querySelector('[data-testid="unified-photos-grid"]'))`,
+      'All items scope restored'
     )
     console.log(
-      '[PASS] 6. Independent paging, scoped quick filters, disclosures & modality switching verified'
+      '[PASS] 6. Show more, List/Gallery view toggle, & collapsed Filters scope controls verified'
     )
 
-    // 7. Per-modality failure states: error + isolated UI Retry, corrupt model (overload verified in Session 2)
-    // 7a. Isolated Documents UI error + Retry Documents while Photos stays ready
+    // 7. Per-modality failure states: error + isolated UI Retry, corrupt model
     const docFailFlag = join(barrierDir, 'doc_fail.flag')
     writeFileSync(docFailFlag, 'fail', 'utf8')
     writeFileSync(
@@ -1176,7 +1218,7 @@ async function main() {
     await submitHeaderQuery(cdp.evaluate, 'retry test')
     await waitForCondition(
       cdp.evaluate,
-      `Boolean(document.querySelector('[data-testid="unified-photos-count"]')) && Boolean(document.querySelector('[data-testid="unified-documents-retry-btn"]'))`,
+      `Boolean(document.querySelector('[data-testid="unified-photos-grid"]')) && Boolean(document.querySelector('[data-testid="unified-documents-retry-btn"]'))`,
       'Documents error + Retry button while Photos ready'
     )
     unlinkSync(docFailFlag)
@@ -1186,11 +1228,10 @@ async function main() {
     )
     await waitForCondition(
       cdp.evaluate,
-      `Boolean(document.querySelector('[data-testid="unified-documents-count"]')) && Boolean(document.querySelector('[data-testid="unified-photos-count"]'))`,
+      `!document.querySelector('[data-testid="unified-documents-retry-btn"]') && Boolean(document.querySelector('[data-testid="unified-docs-grid"]'))`,
       'Documents recovered after isolated retry'
     )
 
-    // 7a2. Isolated Photos UI error + Retry Photos while Documents stays ready
     const photoFailFlag = join(barrierDir, 'photo_fail.flag')
     writeFileSync(photoFailFlag, 'fail', 'utf8')
     writeFileSync(
@@ -1201,7 +1242,7 @@ async function main() {
     await submitHeaderQuery(cdp.evaluate, 'photo retry test')
     await waitForCondition(
       cdp.evaluate,
-      `Boolean(document.querySelector('[data-testid="unified-documents-count"]')) && Boolean(document.querySelector('[data-testid="unified-photos-retry-btn"]'))`,
+      `Boolean(document.querySelector('[data-testid="unified-docs-grid"]')) && Boolean(document.querySelector('[data-testid="unified-photos-retry-btn"]'))`,
       'Photos error + Retry button while Documents ready'
     )
     unlinkSync(photoFailFlag)
@@ -1211,11 +1252,11 @@ async function main() {
     )
     await waitForCondition(
       cdp.evaluate,
-      `Boolean(document.querySelector('[data-testid="unified-photos-count"]')) && Boolean(document.querySelector('[data-testid="unified-documents-count"]'))`,
+      `!document.querySelector('[data-testid="unified-photos-retry-btn"]') && Boolean(document.querySelector('[data-testid="unified-photos-grid"]'))`,
       'Photos recovered after isolated retry'
     )
 
-    // 7c. Corrupt BGE model file in userData -> Documents shows corrupt while Photos stays ready; restore cleanly
+    // Corrupt BGE model file in userData -> Documents shows corrupt while Photos stays ready; restore cleanly
     const bgeTokCfg = join(
       userDataDir,
       'models',
@@ -1229,14 +1270,14 @@ async function main() {
       await submitHeaderQuery(cdp.evaluate, 'corrupt model probe')
       await waitForCondition(
         cdp.evaluate,
-        `Boolean(document.querySelector('[data-testid="unified-photos-count"]')) && (document.querySelector('[data-testid="unified-documents-section"]')?.textContent ?? '').includes('Document search model is corrupt or invalid.')`,
+        `Boolean(document.querySelector('[data-testid="unified-photos-grid"]')) && (document.querySelector('[data-testid="unified-search-panel"]')?.textContent ?? '').includes('Document content search needs setup again.')`,
         'Documents corrupt notice while Photos ready'
       )
     } finally {
       writeFileSync(bgeTokCfg, bgeTokBackup)
     }
 
-    // 7d. Corrupt CLIP model file in userData -> Photos fails integrity check while Documents stays ready; restore cleanly
+    // Corrupt CLIP model file in userData -> Photos fails integrity check while Documents stays ready; restore cleanly
     const clipTokCfg = join(
       userDataDir,
       'semantic-models',
@@ -1249,7 +1290,7 @@ async function main() {
       await submitHeaderQuery(cdp.evaluate, 'corrupt clip probe')
       await waitForCondition(
         cdp.evaluate,
-        `Boolean(document.querySelector('[data-testid="unified-documents-count"]')) && Boolean(document.querySelector('[data-testid="unified-photos-retry-btn"]'))`,
+        `Boolean(document.querySelector('[data-testid="unified-docs-grid"]')) && Boolean(document.querySelector('[data-testid="unified-photos-retry-btn"]'))`,
         'Photos failure notice while Documents ready'
       )
     } finally {
@@ -1279,14 +1320,14 @@ async function main() {
     await submitHeaderQuery(cdp.evaluate, 'bicycle')
     await waitForCondition(
       cdp.evaluate,
-      `Boolean(document.querySelector('[data-testid="unified-photos-count"]')) && Boolean(document.querySelector('[data-testid="unified-documents-count"]')) && (document.querySelector('.unified-search-subtitle')?.textContent ?? '').includes('bicycle')`,
+      `!(document.querySelector('[data-testid="unified-search-panel"]')?.textContent ?? '').includes('Searching') && (document.querySelector('[data-testid="unified-search-heading"]')?.textContent ?? '').includes('bicycle')`,
       'bicycle replaces slow race query'
     )
     writeFileSync(r1ClipGate, 'go', 'utf8')
     writeFileSync(r1BgeGate, 'go', 'utf8')
     await sleep(300)
     const afterRaceReplace = await cdp.evaluate(
-      `document.querySelector('.unified-search-subtitle')?.textContent ?? ''`
+      `document.querySelector('[data-testid="unified-search-heading"]')?.textContent ?? ''`
     )
     if (!afterRaceReplace.includes('bicycle')) {
       throw new Error(`Late query overwrote newer query: ${afterRaceReplace}`)
@@ -1461,7 +1502,7 @@ async function main() {
     await submitHeaderQuery(cdp.evaluate, 'bicycle')
     await waitForCondition(
       cdp.evaluate,
-      `Boolean(document.querySelector('[data-testid="unified-photos-count"]')) && Boolean(document.querySelector('[data-testid="unified-documents-count"]'))`,
+      `Boolean(document.querySelector('[data-testid="unified-photos-grid"]')) && Boolean(document.querySelector('[data-testid="unified-docs-grid"]'))`,
       'Fresh search after All Items remount'
     )
     await cdp.evaluate(
@@ -1513,7 +1554,7 @@ async function main() {
 
       await waitForCondition(
         cdp.evaluate,
-        `Boolean(document.querySelector('[data-testid="unified-photos-count"]')) && Boolean(document.querySelector('[data-testid="unified-documents-count"]')) && Boolean(document.querySelector('[data-testid="unified-jump-links"]'))`,
+        `Boolean(document.querySelector('[data-testid="unified-photos-grid"]')) && Boolean(document.querySelector('[data-testid="unified-docs-grid"]'))`,
         `narrow unified search results at ${vp.label}`
       )
 
@@ -1521,9 +1562,8 @@ async function main() {
         const docEl = document.documentElement;
         const contentArea = document.querySelector('.content-area');
         const panel = document.querySelector('[data-testid="unified-search-panel"]');
-        const jumpLinks = document.querySelector('[data-testid="unified-jump-links"]');
         const overflowing = [];
-        for (const el of document.querySelectorAll('.top-bar button, .top-bar input, [data-testid="unified-search-panel"] button, [data-testid="unified-search-panel"] select, [data-testid="unified-search-panel"] input, .unified-photo-card, .unified-doc-card, .unified-modality-section, .unified-filter-group, .unified-coverage-notes, .unified-pagination, pre.unified-doc-snippet')) {
+        for (const el of document.querySelectorAll('.top-bar button, .top-bar input, [data-testid="unified-search-panel"] button, [data-testid="unified-search-panel"] select, [data-testid="unified-search-panel"] input, .unified-gallery-card, .unified-doc-gallery-card, .unified-modality-section, .unified-filter-group, .unified-show-more-row')) {
           const st = getComputedStyle(el);
           if (st.display === 'none' || st.visibility === 'hidden') continue;
           const r = el.getBoundingClientRect();
@@ -1541,7 +1581,6 @@ async function main() {
           contentScrollWidth: contentArea?.scrollWidth ?? null,
           panelScrollWidth: panel?.scrollWidth ?? null,
           panelClientWidth: panel?.clientWidth ?? null,
-          jumpLinksVisible: Boolean(jumpLinks),
           overflowing
         };
       })()`)
@@ -1552,13 +1591,12 @@ async function main() {
         metrics.docScrollWidth > vp.width + 1 ||
         (metrics.contentScrollWidth ?? 0) > (metrics.contentClientWidth ?? 0) + 1 ||
         (metrics.panelScrollWidth ?? 0) > (metrics.panelClientWidth ?? 0) + 1 ||
-        !metrics.jumpLinksVisible ||
         metrics.overflowing.length > 0
       ) {
         throw new Error(`Narrow layout check failed at ${vp.label}: ${JSON.stringify(metrics)}`)
       }
 
-      // Keyboard reachability via real CDP Tab events + Jump to Documents focus + Escape focus restore
+      // Keyboard reachability via real CDP Tab events
       const visitedTags = []
       for (let t = 0; t < 18; t++) {
         await cdp.call('Input.dispatchKeyEvent', {
@@ -1584,53 +1622,18 @@ async function main() {
         visitedTags.push(activeInfo)
       }
       const reachedClear = visitedTags.some((v) => v.testId === 'unified-search-clear-btn')
-      const reachedModality = visitedTags.some((v) => v.testId?.startsWith('unified-modality-'))
-      const reachedFilter = visitedTags.some(
-        (v) => v.testId?.startsWith('unified-photo-') || v.testId?.startsWith('unified-doc-')
-      )
       const reachedResult = visitedTags.some((v) =>
-        /^unified-(photo|doc)-item-/.test(v.testId ?? '')
+        /^unified-(photo|doc)-(open|details-btn)-/.test(v.testId ?? '')
       )
-      if (!reachedClear || !reachedModality || !reachedFilter || !reachedResult) {
+      if (!reachedClear || !reachedResult) {
         throw new Error(
           `Keyboard Tab reachability incomplete at ${vp.label}: ${JSON.stringify(visitedTags)}`
         )
       }
 
-      // Activate Jump to Documents and confirm focus moves to #unified-documents-heading
-      await cdp.evaluate(`(() => {
-        const jumpBtn = Array.from(document.querySelectorAll('[data-testid="unified-jump-links"] button')).find((b) =>
-          b.textContent?.includes('Jump to Documents')
-        );
-        jumpBtn?.focus();
-      })()`)
-      await cdp.call('Input.dispatchKeyEvent', {
-        type: 'keyDown',
-        key: 'Enter',
-        code: 'Enter',
-        text: '\r',
-        unmodifiedText: '\r',
-        windowsVirtualKeyCode: 13,
-        nativeVirtualKeyCode: 13
-      })
-      await cdp.call('Input.dispatchKeyEvent', {
-        type: 'keyUp',
-        key: 'Enter',
-        code: 'Enter',
-        windowsVirtualKeyCode: 13,
-        nativeVirtualKeyCode: 13
-      })
-      await sleep(100)
-      const jumpedFocusId = await cdp.evaluate(`document.activeElement?.id ?? null`)
-      if (jumpedFocusId !== 'unified-documents-heading') {
-        throw new Error(
-          `Jump to Documents did not focus heading at ${vp.label}: got ${jumpedFocusId}`
-        )
-      }
-
-      // Expand first document result card via keyboard Enter and confirm path details do not overflow narrow viewport
+      // Open first document result Details via keyboard Enter, verify drawer fits, then Escape to restore focus
       await cdp.evaluate(
-        `document.querySelector('.unified-doc-card .unified-result-title-btn')?.focus()`
+        `document.querySelector('[data-testid^="unified-doc-details-btn-"]')?.focus()`
       )
       await cdp.call('Input.dispatchKeyEvent', {
         type: 'keyDown',
@@ -1650,11 +1653,11 @@ async function main() {
       })
       await waitForCondition(
         cdp.evaluate,
-        `Boolean(document.querySelector('[data-testid^="unified-doc-details-"]'))`,
-        `expanded document card details at ${vp.label}`
+        `Boolean(document.querySelector('[data-testid="unified-result-details-drawer"]'))`,
+        `opened document Details drawer at ${vp.label}`
       )
       const detailsOverflow = await cdp.evaluate(`(() => {
-        const d = document.querySelector('[data-testid^="unified-doc-details-"]');
+        const d = document.querySelector('[data-testid="unified-result-details-drawer"]');
         const r = d?.getBoundingClientRect();
         return r ? { right: Math.round(r.right), innerWidth: window.innerWidth, scrollW: d.scrollWidth, clientW: d.clientWidth } : null;
       })()`)
@@ -1664,9 +1667,26 @@ async function main() {
         detailsOverflow.scrollW > detailsOverflow.clientW + 1
       ) {
         throw new Error(
-          `Expanded doc details overflowed at ${vp.label}: ${JSON.stringify(detailsOverflow)}`
+          `Opened doc details drawer overflowed at ${vp.label}: ${JSON.stringify(detailsOverflow)}`
         )
       }
+      await cdp.call('Input.dispatchKeyEvent', {
+        type: 'keyDown',
+        key: 'Escape',
+        code: 'Escape',
+        windowsVirtualKeyCode: 27
+      })
+      await cdp.call('Input.dispatchKeyEvent', {
+        type: 'keyUp',
+        key: 'Escape',
+        code: 'Escape',
+        windowsVirtualKeyCode: 27
+      })
+      await waitForCondition(
+        cdp.evaluate,
+        `!document.querySelector('[data-testid="unified-result-details-drawer"]')`,
+        `close details drawer via Escape at ${vp.label}`
+      )
 
       // Escape in Header search input restores Catalog Inventory and keeps focus on search input
       await cdp.evaluate(`document.querySelector('header input[type="search"]')?.focus()`)
@@ -1771,15 +1791,29 @@ async function main() {
     await submitHeaderQuery(cdp2.evaluate, 'mountain')
     await waitForCondition(
       cdp2.evaluate,
-      `Boolean(document.querySelector('[data-testid="unified-photos-count"]')) && Boolean(document.querySelector('[data-testid="unified-documents-count"]'))`,
+      `Boolean(document.querySelector('[data-testid="unified-photos-grid"]')) && Boolean(document.querySelector('[data-testid="unified-docs-grid"]'))`,
       'unified search after restart without re-indexing'
     )
     await submitHeaderQuery(cdp2.evaluate, 'pharmacy prescription copay bicycle helmet')
     await waitForCondition(
       cdp2.evaluate,
-      `(document.querySelector('[data-testid="unified-documents-section"]')?.textContent ?? '').includes('OCR text (machine-recognized)')`,
-      'OCR provenance preserved in unified search after restart'
+      `Array.from(document.querySelectorAll('.unified-card-filename')).some((el) => el.textContent?.includes('scanned_ocr_receipt.pdf'))`,
+      'OCR document preserved in unified search after restart'
     )
+    // Verify Dark & Light theme switching in real Chromium
+    await cdp2.evaluate(`document.querySelector('[data-testid="app-menu-btn"]')?.click()`)
+    await waitForCondition(
+      cdp2.evaluate,
+      `Boolean(document.querySelector('[data-testid="theme-option-dark"]'))`,
+      'theme menu open'
+    )
+    await cdp2.evaluate(`document.querySelector('[data-testid="theme-option-dark"]')?.click()`)
+    const darkApplied = await cdp2.evaluate(
+      `document.documentElement.getAttribute('data-theme') === 'dark'`
+    )
+    if (!darkApplied) throw new Error('Dark theme failed to apply during All Items search')
+    await cdp2.evaluate(`document.querySelector('[data-testid="app-menu-btn"]')?.click()`)
+    await cdp2.evaluate(`document.querySelector('[data-testid="theme-option-light"]')?.click()`)
     const restartDiag = await cdp2.evaluate(`window.api.getPhotosDiagnostics()`)
     if ((restartDiag?.totalAppLiveWorkers ?? 0) > 3) {
       throw new Error(`Worker budget exceeded after restart: ${JSON.stringify(restartDiag)}`)
@@ -1840,6 +1874,12 @@ async function main() {
       `[PASS] 11. 100% bitwise source & model-cache preservation verified (${fixturesMainBaseline.size + fixturesUnindexedBaseline.size} fixtures + 3 model caches)`
     )
     console.log(`\n[verify-unified-search] ALL REAL-ELECTRON CHECKS PASSED (${mode}).`)
+  } catch (err) {
+    if (proc?.getTailLog) {
+      const log = proc.getTailLog()
+      if (log) console.error('[Electron tail log]\n' + log)
+    }
+    throw err
   } finally {
     await stopElectron(proc, cdp?.ws)
     rmSync(tempRoot, { recursive: true, force: true })

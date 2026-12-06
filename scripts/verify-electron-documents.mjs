@@ -332,16 +332,38 @@ async function main() {
     `)
     await waitForCondition(
       evaluate,
-      `document.querySelector('[data-testid="documents-total-count"]')?.textContent?.includes('9 cataloged documents')`
+      `document.querySelector('[data-testid="documents-total-count"]')?.textContent?.trim() === '9 documents'`
     )
     const photoExcluded = await evaluate(
       `!document.body.textContent.includes('synthetic_photo.jpg')`
     )
     record('Documents tab displays 9 cataloged documents and excludes photo', photoExcluded)
+    await evaluate(`
+      document.querySelector('.documents-list--gallery')?.scrollIntoView({ block: 'start' })
+    `)
+    await waitForCondition(
+      evaluate,
+      `[...document.querySelectorAll('.documents-list--gallery .document-thumbnail-image')].some(img => img.complete && img.naturalWidth > 0)`,
+      15000
+    )
+    record('At least one real PDF cover loads in the gallery', true)
+    const galleryAndList = await evaluate(`
+      (() => {
+        const gallery = document.querySelector('.documents-list--gallery');
+        const listButton = [...document.querySelectorAll('[aria-label="Document view"] button')]
+          .find(button => button.textContent?.trim() === 'List');
+        if (!gallery || !listButton) return false;
+        listButton.click();
+        return true;
+      })()
+    `)
+    await waitForCondition(evaluate, `Boolean(document.querySelector('.documents-list--list'))`)
+    record('Document gallery has file tiles and switches to a compact list', galleryAndList)
 
     // Exercise extension filter (.pdf)
     await evaluate(`
       (() => {
+        document.querySelector('.documents-filters > summary')?.click();
         const select = document.querySelector('#documents-ext-filter');
         select.value = '.pdf';
         select.dispatchEvent(new Event('change', { bubbles: true }));
@@ -349,7 +371,7 @@ async function main() {
     `)
     await waitForCondition(
       evaluate,
-      `document.querySelector('[data-testid="documents-total-count"]')?.textContent?.includes('3 cataloged documents')`
+      `document.querySelector('[data-testid="documents-total-count"]')?.textContent?.trim() === '3 documents found'`
     )
     record('Extension filter (.pdf) narrows list to 3 PDF documents', true)
 
@@ -362,7 +384,7 @@ async function main() {
     `)
     await waitForCondition(
       evaluate,
-      `document.querySelector('[data-testid="documents-total-count"]')?.textContent?.includes('9 cataloged documents')`
+      `document.querySelector('[data-testid="documents-total-count"]')?.textContent?.trim() === '9 documents'`
     )
 
     // Type a filename query ('notes'), verify matching and nonmatching results, then clear it
@@ -376,7 +398,7 @@ async function main() {
     `)
     await waitForCondition(
       evaluate,
-      `document.querySelector('[data-testid="documents-total-count"]')?.textContent?.includes('1 cataloged document')`
+      `document.querySelector('[data-testid="documents-total-count"]')?.textContent?.trim() === '1 document found'`
     )
     const filenameFilteredCorrectly = await evaluate(`
       (() => {
@@ -397,7 +419,7 @@ async function main() {
     `)
     await waitForCondition(
       evaluate,
-      `document.querySelector('[data-testid="documents-total-count"]')?.textContent?.includes('9 cataloged documents')`
+      `document.querySelector('[data-testid="documents-total-count"]')?.textContent?.trim() === '9 documents'`
     )
     record('Clearing filename filter restores all 9 cataloged documents', true)
 
@@ -440,6 +462,7 @@ async function main() {
     // Explicit catalog-wide extraction via toolbar button
     await evaluate(`
       (() => {
+        document.querySelector('[data-testid="documents-tools"] > summary')?.click();
         const btn = document.querySelector('[data-testid="documents-extract-scope-btn"]');
         btn?.click();
       })()
@@ -530,7 +553,7 @@ async function main() {
     `)
     await waitForCondition(
       conn2.evaluate,
-      `document.querySelector('[data-testid="documents-total-count"]')?.textContent?.includes('9 cataloged documents')`
+      `document.querySelector('[data-testid="documents-total-count"]')?.textContent?.trim() === '9 documents'`
     )
     await conn2.evaluate(`
       (() => {

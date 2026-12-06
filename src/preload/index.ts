@@ -199,6 +199,10 @@ import {
   GetDocumentExtensionFacetsResponseSchema,
   GetDocumentPreviewRequestSchema,
   GetDocumentPreviewResponseSchema,
+  GetDocumentTileRequestSchema,
+  GetDocumentTileResponseSchema,
+  CancelDocumentTileRequestSchema,
+  CancelDocumentTileResponseSchema,
   ExtractSelectedDocumentsRequestSchema,
   StartDocumentExtractionRequestSchema,
   DocumentExtractionProgressSchema,
@@ -208,6 +212,7 @@ import {
   GetDocumentOcrPreviewRequestSchema,
   GetDocumentOcrPreviewResponseSchema,
   OcrSelectedDocumentsRequestSchema,
+  OpenDocumentResponseSchema,
   StartDocumentOcrRequestSchema,
   DocumentOcrProgressSchema,
   DocSemanticModelStatusSchema,
@@ -344,6 +349,10 @@ import {
   type GetDocumentExtensionFacetsResponse,
   type GetDocumentPreviewRequest,
   type GetDocumentPreviewResponse,
+  type GetDocumentTileRequest,
+  type GetDocumentTileResponse,
+  type CancelDocumentTileRequest,
+  type CancelDocumentTileResponse,
   type ExtractSelectedDocumentsRequest,
   type StartDocumentExtractionRequest,
   type DocumentExtractionProgressDto,
@@ -353,6 +362,7 @@ import {
   type GetDocumentOcrPreviewRequest,
   type GetDocumentOcrPreviewResponse,
   type OcrSelectedDocumentsRequest,
+  type OpenDocumentResponse,
   type StartDocumentOcrRequest,
   type DocumentOcrProgressDto,
   type DocSemanticModelStatusDto,
@@ -1448,6 +1458,12 @@ const api: VaultApi = {
     return result.data
   },
 
+  async openDocument(request: GetDocumentDetailRequest): Promise<OpenDocumentResponse> {
+    const parsed = GetDocumentDetailRequestSchema.parse(request)
+    const raw: unknown = await ipcRenderer.invoke(IPC_CHANNELS.DOCUMENTS_OPEN, parsed)
+    return OpenDocumentResponseSchema.parse(raw)
+  },
+
   async getDocumentDetail(request: GetDocumentDetailRequest): Promise<GetDocumentDetailResponse> {
     const parsed = validatePayload(GetDocumentDetailRequestSchema, request)
     if (!parsed.success) {
@@ -1487,6 +1503,34 @@ const api: VaultApi = {
     const result = validatePayload(GetDocumentPreviewResponseSchema, raw)
     if (!result.success) {
       throw new Error(`Invalid getDocumentPreview response from main: ${result.error}`)
+    }
+    return result.data
+  },
+
+  async getDocumentTile(request: GetDocumentTileRequest): Promise<GetDocumentTileResponse> {
+    const parsed = validatePayload(GetDocumentTileRequestSchema, request)
+    if (!parsed.success) {
+      throw new Error(`Invalid getDocumentTile request: ${parsed.error}`)
+    }
+    const raw = await ipcRenderer.invoke(IPC_CHANNELS.DOCUMENTS_GET_TILE, parsed.data)
+    const result = validatePayload(GetDocumentTileResponseSchema, raw)
+    if (!result.success) {
+      throw new Error(`Invalid getDocumentTile response from main: ${result.error}`)
+    }
+    return result.data
+  },
+
+  async cancelDocumentTile(
+    request: CancelDocumentTileRequest
+  ): Promise<CancelDocumentTileResponse> {
+    const parsed = validatePayload(CancelDocumentTileRequestSchema, request)
+    if (!parsed.success) {
+      throw new Error(`Invalid cancelDocumentTile request: ${parsed.error}`)
+    }
+    const raw = await ipcRenderer.invoke(IPC_CHANNELS.DOCUMENTS_CANCEL_TILE, parsed.data)
+    const result = validatePayload(CancelDocumentTileResponseSchema, raw)
+    if (!result.success) {
+      throw new Error(`Invalid cancelDocumentTile response from main: ${result.error}`)
     }
     return result.data
   },
@@ -1766,6 +1810,19 @@ const api: VaultApi = {
     return result.data
   },
 
+  onDocSemanticModelStatus(callback: (status: DocSemanticModelStatusDto) => void): () => void {
+    const handler = (_event: Electron.IpcRendererEvent, rawPayload: unknown) => {
+      const result = validatePayload(DocSemanticModelStatusSchema, rawPayload)
+      if (result.success) {
+        callback(result.data)
+      }
+    }
+    ipcRenderer.on(IPC_CHANNELS.DOC_SEMANTIC_MODEL_STATUS_EVENT, handler)
+    return () => {
+      ipcRenderer.removeListener(IPC_CHANNELS.DOC_SEMANTIC_MODEL_STATUS_EVENT, handler)
+    }
+  },
+
   async indexSelectedDocuments(
     request: IndexSelectedDocumentsRequest
   ): Promise<DocumentSemanticProgressDto> {
@@ -1830,6 +1887,21 @@ const api: VaultApi = {
       throw new Error(`Invalid getDocumentSemanticProgress response from main: ${result.error}`)
     }
     return result.data
+  },
+
+  onDocumentSemanticProgress(
+    callback: (progress: DocumentSemanticProgressDto) => void
+  ): () => void {
+    const handler = (_event: Electron.IpcRendererEvent, rawPayload: unknown) => {
+      const result = validatePayload(DocSemanticProgressSchema, rawPayload)
+      if (result.success) {
+        callback(result.data)
+      }
+    }
+    ipcRenderer.on(IPC_CHANNELS.DOC_SEMANTIC_INDEX_PROGRESS_EVENT, handler)
+    return () => {
+      ipcRenderer.removeListener(IPC_CHANNELS.DOC_SEMANTIC_INDEX_PROGRESS_EVENT, handler)
+    }
   },
 
   async searchDocumentsSemantic(

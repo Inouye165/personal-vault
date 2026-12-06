@@ -1,10 +1,42 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ScanJobProgress } from '../../../shared/validation/ipc-schemas'
+
+export interface ScanSearchOptions {
+  readonly photos: boolean
+  readonly documents: boolean
+}
+
+const BASIC_SEARCH: ScanSearchOptions = { photos: false, documents: false }
+
+function preparationPhase(job: ScanJobProgress): 'waiting' | 'ready' | 'stopped' {
+  if (job.status === 'completed') return 'ready'
+  if (job.status === 'failed' || job.status === 'cancelled') return 'stopped'
+  return 'waiting'
+}
 
 export function useScanJobs() {
   const [job, setJob] = useState<ScanJobProgress | null>(null)
   const [selectedRoots, setSelectedRoots] = useState<string[]>([])
   const [actionError, setActionError] = useState<string | null>(null)
+  const [searchOptions, setSearchOptions] = useState(BASIC_SEARCH)
+  const [searchPreparation, setSearchPreparation] = useState<{
+    readonly jobId: number
+    readonly options: ScanSearchOptions
+    readonly phase: 'waiting' | 'ready' | 'stopped'
+  } | null>(null)
+
+  const latestProgress = useRef<ScanJobProgress | null>(null)
+
+  const applyProgress = useCallback((progress: ScanJobProgress) => {
+    latestProgress.current = progress
+    setJob(progress)
+    const phase = preparationPhase(progress)
+    if (phase !== 'waiting') {
+      setSearchPreparation((plan) =>
+        plan?.jobId === progress.jobId && plan.phase === 'waiting' ? { ...plan, phase } : plan
+      )
+    }
+  }, [])
 
   useEffect(() => {
     let active = true
@@ -34,7 +66,7 @@ export function useScanJobs() {
     // Listen to real-time progress events
     const unsubscribe = api.onScanProgress((progress) => {
       if (active) {
-        setJob(progress)
+        applyProgress(progress)
       }
     })
 
@@ -42,7 +74,7 @@ export function useScanJobs() {
       active = false
       unsubscribe()
     }
-  }, [])
+  }, [applyProgress])
 
   const selectRoots = useCallback(async () => {
     const api = window.api
@@ -51,7 +83,7 @@ export function useScanJobs() {
     try {
       const res = await api.selectRoots()
       if (!res.cancelled && res.rootPaths.length > 0) {
-        setSelectedRoots(res.rootPaths)
+        setSelectedRoots((roots) => [...new Set([...roots, ...res.rootPaths])])
       }
     } catch (err) {
       setActionError(err instanceof Error ? err.message : String(err))
@@ -65,15 +97,29 @@ export function useScanJobs() {
     try {
       const res = await api.startScan({ roots: selectedRoots })
       if (res.success && res.job) {
-        setJob(res.job)
-        setSelectedRoots([])
+        const startedJob = res.job
+        const current = latestProgress.current
+        const progress =
+          current?.jobId === startedJob.jobId && current.updatedAtMs >= startedJob.updatedAtMs
+            ? current
+            : startedJob
+        applyProgress(progress)
+        setSelectedRoots((roots) => roots.filter((root) => !selectedRoots.includes(root)))
+        if (searchOptions.photos || searchOptions.documents) {
+          setSearchPreparation({
+            jobId: startedJob.jobId,
+            options: searchOptions,
+            phase: preparationPhase(progress)
+          })
+        }
+        setSearchOptions(BASIC_SEARCH)
       } else if (res.error) {
         setActionError(res.error)
       }
     } catch (err) {
       setActionError(err instanceof Error ? err.message : String(err))
     }
-  }, [selectedRoots])
+  }, [applyProgress, selectedRoots, searchOptions])
 
   const pauseScan = useCallback(async () => {
     const api = window.api
@@ -107,12 +153,12 @@ export function useScanJobs() {
     setActionError(null)
     try {
       const res = await api.cancelScan(job.jobId)
-      if (res.job) setJob(res.job)
+      if (res.job) applyProgress(res.job)
       if (res.error) setActionError(res.error)
     } catch (err) {
       setActionError(err instanceof Error ? err.message : String(err))
     }
-  }, [job])
+  }, [applyProgress, job])
 
   const dismissJob = useCallback(async (jobId: number) => {
     const api = window.api
@@ -129,6 +175,7 @@ export function useScanJobs() {
 
   const clearRoots = useCallback(() => {
     setSelectedRoots([])
+    setSearchOptions(BASIC_SEARCH)
     setActionError(null)
   }, [])
 
@@ -140,6 +187,10 @@ export function useScanJobs() {
   return {
     job,
     selectedRoots,
+    searchOptions,
+    setSearchOptions,
+    searchPreparation,
+    dismissSearchPreparation: () => setSearchPreparation(null),
     actionError,
     selectRoots,
     startScan,

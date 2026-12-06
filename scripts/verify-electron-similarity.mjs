@@ -369,7 +369,7 @@ async function main() {
     const hasHeader = await evaluate(
       cdp,
       `
-      document.body.innerText.includes('Visual Similarity Review')
+      document.body.innerText.includes('Review similar photos')
     `
     )
     if (!hasHeader) {

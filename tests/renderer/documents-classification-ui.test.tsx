@@ -258,11 +258,9 @@ describe('Stage 7E Slice 3 — DocumentsPanel Classification & Clutter Filter UI
     const clutterSelect = screen.getByTestId('documents-clutter-filter') as HTMLSelectElement
     expect(clutterSelect.value).toBe('show_all')
 
-    // Distinct Other vs Unknown labels
-    expect(screen.getByTestId('document-purpose-3').textContent).toBe('Other / No structured match')
-    expect(screen.getByTestId('document-purpose-4').textContent).toBe(
-      'Unclassified / Needs text extraction or OCR'
-    )
+    // Unassigned categories stay out of the gallery.
+    expect(screen.queryByTestId('document-purpose-3')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('document-purpose-4')).not.toBeInTheDocument()
 
     // Opt-in hide_clutter shows scoped hidden banner with Show all & Inspect hidden (1)
     fireEvent.change(clutterSelect, { target: { value: 'hide_clutter' } })

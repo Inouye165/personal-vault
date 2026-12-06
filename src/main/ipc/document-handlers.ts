@@ -1,6 +1,8 @@
-import { dialog, type BrowserWindow } from 'electron'
+import { dialog, shell, type BrowserWindow } from 'electron'
 import { IPC_CHANNELS } from '../../shared/contracts/channels'
 import {
+  CancelDocumentTileRequestSchema,
+  CancelDocumentTileResponseSchema,
   ClassifySelectedDocumentsRequestSchema,
   DocSemanticModelStatusSchema,
   DocSemanticProgressSchema,
@@ -25,11 +27,14 @@ import {
   GetDocumentOcrStateResponseSchema,
   GetDocumentPreviewRequestSchema,
   GetDocumentPreviewResponseSchema,
+  GetDocumentTileRequestSchema,
+  GetDocumentTileResponseSchema,
   GetDocumentsPageRequestSchema,
   GetDocumentsPageResponseSchema,
   IndexSelectedDocumentsRequestSchema,
   OcrModelStatusSchema,
   OcrSelectedDocumentsRequestSchema,
+  OpenDocumentResponseSchema,
   ResetDocumentClassificationOverrideRequestSchema,
   SetDocumentClassificationOverrideRequestSchema,
   StartDocSemanticIndexRequestSchema,
@@ -41,6 +46,8 @@ import { validatePayload } from '../../shared/validation/ipc-schemas'
 import type { CatalogDatabase } from '../services/catalog'
 import type { DocumentExtractionCoordinator } from '../services/documents'
 import type { DocumentClassificationCoordinator } from '../services/documents/classification/coordinator'
+import { DocumentGalleryPreviewCoordinator } from '../services/documents/gallery-preview-coordinator'
+import { openCatalogedDocument } from '../services/documents/open-document'
 import type { DocumentOcrCoordinator, OcrModelManager } from '../services/documents/ocr'
 import type {
   DocSemanticModelManager,
@@ -63,6 +70,7 @@ export interface DocumentIpcHandlerDeps {
   readonly docSearchCoordinator?: DocumentSearchCoordinator
   readonly unifiedSearchCoordinator?: UnifiedSearchCoordinator
   readonly documentClassificationCoordinator?: DocumentClassificationCoordinator
+  readonly documentGalleryPreviewCoordinator?: DocumentGalleryPreviewCoordinator
   readonly getMainWindow?: () => BrowserWindow | null
   readonly selectOcrModelDirectory?: () => Promise<string | null>
   readonly selectDocSemanticModelDirectory?: () => Promise<string | null>
@@ -119,10 +127,24 @@ export function registerDocumentIpcHandlers({
   docSearchCoordinator,
   unifiedSearchCoordinator,
   documentClassificationCoordinator,
+  documentGalleryPreviewCoordinator,
   getMainWindow,
   selectOcrModelDirectory,
   selectDocSemanticModelDirectory
 }: DocumentIpcHandlerDeps): void {
+  const galleryPreviewCoordinator =
+    documentGalleryPreviewCoordinator ??
+    (catalog ? new DocumentGalleryPreviewCoordinator({ catalog }) : null)
+  handle(IPC_CHANNELS.DOCUMENTS_OPEN, async (rawRequest: unknown) => {
+    const req = validatePayload(GetDocumentDetailRequestSchema, rawRequest)
+    if (!req.success) throw new Error(`Invalid documents:open request: ${req.error}`)
+    const result = catalog
+      ? await openCatalogedDocument(catalog, req.data.fileLocationId, (path) =>
+          shell.openPath(path)
+        )
+      : { error: 'The document library is unavailable.' }
+    return OpenDocumentResponseSchema.parse(result)
+  })
   handle(IPC_CHANNELS.DOCUMENTS_GET_PAGE, (rawRequest: unknown) => {
     const req = validatePayload(GetDocumentsPageRequestSchema, rawRequest)
     if (!req.success) {
@@ -189,6 +211,36 @@ export function registerDocumentIpcHandlers({
     const res = validatePayload(GetDocumentPreviewResponseSchema, { preview })
     if (!res.success) {
       throw new Error(`Invalid documents:get-preview response: ${res.error}`)
+    }
+    return res.data
+  })
+
+  handle(IPC_CHANNELS.DOCUMENTS_GET_TILE, async (rawRequest: unknown) => {
+    const req = validatePayload(GetDocumentTileRequestSchema, rawRequest)
+    if (!req.success) {
+      throw new Error(`Invalid documents:get-tile request: ${req.error}`)
+    }
+    const tile = galleryPreviewCoordinator
+      ? await galleryPreviewCoordinator.getDocumentTile(req.data)
+      : { image: null, text: null }
+    const res = validatePayload(GetDocumentTileResponseSchema, tile)
+    if (!res.success) {
+      throw new Error(`Invalid documents:get-tile response: ${res.error}`)
+    }
+    return res.data
+  })
+
+  handle(IPC_CHANNELS.DOCUMENTS_CANCEL_TILE, (rawRequest: unknown) => {
+    const req = validatePayload(CancelDocumentTileRequestSchema, rawRequest)
+    if (!req.success) {
+      throw new Error(`Invalid documents:cancel-tile request: ${req.error}`)
+    }
+    const cancelled = galleryPreviewCoordinator
+      ? galleryPreviewCoordinator.cancelTileRequest(req.data.requestId)
+      : false
+    const res = validatePayload(CancelDocumentTileResponseSchema, { cancelled })
+    if (!res.success) {
+      throw new Error(`Invalid documents:cancel-tile response: ${res.error}`)
     }
     return res.data
   })
@@ -533,6 +585,10 @@ export function registerDocumentIpcHandlers({
     return validateDocSemanticModelStatusOut(status)
   })
 
+  handle(IPC_CHANNELS.DOC_SEMANTIC_MODEL_STATUS_EVENT, (): never => {
+    throw new Error('Event-only channel cannot be invoked')
+  })
+
   handle(IPC_CHANNELS.DOC_SEMANTIC_INDEX_SELECTED, async (rawRequest: unknown) => {
     const req = validatePayload(IndexSelectedDocumentsRequestSchema, rawRequest)
     if (!req.success) {
@@ -546,6 +602,7 @@ export function registerDocumentIpcHandlers({
       fileLocationIds: req.data.fileLocationIds,
       forceReindex: req.data.forceReindex
     })
+    await docSemanticCoordinator.refreshCoverage()
     return validateDocSemanticProgressOut(docSemanticCoordinator.getProgress())
   })
 
@@ -564,6 +621,7 @@ export function registerDocumentIpcHandlers({
       retryFailed: req.data.retryFailed,
       forceReindex: req.data.forceReindex
     })
+    await docSemanticCoordinator.refreshCoverage()
     return validateDocSemanticProgressOut(docSemanticCoordinator.getProgress())
   })
 
@@ -580,6 +638,7 @@ export function registerDocumentIpcHandlers({
       throw new Error('Document semantic coordinator is not initialized')
     }
     await docSemanticCoordinator.resumeIndexing()
+    await docSemanticCoordinator.refreshCoverage()
     return validateDocSemanticProgressOut(docSemanticCoordinator.getProgress())
   })
 
@@ -598,6 +657,34 @@ export function registerDocumentIpcHandlers({
     await docSemanticCoordinator.refreshCoverage()
     return validateDocSemanticProgressOut(docSemanticCoordinator.getProgress())
   })
+
+  handle(IPC_CHANNELS.DOC_SEMANTIC_INDEX_PROGRESS_EVENT, (): never => {
+    throw new Error('Event-only channel cannot be invoked')
+  })
+
+  if (docSemanticModelManager && getMainWindow) {
+    docSemanticModelManager.onStatusChange((status) => {
+      const win = getMainWindow()
+      if (win && !win.isDestroyed()) {
+        const res = validatePayload(DocSemanticModelStatusSchema, status)
+        if (res.success) {
+          win.webContents.send(IPC_CHANNELS.DOC_SEMANTIC_MODEL_STATUS_EVENT, res.data)
+        }
+      }
+    })
+  }
+
+  if (docSemanticCoordinator && getMainWindow) {
+    docSemanticCoordinator.onProgress((progress) => {
+      const win = getMainWindow()
+      if (win && !win.isDestroyed()) {
+        const res = validatePayload(DocSemanticProgressSchema, progress)
+        if (res.success) {
+          win.webContents.send(IPC_CHANNELS.DOC_SEMANTIC_INDEX_PROGRESS_EVENT, res.data)
+        }
+      }
+    })
+  }
 
   handle(IPC_CHANNELS.DOC_SEMANTIC_SEARCH, async (rawRequest: unknown) => {
     const req = validatePayload(DocSemanticSearchRequestSchema, rawRequest)

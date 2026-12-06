@@ -357,12 +357,8 @@ export function SimilarityReviewPanel(): ReactElement {
       {/* Top Header Card */}
       <div className="similarity-header-card">
         <div className="header-info">
-          <h2>Visual Similarity Review</h2>
-          <p>
-            Find and compare visually similar photographs and potential edited derivatives.
-            Algorithmic similarity indicates visual closeness and does not prove an edited-copy
-            relationship.
-          </p>
+          <h2>Review similar photos</h2>
+          <p>Compare photos that look alike and decide which ones belong together.</p>
         </div>
 
         {/* Action Error Banner */}

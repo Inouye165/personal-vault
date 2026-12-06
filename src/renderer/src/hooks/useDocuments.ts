@@ -23,6 +23,10 @@ import type {
   OcrModelStatusDto
 } from '../../../shared/validation/document-schemas'
 import { allocateSearchOwnerGen } from './search-owner'
+import {
+  getDocumentSearchSetupController,
+  type DocumentSetupSnapshot
+} from './document-search-setup'
 
 export const DOCUMENTS_PAGE_SIZE = 50
 export const DOCUMENT_FACETS_PAGE_SIZE = 50
@@ -30,6 +34,7 @@ export const DOCUMENT_FACETS_PAGE_SIZE = 50
 export interface UseDocumentsState {
   readonly items: readonly DocumentSummaryItem[]
   readonly totalCount: number
+  readonly libraryDocumentCount: number
   readonly offset: number
   readonly limit: number
   readonly isLoading: boolean
@@ -152,14 +157,27 @@ export interface UseDocumentsState {
   }) => Promise<DocumentClassificationOverrideAckDto | null>
   readonly dismissOverrideNotice: () => void
   readonly reload: () => void
+  readonly setupState: DocumentSetupSnapshot
+  readonly setIncludeScannedPages: (enabled: boolean) => void
+  readonly startOrResumeSetup: (options?: {
+    readonly includeScannedPages?: boolean
+    readonly isRetry?: boolean
+    readonly ocrOnly?: boolean
+  }) => Promise<void>
+  readonly pauseOrCancelSetup: () => Promise<void>
 }
 
 export function useDocuments(): UseDocumentsState {
   const [items, setItems] = useState<readonly DocumentSummaryItem[]>([])
   const [totalCount, setTotalCount] = useState(0)
+  const [unfilteredTotalCount, setUnfilteredTotalCount] = useState<number | null>(null)
   const [offset, setOffset] = useState(0)
   const [isLoading, setIsLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+  const setupController = getDocumentSearchSetupController()
+  const [setupState, setSetupState] = useState<DocumentSetupSnapshot>(() =>
+    setupController.getSnapshot()
+  )
 
   const [filenameQuery, setFilenameQueryState] = useState('')
   const [extensionFilter, setExtensionFilterState] = useState<string | null>(null)
@@ -260,6 +278,39 @@ export function useDocuments(): UseDocumentsState {
     selectedFileLocationId
   ])
 
+  const refreshAllStatuses = useCallback(() => {
+    void window.api
+      .getDocumentExtractionProgress?.()
+      .then((prog) => {
+        if (isMountedRef.current) setExtractionProgress(prog)
+      })
+      .catch(() => {})
+    void window.api
+      .getOcrModelStatus?.()
+      .then((status) => {
+        if (isMountedRef.current) setOcrModelStatus(status)
+      })
+      .catch(() => {})
+    void window.api
+      .getDocumentOcrProgress?.()
+      .then((prog) => {
+        if (isMountedRef.current) setOcrProgress(prog)
+      })
+      .catch(() => {})
+    void window.api
+      .getDocSemanticModelStatus?.()
+      .then((status) => {
+        if (isMountedRef.current) setDocSemanticModelStatus(status)
+      })
+      .catch(() => {})
+    void window.api
+      .getDocumentSemanticProgress?.()
+      .then((prog) => {
+        if (isMountedRef.current) setDocSemanticProgress(prog)
+      })
+      .catch(() => {})
+  }, [])
+
   useEffect(() => {
     isMountedRef.current = true
     void window.api
@@ -274,7 +325,27 @@ export function useDocuments(): UseDocumentsState {
         if (isMountedRef.current) setDocSemanticProgress(prog)
       })
       .catch(() => {})
+
+    const unsubSemModel =
+      typeof window.api.onDocSemanticModelStatus === 'function'
+        ? window.api.onDocSemanticModelStatus((status) => {
+            if (isMountedRef.current) setDocSemanticModelStatus(status)
+          })
+        : undefined
+    const unsubSemProg =
+      typeof window.api.onDocumentSemanticProgress === 'function'
+        ? window.api.onDocumentSemanticProgress((prog) => {
+            if (isMountedRef.current) setDocSemanticProgress(prog)
+          })
+        : undefined
+    const unsubSetup = setupController.subscribe((snap) => {
+      if (isMountedRef.current) setSetupState(snap)
+    })
+
     return () => {
+      unsubSemModel?.()
+      unsubSemProg?.()
+      unsubSetup()
       isMountedRef.current = false
       pageGenRef.current += 1
       detailGenRef.current += 1
@@ -290,7 +361,7 @@ export function useDocuments(): UseDocumentsState {
           .catch(() => {})
       }
     }
-  }, [])
+  }, [refreshAllStatuses, setupController])
 
   const fetchClassificationFacets = useCallback(
     async (nextFilenameQuery: string, nextExtFilter: string | null) => {
@@ -335,6 +406,15 @@ export function useDocuments(): UseDocumentsState {
         if (!isMountedRef.current || gen !== pageGenRef.current) return
         setItems(res.items)
         setTotalCount(res.totalCount)
+        if (
+          nextFilenameQuery.trim().length === 0 &&
+          nextExtFilter === null &&
+          nextPurposeFilter === null &&
+          nextOriginFilter === null &&
+          nextClutterFilter === 'show_all'
+        ) {
+          setUnfilteredTotalCount(res.totalCount)
+        }
         setOffset(res.offset)
         setHiddenClutterCount(res.hiddenClutterCount ?? 0)
         setIsLoading(false)
@@ -420,6 +500,15 @@ export function useDocuments(): UseDocumentsState {
         if (cancelled || !isMountedRef.current || gen !== pageGenRef.current) return
         setItems(res.items)
         setTotalCount(res.totalCount)
+        if (
+          filenameQuery.trim().length === 0 &&
+          extensionFilter === null &&
+          purposeFilter === null &&
+          originFilter === null &&
+          clutterFilter === 'show_all'
+        ) {
+          setUnfilteredTotalCount(res.totalCount)
+        }
         setOffset(res.offset)
         setHiddenClutterCount(res.hiddenClutterCount ?? 0)
         setError(null)
@@ -1366,6 +1455,22 @@ export function useDocuments(): UseDocumentsState {
     setOffset(Math.max(0, newOffset))
   }, [])
 
+  useEffect(() => {
+    return setupController.registerRefreshCallback(() => {
+      if (!isMountedRef.current) return
+      refreshAllStatuses()
+      const cur = filterStateRef.current
+      void fetchPage(
+        cur.offset,
+        cur.filenameQuery,
+        cur.extensionFilter,
+        cur.purposeFilter,
+        cur.originFilter,
+        cur.clutterFilter
+      )
+    })
+  }, [fetchPage, refreshAllStatuses, setupController])
+
   const reload = useCallback(() => {
     void fetchPage(
       offset,
@@ -1377,6 +1482,7 @@ export function useDocuments(): UseDocumentsState {
     )
     void fetchInitialFacets()
     void fetchClassificationFacets(filenameQuery, extensionFilter)
+    refreshAllStatuses()
   }, [
     clutterFilter,
     extensionFilter,
@@ -1386,12 +1492,43 @@ export function useDocuments(): UseDocumentsState {
     filenameQuery,
     offset,
     originFilter,
-    purposeFilter
+    purposeFilter,
+    refreshAllStatuses
   ])
+
+  const setIncludeScannedPages = useCallback(
+    (enabled: boolean) => {
+      setupController.setIncludeScannedPages(enabled)
+    },
+    [setupController]
+  )
+
+  const startOrResumeSetup = useCallback(
+    async (options?: {
+      readonly includeScannedPages?: boolean
+      readonly isRetry?: boolean
+      readonly ocrOnly?: boolean
+    }) => {
+      await setupController.startOrResume(options)
+    },
+    [setupController]
+  )
+
+  const pauseOrCancelSetup = useCallback(async () => {
+    await setupController.pauseOrCancelActive()
+  }, [setupController])
+
+  const libraryDocumentCount =
+    (extractionProgress && extractionProgress.coverage.totalDocuments > 0
+      ? extractionProgress.coverage.totalDocuments
+      : null) ??
+    unfilteredTotalCount ??
+    totalCount
 
   return {
     items,
     totalCount,
+    libraryDocumentCount,
     offset,
     limit: DOCUMENTS_PAGE_SIZE,
     isLoading,
@@ -1479,6 +1616,10 @@ export function useDocuments(): UseDocumentsState {
     setClassificationOverride,
     resetClassificationOverride,
     dismissOverrideNotice,
-    reload
+    reload,
+    setupState,
+    setIncludeScannedPages,
+    startOrResumeSetup,
+    pauseOrCancelSetup
   }
 }

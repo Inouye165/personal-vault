@@ -217,6 +217,7 @@ export interface HydratedDocSearchItem extends RankedDocResult {
   readonly fileName: string
   readonly extension: string
   readonly winningSnippet: string
+  readonly byteSize?: number
   readonly scoredIdentity?: DocSearchScoredIdentity
 }
 
@@ -1850,8 +1851,9 @@ export class DocumentSemanticRepository {
       const hydratedItems: HydratedDocSearchItem[] = []
       const hydrateStmt = this.db.prepare(
         `SELECT f.original_path, f.file_name, f.extension,
-                e.extracted_text, o.extracted_text AS ocr_text
+                d.byte_size, e.extracted_text, o.extracted_text AS ocr_text
          FROM file_locations f
+         LEFT JOIN discovery_observations d ON d.file_location_id = f.id AND d.is_current = 1
          LEFT JOIN document_extractions e ON e.file_location_id = f.id AND e.is_current = 1
          LEFT JOIN document_ocr_extractions o ON o.file_location_id = f.id AND o.is_current = 1
          WHERE f.id = ?;`
@@ -1863,6 +1865,7 @@ export class DocumentSemanticRepository {
               original_path: string
               file_name: string
               extension: string
+              byte_size: number | null
               extracted_text: string | null
               ocr_text: string | null
             }
@@ -1879,6 +1882,9 @@ export class DocumentSemanticRepository {
           fileName: meta.file_name,
           extension: meta.extension,
           winningSnippet: snippet,
+          ...(meta.byte_size !== null && meta.byte_size !== undefined
+            ? { byteSize: Number(meta.byte_size) }
+            : {}),
           ...(scoredIdentity ? { scoredIdentity } : {})
         })
       }

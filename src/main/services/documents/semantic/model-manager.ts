@@ -242,6 +242,8 @@ export class DocSemanticModelManager {
   private activeAbortController: AbortController | null = null
   private activeStreamClosePromise: Promise<void> | null = null
   private initialized = false
+  private readonly listeners = new Set<(status: DocSemanticModelStatus) => void>()
+  private lastProgressEmitMs = 0
 
   public constructor(options: DocSemanticModelManagerOptions) {
     this.modelsRootDir = resolve(options.modelsRootDir)
@@ -280,6 +282,36 @@ export class DocSemanticModelManager {
     return { ...this.status }
   }
 
+  public onStatusChange(listener: (status: DocSemanticModelStatus) => void): () => void {
+    this.listeners.add(listener)
+    return () => {
+      this.listeners.delete(listener)
+    }
+  }
+
+  private setStatus(next: DocSemanticModelStatus, options?: { readonly throttle?: boolean }): void {
+    const prevState = this.status?.state
+    this.status = next
+    const now = Date.now()
+    if (
+      options?.throttle &&
+      prevState === next.state &&
+      next.downloadedBytes < next.totalBytes &&
+      now - this.lastProgressEmitMs < 100
+    ) {
+      return
+    }
+    this.lastProgressEmitMs = now
+    const snapshot = { ...next }
+    for (const listener of this.listeners) {
+      try {
+        listener(snapshot)
+      } catch {
+        // Ignore listener error
+      }
+    }
+  }
+
   public async initialize(): Promise<DocSemanticModelStatus> {
     this.assertStorageSeparatedFromSourcesAndVault(this.modelsRootDir)
     mkdirSync(this.modelsRootDir, { recursive: true })
@@ -294,22 +326,24 @@ export class DocSemanticModelManager {
     const installDir = this.getInstallDir()
     const receiptPath = join(installDir, INSTALL_RECEIPT_FILE)
     if (!existsSync(installDir) || !existsSync(receiptPath)) {
-      this.status = this.buildStatus('unprovisioned', 0, null, null, null, null)
+      this.setStatus(this.buildStatus('unprovisioned', 0, null, null, null, null))
       return this.getStatus()
     }
 
     const check = await this.verifyDirectoryOffMain(installDir, this.artifacts)
     if (check.ok) {
-      this.status = this.buildStatus('ready', this.totalBytes, null, installDir, null, null)
+      this.setStatus(this.buildStatus('ready', this.totalBytes, null, installDir, null, null))
     } else {
       const code = check.code ?? 'DOC_MODEL_INVALID'
-      this.status = this.buildStatus(
-        code === 'DOC_MODEL_MISSING' ? 'unprovisioned' : 'corrupt',
-        0,
-        null,
-        null,
-        code,
-        check.error ?? 'Installed document semantic model failed verification'
+      this.setStatus(
+        this.buildStatus(
+          code === 'DOC_MODEL_MISSING' ? 'unprovisioned' : 'corrupt',
+          0,
+          null,
+          null,
+          code,
+          check.error ?? 'Installed document semantic model failed verification'
+        )
       )
     }
     return this.getStatus()
@@ -327,7 +361,7 @@ export class DocSemanticModelManager {
     const installDir = this.getInstallDir()
     const receiptPath = join(installDir, INSTALL_RECEIPT_FILE)
     if (!existsSync(installDir) || !existsSync(receiptPath)) {
-      this.status = this.buildStatus('unprovisioned', 0, null, null, null, null)
+      this.setStatus(this.buildStatus('unprovisioned', 0, null, null, null, null))
       throw new DocSemanticModelUnavailableError(
         'DOC_MODEL_MISSING',
         'Document semantic model is not installed'
@@ -337,13 +371,15 @@ export class DocSemanticModelManager {
     const check = await this.verifyDirectoryOffMain(installDir, this.artifacts)
     if (!check.ok) {
       const code = check.code === 'DOC_MODEL_MISSING' ? 'DOC_MODEL_MISSING' : 'DOC_MODEL_INVALID'
-      this.status = this.buildStatus(
-        code === 'DOC_MODEL_MISSING' ? 'unprovisioned' : 'corrupt',
-        0,
-        null,
-        null,
-        code,
-        check.error ?? 'Document semantic model verification failed'
+      this.setStatus(
+        this.buildStatus(
+          code === 'DOC_MODEL_MISSING' ? 'unprovisioned' : 'corrupt',
+          0,
+          null,
+          null,
+          code,
+          check.error ?? 'Document semantic model verification failed'
+        )
       )
       throw new DocSemanticModelUnavailableError(
         code,
@@ -351,7 +387,7 @@ export class DocSemanticModelManager {
       )
     }
 
-    this.status = this.buildStatus('ready', this.totalBytes, null, installDir, null, null)
+    this.setStatus(this.buildStatus('ready', this.totalBytes, null, installDir, null, null))
     return {
       installDir,
       modelId: DOC_SEMANTIC_MODEL_ID,
@@ -392,7 +428,7 @@ export class DocSemanticModelManager {
           )
         }
 
-        this.status = this.buildStatus('importing', 0, null, null, null, null)
+        this.setStatus(this.buildStatus('importing', 0, null, null, null, null))
         stagingDir = join(this.modelsRootDir, `${STAGING_PREFIX}${randomUUID()}`)
         mkdirSync(stagingDir, { recursive: true })
 
@@ -421,17 +457,13 @@ export class DocSemanticModelManager {
           mkdirSync(dirname(destFile), { recursive: true })
           copyFileSync(srcFile, destFile)
           copiedBytes += artifact.byteSize
-          this.status = this.buildStatus(
-            'importing',
-            copiedBytes,
-            artifact.relativePath,
-            null,
-            null,
-            null
+          this.setStatus(
+            this.buildStatus('importing', copiedBytes, artifact.relativePath, null, null, null),
+            { throttle: true }
           )
         }
 
-        this.status = this.buildStatus('verifying', this.totalBytes, null, null, null, null)
+        this.setStatus(this.buildStatus('verifying', this.totalBytes, null, null, null, null))
         const verify = await this.verifyDirectoryOffMain(stagingDir, this.artifacts)
         if (controller.signal.aborted) {
           throw new DOMException('Model import cancelled', 'AbortError')
@@ -448,13 +480,8 @@ export class DocSemanticModelManager {
         }
         await this.promoteStagingDir(stagingDir)
         stagingDir = null
-        this.status = this.buildStatus(
-          'ready',
-          this.totalBytes,
-          null,
-          this.getInstallDir(),
-          null,
-          null
+        this.setStatus(
+          this.buildStatus('ready', this.totalBytes, null, this.getInstallDir(), null, null)
         )
         return this.getStatus()
       } catch (err) {
@@ -464,13 +491,8 @@ export class DocSemanticModelManager {
         if (priorReady) {
           await this.refreshStatus().catch(() => {})
         } else if (err instanceof DOMException && err.name === 'AbortError') {
-          this.status = this.buildStatus(
-            'cancelled',
-            0,
-            null,
-            null,
-            'CANCELLED',
-            'Model import cancelled'
+          this.setStatus(
+            this.buildStatus('cancelled', 0, null, null, 'CANCELLED', 'Model import cancelled')
           )
         } else {
           const code =
@@ -479,13 +501,15 @@ export class DocSemanticModelManager {
               : err instanceof DocSemanticModelSecurityError
                 ? err.code
                 : 'IMPORT_FAILED'
-          this.status = this.buildStatus(
-            'error',
-            0,
-            null,
-            null,
-            code,
-            err instanceof Error ? err.message : String(err)
+          this.setStatus(
+            this.buildStatus(
+              'error',
+              0,
+              null,
+              null,
+              code,
+              err instanceof Error ? err.message : String(err)
+            )
           )
         }
         throw err
@@ -515,7 +539,7 @@ export class DocSemanticModelManager {
         if (controller.signal.aborted) {
           throw new DOMException('Model download cancelled', 'AbortError')
         }
-        this.status = this.buildStatus('downloading', 0, null, null, null, null)
+        this.setStatus(this.buildStatus('downloading', 0, null, null, null, null))
         stagingDir = join(this.modelsRootDir, `${STAGING_PREFIX}${randomUUID()}`)
         mkdirSync(stagingDir, { recursive: true })
 
@@ -539,13 +563,16 @@ export class DocSemanticModelManager {
             controller.signal,
             (deltaBytes) => {
               downloadedTotal += deltaBytes
-              this.status = this.buildStatus(
-                'downloading',
-                Math.min(this.totalBytes, downloadedTotal),
-                artifact.relativePath,
-                null,
-                null,
-                null
+              this.setStatus(
+                this.buildStatus(
+                  'downloading',
+                  Math.min(this.totalBytes, downloadedTotal),
+                  artifact.relativePath,
+                  null,
+                  null,
+                  null
+                ),
+                { throttle: true }
               )
             }
           )
@@ -554,7 +581,7 @@ export class DocSemanticModelManager {
         if (controller.signal.aborted) {
           throw new DOMException('Model download cancelled', 'AbortError')
         }
-        this.status = this.buildStatus('verifying', this.totalBytes, null, null, null, null)
+        this.setStatus(this.buildStatus('verifying', this.totalBytes, null, null, null, null))
         const verify = await this.verifyDirectoryOffMain(stagingDir, this.artifacts)
         if (controller.signal.aborted) {
           throw new DOMException('Model download cancelled', 'AbortError')
@@ -571,13 +598,8 @@ export class DocSemanticModelManager {
         }
         await this.promoteStagingDir(stagingDir)
         stagingDir = null
-        this.status = this.buildStatus(
-          'ready',
-          this.totalBytes,
-          null,
-          this.getInstallDir(),
-          null,
-          null
+        this.setStatus(
+          this.buildStatus('ready', this.totalBytes, null, this.getInstallDir(), null, null)
         )
         return this.getStatus()
       } catch (err) {
@@ -590,13 +612,8 @@ export class DocSemanticModelManager {
         if (priorReady) {
           await this.refreshStatus().catch(() => {})
         } else if (err instanceof DOMException && err.name === 'AbortError') {
-          this.status = this.buildStatus(
-            'cancelled',
-            0,
-            null,
-            null,
-            'CANCELLED',
-            'Model download cancelled'
+          this.setStatus(
+            this.buildStatus('cancelled', 0, null, null, 'CANCELLED', 'Model download cancelled')
           )
         } else {
           const code =
@@ -605,13 +622,15 @@ export class DocSemanticModelManager {
               : err instanceof DocSemanticModelSecurityError
                 ? err.code
                 : 'DOWNLOAD_FAILED'
-          this.status = this.buildStatus(
-            'error',
-            0,
-            null,
-            null,
-            code,
-            err instanceof Error ? err.message : String(err)
+          this.setStatus(
+            this.buildStatus(
+              'error',
+              0,
+              null,
+              null,
+              code,
+              err instanceof Error ? err.message : String(err)
+            )
           )
         }
         throw err
@@ -643,7 +662,7 @@ export class DocSemanticModelManager {
     if (existsSync(installDir)) {
       await rm(installDir, { recursive: true, force: true })
     }
-    this.status = this.buildStatus('unprovisioned', 0, null, null, null, null)
+    this.setStatus(this.buildStatus('unprovisioned', 0, null, null, null, null))
     return this.getStatus()
   }
 

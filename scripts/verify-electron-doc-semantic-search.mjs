@@ -443,6 +443,8 @@ async function main() {
     // Submit semantic searches in UI: native, OCR provenance, and partial-index disclosure
     const searchSummary = await cdp.evaluate(`
       (async () => {
+        const list = [...document.querySelectorAll('.documents-view-toggle button')].find(button => button.textContent.trim() === 'List');
+        if (list && list.getAttribute('aria-pressed') !== 'true') list.click();
         const runUiSearch = async (queryText, trackValue = '') => {
           const input = document.querySelector('[data-testid="doc-semantic-search-input"]');
           const select = document.querySelector('[data-testid="doc-semantic-track-filter"]');

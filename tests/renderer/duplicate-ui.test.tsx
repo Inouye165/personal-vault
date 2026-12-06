@@ -136,9 +136,11 @@ describe('Stage 3 — Duplicate Review UI Integration', () => {
     })
 
     render(<App />)
-    await waitFor(() => expect(screen.getByRole('button', { name: /duplicates/i })).toBeDefined())
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: /duplicate files/i })).toBeDefined()
+    )
 
-    fireEvent.click(screen.getByRole('button', { name: /duplicates/i }))
+    fireEvent.click(screen.getByRole('button', { name: /duplicate files/i }))
 
     await waitFor(() => {
       expect(screen.getByText(/no duplicate files found/i)).toBeDefined()
@@ -150,9 +152,11 @@ describe('Stage 3 — Duplicate Review UI Integration', () => {
 
   it('renders duplicate groups, explains distinct operations, and displays side-by-side member inspection', async () => {
     render(<App />)
-    await waitFor(() => expect(screen.getByRole('button', { name: /duplicates/i })).toBeDefined())
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: /duplicate files/i })).toBeDefined()
+    )
 
-    fireEvent.click(screen.getByRole('button', { name: /duplicates/i }))
+    fireEvent.click(screen.getByRole('button', { name: /duplicate files/i }))
 
     // Explanations of distinct operations
     await waitFor(() => {
@@ -177,9 +181,11 @@ describe('Stage 3 — Duplicate Review UI Integration', () => {
 
   it('allows marking group as reviewed and setting preferred location', async () => {
     render(<App />)
-    await waitFor(() => expect(screen.getByRole('button', { name: /duplicates/i })).toBeDefined())
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: /duplicate files/i })).toBeDefined()
+    )
 
-    fireEvent.click(screen.getByRole('button', { name: /duplicates/i }))
+    fireEvent.click(screen.getByRole('button', { name: /duplicate files/i }))
 
     await waitFor(() => expect(screen.getByText('IMG_001.JPG')).toBeDefined())
 
@@ -223,8 +229,10 @@ describe('Stage 3 — Duplicate Review UI Integration', () => {
     )
 
     render(<App />)
-    await waitFor(() => expect(screen.getByRole('button', { name: /duplicates/i })).toBeDefined())
-    fireEvent.click(screen.getByRole('button', { name: /duplicates/i }))
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: /duplicate files/i })).toBeDefined()
+    )
+    fireEvent.click(screen.getByRole('button', { name: /duplicate files/i }))
 
     await waitFor(() => expect(screen.getByText('IMG_001.JPG')).toBeDefined())
 
@@ -313,8 +321,10 @@ describe('Stage 3 — Duplicate Review UI Integration', () => {
     )
 
     render(<App />)
-    await waitFor(() => expect(screen.getByRole('button', { name: /duplicates/i })).toBeDefined())
-    fireEvent.click(screen.getByRole('button', { name: /duplicates/i }))
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: /duplicate files/i })).toBeDefined()
+    )
+    fireEvent.click(screen.getByRole('button', { name: /duplicate files/i }))
 
     // Now select group B immediately
     await waitFor(() => {
@@ -413,8 +423,10 @@ describe('Stage 3 — Duplicate Review UI Integration', () => {
     )
 
     render(<App />)
-    await waitFor(() => expect(screen.getByRole('button', { name: /duplicates/i })).toBeDefined())
-    fireEvent.click(screen.getByRole('button', { name: /duplicates/i }))
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: /duplicate files/i })).toBeDefined()
+    )
+    fireEvent.click(screen.getByRole('button', { name: /duplicate files/i }))
 
     // Group A is initially selected
     await waitFor(() => expect(screen.getByText('A_FILE.JPG')).toBeDefined())
@@ -450,8 +462,10 @@ describe('Stage 3 — Duplicate Review UI Integration', () => {
     )
 
     render(<App />)
-    await waitFor(() => expect(screen.getByRole('button', { name: /duplicates/i })).toBeDefined())
-    fireEvent.click(screen.getByRole('button', { name: /duplicates/i }))
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: /duplicate files/i })).toBeDefined()
+    )
+    fireEvent.click(screen.getByRole('button', { name: /duplicate files/i }))
 
     await waitFor(() => {
       expect(screen.getByRole('alert')).toBeDefined()
@@ -479,8 +493,10 @@ describe('Stage 3 — Duplicate Review UI Integration', () => {
     })
 
     render(<App />)
-    await waitFor(() => expect(screen.getByRole('button', { name: /duplicates/i })).toBeDefined())
-    fireEvent.click(screen.getByRole('button', { name: /duplicates/i }))
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: /duplicate files/i })).toBeDefined()
+    )
+    fireEvent.click(screen.getByRole('button', { name: /duplicate files/i }))
 
     await waitFor(() => {
       expect(screen.getByText(/no longer available/i)).toBeDefined()
@@ -514,8 +530,10 @@ describe('Stage 3 — Duplicate Review UI Integration', () => {
     )
 
     render(<App />)
-    await waitFor(() => expect(screen.getByRole('button', { name: /duplicates/i })).toBeDefined())
-    fireEvent.click(screen.getByRole('button', { name: /duplicates/i }))
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: /duplicate files/i })).toBeDefined()
+    )
+    fireEvent.click(screen.getByRole('button', { name: /duplicate files/i }))
 
     await waitFor(() => expect(screen.getByRole('button', { name: 'Reviewed' })).toBeDefined())
 
@@ -539,8 +557,10 @@ describe('Stage 3 — Duplicate Review UI Integration', () => {
 
   it('persists preferred location immediately upon clicking Set as Preferred and allows clearing it', async () => {
     render(<App />)
-    await waitFor(() => expect(screen.getByRole('button', { name: /duplicates/i })).toBeDefined())
-    fireEvent.click(screen.getByRole('button', { name: /duplicates/i }))
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: /duplicate files/i })).toBeDefined()
+    )
+    fireEvent.click(screen.getByRole('button', { name: /duplicate files/i }))
 
     await waitFor(() => expect(screen.getByText('IMG_001.JPG')).toBeDefined())
 
@@ -635,8 +655,10 @@ describe('Stage 3 — Duplicate Review UI Integration', () => {
     )
 
     render(<App />)
-    await waitFor(() => expect(screen.getByRole('button', { name: /duplicates/i })).toBeDefined())
-    fireEvent.click(screen.getByRole('button', { name: /duplicates/i }))
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: /duplicate files/i })).toBeDefined()
+    )
+    fireEvent.click(screen.getByRole('button', { name: /duplicate files/i }))
 
     // Switch to Unreviewed filter
     await waitFor(() => expect(screen.getByRole('button', { name: 'Unreviewed' })).toBeDefined())
@@ -693,8 +715,10 @@ describe('Stage 3 — Duplicate Review UI Integration', () => {
     })
 
     render(<App />)
-    await waitFor(() => expect(screen.getByRole('button', { name: /duplicates/i })).toBeDefined())
-    fireEvent.click(screen.getByRole('button', { name: /duplicates/i }))
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: /duplicate files/i })).toBeDefined()
+    )
+    fireEvent.click(screen.getByRole('button', { name: /duplicate files/i }))
 
     await waitFor(() => expect(screen.getByText(/preferred location/i)).toBeDefined())
 
@@ -752,8 +776,10 @@ describe('Stage 3 — Duplicate Review UI Integration', () => {
     }))
 
     render(<App />)
-    await waitFor(() => expect(screen.getByRole('button', { name: /duplicates/i })).toBeDefined())
-    fireEvent.click(screen.getByRole('button', { name: /duplicates/i }))
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: /duplicate files/i })).toBeDefined()
+    )
+    fireEvent.click(screen.getByRole('button', { name: /duplicate files/i }))
 
     // Loading file members notice is initially displayed
     await waitFor(() => {
@@ -817,8 +843,10 @@ describe('Stage 3 — Duplicate Review UI Integration', () => {
     )
 
     render(<App />)
-    await waitFor(() => expect(screen.getByRole('button', { name: /duplicates/i })).toBeDefined())
-    fireEvent.click(screen.getByRole('button', { name: /duplicates/i }))
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: /duplicate files/i })).toBeDefined()
+    )
+    fireEvent.click(screen.getByRole('button', { name: /duplicate files/i }))
 
     await waitFor(() => expect(screen.getByRole('button', { name: 'Unreviewed' })).toBeDefined())
 
@@ -902,8 +930,10 @@ describe('Stage 3 — Duplicate Review UI Integration', () => {
     ;(api.setDuplicateReview as ReturnType<typeof vi.fn>).mockImplementation(() => savePromise)
 
     render(<App />)
-    await waitFor(() => expect(screen.getByRole('button', { name: /duplicates/i })).toBeDefined())
-    fireEvent.click(screen.getByRole('button', { name: /duplicates/i }))
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: /duplicate files/i })).toBeDefined()
+    )
+    fireEvent.click(screen.getByRole('button', { name: /duplicate files/i }))
 
     // 1. Group A loaded with signature S1
     await waitFor(() => {

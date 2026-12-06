@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { App } from '../../src/renderer/src/App'
 import { DocumentsPanel } from '../../src/renderer/src/components/DocumentsPanel'
+import { DocumentThumbnail } from '../../src/renderer/src/components/DocumentThumbnail'
 import { PhotoSelectedOcrSection } from '../../src/renderer/src/components/PhotoSelectedOcrSection'
 import type {
   DocumentDetailItem,
@@ -44,9 +45,211 @@ describe('Stage 7A — DocumentsPanel UI', () => {
   afterEach(() => {
     cleanup()
     vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+  })
+
+  it('uses stored text in visible gallery previews and a file-type tile before text is ready', async () => {
+    vi.stubGlobal(
+      'IntersectionObserver',
+      class {
+        constructor(private readonly onIntersect: IntersectionObserverCallback) {}
+        observe() {
+          this.onIntersect([{ isIntersecting: true } as IntersectionObserverEntry], this as never)
+        }
+        disconnect() {}
+      }
+    )
+    const ready = makeDoc({
+      fileName: 'receipt.txt',
+      extension: '.txt',
+      extractionStatus: 'extracted'
+    })
+    const unprepared = makeDoc({ fileLocationId: 2, fileName: 'draft.pdf' })
+    const getDocumentPreview = vi.fn().mockResolvedValue({
+      preview: { fileLocationId: ready.fileLocationId, extractedText: 'Garden center receipt' }
+    })
+    window.api = {
+      getDocumentsPage: vi.fn().mockResolvedValue({
+        items: [ready, unprepared],
+        totalCount: 2,
+        offset: 0,
+        limit: 50
+      }),
+      getDocumentExtensionFacets: vi.fn().mockResolvedValue({ items: [], totalCount: 0 }),
+      getDocumentPreview
+    } as unknown as typeof window.api
+
+    render(<DocumentsPanel />)
+    expect(await screen.findByText('Garden center receipt')).toBeVisible()
+    expect(screen.getByText('PDF')).toBeVisible()
+    expect(getDocumentPreview).toHaveBeenCalledExactlyOnceWith({
+      fileLocationId: ready.fileLocationId
+    })
+  })
+
+  it('shows a PDF cover and text and Word excerpts without preparation', async () => {
+    vi.stubGlobal(
+      'IntersectionObserver',
+      class {
+        constructor(private readonly onIntersect: IntersectionObserverCallback) {}
+        observe() {
+          this.onIntersect([{ isIntersecting: true } as IntersectionObserverEntry], this as never)
+        }
+        disconnect() {}
+      }
+    )
+    const image =
+      'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j56sAAAAASUVORK5CYII='
+    const getDocumentTile = vi
+      .fn()
+      .mockResolvedValueOnce({ image, text: null })
+      .mockResolvedValueOnce({ image: null, text: 'Weekend plans' })
+      .mockResolvedValueOnce({ image: null, text: 'Application form' })
+    window.api = {
+      getDocumentsPage: vi.fn().mockResolvedValue({
+        items: [
+          makeDoc(),
+          makeDoc({ fileLocationId: 2, fileName: 'plans.txt', extension: '.txt' }),
+          makeDoc({ fileLocationId: 3, fileName: 'application.docx', extension: '.docx' })
+        ],
+        totalCount: 3,
+        offset: 0,
+        limit: 50
+      }),
+      getDocumentExtensionFacets: vi.fn().mockResolvedValue({ items: [], totalCount: 0 }),
+      getDocumentTile
+    } as unknown as typeof window.api
+
+    render(<DocumentsPanel />)
+    expect(await screen.findByText('Weekend plans')).toBeVisible()
+    expect(await screen.findByText('Application form')).toBeVisible()
+    expect(
+      screen.getByRole('button', { name: /tax_receipt_2025\.pdf/ }).querySelector('img')
+    ).toHaveAttribute('src', image)
+    expect(screen.queryByRole('button', { name: 'Prepare text previews' })).not.toBeInTheDocument()
+  })
+
+  it('discards stale previews when DocumentThumbnail props change without a parent key', async () => {
+    vi.stubGlobal(
+      'IntersectionObserver',
+      class {
+        constructor(private readonly onIntersect: IntersectionObserverCallback) {}
+        observe() {
+          this.onIntersect([{ isIntersecting: true } as IntersectionObserverEntry], this as never)
+        }
+        disconnect() {}
+      }
+    )
+    const image =
+      'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j56sAAAAASUVORK5CYII='
+    let resolveFirst!: (tile: { image: string | null; text: string | null }) => void
+    const getDocumentTile = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise<{ image: string | null; text: string | null }>((r) => {
+            resolveFirst = r
+          })
+      )
+      .mockResolvedValueOnce({ image: null, text: 'Second revision text' })
+
+    window.api = {
+      getDocumentTile,
+      cancelDocumentTile: vi.fn().mockResolvedValue({ cancelled: true })
+    } as unknown as typeof window.api
+
+    const firstDoc = makeDoc({ fileLocationId: 1, fileName: 'a.pdf', extension: '.pdf' })
+    const secondDoc = makeDoc({
+      fileLocationId: 2,
+      fileName: 'b.txt',
+      extension: '.txt',
+      discoveryObservationId: 22
+    })
+    const unsupportedDoc = makeDoc({
+      fileLocationId: 3,
+      fileName: 'c.doc',
+      extension: '.doc',
+      discoveryObservationId: 33
+    })
+
+    const { rerender, container } = render(<DocumentThumbnail document={firstDoc} />)
+    rerender(<DocumentThumbnail document={secondDoc} />)
+
+    expect(await screen.findByText('Second revision text')).toBeVisible()
+    // Late response from firstDoc must be discarded.
+    await act(async () => {
+      resolveFirst({ image, text: null })
+      await Promise.resolve()
+    })
+    expect(container.querySelector('img')).toBeNull()
+    expect(screen.getByText('Second revision text')).toBeVisible()
+
+    // Switching to an unsupported document without a parent key clears previous excerpt.
+    rerender(<DocumentThumbnail document={unsupportedDoc} />)
+    expect(screen.queryByText('Second revision text')).not.toBeInTheDocument()
+    expect(screen.getByText('DOC')).toBeVisible()
+  })
+
+  it('cancels in-flight tile requests when switching views or unmounting', async () => {
+    vi.stubGlobal(
+      'IntersectionObserver',
+      class {
+        constructor(private readonly onIntersect: IntersectionObserverCallback) {}
+        observe() {
+          this.onIntersect([{ isIntersecting: true } as IntersectionObserverEntry], this as never)
+        }
+        disconnect() {}
+      }
+    )
+    const cancelDocumentTile = vi.fn().mockResolvedValue({ cancelled: true })
+    const getDocumentTile = vi.fn().mockImplementation(() => new Promise(() => {}))
+    window.api = {
+      getDocumentsPage: vi.fn().mockResolvedValue({
+        items: [makeDoc()],
+        totalCount: 1,
+        offset: 0,
+        limit: 50
+      }),
+      getDocumentExtensionFacets: vi.fn().mockResolvedValue({ items: [], totalCount: 0 }),
+      getDocumentTile,
+      cancelDocumentTile
+    } as unknown as typeof window.api
+
+    render(<DocumentsPanel />)
+    await waitFor(() => {
+      expect(getDocumentTile).toHaveBeenCalledTimes(1)
+    })
+    const requestId = getDocumentTile.mock.calls[0]?.[0]?.requestId as string
+    expect(requestId).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: 'List' }))
+    await waitFor(() => {
+      expect(cancelDocumentTile).toHaveBeenCalledWith({ requestId })
+    })
+  })
+
+  it('exposes the full filename via title tooltip for long filenames in Gallery and List views', async () => {
+    const longName = 'quarterly_financial_summary_2026_final_revised_copy.pdf'
+    window.api = {
+      getDocumentsPage: vi.fn().mockResolvedValue({
+        items: [makeDoc({ fileName: longName })],
+        totalCount: 1,
+        offset: 0,
+        limit: 50
+      }),
+      getDocumentExtensionFacets: vi.fn().mockResolvedValue({ items: [], totalCount: 0 })
+    } as unknown as typeof window.api
+
+    render(<DocumentsPanel />)
+    const titleEl = await screen.findByText(longName)
+    expect(titleEl).toHaveAttribute('title', longName)
+
+    fireEvent.click(screen.getByRole('button', { name: 'List' }))
+    expect(screen.getByText(longName)).toHaveAttribute('title', longName)
   })
 
   it('renders already-cataloged documents with honest Not extracted yet status and upcoming Stage 7 notice', async () => {
+    vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (Windows NT 10.0)')
     const doc1 = makeDoc()
     const detail1: DocumentDetailItem = {
       ...doc1,
@@ -61,6 +264,8 @@ describe('Stage 7A — DocumentsPanel UI', () => {
       limit: 50
     })
     const getDocumentDetail = vi.fn().mockResolvedValue({ item: detail1 })
+    const startDocumentExtraction = vi.fn().mockResolvedValue(null)
+    const openDocument = vi.fn().mockResolvedValue({ error: 'LibreOffice Draw was not found.' })
     const getDocumentExtensionFacets = vi.fn().mockResolvedValue({
       items: [{ extension: '.pdf', count: 1 }],
       totalCount: 1,
@@ -71,6 +276,8 @@ describe('Stage 7A — DocumentsPanel UI', () => {
     ;(window as unknown as { api: Record<string, unknown> }).api = {
       getDocumentsPage,
       getDocumentDetail,
+      startDocumentExtraction,
+      openDocument,
       getDocumentExtensionFacets
     }
 
@@ -79,9 +286,17 @@ describe('Stage 7A — DocumentsPanel UI', () => {
     await waitFor(() => {
       expect(screen.getByText('tax_receipt_2025.pdf')).toBeInTheDocument()
     })
-    expect(screen.getByText('Not extracted')).toBeInTheDocument()
-    expect(screen.getByText(/no rescan required/i)).toBeInTheDocument()
-    expect(screen.getByText(/local read-only text extraction supports/i)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Gallery' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByText('PDF')).toBeVisible()
+    expect(screen.queryByText('Not extracted')).not.toBeInTheDocument()
+    expect(screen.queryByText(doc1.originalPath)).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Make 1 document searchable' }))
+    expect(startDocumentExtraction).toHaveBeenCalledWith(expect.objectContaining({ scope: 'all' }))
+    fireEvent.click(screen.getByRole('button', { name: 'List' }))
+    expect(screen.getByRole('button', { name: 'List' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('searchbox', { name: 'Filter documents by filename' })).toBeVisible()
+    expect(screen.getByText('Document tools')).toBeVisible()
+    expect(screen.getByTestId('documents-ocr-panel')).not.toBeVisible()
 
     // Select document and verify detail drawer shows explicit Unknown and provenance
     fireEvent.click(screen.getByRole('button', { name: /tax_receipt_2025\.pdf/i }))
@@ -90,6 +305,13 @@ describe('Stage 7A — DocumentsPanel UI', () => {
     })
     expect(screen.getAllByText('Unknown').length).toBeGreaterThanOrEqual(2)
     expect(screen.getByText('#11')).toBeInTheDocument()
+    const openButton = screen.getByRole('button', { name: 'Open in LibreOffice Draw' })
+    expect(openButton.closest('.documents-detail-toolbar')).toContainElement(
+      screen.getByRole('button', { name: 'Extract Text' })
+    )
+    fireEvent.click(openButton)
+    expect(await screen.findByRole('alert')).toHaveTextContent('LibreOffice Draw was not found.')
+    expect(openDocument).toHaveBeenCalledWith({ fileLocationId: doc1.fileLocationId })
   })
 
   it('renders inert Extracted text preview, truncation banner, and explicit Extract Text controls', async () => {
@@ -183,7 +405,7 @@ describe('Stage 7A — DocumentsPanel UI', () => {
 
     render(<DocumentsPanel />)
     await waitFor(() => expect(screen.getByText('notes.md')).toBeInTheDocument())
-    expect(screen.getByTestId('document-status-10')).toHaveTextContent('Truncated')
+    expect(screen.getByRole('button', { name: /notes\.md/i })).toBeVisible()
 
     fireEvent.click(screen.getByRole('button', { name: /notes\.md/i }))
     await waitFor(() => {
@@ -270,6 +492,7 @@ describe('Stage 7A — DocumentsPanel UI', () => {
   })
 
   it('shows confirmed empty state and error state honestly', async () => {
+    const chooseFolders = vi.fn()
     const getDocumentsPage = vi
       .fn()
       .mockRejectedValueOnce(new Error('Catalog read failed'))
@@ -291,7 +514,22 @@ describe('Stage 7A — DocumentsPanel UI', () => {
       })
     }
 
-    render(<DocumentsPanel />)
+    render(
+      <DocumentsPanel
+        scanJobs={{
+          job: null,
+          selectedRoots: [],
+          actionError: null,
+          onSelectRoots: chooseFolders,
+          onStartScan: vi.fn(),
+          onPauseScan: vi.fn(),
+          onResumeScan: vi.fn(),
+          onCancelScan: vi.fn(),
+          onClearRoots: vi.fn(),
+          onClearJob: vi.fn()
+        }}
+      />
+    )
 
     await waitFor(() => {
       expect(screen.getByRole('alert')).toHaveTextContent('Catalog read failed')
@@ -300,8 +538,14 @@ describe('Stage 7A — DocumentsPanel UI', () => {
     fireEvent.click(screen.getByRole('button', { name: /Retry/i }))
 
     await waitFor(() => {
-      expect(screen.getByText(/No documents have been cataloged yet/i)).toBeInTheDocument()
+      expect(screen.getByRole('heading', { name: 'No documents yet' })).toBeVisible()
+      expect(screen.getByRole('heading', { name: 'Add documents' })).toBeVisible()
+      expect(screen.getByText(/make their text searchable after/)).toBeVisible()
+      expect(screen.queryByRole('searchbox')).not.toBeInTheDocument()
+      expect(screen.queryByText('Document tools')).not.toBeInTheDocument()
     })
+    fireEvent.click(screen.getByRole('button', { name: 'Choose folders' }))
+    expect(chooseFolders).toHaveBeenCalledOnce()
   })
 
   it('supports extension facet pagination and narrow-viewport modal Escape close', async () => {

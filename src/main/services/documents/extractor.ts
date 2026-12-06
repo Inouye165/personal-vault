@@ -63,7 +63,7 @@ function truncateText(
   }
 }
 
-function decodeTextBuffer(buffer: Buffer):
+export function decodeTextBuffer(buffer: Buffer):
   | {
       ok: true
       text: string
