@@ -287,7 +287,7 @@ describe('Visual Similarity Review UI (Stage 5C)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Visual Similarity' }))
 
     await waitFor(() => {
-      expect(screen.getByText('Visual Similarity Review')).toBeInTheDocument()
+      expect(screen.getByText('Review similar photos')).toBeInTheDocument()
     })
 
     // Switch back to grid mode
