@@ -229,7 +229,15 @@ function BurstClusterCard({
   )
 }
 
-export function SimilarityReviewPanel(): ReactElement {
+export interface SimilarityReviewPanelProps {
+  readonly completedScanJobId?: number | null
+  readonly onFlagsUpdated?: () => void
+}
+
+export function SimilarityReviewPanel({
+  completedScanJobId = null,
+  onFlagsUpdated
+}: SimilarityReviewPanelProps = {}): ReactElement {
   const {
     progress,
     pairs,
@@ -248,7 +256,7 @@ export function SimilarityReviewPanel(): ReactElement {
     goToPage,
     applyClusterPlan,
     retryReconciliation
-  } = useSimilarityReview()
+  } = useSimilarityReview({ completedScanJobId, onFlagsUpdated })
 
   const clusters = useMemo(() => buildBurstPhotoClusters(pairs), [pairs])
 
@@ -261,7 +269,6 @@ export function SimilarityReviewPanel(): ReactElement {
     <div className="similarity-panel-layout" data-testid="burst-similarity-panel">
       <div className="similarity-header-card">
         <div className="header-info">
-          <h2>Photos that look almost the same</h2>
           <p>
             Compare burst shots taken together, pick the best photo to keep, and mark the extras.
             Choices are saved in Personal Vault only — your original files are never modified or
@@ -397,16 +404,6 @@ export function SimilarityReviewPanel(): ReactElement {
             </div>
           )}
         </div>
-
-        <details className="vault-details-disclosure" data-testid="similarity-technical-details">
-          <summary>Details</summary>
-          <p className="text-sm text-muted">
-            Algorithm: {progress.algorithmVersion} · Candidate pairs: {totalCount} · Analyzed:{' '}
-            {progress.processedPhotos}/{progress.totalPhotos} · Unsupported:{' '}
-            {progress.unsupportedPhotos} · Errors: {progress.errorPhotos}. Exact byte-for-byte
-            duplicates appear under Exact duplicate files.
-          </p>
-        </details>
       </div>
 
       <div className="pairs-toolbar">
@@ -481,6 +478,16 @@ export function SimilarityReviewPanel(): ReactElement {
           ))
         )}
       </div>
+
+      <details className="review-details-disclosure" data-testid="similarity-technical-details">
+        <summary>Details</summary>
+        <p className="text-sm text-muted">
+          Algorithm: {progress.algorithmVersion} · Candidate pairs: {totalCount} · Analyzed:{' '}
+          {progress.processedPhotos}/{progress.totalPhotos} · Unsupported:{' '}
+          {progress.unsupportedPhotos} · Errors: {progress.errorPhotos}. Exact byte-for-byte
+          duplicates appear under Exact duplicates.
+        </p>
+      </details>
     </div>
   )
 }

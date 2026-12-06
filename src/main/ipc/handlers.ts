@@ -537,12 +537,22 @@ export function registerIpcHandlers({
       return GetDuplicateGroupsResponseSchema.parse({
         items: [],
         totalCount: 0,
+        totalLibraryCount: 0,
+        unhashedFileCount: 0,
+        connectedRoots: [],
         offset: parsed.data.offset ?? 0,
         limit: parsed.data.limit ?? 20,
         hasMore: false
       })
     }
     const result = catalog.getDuplicateGroups(parsed.data)
+    const activeFilter = parsed.data.filter ?? 'all'
+    const totalLibraryCount =
+      activeFilter === 'all' ? result.totalCount : catalog.countAllDuplicateGroups()
+    const catalogStats = catalog.getCatalogStats()
+    const connectedRoots = catalog
+      .listSources({ offset: 0, limit: 100 })
+      .items.map((s) => s.rootPath)
     const formatted = {
       items: result.items.map((g) => ({
         sha256: g.sha256,
@@ -574,6 +584,9 @@ export function registerIpcHandlers({
         truncatedLocations: g.truncatedLocations
       })),
       totalCount: result.totalCount,
+      totalLibraryCount,
+      unhashedFileCount: catalogStats.unhashedFiles,
+      connectedRoots,
       offset: result.offset,
       limit: result.limit,
       hasMore: result.hasMore

@@ -90,36 +90,66 @@ export function useScanJobs() {
     }
   }, [])
 
-  const startScan = useCallback(async () => {
-    const api = window.api
-    if (!api || selectedRoots.length === 0) return
-    setActionError(null)
-    try {
-      const res = await api.startScan({ roots: selectedRoots })
-      if (res.success && res.job) {
-        const startedJob = res.job
-        const current = latestProgress.current
-        const progress =
-          current?.jobId === startedJob.jobId && current.updatedAtMs >= startedJob.updatedAtMs
-            ? current
-            : startedJob
-        applyProgress(progress)
-        setSelectedRoots((roots) => roots.filter((root) => !selectedRoots.includes(root)))
-        if (searchOptions.photos || searchOptions.documents) {
-          setSearchPreparation({
-            jobId: startedJob.jobId,
-            options: searchOptions,
-            phase: preparationPhase(progress)
-          })
+  const runScanRoots = useCallback(
+    async (rootsToScan: readonly string[], optionsForPrep?: ScanSearchOptions) => {
+      const api = window.api
+      if (!api || rootsToScan.length === 0) return
+      setActionError(null)
+      try {
+        const res = await api.startScan({ roots: [...rootsToScan] })
+        if (res.success && res.job) {
+          const startedJob = res.job
+          const current = latestProgress.current
+          const progress =
+            current?.jobId === startedJob.jobId && current.updatedAtMs >= startedJob.updatedAtMs
+              ? current
+              : startedJob
+          applyProgress(progress)
+          setSelectedRoots((roots) => roots.filter((root) => !rootsToScan.includes(root)))
+          if (optionsForPrep && (optionsForPrep.photos || optionsForPrep.documents)) {
+            setSearchPreparation({
+              jobId: startedJob.jobId,
+              options: optionsForPrep,
+              phase: preparationPhase(progress)
+            })
+          }
+          if (optionsForPrep) {
+            setSearchOptions(BASIC_SEARCH)
+          }
+        } else if (res.error) {
+          setActionError(res.error)
         }
-        setSearchOptions(BASIC_SEARCH)
-      } else if (res.error) {
-        setActionError(res.error)
+      } catch (err) {
+        setActionError(err instanceof Error ? err.message : String(err))
       }
-    } catch (err) {
-      setActionError(err instanceof Error ? err.message : String(err))
-    }
-  }, [applyProgress, selectedRoots, searchOptions])
+    },
+    [applyProgress]
+  )
+
+  const startScan = useCallback(async () => {
+    await runScanRoots(selectedRoots, searchOptions)
+  }, [runScanRoots, selectedRoots, searchOptions])
+
+  const startScanForRoots = useCallback(
+    async (roots: readonly string[]) => {
+      if (roots.length > 0) {
+        await runScanRoots(roots)
+        return
+      }
+      const api = window.api
+      if (!api) return
+      setActionError(null)
+      try {
+        const res = await api.selectRoots()
+        if (!res.cancelled && res.rootPaths.length > 0) {
+          await runScanRoots(res.rootPaths)
+        }
+      } catch (err) {
+        setActionError(err instanceof Error ? err.message : String(err))
+      }
+    },
+    [runScanRoots]
+  )
 
   const pauseScan = useCallback(async () => {
     const api = window.api
@@ -194,6 +224,7 @@ export function useScanJobs() {
     actionError,
     selectRoots,
     startScan,
+    startScanForRoots,
     pauseScan,
     resumeScan,
     cancelScan,

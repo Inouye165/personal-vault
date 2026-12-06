@@ -56,7 +56,7 @@ describe('IPC Boundary Schemas and Runtime Validation', () => {
   })
 
   describe('NavigationTabSchema', () => {
-    const expectedTabs = ['all', 'photos', 'documents', 'duplicates', 'backup'] as const
+    const expectedTabs = ['all', 'photos', 'documents', 'backup'] as const
 
     it('accepts every designated Personal Vault tab', () => {
       for (const tab of expectedTabs) {
@@ -66,7 +66,7 @@ describe('IPC Boundary Schemas and Runtime Validation', () => {
     })
 
     it('rejects arbitrary or unsupported navigation routes', () => {
-      const invalidTabs = ['review', 'settings', 'cloud', 'trash', '', 123]
+      const invalidTabs = ['duplicates', 'review', 'settings', 'cloud', 'trash', '', 123]
       for (const tab of invalidTabs) {
         const res = validatePayload(NavigationTabSchema, tab)
         expect(res.success).toBe(false)

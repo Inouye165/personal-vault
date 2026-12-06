@@ -9,7 +9,7 @@ export const AppInfoSchema = z.object({
 
 export type AppInfo = z.infer<typeof AppInfoSchema>
 
-export const NavigationTabSchema = z.enum(['all', 'photos', 'documents', 'duplicates', 'backup'])
+export const NavigationTabSchema = z.enum(['all', 'photos', 'documents', 'backup'])
 
 export type NavigationTab = z.infer<typeof NavigationTabSchema>
 
@@ -166,6 +166,9 @@ export type GetDuplicateGroupsRequest = z.infer<typeof GetDuplicateGroupsRequest
 export const GetDuplicateGroupsResponseSchema = z.object({
   items: z.array(DuplicateGroupSummarySchema),
   totalCount: z.number().int().nonnegative(),
+  totalLibraryCount: z.number().int().nonnegative().optional(),
+  unhashedFileCount: z.number().int().nonnegative().optional(),
+  connectedRoots: z.array(z.string().min(1)).optional(),
   offset: z.number().int().nonnegative(),
   limit: z.number().int().positive(),
   hasMore: z.boolean()

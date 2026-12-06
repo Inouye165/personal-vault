@@ -43,6 +43,7 @@ import { PhotoCardActionsMenu } from './PhotoCardActionsMenu'
 export interface UnifiedSearchPanelProps {
   readonly search: UseUnifiedSearchResult
   readonly isMobileViewport: boolean
+  readonly isBackgroundHidden?: boolean
   readonly onNavigateTab: (tab: NavigationTab) => void
   readonly onFindSimilarPhoto?: (photo: PhotoItem) => void
 }
@@ -476,6 +477,7 @@ function ModalitySetupOrErrorNotice({
 export function UnifiedSearchPanel({
   search,
   isMobileViewport,
+  isBackgroundHidden = false,
   onNavigateTab,
   onFindSimilarPhoto
 }: UnifiedSearchPanelProps): ReactElement {
@@ -534,7 +536,7 @@ export function UnifiedSearchPanel({
   useFocusTrap({
     isOpen: isDetailVisible,
     isModal: isNarrowViewport,
-    isActive: isDetailVisible && resolvedViewerIndex === null,
+    isActive: isDetailVisible && resolvedViewerIndex === null && !isBackgroundHidden,
     containerRef: detailsDrawerRef,
     onClose: closeDetails,
     restoreFocusTo: () => lastDetailTriggerRef.current

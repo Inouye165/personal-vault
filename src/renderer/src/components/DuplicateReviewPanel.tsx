@@ -1,8 +1,10 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
+  ArrowLeft,
   CheckCircle,
   Copy,
   AlertTriangle,
+  FolderSearch,
   RotateCcw,
   Star,
   ChevronLeft,
@@ -11,7 +13,17 @@ import {
 } from 'lucide-react'
 import { useDuplicateReview } from '../hooks/useDuplicateReview'
 import { SimilarityReviewPanel } from './SimilarityReviewPanel'
-import type { DuplicateReviewFilter } from '../../../shared/validation/ipc-schemas'
+import type { DuplicateReviewFilter, ScanJobProgress } from '../../../shared/validation/ipc-schemas'
+
+export interface DuplicateReviewPanelProps {
+  readonly initialTab?: 'exact' | 'similar'
+  readonly origin?: 'all' | 'photos'
+  readonly onBack?: () => void
+  readonly scanJob?: ScanJobProgress | null
+  readonly onScanForDuplicates?: (roots: readonly string[]) => void
+  readonly onResumeScan?: () => void
+  readonly onBurstFlagsUpdated?: () => void
+}
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`
@@ -25,9 +37,41 @@ function formatDate(ms: number | null): string {
   return new Date(ms).toLocaleString()
 }
 
-export function DuplicateReviewPanel() {
-  const review = useDuplicateReview()
-  const [activeSection, setActiveSection] = useState<'exact' | 'similar'>('exact')
+export function DuplicateReviewPanel({
+  initialTab = 'exact',
+  origin,
+  onBack,
+  scanJob = null,
+  onScanForDuplicates,
+  onResumeScan,
+  onBurstFlagsUpdated
+}: DuplicateReviewPanelProps = {}) {
+  const completedScanJobId = scanJob?.status === 'completed' ? scanJob.jobId : null
+  const review = useDuplicateReview({ completedScanJobId })
+  const [tabState, setTabState] = useState<{
+    readonly initialTab: 'exact' | 'similar'
+    readonly value: 'exact' | 'similar'
+  }>({ initialTab, value: initialTab })
+  const activeSection = tabState.initialTab === initialTab ? tabState.value : initialTab
+  const headingRef = useRef<HTMLHeadingElement>(null)
+
+  useEffect(() => {
+    headingRef.current?.focus()
+  }, [])
+
+  const setActiveSection = (nextTab: 'exact' | 'similar') => {
+    setTabState({ initialTab, value: nextTab })
+  }
+
+  const backLabel =
+    origin === 'all' ? 'Back to All Items' : origin === 'photos' ? 'Back to Photos' : 'Back'
+
+  const isScanActive = scanJob?.status === 'running' || scanJob?.status === 'paused'
+  const needsScan =
+    review.unhashedFileCount > 0 ||
+    scanJob?.status === 'interrupted' ||
+    scanJob?.status === 'cancelled' ||
+    scanJob?.status === 'failed'
 
   const handleSelectGroup = (group: (typeof review.groups)[0]) => {
     review.selectGroup(group)
@@ -62,65 +106,70 @@ export function DuplicateReviewPanel() {
     isGroupUnavailable
 
   return (
-    <div className="duplicate-review-container">
-      <div className="duplicate-sections-tabs" role="tablist" aria-label="Duplicate files sections">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeSection === 'exact'}
-          className={`btn btn-sm ${activeSection === 'exact' ? 'btn-primary' : 'btn-secondary'}`}
-          data-testid="duplicate-section-exact-tab"
-          onClick={() => setActiveSection('exact')}
+    <div className="duplicate-review-container" data-testid="review-duplicates-view">
+      <div className="review-duplicates-header">
+        <div className="review-duplicates-title-row">
+          {onBack && (
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              data-testid="review-duplicates-back-btn"
+              onClick={onBack}
+            >
+              <ArrowLeft size={14} aria-hidden="true" />
+              <span>{backLabel}</span>
+            </button>
+          )}
+          <h2 ref={headingRef} tabIndex={-1} data-testid="review-duplicates-heading">
+            Review duplicates
+          </h2>
+        </div>
+
+        <div
+          className="duplicate-sections-tabs"
+          role="tablist"
+          aria-label="Review duplicates"
+          onKeyDown={(e) => {
+            if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+              e.preventDefault()
+              const next = activeSection === 'exact' ? 'similar' : 'exact'
+              setActiveSection(next)
+              const targetId =
+                next === 'exact' ? 'duplicate-section-exact-tab' : 'duplicate-section-burst-tab'
+              document.querySelector<HTMLButtonElement>(`[data-testid="${targetId}"]`)?.focus()
+            }
+          }}
         >
-          Exact duplicate files
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeSection === 'similar'}
-          className={`btn btn-sm ${activeSection === 'similar' ? 'btn-primary' : 'btn-secondary'}`}
-          data-testid="duplicate-section-burst-tab"
-          onClick={() => setActiveSection('similar')}
-        >
-          Photos that look almost the same
-        </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeSection === 'exact'}
+            className={`btn btn-sm ${activeSection === 'exact' ? 'btn-primary' : 'btn-secondary'}`}
+            data-testid="duplicate-section-exact-tab"
+            onClick={() => setActiveSection('exact')}
+          >
+            Exact duplicates
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeSection === 'similar'}
+            className={`btn btn-sm ${activeSection === 'similar' ? 'btn-primary' : 'btn-secondary'}`}
+            data-testid="duplicate-section-burst-tab"
+            onClick={() => setActiveSection('similar')}
+          >
+            Bursts &amp; similar photos
+          </button>
+        </div>
       </div>
 
       {activeSection === 'similar' ? (
-        <SimilarityReviewPanel />
+        <SimilarityReviewPanel
+          completedScanJobId={completedScanJobId}
+          onFlagsUpdated={onBurstFlagsUpdated}
+        />
       ) : (
         <>
-          <details className="vault-details-disclosure" data-testid="duplicates-technical-details">
-            <summary>Details</summary>
-            <section
-              className="distinct-operations-card"
-              aria-labelledby="distinct-operations-title"
-            >
-              <div className="operations-header">
-                <Info size={18} className="info-icon" aria-hidden="true" />
-                <h3 id="distinct-operations-title">Operations Policy &amp; Boundaries</h3>
-              </div>
-              <p className="operations-subtitle">
-                Review decisions are saved as catalog notes only; they never modify or delete your
-                original files.
-              </p>
-              <div className="operations-grid">
-                <div className="operation-item">
-                  <strong>1. Catalog-Index Removal</strong>
-                  <p>Removes the catalog index entry. Source files remain untouched on disk.</p>
-                </div>
-                <div className="operation-item">
-                  <strong>2. Vault-Copy Deletion</strong>
-                  <p>Deletes a managed copy inside vault storage.</p>
-                </div>
-                <div className="operation-item">
-                  <strong>3. Original-Source Deletion</strong>
-                  <p>Personal Vault never automatically deletes original source files on disk.</p>
-                </div>
-              </div>
-            </section>
-          </details>
-
           {/* Loading state */}
           {review.isLoadingGroups && (
             <div className="notice" role="status">
@@ -139,15 +188,62 @@ export function DuplicateReviewPanel() {
                 onClick={() => void review.refresh()}
               >
                 <RotateCcw size={14} aria-hidden="true" />
-                <span>Retry</span>
+                <span>Refresh duplicate list</span>
               </button>
             </div>
           )}
 
-          {/* Populated / Interactive Duplicate Review View */}
-          {!review.isLoadingGroups && !review.groupsError && (
+          {/* Confirmed empty library state: hide sidebar, 0 counter, and filters */}
+          {!review.isLoadingGroups && !review.groupsError && review.totalLibraryGroups === 0 && (
+            <div
+              className="empty-state-card duplicates-empty"
+              role="status"
+              data-testid="exact-duplicates-empty-library"
+            >
+              <div className="empty-icon-wrap" aria-hidden="true">
+                <CheckCircle size={28} />
+              </div>
+              <h3 className="empty-title">No exact duplicates found.</h3>
+              {isScanActive ? (
+                <p className="empty-description">Scanning for duplicates…</p>
+              ) : (
+                needsScan &&
+                (onScanForDuplicates || onResumeScan) && (
+                  <>
+                    <p className="empty-description">
+                      {review.unhashedFileCount > 0
+                        ? `${review.unhashedFileCount.toLocaleString()} ${review.unhashedFileCount === 1 ? 'file hasn’t' : 'files haven’t'} been checked for duplicate matches yet.`
+                        : 'Your previous duplicate scan stopped before finishing.'}
+                    </p>
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      data-testid="scan-for-duplicates-btn"
+                      onClick={() => {
+                        if (scanJob?.status === 'interrupted' && onResumeScan) {
+                          onResumeScan()
+                        } else {
+                          onScanForDuplicates?.(review.connectedRoots)
+                        }
+                      }}
+                    >
+                      <FolderSearch size={16} aria-hidden="true" />
+                      <span>
+                        {scanJob?.status === 'interrupted' && onResumeScan
+                          ? 'Resume duplicate scan'
+                          : 'Scan for duplicates'}
+                      </span>
+                    </button>
+                  </>
+                )
+              )}
+            </div>
+          )}
+
+          {/* Populated or filter-empty workspace (existing library groups stay reachable) */}
+          {!review.isLoadingGroups && !review.groupsError && review.totalLibraryGroups > 0 && (
             <div className="duplicate-review-workspace">
-              {/* Left Column: Duplicate Groups Master List with permanent filter controls */}
+              {/* Left Column: Duplicate Groups Master List with filter controls */}
               <aside className="duplicate-groups-sidebar" aria-label="Duplicate Groups List">
                 <div className="groups-sidebar-header">
                   <div className="groups-count-title">
@@ -155,15 +251,6 @@ export function DuplicateReviewPanel() {
                     <span>
                       {review.totalGroups} Duplicate {review.totalGroups === 1 ? 'Group' : 'Groups'}
                     </span>
-                    <button
-                      type="button"
-                      className="btn btn-icon btn-ghost"
-                      onClick={() => void review.refresh()}
-                      aria-label="Refresh duplicate groups"
-                      title="Refresh duplicate groups"
-                    >
-                      <RotateCcw size={14} aria-hidden="true" />
-                    </button>
                   </div>
                   <div className="groups-filter-row" role="group" aria-label="Filter groups">
                     {(['all', 'unreviewed', 'reviewed'] as const).map((filter) => (
@@ -184,64 +271,58 @@ export function DuplicateReviewPanel() {
                 </div>
 
                 <div className="groups-list" role="list">
-                  {review.groups.length === 0 ? (
-                    <div className="groups-empty-hint">
-                      <p>No groups in this view.</p>
-                    </div>
-                  ) : (
-                    review.groups.map((group) => {
-                      const isSelected =
-                        review.selectedGroup?.sha256 === group.sha256 &&
-                        review.selectedGroup?.byteSize === group.byteSize
+                  {review.groups.map((group) => {
+                    const isSelected =
+                      review.selectedGroup?.sha256 === group.sha256 &&
+                      review.selectedGroup?.byteSize === group.byteSize
 
-                      return (
-                        <div
-                          key={`${group.sha256}:${group.byteSize}`}
-                          role="listitem"
-                          className={`group-list-item ${isSelected ? 'selected' : ''}`}
-                          onClick={() => handleSelectGroup(group)}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter' || e.key === ' ') {
-                              e.preventDefault()
-                              handleSelectGroup(group)
-                            }
-                          }}
-                          tabIndex={0}
-                          aria-current={isSelected ? 'true' : undefined}
-                        >
-                          <div className="group-item-top">
-                            <span className="group-item-size">{formatBytes(group.byteSize)}</span>
-                            <span className="group-item-count">{group.fileCount} copies</span>
-                          </div>
-                          <div className="group-item-hash" title={group.sha256}>
-                            SHA-256: {group.sha256.substring(0, 12)}…
-                          </div>
-                          <div className="group-item-bottom">
-                            {group.hasStaleDecision ? (
-                              <span
-                                className="badge badge-warning"
-                                title="Group membership or content has changed"
-                              >
-                                Review outdated
-                              </span>
-                            ) : group.reviewStatus === 'reviewed' ? (
-                              <span className="badge badge-success">Reviewed</span>
-                            ) : (
-                              <span className="badge badge-neutral">Unreviewed</span>
-                            )}
-                            {group.preferredLocationId && (
-                              <span
-                                className="badge badge-preferred"
-                                title="Preferred location selected"
-                              >
-                                <Star size={10} aria-hidden="true" /> Preferred set
-                              </span>
-                            )}
-                          </div>
+                    return (
+                      <div
+                        key={`${group.sha256}:${group.byteSize}`}
+                        role="listitem"
+                        className={`group-list-item ${isSelected ? 'selected' : ''}`}
+                        onClick={() => handleSelectGroup(group)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault()
+                            handleSelectGroup(group)
+                          }
+                        }}
+                        tabIndex={0}
+                        aria-current={isSelected ? 'true' : undefined}
+                      >
+                        <div className="group-item-top">
+                          <span className="group-item-size">{formatBytes(group.byteSize)}</span>
+                          <span className="group-item-count">{group.fileCount} copies</span>
                         </div>
-                      )
-                    })
-                  )}
+                        <div className="group-item-hash" title={group.sha256}>
+                          SHA-256: {group.sha256.substring(0, 12)}…
+                        </div>
+                        <div className="group-item-bottom">
+                          {group.hasStaleDecision ? (
+                            <span
+                              className="badge badge-warning"
+                              title="Group membership or content has changed"
+                            >
+                              Review outdated
+                            </span>
+                          ) : group.reviewStatus === 'reviewed' ? (
+                            <span className="badge badge-success">Reviewed</span>
+                          ) : (
+                            <span className="badge badge-neutral">Unreviewed</span>
+                          )}
+                          {group.preferredLocationId && (
+                            <span
+                              className="badge badge-preferred"
+                              title="Preferred location selected"
+                            >
+                              <Star size={10} aria-hidden="true" /> Preferred set
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    )
+                  })}
                 </div>
 
                 {/* Groups Pagination */}
@@ -279,55 +360,37 @@ export function DuplicateReviewPanel() {
                 )}
               </aside>
 
-              {/* Right Column: Group Details & Member Side-by-Side Review or Truthful Empty State */}
+              {/* Right Column: Group Details & Member Side-by-Side Review or Filter-Empty State */}
               <main className="duplicate-detail-panel" aria-label="Duplicate Group Details">
                 {review.totalGroups === 0 ? (
-                  <div className="empty-state-card duplicates-empty" role="status">
+                  <div
+                    className="empty-state-card duplicates-empty"
+                    role="status"
+                    data-testid="exact-duplicates-empty-filter"
+                  >
                     <div className="empty-icon-wrap" aria-hidden="true">
                       <CheckCircle size={28} />
                     </div>
                     {review.groupsFilter === 'reviewed' ? (
                       <>
-                        <h2 className="empty-title">
-                          No duplicate groups match the 'Reviewed' filter
-                        </h2>
+                        <h3 className="empty-title">No reviewed duplicate groups yet</h3>
                         <p className="empty-description">
-                          No duplicate groups have been marked as reviewed yet.
+                          You haven’t marked any duplicate groups as reviewed yet.
                         </p>
-                        <button
-                          type="button"
-                          className="btn btn-secondary"
-                          onClick={() => review.setFilter('all')}
-                        >
-                          Show All Groups
-                        </button>
-                      </>
-                    ) : review.groupsFilter === 'unreviewed' ? (
-                      <>
-                        <h2 className="empty-title">
-                          No duplicate groups match the 'Unreviewed' filter
-                        </h2>
-                        <p className="empty-description">
-                          All currently verified duplicate groups have been reviewed.
-                        </p>
-                        <button
-                          type="button"
-                          className="btn btn-secondary"
-                          onClick={() => review.setFilter('all')}
-                        >
-                          Show All Groups
-                        </button>
                       </>
                     ) : (
                       <>
-                        <h2 className="empty-title">No duplicate files found</h2>
-                        <p className="empty-description">
-                          No files in the catalog currently share matching byte sizes and verified
-                          SHA-256 hashes. If files were recently discovered, run a scan job to
-                          compute hashes.
-                        </p>
+                        <h3 className="empty-title">All duplicate groups are reviewed</h3>
+                        <p className="empty-description">No unreviewed duplicate groups remain.</p>
                       </>
                     )}
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      onClick={() => review.setFilter('all')}
+                    >
+                      Show all groups
+                    </button>
                   </div>
                 ) : review.selectedGroup ? (
                   <>
@@ -607,6 +670,43 @@ export function DuplicateReviewPanel() {
               </main>
             </div>
           )}
+
+          <details className="review-details-disclosure" data-testid="duplicates-technical-details">
+            <summary>Details</summary>
+            <div className="review-details-body">
+              <p className="operations-subtitle">
+                Exact duplicate matching checks verified byte sizes and SHA-256 file hashes computed
+                during read-only folder scans.{' '}
+                {review.unhashedFileCount > 0
+                  ? `${review.unhashedFileCount.toLocaleString()} cataloged ${review.unhashedFileCount === 1 ? 'file still needs' : 'files still need'} SHA-256 verification.`
+                  : 'All cataloged files have verified SHA-256 hashes.'}{' '}
+                Original source files are never altered or deleted automatically.
+              </p>
+              <section
+                className="distinct-operations-card"
+                aria-labelledby="distinct-operations-title"
+              >
+                <div className="operations-header">
+                  <Info size={18} className="info-icon" aria-hidden="true" />
+                  <h3 id="distinct-operations-title">Operations Policy &amp; Boundaries</h3>
+                </div>
+                <div className="operations-grid">
+                  <div className="operation-item">
+                    <strong>1. Catalog-Index Removal</strong>
+                    <p>Removes the catalog index entry. Source files remain untouched on disk.</p>
+                  </div>
+                  <div className="operation-item">
+                    <strong>2. Vault-Copy Deletion</strong>
+                    <p>Deletes a managed copy inside vault storage.</p>
+                  </div>
+                  <div className="operation-item">
+                    <strong>3. Original-Source Deletion</strong>
+                    <p>Personal Vault never automatically deletes original source files on disk.</p>
+                  </div>
+                </div>
+              </section>
+            </div>
+          </details>
         </>
       )}
     </div>

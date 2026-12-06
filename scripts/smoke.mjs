@@ -445,7 +445,7 @@ async function main() {
       fail(`empty heading was ${dom.emptyHeading}`)
     if (
       JSON.stringify(dom.navigation) !==
-      JSON.stringify(['All Items', 'Photos', 'Documents', 'Duplicate files', 'Backup & Restore'])
+      JSON.stringify(['All Items', 'Photos', 'Documents', 'Backup & Restore'])
     ) {
       fail(`navigation was ${JSON.stringify(dom.navigation)}`)
     }

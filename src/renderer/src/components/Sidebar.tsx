@@ -1,4 +1,4 @@
-import { Copy, FileText, HardDrive, Image, Layers, ShieldCheck, X } from 'lucide-react'
+import { FileText, HardDrive, Image, Layers, ShieldCheck, X } from 'lucide-react'
 import { useRef, type ReactNode } from 'react'
 import type { NavigationTab } from '../../../shared/validation/ipc-schemas'
 import type { UpdateStateDto } from '../../../shared/validation/update-ipc-schemas'
@@ -21,7 +21,6 @@ const ICONS: Record<NavigationTab, ReactNode> = {
   all: <Layers size={18} aria-hidden="true" />,
   photos: <Image size={18} aria-hidden="true" />,
   documents: <FileText size={18} aria-hidden="true" />,
-  duplicates: <Copy size={18} aria-hidden="true" />,
   backup: <HardDrive size={18} aria-hidden="true" />
 }
 

@@ -288,11 +288,14 @@ describe('Visual Similarity Review UI (Stage 5C)', () => {
     } as unknown as VaultApi
   })
 
-  it('switches between Exact duplicate files and Photos that look almost the same inside DuplicateReviewPanel with Details collapsed', async () => {
+  it('switches between Exact duplicates and Bursts & similar photos inside DuplicateReviewPanel with Details collapsed', async () => {
     render(<DuplicateReviewPanel />)
 
-    expect(screen.getByTestId('duplicate-section-exact-tab')).toBeInTheDocument()
-    expect(screen.getByTestId('duplicate-section-burst-tab')).toBeInTheDocument()
+    expect(screen.getByTestId('review-duplicates-heading')).toHaveTextContent('Review duplicates')
+    expect(screen.getByTestId('duplicate-section-exact-tab')).toHaveTextContent('Exact duplicates')
+    expect(screen.getByTestId('duplicate-section-burst-tab')).toHaveTextContent(
+      'Bursts & similar photos'
+    )
     expect((screen.getByTestId('duplicates-technical-details') as HTMLDetailsElement).open).toBe(
       false
     )
@@ -300,9 +303,10 @@ describe('Visual Similarity Review UI (Stage 5C)', () => {
     fireEvent.click(screen.getByTestId('duplicate-section-burst-tab'))
 
     await waitFor(() => {
-      expect(
-        screen.getByRole('heading', { name: 'Photos that look almost the same' })
-      ).toBeInTheDocument()
+      expect(screen.getByTestId('burst-similarity-panel')).toBeInTheDocument()
+      expect((screen.getByTestId('similarity-technical-details') as HTMLDetailsElement).open).toBe(
+        false
+      )
     })
 
     fireEvent.click(screen.getByTestId('duplicate-section-exact-tab'))

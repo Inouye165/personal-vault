@@ -130,18 +130,13 @@ afterEach(() => {
 })
 
 describe('shell: confirmed empty state', () => {
-  it('shows the product name, the five views and an honest empty state', async () => {
+  it('shows the product name, the four views and an honest empty state', async () => {
     await mount()
     expect(screen.getByRole('heading', { name: 'Personal Vault', level: 1 })).toBeInTheDocument()
-    for (const name of [
-      'All Items',
-      'Photos',
-      'Documents',
-      'Duplicate files',
-      'Backup & Restore'
-    ]) {
+    for (const name of ['All Items', 'Photos', 'Documents', 'Backup & Restore']) {
       expect(screen.getByRole('button', { name })).toBeInTheDocument()
     }
+    expect(screen.queryByRole('button', { name: 'Duplicate files' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Similar photos' })).not.toBeInTheDocument()
     expect(emptyHeading()).toBeInTheDocument()
     expect(screen.getByText(/leaves your original files as they are/i)).toBeInTheDocument()

@@ -368,6 +368,8 @@ function PhotoCardCell({
 export interface PhotosPanelProps {
   readonly scanJobs?: ScanJobsPanelProps
   readonly similarityTarget?: PhotoSimilarityTarget | null
+  readonly isBackgroundHidden?: boolean
+  readonly externalFlagSyncToken?: number
   readonly onFindSimilarPhoto?: (photo: PhotoItem) => void
   readonly onClearSimilarityTarget?: () => void
   readonly onPickPhotoFromComputer?: () => void
@@ -377,6 +379,8 @@ export interface PhotosPanelProps {
 export function PhotosPanel({
   scanJobs,
   similarityTarget = null,
+  isBackgroundHidden = false,
+  externalFlagSyncToken = 0,
   onFindSimilarPhoto,
   onClearSimilarityTarget,
   onPickPhotoFromComputer,
@@ -522,6 +526,14 @@ export function PhotosPanel({
       void refresh()
     }
   }, [scanJobs?.job, refresh])
+
+  const lastFlagSyncTokenRef = useRef(externalFlagSyncToken)
+  useEffect(() => {
+    if (externalFlagSyncToken !== lastFlagSyncTokenRef.current) {
+      lastFlagSyncTokenRef.current = externalFlagSyncToken
+      void refresh()
+    }
+  }, [externalFlagSyncToken, refresh])
 
   const handleEnablePhotoSearch = useCallback(async () => {
     autoIndexStartedRef.current = false
@@ -823,7 +835,7 @@ export function PhotosPanel({
   useFocusTrap({
     isOpen: isFiltersDrawerOpen,
     isModal: isFiltersDrawerOpen,
-    isActive: isFiltersDrawerOpen,
+    isActive: isFiltersDrawerOpen && !isBackgroundHidden,
     containerRef: filtersDrawerRef,
     onClose: closeFiltersDrawer,
     restoreFocusTo: () => filtersToggleBtnRef.current
@@ -832,7 +844,7 @@ export function PhotosPanel({
   useFocusTrap({
     isOpen: showSemanticPanel,
     isModal: showSemanticPanel,
-    isActive: showSemanticPanel,
+    isActive: showSemanticPanel && !isBackgroundHidden,
     containerRef: semanticDrawerRef,
     onClose: closeSemanticDrawer,
     restoreFocusTo: () => semanticToggleBtnRef.current
@@ -841,7 +853,7 @@ export function PhotosPanel({
   useFocusTrap({
     isOpen: isDetailsOpen,
     isModal: isNarrowDetailsViewport && isDetailsOpen,
-    isActive: isDetailsOpen && !hasTopmostDrawer,
+    isActive: isDetailsOpen && !hasTopmostDrawer && !isBackgroundHidden,
     containerRef: detailsPanelRef,
     onClose: closeDetails,
     restoreFocusTo: restorePhotoFocus

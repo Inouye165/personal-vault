@@ -1497,6 +1497,25 @@ export class CatalogDatabase {
    * Retrieves paginated duplicate content clusters (active SHA-256 hashes with file count > 1).
    * Group pagination and preview locations per cluster are bounded in SQL to prevent unbounded memory loading.
    */
+  public countAllDuplicateGroups(): number {
+    this.assertOpen()
+    const row = this.db
+      .prepare(
+        `
+        SELECT COUNT(*) as total FROM (
+          SELECT 1
+          FROM file_locations f
+          JOIN discovery_observations d ON d.file_location_id = f.id AND d.is_current = 1 AND d.byte_size = h.observed_byte_size
+          JOIN hash_observations h ON h.discovery_observation_id = d.id AND h.is_active = 1
+          GROUP BY h.sha256, h.observed_byte_size
+          HAVING COUNT(DISTINCT f.id) > 1
+        );
+      `
+      )
+      .get() as unknown as { total: number } | undefined
+    return row?.total ?? 0
+  }
+
   public getDuplicateGroups(options: DuplicateGroupOptions = {}): PaginatedResult<DuplicateGroup> {
     this.assertOpen()
     const { offset, limit } = validatePagination(options)

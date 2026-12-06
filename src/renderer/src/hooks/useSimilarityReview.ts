@@ -27,7 +27,13 @@ export function computeSimilarityPhotoRevision(photo: {
   return `rev:${photo.discoveryObservationId}:${photo.byteSize}:${mtime}:${hash}`
 }
 
-export function useSimilarityReview() {
+export interface UseSimilarityReviewOptions {
+  readonly completedScanJobId?: number | null
+  readonly onFlagsUpdated?: () => void
+}
+
+export function useSimilarityReview(options: UseSimilarityReviewOptions = {}) {
+  const { completedScanJobId = null, onFlagsUpdated } = options
   const [progress, setProgress] = useState<SimilarityAnalysisProgress>({
     jobId: null,
     status: 'idle',
@@ -56,6 +62,7 @@ export function useSimilarityReview() {
   // Monotonic request tokens guarding against out-of-order responses
   const requestTokenRef = useRef(0)
   const pollTimerRef = useRef<NodeJS.Timeout | null>(null)
+  const lastAutoRefreshedScanIdRef = useRef<number | null>(completedScanJobId)
 
   // Load progress on mount
   const refreshProgress = useCallback(async () => {
@@ -129,6 +136,31 @@ export function useSimilarityReview() {
       cancelled = true
     }
   }, [pageSize])
+
+  // Auto-refresh burst pairs & status when a scan finishes
+  useEffect(() => {
+    if (completedScanJobId !== null && completedScanJobId !== lastAutoRefreshedScanIdRef.current) {
+      lastAutoRefreshedScanIdRef.current = completedScanJobId
+      void Promise.resolve().then(() => {
+        void refreshProgress()
+        void loadPairs(page, filter)
+      })
+    }
+  }, [completedScanJobId, refreshProgress, loadPairs, page, filter])
+
+  useEffect(() => {
+    if (typeof window.api?.onScanProgress !== 'function') return
+    return window.api.onScanProgress((scanProgress) => {
+      if (
+        scanProgress.status === 'completed' &&
+        scanProgress.jobId !== lastAutoRefreshedScanIdRef.current
+      ) {
+        lastAutoRefreshedScanIdRef.current = scanProgress.jobId
+        void refreshProgress()
+        void loadPairs(page, filter)
+      }
+    })
+  }, [refreshProgress, loadPairs, page, filter])
 
   // Polling loop while analysis is running
   useEffect(() => {
@@ -394,12 +426,15 @@ export function useSimilarityReview() {
             })
           )
         }
+        if (plan.photoFlags.some((f) => f.photo.flag !== f.flag)) {
+          onFlagsUpdated?.()
+        }
       } catch (err: unknown) {
         setActionError(err instanceof Error ? err.message : String(err))
         void loadPairs(page, filter)
       }
     },
-    [page, filter, loadPairs]
+    [page, filter, loadPairs, onFlagsUpdated]
   )
 
   return {

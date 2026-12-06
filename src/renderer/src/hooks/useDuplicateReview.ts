@@ -5,9 +5,16 @@ import type {
   DuplicateReviewFilter
 } from '../../../shared/validation/ipc-schemas'
 
+export interface UseDuplicateReviewOptions {
+  readonly completedScanJobId?: number | null
+}
+
 export interface UseDuplicateReviewResult {
   readonly groups: readonly DuplicateGroupSummary[]
   readonly totalGroups: number
+  readonly totalLibraryGroups: number
+  readonly unhashedFileCount: number
+  readonly connectedRoots: readonly string[]
   readonly groupsOffset: number
   readonly groupsLimit: number
   readonly groupsFilter: DuplicateReviewFilter
@@ -33,9 +40,15 @@ export interface UseDuplicateReviewResult {
   readonly refresh: () => Promise<void>
 }
 
-export function useDuplicateReview(): UseDuplicateReviewResult {
+export function useDuplicateReview(
+  options: UseDuplicateReviewOptions = {}
+): UseDuplicateReviewResult {
+  const { completedScanJobId = null } = options
   const [groups, setGroups] = useState<DuplicateGroupSummary[]>([])
   const [totalGroups, setTotalGroups] = useState(0)
+  const [totalLibraryGroups, setTotalLibraryGroups] = useState(0)
+  const [unhashedFileCount, setUnhashedFileCount] = useState(0)
+  const [connectedRoots, setConnectedRoots] = useState<string[]>([])
   const [groupsOffset, setGroupsOffset] = useState(0)
   const groupsLimit = 20
   const [groupsFilter, setGroupsFilter] = useState<DuplicateReviewFilter>('all')
@@ -158,6 +171,19 @@ export function useDuplicateReview(): UseDuplicateReviewResult {
 
         setGroups(response.items)
         setTotalGroups(response.totalCount)
+        if (typeof response.totalLibraryCount === 'number') {
+          setTotalLibraryGroups(response.totalLibraryCount)
+        } else if (filter === 'all') {
+          setTotalLibraryGroups(response.totalCount)
+        } else {
+          setTotalLibraryGroups((prev) => Math.max(prev, response.totalCount))
+        }
+        if (typeof response.unhashedFileCount === 'number') {
+          setUnhashedFileCount(response.unhashedFileCount)
+        }
+        if (Array.isArray(response.connectedRoots)) {
+          setConnectedRoots(response.connectedRoots)
+        }
         setGroupsOffset(response.offset)
 
         // Purely compute next selection outside state updater callbacks
@@ -383,6 +409,32 @@ export function useDuplicateReview(): UseDuplicateReviewResult {
     [fetchGroups]
   )
 
+  const lastAutoRefreshedJobIdRef = useRef<number | null>(completedScanJobId)
+
+  useEffect(() => {
+    if (completedScanJobId !== null && completedScanJobId !== lastAutoRefreshedJobIdRef.current) {
+      lastAutoRefreshedJobIdRef.current = completedScanJobId
+      void Promise.resolve().then(() => {
+        if (isMountedRef.current) {
+          void fetchGroups(0, groupsFilterRef.current)
+        }
+      })
+    }
+  }, [completedScanJobId, fetchGroups])
+
+  useEffect(() => {
+    if (typeof window.api?.onScanProgress !== 'function') return
+    const unsubscribe = window.api.onScanProgress((progress) => {
+      if (progress.status === 'completed' && progress.jobId !== lastAutoRefreshedJobIdRef.current) {
+        lastAutoRefreshedJobIdRef.current = progress.jobId
+        if (isMountedRef.current) {
+          void fetchGroups(groupsOffsetRef.current, groupsFilterRef.current)
+        }
+      }
+    })
+    return unsubscribe
+  }, [fetchGroups])
+
   const refresh = useCallback(async () => {
     await fetchGroups(groupsOffset, groupsFilter)
   }, [fetchGroups, groupsOffset, groupsFilter])
@@ -390,6 +442,9 @@ export function useDuplicateReview(): UseDuplicateReviewResult {
   return {
     groups,
     totalGroups,
+    totalLibraryGroups,
+    unhashedFileCount,
+    connectedRoots,
     groupsOffset,
     groupsLimit,
     groupsFilter,

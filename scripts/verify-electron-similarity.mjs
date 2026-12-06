@@ -326,51 +326,42 @@ async function main() {
     if (!scanDone) throw new Error(`Scan job ${targetJobId} timed out`)
     console.log('      Scan completed successfully.')
 
-    // 4. Switch to Duplicate files -> Photos that look almost the same
-    console.log('[4/8] Navigating to Duplicate files -> Photos that look almost the same in DOM...')
+    // 4. Open Review bursts and similar photos via Photos "..." menu
+    console.log(
+      '[4/8] Navigating via Photos "..." menu -> Review bursts and similar photos in DOM...'
+    )
     await evaluate(
       cdp,
       `
       (() => {
-        const btn = Array.from(document.querySelectorAll('.nav-item')).find((b) =>
-          b.textContent && b.textContent.includes('Duplicate files')
+        const photosNav = Array.from(document.querySelectorAll('.sidebar .nav-item')).find((b) =>
+          b.textContent && b.textContent.trim() === 'Photos'
         )
-        if (btn) btn.click()
+        if (!photosNav) throw new Error('Photos sidebar nav item not found')
+        photosNav.click()
       })()
     `
     )
+    await sleep(300)
+    await evaluate(cdp, `document.querySelector('[data-testid="app-menu-btn"]').click()`)
+    await sleep(200)
+    await evaluate(cdp, `document.querySelector('[data-testid="menu-review-bursts"]').click()`)
 
     let burstTabMounted = false
     for (let t = 0; t < 40; t++) {
       burstTabMounted = await evaluate(
         cdp,
-        `Boolean(document.querySelector('[data-testid="duplicate-section-burst-tab"]'))`
+        `Boolean(document.querySelector('[data-testid="burst-similarity-panel"]'))`
       )
       if (burstTabMounted) break
       await sleep(150)
     }
     if (!burstTabMounted) {
       throw new Error(
-        'Duplicate files burst tab ([data-testid="duplicate-section-burst-tab"]) not found in DOM'
+        'Burst similarity review panel ([data-testid="burst-similarity-panel"]) not found in DOM'
       )
     }
-
-    await evaluate(
-      cdp,
-      `document.querySelector('[data-testid="duplicate-section-burst-tab"]').click()`
-    )
-    await sleep(600)
-
-    const hasHeader = await evaluate(
-      cdp,
-      `
-      document.body.innerText.includes('Photos that look almost the same')
-    `
-    )
-    if (!hasHeader) {
-      throw new Error('Burst similarity review panel was not rendered under Duplicate files')
-    }
-    console.log('      Photos that look almost the same panel is visible in DOM.')
+    console.log('      Bursts & similar photos panel is visible in DOM.')
 
     // 5. Start Similarity Analysis via DOM button
     console.log('[5/8] Triggering similarity analysis via DOM (#start-similarity-analysis)...')
