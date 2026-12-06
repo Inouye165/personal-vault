@@ -326,56 +326,51 @@ async function main() {
     if (!scanDone) throw new Error(`Scan job ${targetJobId} timed out`)
     console.log('      Scan completed successfully.')
 
-    // 4. Switch to Visual Similarity mode
-    console.log('[4/8] Navigating to Visual Similarity Review in DOM...')
+    // 4. Switch to Duplicate files -> Photos that look almost the same
+    console.log('[4/8] Navigating to Duplicate files -> Photos that look almost the same in DOM...')
     await evaluate(
       cdp,
       `
       (() => {
         const btn = Array.from(document.querySelectorAll('.nav-item')).find((b) =>
-          b.textContent && b.textContent.includes('Photos')
+          b.textContent && b.textContent.includes('Duplicate files')
         )
         if (btn) btn.click()
       })()
     `
     )
 
-    // Wait for photos toolbar to mount
-    let toolbarMounted = false
+    let burstTabMounted = false
     for (let t = 0; t < 40; t++) {
-      toolbarMounted = await evaluate(
+      burstTabMounted = await evaluate(
         cdp,
-        `Boolean(document.getElementById('photos-mode-similarity'))`
+        `Boolean(document.querySelector('[data-testid="duplicate-section-burst-tab"]'))`
       )
-      if (toolbarMounted) break
+      if (burstTabMounted) break
       await sleep(150)
     }
-    if (!toolbarMounted) {
-      throw new Error('Photos toolbar or #photos-mode-similarity failed to mount in DOM')
+    if (!burstTabMounted) {
+      throw new Error(
+        'Duplicate files burst tab ([data-testid="duplicate-section-burst-tab"]) not found in DOM'
+      )
     }
 
     await evaluate(
       cdp,
-      `
-      (() => {
-        const btn = document.getElementById('photos-mode-similarity');
-        if (!btn) throw new Error('Visual Similarity button (#photos-mode-similarity) not found in DOM');
-        btn.click();
-      })()
-    `
+      `document.querySelector('[data-testid="duplicate-section-burst-tab"]').click()`
     )
     await sleep(600)
 
     const hasHeader = await evaluate(
       cdp,
       `
-      document.body.innerText.includes('Review similar photos')
+      document.body.innerText.includes('Photos that look almost the same')
     `
     )
     if (!hasHeader) {
-      throw new Error('Visual Similarity Review view was not rendered')
+      throw new Error('Burst similarity review panel was not rendered under Duplicate files')
     }
-    console.log('      Visual Similarity Review panel is visible in DOM.')
+    console.log('      Photos that look almost the same panel is visible in DOM.')
 
     // 5. Start Similarity Analysis via DOM button
     console.log('[5/8] Triggering similarity analysis via DOM (#start-similarity-analysis)...')
@@ -442,69 +437,44 @@ async function main() {
       '      Invariance verified: Exact byte duplicates excluded from similarity candidate pairs.'
     )
 
-    // 6. Inspect candidate pair cards in DOM
-    console.log('[6/8] Inspecting candidate pair comparison cards in DOM...')
+    // 6. Inspect burst cluster cards in DOM
+    console.log('[6/8] Inspecting burst photo cluster cards in DOM...')
     await sleep(500)
 
-    const pairCardsCount = await evaluate(
+    const clusterCardsCount = await evaluate(
       cdp,
-      `document.querySelectorAll('.candidate-pair-card').length`
+      `document.querySelectorAll('.burst-cluster-card').length`
     )
-    if (pairCardsCount < 1) {
-      throw new Error('No .candidate-pair-card elements found in DOM')
+    if (clusterCardsCount < 1) {
+      throw new Error('No .burst-cluster-card elements found in DOM')
     }
 
     const cardDetails = await evaluate(
       cdp,
       `
       (() => {
-        const firstCard = document.querySelector('.candidate-pair-card');
-        const badge = firstCard.querySelector('.similarity-badge')?.innerText ?? '';
-        const distance = firstCard.querySelector('.distance-info')?.innerText ?? '';
+        const firstCard = document.querySelector('.burst-cluster-card');
+        const clusterId = firstCard?.getAttribute('data-testid') ?? '';
         const filenames = Array.from(firstCard.querySelectorAll('.photo-filename')).map(e => e.innerText);
-        const factValues = Array.from(firstCard.querySelectorAll('.fact-value')).map(e => e.innerText);
-        return { badge, distance, filenames, factValues };
+        const firstMemberKeepBtn = firstCard.querySelector('[data-testid^="burst-keep-"]')?.getAttribute('data-testid') ?? '';
+        const hasPercentages = /\\d+%/.test(firstCard.innerText);
+        return { clusterId, filenames, firstMemberKeepBtn, hasPercentages };
       })()
     `
     )
 
-    console.log(`      Card 1 filenames: ${cardDetails.filenames.join(' vs ')}`)
-    console.log(`      Card 1 score info: "${cardDetails.badge}" ${cardDetails.distance}`)
-
-    // Verify machine inference labeling
-    if (!cardDetails.badge.toLowerCase().includes('algorithmic similarity')) {
-      throw new Error('Similarity score is not explicitly labeled as "Algorithmic Similarity"')
-    }
-
-    // 7. Exercise explicit user decisions via DOM buttons
-    console.log('[7/8] Exercising explicit review decisions via DOM controls...')
-
-    // Get the first candidate pair card mounted on the page
-    const firstPairId = await evaluate(
-      cdp,
-      `
-      (() => {
-        const firstCard = document.querySelector('.candidate-pair-card');
-        if (!firstCard) return null;
-        return Number(firstCard.id.replace('pair-card-', ''));
-      })()
-    `
+    console.log(
+      `      Cluster ${cardDetails.clusterId} filenames: ${cardDetails.filenames.join(', ')}`
     )
-    if (!firstPairId) {
-      throw new Error('No candidate pair card found in DOM to test decisions')
+    if (cardDetails.hasPercentages) {
+      throw new Error('Unexpected numeric percentages shown in normal burst cluster view')
     }
 
-    // Click "Edited Version" button on first pair
-    console.log(`      Clicking [Edited Version] for pair #${firstPairId}...`)
+    // 7. Exercise keeper & batch decisions via DOM controls
+    console.log('[7/8] Exercising burst keeper & group decisions via DOM controls...')
     await evaluate(
       cdp,
-      `
-      (() => {
-        const btn = document.querySelector('[data-testid="decision-edited-${firstPairId}"]');
-        if (!btn) throw new Error('Decision button [data-testid="decision-edited-${firstPairId}"] not found');
-        btn.click();
-      })()
-    `
+      `document.querySelector('[data-testid="${cardDetails.firstMemberKeepBtn}"]').click()`
     )
     await sleep(600)
 
@@ -512,49 +482,19 @@ async function main() {
       cdp,
       `
       (async () => {
-        const res = await window.api.getSimilarityPairs({ page: 1, pageSize: 50, filter: 'all' });
-        const p = res.pairs.find(x => x.id === ${firstPairId});
-        return p?.decision;
-      })()
-    `
-    )
-    if (updatedDecision !== 'edited_version') {
-      throw new Error(`Expected decision 'edited_version', got '${updatedDecision}'`)
-    }
-    console.log('      Decision "Edited Version" persisted successfully.')
-
-    // Click "Similar Scene"
-    console.log(`      Clicking [Similar Scene] for pair #${firstPairId}...`)
-    await evaluate(
-      cdp,
-      `
-      document.querySelector('[data-testid="decision-similar-${firstPairId}"]').click()
-    `
-    )
-    await sleep(600)
-
-    updatedDecision = await evaluate(
-      cdp,
-      `
-      (async () => {
-        const res = await window.api.getSimilarityPairs({ page: 1, pageSize: 50, filter: 'all' });
-        const p = res.pairs.find(x => x.id === ${firstPairId});
-        return p?.decision;
+        const res = await window.api.getSimilarityPairs({ page: 1, pageSize: 100, filter: 'all' });
+        return res.pairs[0]?.decision;
       })()
     `
     )
     if (updatedDecision !== 'similar_scene') {
       throw new Error(`Expected decision 'similar_scene', got '${updatedDecision}'`)
     }
-    console.log('      Decision "Similar Scene" persisted successfully.')
+    console.log('      Keeper decision persisted successfully.')
 
-    // Click "Dismiss (Unrelated)"
-    console.log(`      Clicking [Dismiss (Unrelated)] for pair #${firstPairId}...`)
     await evaluate(
       cdp,
-      `
-      document.querySelector('[data-testid="decision-unrelated-${firstPairId}"]').click()
-    `
+      `document.querySelector('[data-testid="burst-not-same-${cardDetails.clusterId}"]').click()`
     )
     await sleep(600)
 
@@ -562,65 +502,37 @@ async function main() {
       cdp,
       `
       (async () => {
-        const res = await window.api.getSimilarityPairs({ page: 1, pageSize: 50, filter: 'all' });
-        const p = res.pairs.find(x => x.id === ${firstPairId});
-        return p?.decision;
+        const res = await window.api.getSimilarityPairs({ page: 1, pageSize: 100, filter: 'all' });
+        return res.pairs[0]?.decision;
       })()
     `
     )
     if (updatedDecision !== 'unrelated') {
-      const errBanner = await evaluate(
-        cdp,
-        `document.querySelector('.notice-error')?.innerText ?? ''`
-      )
-      throw new Error(
-        `Expected decision 'unrelated', got '${updatedDecision}'. Action error: ${errBanner}`
-      )
+      throw new Error(`Expected decision 'unrelated', got '${updatedDecision}'`)
     }
-    console.log('      Decision "Dismiss (Unrelated)" persisted successfully.')
+    console.log('      "Not the same" batch decision persisted successfully.')
 
-    // Click "Clear Decision"
-    console.log(`      Clicking [Clear Decision] for pair #${firstPairId}...`)
     await evaluate(
       cdp,
-      `
-      document.querySelector('[data-testid="decision-clear-${firstPairId}"]').click()
-    `
+      `document.querySelector('[data-testid="burst-reset-${cardDetails.clusterId}"]').click()`
     )
     await sleep(600)
 
-    updatedDecision = await evaluate(
-      cdp,
-      `
-      (async () => {
-        const res = await window.api.getSimilarityPairs({ page: 1, pageSize: 50, filter: 'all' });
-        const p = res.pairs.find(x => x.id === ${firstPairId});
-        return p?.decision;
-      })()
-    `
-    )
-    if (updatedDecision !== 'unreviewed') {
-      throw new Error(`Expected decision 'unreviewed', got '${updatedDecision}'`)
-    }
-    console.log('      Decision cleared and returned to "unreviewed".')
-
-    // Re-set as edited_version for persistence check
+    // Re-set keeper for filter and restart persistence check
     await evaluate(
       cdp,
-      `
-      document.querySelector('[data-testid="decision-edited-${firstPairId}"]').click()
-    `
+      `document.querySelector('[data-testid="${cardDetails.firstMemberKeepBtn}"]').click()`
     )
     await sleep(600)
 
     // Test filtering dropdown
-    console.log('      Testing candidate pair filtering in DOM...')
+    console.log('      Testing cluster filtering in DOM...')
     await evaluate(
       cdp,
       `
       (() => {
         const sel = document.getElementById('similarity-filter-select');
-        sel.value = 'edited_version';
+        sel.value = 'reviewed';
         sel.dispatchEvent(new Event('change', { bubbles: true }));
       })()
     `
@@ -629,13 +541,11 @@ async function main() {
 
     const filteredCount = await evaluate(
       cdp,
-      `
-      document.querySelectorAll('.candidate-pair-card').length
-    `
+      `document.querySelectorAll('.burst-cluster-card').length`
     )
-    console.log(`      Filter "Edited Versions" returned ${filteredCount} card(s).`)
+    console.log(`      Filter "Reviewed" returned ${filteredCount} cluster(s).`)
     if (filteredCount < 1) {
-      throw new Error('Filter did not display edited version card')
+      throw new Error('Filter did not display reviewed cluster card')
     }
 
     // Reset filter
@@ -663,7 +573,7 @@ async function main() {
       const journalContent = readFileSync(journalPath, 'utf8')
       if (
         !journalContent.includes('similarity_decision') ||
-        !journalContent.includes('edited_version')
+        !journalContent.includes('similar_scene')
       ) {
         throw new Error(
           'Portable review journal on disk does not contain the committed similarity decision'

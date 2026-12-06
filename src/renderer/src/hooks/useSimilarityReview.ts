@@ -10,9 +10,11 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type {
   SimilarityAnalysisProgress,
   SimilarityCandidatePair,
+  SimilarityCandidatePhoto,
   SimilarityDecisionType,
   SimilarityGetPairsFilter
 } from '../../../shared/validation/ipc-schemas'
+import type { ClusterReviewPlan } from '../utils/similarity-clusters'
 
 export function computeSimilarityPhotoRevision(photo: {
   discoveryObservationId: number
@@ -43,7 +45,7 @@ export function useSimilarityReview() {
   const [pairs, setPairs] = useState<SimilarityCandidatePair[]>([])
   const [totalCount, setTotalCount] = useState(0)
   const [page, setPage] = useState(1)
-  const [pageSize] = useState(10)
+  const [pageSize] = useState(100)
   const [totalPages, setTotalPages] = useState(0)
   const [filter, setFilter] = useState<SimilarityGetPairsFilter>('all')
   const [isLoadingPairs, setIsLoadingPairs] = useState(false)
@@ -283,6 +285,123 @@ export function useSimilarityReview() {
     }
   }, [page, filter, loadPairs])
 
+  const applyClusterPlan = useCallback(
+    async (plan: ClusterReviewPlan) => {
+      setActionError(null)
+
+      const desiredFlagByPhotoId = new Map<number, SimilarityCandidatePhoto['flag']>()
+      for (const item of plan.photoFlags) {
+        desiredFlagByPhotoId.set(item.photo.id, item.flag)
+      }
+      const desiredDecisionByPairId = new Map<number, SimilarityDecisionType>()
+      for (const item of plan.pairDecisions) {
+        desiredDecisionByPairId.set(item.pair.id, item.decision)
+      }
+
+      setPairs((prev) =>
+        prev.map((p) => {
+          const nextDecision = desiredDecisionByPairId.get(p.id)
+          const nextFlagA = desiredFlagByPhotoId.get(p.photoA.id)
+          const nextFlagB = desiredFlagByPhotoId.get(p.photoB.id)
+          if (!nextDecision && !nextFlagA && !nextFlagB) return p
+          return {
+            ...p,
+            decision: nextDecision ?? p.decision,
+            decisionVersion: nextDecision ? (p.decisionVersion ?? 0) + 1 : p.decisionVersion,
+            decisionUpdatedAtMs: nextDecision ? Date.now() : p.decisionUpdatedAtMs,
+            photoA: nextFlagA ? { ...p.photoA, flag: nextFlagA } : p.photoA,
+            photoB: nextFlagB ? { ...p.photoB, flag: nextFlagB } : p.photoB
+          }
+        })
+      )
+
+      try {
+        let anyPending = false
+        let lastPendingMessage: string | null = null
+
+        if (typeof window.api?.setPhotoAnnotation === 'function') {
+          for (const item of plan.photoFlags) {
+            if (item.photo.flag === item.flag) continue
+            let expectedVersion = 0
+            let currentRating = item.photo.rating ?? null
+            if (typeof window.api?.getPhotoAnnotation === 'function') {
+              try {
+                const cur = await window.api.getPhotoAnnotation({
+                  fileLocationId: item.photo.id
+                })
+                if (cur.annotation) {
+                  expectedVersion = cur.annotation.version
+                  currentRating = cur.annotation.rating
+                }
+              } catch {
+                // fallback to version 0
+              }
+            }
+            const annRes = await window.api.setPhotoAnnotation({
+              fileLocationId: item.photo.id,
+              expectedRevision: computeSimilarityPhotoRevision(item.photo),
+              expectedVersion,
+              rating: currentRating,
+              flag: item.flag
+            })
+            if (annRes.persistencePending) {
+              anyPending = true
+              lastPendingMessage = annRes.persistenceError ?? 'Journal persistence pending'
+            }
+          }
+        }
+
+        const versionUpdates = new Map<
+          number,
+          { decision: SimilarityDecisionType; version: number }
+        >()
+        for (const item of plan.pairDecisions) {
+          const { pair, decision } = item
+          const res = await window.api.setSimilarityDecision({
+            locationIdA: pair.locationIdA,
+            locationIdB: pair.locationIdB,
+            expectedRevisionA: computeSimilarityPhotoRevision(pair.photoA),
+            expectedRevisionB: computeSimilarityPhotoRevision(pair.photoB),
+            decision,
+            expectedVersion: pair.decisionVersion ?? undefined
+          })
+          versionUpdates.set(pair.id, { decision: res.decision, version: res.version })
+          if (res.persistencePending) {
+            anyPending = true
+            lastPendingMessage = res.message ?? 'Journal persistence pending'
+          }
+        }
+
+        if (anyPending) {
+          setPersistencePending(true)
+          setPersistenceError(lastPendingMessage ?? 'Journal persistence pending')
+        } else {
+          setPersistencePending(false)
+          setPersistenceError(null)
+        }
+
+        if (versionUpdates.size > 0) {
+          setPairs((prev) =>
+            prev.map((p) => {
+              const upd = versionUpdates.get(p.id)
+              if (!upd) return p
+              return {
+                ...p,
+                decision: upd.decision,
+                decisionVersion: upd.version,
+                decisionUpdatedAtMs: Date.now()
+              }
+            })
+          )
+        }
+      } catch (err: unknown) {
+        setActionError(err instanceof Error ? err.message : String(err))
+        void loadPairs(page, filter)
+      }
+    },
+    [page, filter, loadPairs]
+  )
+
   return {
     progress,
     pairs,
@@ -302,6 +421,7 @@ export function useSimilarityReview() {
     changeFilter,
     goToPage,
     setDecision,
+    applyClusterPlan,
     retryReconciliation
   }
 }

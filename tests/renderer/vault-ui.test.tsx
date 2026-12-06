@@ -12,7 +12,7 @@ describe('VaultImportPanel UI Component', () => {
     vi.clearAllMocks()
   })
 
-  it('renders operation distinction notice', async () => {
+  it('uses plain wording by default and keeps operations distinction behind Details', async () => {
     setWindowApi({
       getActiveVault: vi.fn().mockResolvedValue({ vault: null }),
       getImportCandidates: vi.fn().mockResolvedValue({ items: [], totalCount: 0, hasMore: false }),
@@ -25,6 +25,9 @@ describe('VaultImportPanel UI Component', () => {
       render(<VaultImportPanel />)
     })
 
+    expect(screen.getByText(/choose where to keep your vault/i)).toBeInTheDocument()
+    const details = screen.getByTestId('vault-technical-details') as HTMLDetailsElement
+    expect(details.open).toBe(false)
     expect(screen.getByText(/operations distinction/i)).toBeInTheDocument()
     expect(screen.getByText(/strictly read-only/i)).toBeInTheDocument()
   })

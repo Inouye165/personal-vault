@@ -176,6 +176,9 @@ import {
   SemanticSearchResponseSchema,
   SemanticSearchCancelRequestSchema,
   SemanticSearchCancelResponseSchema,
+  PickQueryPhotoResponseSchema,
+  SearchByPhotoRequestSchema,
+  SearchByPhotoResponseSchema,
   MetadataAwarePhotoSearchRequestSchema,
   MetadataAwarePhotoSearchResponseSchema,
   SavedEventsListResponseSchema,
@@ -327,6 +330,9 @@ import {
   type SemanticSearchResponse,
   type SemanticSearchCancelRequest,
   type SemanticSearchCancelResponse,
+  type PickQueryPhotoResponse,
+  type SearchByPhotoRequest,
+  type SearchByPhotoResponse,
   type MetadataAwarePhotoSearchRequest,
   type MetadataAwarePhotoSearchResponse,
   type SavedEventsListResponse,
@@ -1315,6 +1321,28 @@ const api: VaultApi = {
     const result = validatePayload(SemanticSearchCancelResponseSchema, raw)
     if (!result.success) {
       throw new Error(`Invalid cancelPhotosSemanticSearch response from main: ${result.error}`)
+    }
+    return result.data
+  },
+
+  async pickQueryPhoto(): Promise<PickQueryPhotoResponse> {
+    const raw = await ipcRenderer.invoke(IPC_CHANNELS.SEMANTIC_PICK_QUERY_PHOTO)
+    const result = validatePayload(PickQueryPhotoResponseSchema, raw)
+    if (!result.success) {
+      throw new Error(`Invalid pickQueryPhoto response from main: ${result.error}`)
+    }
+    return result.data
+  },
+
+  async searchByPhoto(request: SearchByPhotoRequest): Promise<SearchByPhotoResponse> {
+    const parsed = validatePayload(SearchByPhotoRequestSchema, request)
+    if (!parsed.success) {
+      throw new Error(`Invalid searchByPhoto request: ${parsed.error}`)
+    }
+    const raw = await ipcRenderer.invoke(IPC_CHANNELS.SEMANTIC_SEARCH_BY_PHOTO, parsed.data)
+    const result = validatePayload(SearchByPhotoResponseSchema, raw)
+    if (!result.success) {
+      throw new Error(`Invalid searchByPhoto response from main: ${result.error}`)
     }
     return result.data
   },

@@ -110,6 +110,11 @@ describe('Stage 8A Slice 3: ExportPanel UI', () => {
       expect(screen.getByText('prev-bundle')).toBeInTheDocument()
     })
 
+    expect(
+      screen.getByRole('heading', { name: /save a copy of selected items/i })
+    ).toBeInTheDocument()
+    expect((screen.getByTestId('export-technical-details') as HTMLDetailsElement).open).toBe(false)
+
     const origPathsCheckbox = screen.getByLabelText(/include original source paths/i)
     const extractedTextCheckbox = screen.getByLabelText(/include extracted document text/i)
     expect(origPathsCheckbox).not.toBeChecked()
@@ -120,7 +125,7 @@ describe('Stage 8A Slice 3: ExportPanel UI', () => {
       expect(screen.getByText('D:\\exports')).toBeInTheDocument()
     })
 
-    fireEvent.click(screen.getByRole('button', { name: /export selected \(2\)/i }))
+    fireEvent.click(screen.getByRole('button', { name: /save selected \(2\)/i }))
     await waitFor(() => {
       expect(startExport).toHaveBeenCalledWith({
         parentDir: 'D:\\exports',

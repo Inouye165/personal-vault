@@ -38,11 +38,13 @@ import {
 } from '../utils/search-results'
 import { DocumentThumbnail, getDocumentFileType } from './DocumentThumbnail'
 import { MediaViewerModal, formatContainerLabel, formatMediaDuration } from './MediaViewerModal'
+import { PhotoCardActionsMenu } from './PhotoCardActionsMenu'
 
 export interface UnifiedSearchPanelProps {
   readonly search: UseUnifiedSearchResult
   readonly isMobileViewport: boolean
   readonly onNavigateTab: (tab: NavigationTab) => void
+  readonly onFindSimilarPhoto?: (photo: PhotoItem) => void
 }
 
 type SelectedResultDetail =
@@ -97,6 +99,7 @@ interface UnifiedPhotoItemCardProps {
   readonly isSelected: boolean
   readonly onOpenViewer: () => void
   readonly onOpenDetails: (triggerEl: HTMLButtonElement) => void
+  readonly onFindSimilar?: () => void
 }
 
 function UnifiedPhotoItemCard({
@@ -104,7 +107,8 @@ function UnifiedPhotoItemCard({
   viewMode,
   isSelected,
   onOpenViewer,
-  onOpenDetails
+  onOpenDetails,
+  onFindSimilar
 }: UnifiedPhotoItemCardProps): ReactElement {
   const { photo } = item
   const [thumb, setThumb] = useState<ThumbnailResult | null>(null)
@@ -166,16 +170,18 @@ function UnifiedPhotoItemCard({
             <span className="unified-card-meta">{metaLine}</span>
           </span>
         </button>
-        <button
-          type="button"
-          className="btn btn-secondary btn-xs unified-card-details-btn"
-          data-testid={`unified-photo-details-btn-${photo.id}`}
-          aria-label={`Details for ${photo.fileName}`}
-          aria-pressed={isSelected}
-          onClick={(e) => onOpenDetails(e.currentTarget)}
-        >
-          Details
-        </button>
+        <PhotoCardActionsMenu
+          fileName={photo.fileName}
+          isVideo={isVideo}
+          isDetailsSelected={isSelected}
+          onFindSimilar={onFindSimilar}
+          onOpenDetails={(btn) =>
+            onOpenDetails(btn ?? (document.activeElement as HTMLButtonElement))
+          }
+          detailsTestId={`unified-photo-details-btn-${photo.id}`}
+          menuTestId={`unified-photo-menu-btn-${photo.id}`}
+          findSimilarTestId={`unified-photo-find-similar-${photo.id}`}
+        />
       </li>
     )
   }
@@ -219,16 +225,18 @@ function UnifiedPhotoItemCard({
           </span>
           <span className="photo-size unified-card-meta">{metaLine}</span>
         </div>
-        <button
-          type="button"
-          className="btn btn-secondary btn-xs photo-card-details-btn"
-          data-testid={`unified-photo-details-btn-${photo.id}`}
-          aria-label={`Details for ${photo.fileName}`}
-          aria-pressed={isSelected}
-          onClick={(e) => onOpenDetails(e.currentTarget)}
-        >
-          Details
-        </button>
+        <PhotoCardActionsMenu
+          fileName={photo.fileName}
+          isVideo={isVideo}
+          isDetailsSelected={isSelected}
+          onFindSimilar={onFindSimilar}
+          onOpenDetails={(btn) =>
+            onOpenDetails(btn ?? (document.activeElement as HTMLButtonElement))
+          }
+          detailsTestId={`unified-photo-details-btn-${photo.id}`}
+          menuTestId={`unified-photo-menu-btn-${photo.id}`}
+          findSimilarTestId={`unified-photo-find-similar-${photo.id}`}
+        />
       </div>
     </li>
   )
@@ -468,7 +476,8 @@ function ModalitySetupOrErrorNotice({
 export function UnifiedSearchPanel({
   search,
   isMobileViewport,
-  onNavigateTab
+  onNavigateTab,
+  onFindSimilarPhoto
 }: UnifiedSearchPanelProps): ReactElement {
   const isNarrowMedia = useMediaQuery('(max-width: 900px)')
   const isNarrowViewport = isNarrowMedia || isMobileViewport
@@ -659,6 +668,11 @@ export function UnifiedSearchPanel({
             item={item}
             viewMode={search.viewMode}
             isSelected={selectedPhotoItem?.id === item.id}
+            onFindSimilar={
+              item.photo.mediaKind !== 'video' && onFindSimilarPhoto
+                ? () => onFindSimilarPhoto(item.photo)
+                : undefined
+            }
             onOpenViewer={() => setViewerPhotoId(item.id)}
             onOpenDetails={(btn) => {
               lastDetailTriggerRef.current = btn
@@ -1322,6 +1336,7 @@ export function UnifiedSearchPanel({
           setViewerPhotoId(null)
           setSelectedDetail({ kind: 'photo', id: photo.id })
         }}
+        onFindSimilar={onFindSimilarPhoto}
       />
     </section>
   )

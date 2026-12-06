@@ -3,13 +3,13 @@ import { DuplicateReviewPanel } from './components/DuplicateReviewPanel'
 import { DocumentsPanel } from './components/DocumentsPanel'
 import { EmptyState } from './components/EmptyState'
 import { Header } from './components/Header'
+import { LibraryPhotoPickerModal } from './components/LibraryPhotoPickerModal'
 import { PhotosPanel } from './components/PhotosPanel'
 import { ScanJobsPanel } from './components/ScanJobsPanel'
 import { ScanSearchPreparation } from './components/ScanSearchPreparation'
 import { Sidebar } from './components/Sidebar'
 import { UnifiedSearchPanel } from './components/UnifiedSearchPanel'
 import { UpdateBanner } from './components/UpdateBanner'
-import { VaultImportPanel } from './components/VaultImportPanel'
 import { BackupRestorePanel } from './components/BackupRestorePanel'
 import { useAppUpdater } from './hooks/useAppUpdater'
 import { useScanJobs } from './hooks/useScanJobs'
@@ -17,11 +17,17 @@ import { useMediaQuery } from './hooks/useMediaQuery'
 import { useTheme } from './hooks/useTheme'
 import { useUnifiedSearch } from './hooks/useUnifiedSearch'
 import { useVaultApi } from './hooks/useVaultApi'
-import type { NavigationTab } from '../../shared/validation/ipc-schemas'
+import type { NavigationTab, PhotoItem } from '../../shared/validation/ipc-schemas'
+import type { PhotoSimilarityTarget } from './types/photo-similarity'
 
 export function App() {
   const [currentTab, setCurrentTab] = useState<NavigationTab>('all')
   const [searchQuery, setSearchQuery] = useState('')
+  const [photoSimilarityTarget, setPhotoSimilarityTarget] = useState<PhotoSimilarityTarget | null>(
+    null
+  )
+  const [isLibraryPhotoPickerOpen, setIsLibraryPhotoPickerOpen] = useState(false)
+  const [photoSearchError, setPhotoSearchError] = useState<string | null>(null)
   const [isMobileNavOpen, setIsMobileNavOpen] = useState(false)
   const isMobileViewport = useMediaQuery('(max-width: 767px)')
   const mobileNavTriggerRef = useRef<HTMLButtonElement>(null)
@@ -43,6 +49,42 @@ export function App() {
     setIsMobileNavOpen(false)
     void notifyTab(tab)
   }
+
+  const handleFindSimilarPhoto = useCallback(
+    (photo: PhotoItem) => {
+      setPhotoSearchError(null)
+      setIsLibraryPhotoPickerOpen(false)
+      setPhotoSimilarityTarget({ kind: 'library', photo })
+      setCurrentTab('photos')
+      setIsMobileNavOpen(false)
+      void notifyTab('photos')
+    },
+    [notifyTab]
+  )
+
+  const handlePickPhotoFromComputer = useCallback(async () => {
+    if (typeof window.api?.pickQueryPhoto !== 'function') return
+    setPhotoSearchError(null)
+    try {
+      const picked = await window.api.pickQueryPhoto()
+      if (picked.canceled || !picked.queryToken || !picked.fileName) {
+        return
+      }
+      setPhotoSimilarityTarget({
+        kind: 'external',
+        queryToken: picked.queryToken,
+        fileName: picked.fileName,
+        previewDataUrl: picked.previewDataUrl
+      })
+      setCurrentTab('photos')
+      setIsMobileNavOpen(false)
+      void notifyTab('photos')
+    } catch (err) {
+      setPhotoSearchError(
+        err instanceof Error ? err.message : 'Could not open that photo for search.'
+      )
+    }
+  }, [notifyTab])
 
   // Close mobile drawer only when viewport transitions from mobile to desktop
   const prevMobileRef = useRef(isMobileViewport)
@@ -104,6 +146,11 @@ export function App() {
             unifiedSearch.clearSearch()
           }}
           hasActiveUnifiedSearch={unifiedSearch.hasActiveSearch}
+          onPickPhotoFromComputer={() => void handlePickPhotoFromComputer()}
+          onOpenLibraryPhotoPicker={() => {
+            setPhotoSearchError(null)
+            setIsLibraryPhotoPickerOpen(true)
+          }}
           searchInputRef={headerSearchInputRef}
           state={state}
           currentTab={currentTab}
@@ -147,9 +194,26 @@ export function App() {
             state.vaultStatus.sourceCount === 0 && (
               <EmptyState currentTab={currentTab} scanJobsProps={scanPanelProps} />
             )}
+          {photoSearchError && (
+            <div className="notice notice-error" role="alert">
+              <span>{photoSearchError}</span>
+            </div>
+          )}
           {state.phase === 'ready' &&
             state.vaultStatus.sourceCount > 0 &&
-            currentTab === 'photos' && <PhotosPanel scanJobs={scanPanelProps} />}
+            currentTab === 'photos' && (
+              <PhotosPanel
+                scanJobs={scanPanelProps}
+                similarityTarget={photoSimilarityTarget}
+                onFindSimilarPhoto={handleFindSimilarPhoto}
+                onClearSimilarityTarget={() => setPhotoSimilarityTarget(null)}
+                onPickPhotoFromComputer={() => void handlePickPhotoFromComputer()}
+                onOpenLibraryPhotoPicker={() => {
+                  setPhotoSearchError(null)
+                  setIsLibraryPhotoPickerOpen(true)
+                }}
+              />
+            )}
           {state.phase === 'ready' &&
             state.vaultStatus.sourceCount > 0 &&
             currentTab === 'documents' && <DocumentsPanel scanJobs={scanPanelProps} />}
@@ -158,19 +222,16 @@ export function App() {
             currentTab === 'duplicates' && <DuplicateReviewPanel />}
           {state.phase === 'ready' &&
             state.vaultStatus.sourceCount > 0 &&
-            currentTab === 'review' && <VaultImportPanel />}
-          {state.phase === 'ready' &&
-            state.vaultStatus.sourceCount > 0 &&
             currentTab !== 'photos' &&
             currentTab !== 'documents' &&
             currentTab !== 'duplicates' &&
-            currentTab !== 'review' &&
             currentTab !== 'backup' &&
             (unifiedSearch.hasActiveSearch ? (
               <UnifiedSearchPanel
                 search={unifiedSearch}
                 isMobileViewport={isMobileViewport}
                 onNavigateTab={selectTab}
+                onFindSimilarPhoto={handleFindSimilarPhoto}
               />
             ) : (
               <div className="catalog-populated-view">
@@ -188,6 +249,11 @@ export function App() {
             ))}
         </div>
       </main>
+      <LibraryPhotoPickerModal
+        open={isLibraryPhotoPickerOpen}
+        onClose={() => setIsLibraryPhotoPickerOpen(false)}
+        onSelectPhoto={handleFindSimilarPhoto}
+      />
     </div>
   )
 }

@@ -359,6 +359,7 @@ async function main() {
         'pausePhotoMetadataExtraction',
         'pauseScan',
         'pauseSemanticIndexing',
+        'pickQueryPhoto',
         'prepareVideoPlayback',
         'reconcileJournal',
         'reconcileSimilarity',
@@ -378,6 +379,7 @@ async function main() {
         'resumeSemanticIndexing',
         'resumeSimilarityAnalysis',
         'revokeVideoPlaybackToken',
+        'searchByPhoto',
         'searchDocumentsSemantic',
         'searchPhotosMetadataAware',
         'searchPhotosSemantic',
@@ -443,14 +445,7 @@ async function main() {
       fail(`empty heading was ${dom.emptyHeading}`)
     if (
       JSON.stringify(dom.navigation) !==
-      JSON.stringify([
-        'All Items',
-        'Photos',
-        'Documents',
-        'Similar photos',
-        'Duplicate files',
-        'Backup & Restore'
-      ])
+      JSON.stringify(['All Items', 'Photos', 'Documents', 'Duplicate files', 'Backup & Restore'])
     ) {
       fail(`navigation was ${JSON.stringify(dom.navigation)}`)
     }

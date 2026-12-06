@@ -10,6 +10,7 @@ import {
 import type { BridgeState } from '../hooks/useVaultApi'
 import type { ThemeMode } from '../hooks/useTheme'
 import type { NavigationTab } from '../../../shared/validation/ipc-schemas'
+import { SearchByPhotoButton } from './SearchByPhotoButton'
 
 interface HeaderProps {
   searchQuery: string
@@ -17,6 +18,8 @@ interface HeaderProps {
   onSearchSubmit?: (query: string) => void
   onClearSearch?: () => void
   hasActiveUnifiedSearch?: boolean
+  onPickPhotoFromComputer?: () => void
+  onOpenLibraryPhotoPicker?: () => void
   searchInputRef?: RefObject<HTMLInputElement | null>
   state: BridgeState
   currentTab?: NavigationTab
@@ -46,6 +49,8 @@ export function Header({
   onSearchSubmit,
   onClearSearch,
   hasActiveUnifiedSearch = false,
+  onPickPhotoFromComputer,
+  onOpenLibraryPhotoPicker,
   searchInputRef,
   state,
   currentTab,
@@ -156,6 +161,14 @@ export function Header({
               >
                 <X size={15} aria-hidden="true" />
               </button>
+            )}
+            {onPickPhotoFromComputer && onOpenLibraryPhotoPicker && (
+              <SearchByPhotoButton
+                disabled={!searchAvailable}
+                onPickFromComputer={onPickPhotoFromComputer}
+                onPickFromLibrary={onOpenLibraryPhotoPicker}
+                testId="search-with-photo-btn"
+              />
             )}
             <span id="search-help" className="visually-hidden">
               {searchAvailable

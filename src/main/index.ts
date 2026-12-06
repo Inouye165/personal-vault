@@ -529,6 +529,7 @@ if (!app.requestSingleInstanceLock()) {
       semanticSearchCoordinator = new SemanticSearchCoordinator({
         catalog,
         modelManager: semanticModelManager,
+        thumbnailCoordinator,
         maxAppLiveWorkers: 3,
         workerBudget: appWorkerBudget,
         tryReleaseExternalIdleWorker: () => tryReleaseExternalIdleWorker('semantic-search')

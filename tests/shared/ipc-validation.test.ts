@@ -9,6 +9,9 @@ import {
   JobIdRequestSchema,
   SelectRootsResponseSchema,
   JobActionResponseSchema,
+  PickQueryPhotoResponseSchema,
+  SearchByPhotoRequestSchema,
+  SearchByPhotoResponseSchema,
   validatePayload
 } from '../../src/shared/validation/ipc-schemas.js'
 
@@ -53,7 +56,7 @@ describe('IPC Boundary Schemas and Runtime Validation', () => {
   })
 
   describe('NavigationTabSchema', () => {
-    const expectedTabs = ['all', 'photos', 'documents', 'review', 'duplicates'] as const
+    const expectedTabs = ['all', 'photos', 'documents', 'duplicates', 'backup'] as const
 
     it('accepts every designated Personal Vault tab', () => {
       for (const tab of expectedTabs) {
@@ -63,7 +66,7 @@ describe('IPC Boundary Schemas and Runtime Validation', () => {
     })
 
     it('rejects arbitrary or unsupported navigation routes', () => {
-      const invalidTabs = ['settings', 'cloud', 'trash', '', 123]
+      const invalidTabs = ['review', 'settings', 'cloud', 'trash', '', 123]
       for (const tab of invalidTabs) {
         const res = validatePayload(NavigationTabSchema, tab)
         expect(res.success).toBe(false)
@@ -206,6 +209,71 @@ describe('IPC Boundary Schemas and Runtime Validation', () => {
     it('accepts valid directory selection response', () => {
       const valid = { cancelled: false, rootPaths: ['D:/photos'] }
       expect(validatePayload(SelectRootsResponseSchema, valid).success).toBe(true)
+    })
+  })
+
+  describe('PickQueryPhotoResponseSchema & SearchByPhoto schemas', () => {
+    it('validates canceled and selected query photo responses without exposing paths', () => {
+      expect(
+        validatePayload(PickQueryPhotoResponseSchema, {
+          canceled: true,
+          queryToken: null,
+          fileName: null,
+          previewDataUrl: null
+        }).success
+      ).toBe(true)
+      expect(
+        validatePayload(PickQueryPhotoResponseSchema, {
+          canceled: false,
+          queryToken: 'tok-123',
+          fileName: 'IMG_2041.jpg',
+          previewDataUrl: 'data:image/jpeg;base64,ZmFrZQ=='
+        }).success
+      ).toBe(true)
+    })
+
+    it('validates library and external SearchByPhoto requests and rejects empty tokens', () => {
+      expect(
+        validatePayload(SearchByPhotoRequestSchema, {
+          source: { kind: 'library', fileLocationId: 42 },
+          limit: 20,
+          offset: 0
+        }).success
+      ).toBe(true)
+      expect(
+        validatePayload(SearchByPhotoRequestSchema, {
+          source: { kind: 'external', queryToken: 'tok-123' },
+          limit: 20,
+          offset: 0
+        }).success
+      ).toBe(true)
+      expect(
+        validatePayload(SearchByPhotoRequestSchema, {
+          source: { kind: 'external', queryToken: '' }
+        }).success
+      ).toBe(false)
+    })
+
+    it('validates SearchByPhotoResponse payload', () => {
+      const valid = {
+        items: [],
+        totalMatched: 0,
+        eligibleCount: 0,
+        unindexedCount: 0,
+        staleCount: 0,
+        corruptCount: 0,
+        offset: 0,
+        limit: 20,
+        hasMore: false,
+        queryLatencyMs: 5,
+        modelStatus: 'unprovisioned',
+        reference: {
+          kind: 'external',
+          fileName: 'IMG_2041.jpg',
+          previewDataUrl: 'data:image/jpeg;base64,ZmFrZQ=='
+        }
+      }
+      expect(validatePayload(SearchByPhotoResponseSchema, valid).success).toBe(true)
     })
   })
 })

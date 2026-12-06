@@ -76,6 +76,8 @@ export const IPC_CHANNELS = {
   METADATA_GET_ATTENTION_ITEMS: 'metadata:get-attention-items',
   SEMANTIC_SEARCH_PHOTOS: 'semantic:search-photos',
   SEMANTIC_SEARCH_CANCEL: 'semantic:search-cancel',
+  SEMANTIC_PICK_QUERY_PHOTO: 'semantic:pick-query-photo',
+  SEMANTIC_SEARCH_BY_PHOTO: 'semantic:search-by-photo',
   DOCUMENTS_GET_PAGE: 'documents:get-page',
   DOCUMENTS_GET_DETAIL: 'documents:get-detail',
   DOCUMENTS_OPEN: 'documents:open',

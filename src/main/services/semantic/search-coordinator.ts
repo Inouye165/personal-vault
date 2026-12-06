@@ -6,14 +6,20 @@
  * query validation, model status checks, and photo record hydration.
  */
 
+import { statSync } from 'node:fs'
+import { dirname, resolve } from 'node:path'
 import { Worker } from 'node:worker_threads'
-import { resolve } from 'node:path'
 import type { CatalogDatabase } from '../catalog/database'
+import type { QueryFileLocationsOptions } from '../catalog/types'
 import type { SemanticModelManager } from './model-manager'
+import type { ThumbnailCoordinator } from '../thumbnails/coordinator'
 import { isObservationTimestampMatching } from './vector'
 import { resolveMainWorkerScriptPath } from '../worker-path'
 import { AppWorkerBudget, type WorkerBudgetReservation } from '../worker-budget'
 import type {
+  SearchByPhotoReference,
+  SearchByPhotoRequest,
+  SearchByPhotoResponse,
   SemanticSearchRequest,
   SemanticSearchResponse,
   SemanticSearchResultItem
@@ -56,6 +62,7 @@ export function resolveSearchWorkerScriptPath(customPath?: string): string {
 export interface SemanticSearchCoordinatorOptions {
   readonly catalog: CatalogDatabase
   readonly modelManager: SemanticModelManager
+  readonly thumbnailCoordinator?: ThumbnailCoordinator
   readonly workerScriptPath?: string
   readonly requestTimeoutMs?: number
   readonly idleTimeoutMs?: number
@@ -64,6 +71,12 @@ export interface SemanticSearchCoordinatorOptions {
   readonly getExternalLiveWorkers?: () => number
   readonly tryReleaseExternalIdleWorker?: () => Promise<boolean>
   readonly workerBudget?: AppWorkerBudget
+}
+
+export interface ExternalQueryPhotoEntry {
+  readonly filePath: string
+  readonly fileName: string
+  readonly previewDataUrl: string | null
 }
 
 interface WorkerRankedItem {
@@ -140,6 +153,7 @@ function computeQueryKey(queryText: string, request: SemanticSearchRequest): str
 export class SemanticSearchCoordinator {
   private readonly catalog: CatalogDatabase
   private readonly modelManager: SemanticModelManager
+  private readonly thumbnailCoordinator?: ThumbnailCoordinator
   private readonly workerScriptPath?: string
   private readonly requestTimeoutMs: number
   private readonly idleTimeoutMs: number
@@ -172,6 +186,7 @@ export class SemanticSearchCoordinator {
   constructor(options: SemanticSearchCoordinatorOptions) {
     this.catalog = options.catalog
     this.modelManager = options.modelManager
+    this.thumbnailCoordinator = options.thumbnailCoordinator
     this.workerScriptPath = options.workerScriptPath
     this.requestTimeoutMs = options.requestTimeoutMs ?? 15_000
     this.idleTimeoutMs = Math.max(1, options.idleTimeoutMs ?? 30_000)
@@ -697,34 +712,7 @@ export class SemanticSearchCoordinator {
 
       // 3. Query Generation Management
       const queryKey = computeQueryKey(queryText, request)
-      let requestGen: number
-
-      if (this.activeQueryKey !== queryKey) {
-        // New query generation!
-        this.currentQueryGeneration++
-        this.activeQueryKey = queryKey
-        this.cachedEmbeddingResult = null
-        this.embeddingInFlightPromise = null
-        requestGen = this.currentQueryGeneration
-
-        // Check whether the worker was actively busy BEFORE deleting old request entries
-        let hadOlderActiveWork = false
-        for (const [id, req] of this.activeRequests.entries()) {
-          if (req.generation < requestGen) {
-            hadOlderActiveWork = true
-            clearTimeout(req.timer)
-            this.activeRequests.delete(id)
-            req.reject(new SearchCancelledError('Search superseded by a newer query'))
-          }
-        }
-
-        // Terminate busy worker immediately to free CPU for the new query
-        if (this.worker && hadOlderActiveWork) {
-          this.terminateWorker(this.worker)
-        }
-      } else {
-        requestGen = this.currentQueryGeneration
-      }
+      const requestGen = this.advanceQueryGeneration(queryKey)
 
       // 4. Obtain query vector off main thread (deduplicating concurrent page requests)
       const embedding = await this.getOrEmbedQuery(modelDir, queryText, requestGen)
@@ -734,230 +722,40 @@ export class SemanticSearchCoordinator {
         throw new SearchCancelledError('Search superseded by a newer query')
       }
 
-      const executeSearchDbOnWorker = async (): Promise<{
-        rankedItems: readonly WorkerRankedItem[]
-        totalMatched: number
-        eligibleCount: number
-        unindexedCount: number
-        staleCount: number
-        corruptCount: number
-        offset: number
-        limit: number
-        hasMore: boolean
-        queryLatencyMs: number
-      }> => {
-        const worker = await this.ensureWorker(requestGen)
-        if (requestGen !== this.currentQueryGeneration || this.isShuttingDown) {
-          throw new SearchCancelledError('Search superseded before worker search')
-        }
-
-        const messageId = this.nextMessageId++
-        const catalogPath = this.catalog.getCatalogPath()
-
-        const searchDbPromise = new Promise<{
-          rankedItems: readonly WorkerRankedItem[]
-          totalMatched: number
-          eligibleCount: number
-          unindexedCount: number
-          staleCount: number
-          corruptCount: number
-          offset: number
-          limit: number
-          hasMore: boolean
-          queryLatencyMs: number
-        }>((resolvePromise, rejectPromise) => {
-          const timer = setTimeout(() => {
-            this.activeRequests.delete(messageId)
-            if (this.worker === worker) {
-              this.terminateWorker(worker)
-            }
-            rejectPromise(new SearchTimeoutError(`Search request ${messageId} timed out`))
-          }, this.requestTimeoutMs)
-
-          this.activeRequests.set(messageId, {
-            id: messageId,
-            generation: requestGen,
-            resolve: (res) => {
-              resolvePromise({
-                rankedItems: res.rankedItems ?? [],
-                totalMatched: res.totalMatched ?? 0,
-                eligibleCount: res.eligibleCount ?? 0,
-                unindexedCount: res.unindexedCount ?? 0,
-                staleCount: res.staleCount ?? 0,
-                corruptCount: res.corruptCount ?? 0,
-                offset: res.offset ?? offset,
-                limit: res.limit ?? limit,
-                hasMore: res.hasMore ?? false,
-                queryLatencyMs: res.queryLatencyMs ?? 0
-              })
-            },
-            reject: rejectPromise,
-            timer
-          })
-        })
-
-        worker.postMessage({
-          id: messageId,
-          action: 'search_database',
-          catalogPath,
-          queryVector: embedding.vector,
-          filters: {
-            category: 'photo',
-            ratingFilter: request.ratingFilter,
-            flagFilter: request.flagFilter,
-            collectionId: request.collectionId,
-            captureDateFrom: request.captureDateFrom,
-            captureDateTo: request.captureDateTo,
-            captureMonth: request.captureMonth,
-            captureDay: request.captureDay,
-            includeUnknownCaptureDate: request.includeUnknownCaptureDate,
-            gpsBounds: request.gpsBounds,
-            userPlaceId: request.userPlaceId,
-            userPlaceLabel: request.userPlaceLabel,
-            cameraNormalized: request.cameraNormalized,
-            onlyUnknownCamera: request.onlyUnknownCamera,
-            lensNormalized: request.lensNormalized,
-            onlyUnknownLens: request.onlyUnknownLens,
-            minWidthPx: request.minWidthPx,
-            minHeightPx: request.minHeightPx,
-            includeUnknownDimensions: request.includeUnknownDimensions,
-            fileTypeBasis: request.fileTypeBasis,
-            fileTypeValue: request.fileTypeValue,
-            onlyUnknownDetectedFormat: request.onlyUnknownDetectedFormat
-          },
-          limit,
-          offset,
-          minScore
-        })
-
-        return await searchDbPromise
-      }
-
-      const runSearchDatabasePass = (): Promise<{
-        rankedItems: readonly WorkerRankedItem[]
-        totalMatched: number
-        eligibleCount: number
-        unindexedCount: number
-        staleCount: number
-        corruptCount: number
-        offset: number
-        limit: number
-        hasMore: boolean
-        queryLatencyMs: number
-      }> => {
-        const next = this.searchDbQueue.then(async () => {
-          if (requestGen !== this.currentQueryGeneration || this.isShuttingDown) {
-            throw new SearchCancelledError('Search superseded while queued')
-          }
-          return await executeSearchDbOnWorker()
-        })
-        this.searchDbQueue = next.then(
-          () => undefined,
-          () => undefined
-        )
-        return next
-      }
-
-      const hydrateAndRevalidate = (
-        rankedItems: readonly WorkerRankedItem[]
-      ): { items: SemanticSearchResultItem[]; droppedStaleCount: number } => {
-        const hydrated: SemanticSearchResultItem[] = []
-        let droppedStaleCount = 0
-
-        for (let i = 0; i < rankedItems.length; i++) {
-          const match = rankedItems[i]
-          if (!match) continue
-
-          const photo = this.catalog.getFileLocationById(match.fileLocationId)
-          if (!photo || photo.category !== 'photo' || photo.discoveryObservationId <= 0) {
-            droppedStaleCount++
-            continue
-          }
-
-          // Revalidate scored observation/content identity against current catalog state
-          const obsMatches =
-            match.discoveryObservationId === undefined ||
-            match.discoveryObservationId === photo.discoveryObservationId
-          const sizeMatches =
-            match.observedByteSize === undefined || match.observedByteSize === photo.byteSize
-          const mtimeMatches =
-            match.observedMtimeMs === undefined ||
-            isObservationTimestampMatching(match.observedMtimeMs, photo.filesystemMtimeMs)
-          const hashMatches =
-            match.contentSha256 === undefined ||
-            photo.activeHash === null ||
-            match.contentSha256.toLowerCase() === photo.activeHash.toLowerCase()
-
-          if (!obsMatches || !sizeMatches || !mtimeMatches || !hashMatches) {
-            droppedStaleCount++
-            continue
-          }
-
-          hydrated.push({
-            photo: {
-              id: photo.id,
-              sourceId: photo.sourceId,
-              originalPath: photo.originalPath,
-              fileName: photo.fileName,
-              extension: photo.extension,
-              category: 'photo',
-              mediaKind: photo.mediaKind ?? 'photo',
-              discoveryObservationId: photo.discoveryObservationId,
-              byteSize: photo.byteSize,
-              filesystemBirthtimeMs: photo.filesystemBirthtimeMs,
-              filesystemMtimeMs: photo.filesystemMtimeMs,
-              inferredCaptureTimeMs: photo.inferredCaptureTimeMs,
-              firstDiscoveredAtMs: photo.firstDiscoveredAtMs,
-              lastSeenAtMs: photo.lastSeenAtMs,
-              activeHash: photo.activeHash,
-              activeHashVerifiedAtMs: photo.activeHashVerifiedAtMs,
-              rating: photo.rating ?? null,
-              flag: photo.flag ?? 'none',
-              annotationVersion: photo.annotationVersion ?? 0
-            },
-            score: match.score,
-            rank: offset + hydrated.length + 1
-          })
-        }
-
-        return { items: hydrated, droppedStaleCount }
-      }
-
-      let workerResult = await runSearchDatabasePass()
-
-      if (requestGen !== this.currentQueryGeneration || this.isShuttingDown) {
-        throw new SearchCancelledError('Search superseded by a newer query')
-      }
-
-      let { items, droppedStaleCount } = hydrateAndRevalidate(workerResult.rankedItems)
-
-      // If catalog mutated between worker scoring and hydration, re-score once against updated catalog
-      if (droppedStaleCount > 0) {
-        workerResult = await runSearchDatabasePass()
-        if (requestGen !== this.currentQueryGeneration || this.isShuttingDown) {
-          throw new SearchCancelledError('Search superseded by a newer query')
-        }
-        const rehydrated = hydrateAndRevalidate(workerResult.rankedItems)
-        items = rehydrated.items
-        droppedStaleCount = rehydrated.droppedStaleCount
-      }
-
-      const reconciledTotalMatched = Math.max(0, workerResult.totalMatched - droppedStaleCount)
-      const reconciledEligibleCount = Math.max(0, workerResult.eligibleCount - droppedStaleCount)
-      const reconciledStaleCount = workerResult.staleCount + droppedStaleCount
-      const reconciledHasMore =
-        offset + items.length < reconciledTotalMatched && workerResult.hasMore
+      const dbRes = await this.runVectorDatabaseSearch({
+        queryVector: embedding.vector,
+        filters: {
+          category: 'photo',
+          ratingFilter: request.ratingFilter,
+          flagFilter: request.flagFilter,
+          collectionId: request.collectionId,
+          captureDateFrom: request.captureDateFrom,
+          captureDateTo: request.captureDateTo,
+          captureMonth: request.captureMonth,
+          captureDay: request.captureDay,
+          includeUnknownCaptureDate: request.includeUnknownCaptureDate,
+          gpsBounds: request.gpsBounds,
+          userPlaceId: request.userPlaceId,
+          userPlaceLabel: request.userPlaceLabel,
+          cameraNormalized: request.cameraNormalized,
+          onlyUnknownCamera: request.onlyUnknownCamera,
+          lensNormalized: request.lensNormalized,
+          onlyUnknownLens: request.onlyUnknownLens,
+          minWidthPx: request.minWidthPx,
+          minHeightPx: request.minHeightPx,
+          includeUnknownDimensions: request.includeUnknownDimensions,
+          fileTypeBasis: request.fileTypeBasis,
+          fileTypeValue: request.fileTypeValue,
+          onlyUnknownDetectedFormat: request.onlyUnknownDetectedFormat
+        },
+        limit,
+        offset,
+        minScore,
+        requestGen
+      })
 
       return {
-        items,
-        totalMatched: reconciledTotalMatched,
-        eligibleCount: reconciledEligibleCount,
-        unindexedCount: workerResult.unindexedCount,
-        staleCount: reconciledStaleCount,
-        corruptCount: workerResult.corruptCount,
-        offset,
-        limit,
-        hasMore: reconciledHasMore,
+        ...dbRes,
         queryLatencyMs: performance.now() - t0,
         truncated: embedding.truncated,
         tokenCount: embedding.tokenCount,
@@ -973,6 +771,447 @@ export class SemanticSearchCoordinator {
       ) {
         this.scheduleIdleTimer()
       }
+    }
+  }
+
+  public async searchByPhoto(
+    request: SearchByPhotoRequest,
+    resolveExternalToken?: (token: string) => ExternalQueryPhotoEntry | null
+  ): Promise<SearchByPhotoResponse> {
+    const t0 = performance.now()
+    const limit = Math.min(Math.max(1, request.limit ?? 24), 100)
+    const offset = Math.max(0, request.offset ?? 0)
+    const minScore = request.minScore ?? 0.0
+
+    let reference: SearchByPhotoReference
+    let libraryPhoto: ReturnType<CatalogDatabase['getFileLocationById']> = null
+    let externalEntry: ExternalQueryPhotoEntry | null = null
+
+    if (request.source.kind === 'library') {
+      libraryPhoto = this.catalog.getFileLocationById(request.source.fileLocationId)
+      if (!libraryPhoto || libraryPhoto.category !== 'photo') {
+        throw new Error('Selected photo was not found in your library.')
+      }
+      reference = {
+        kind: 'library',
+        fileLocationId: libraryPhoto.id,
+        fileName: libraryPhoto.fileName
+      }
+    } else {
+      externalEntry = resolveExternalToken?.(request.source.queryToken) ?? null
+      if (!externalEntry) {
+        throw new Error('The selected photo is no longer available. Please pick it again.')
+      }
+      reference = {
+        kind: 'external',
+        fileName: externalEntry.fileName,
+        previewDataUrl: externalEntry.previewDataUrl
+      }
+    }
+
+    const modelStatus = this.modelManager.getStatus()
+    const modelDir = this.modelManager.getActiveModelInstallDir()
+    if (modelStatus.state !== 'ready' || !modelDir) {
+      const page = this.catalog.queryFileLocations({ category: 'photo' })
+      return {
+        items: [],
+        totalMatched: 0,
+        eligibleCount: 0,
+        unindexedCount: page.totalCount,
+        staleCount: 0,
+        corruptCount: 0,
+        offset,
+        limit,
+        hasMore: false,
+        queryLatencyMs: performance.now() - t0,
+        modelStatus:
+          modelStatus.state === 'missing'
+            ? 'unprovisioned'
+            : modelStatus.state === 'error'
+              ? 'error'
+              : 'corrupt',
+        reference
+      }
+    }
+
+    if (this.activeSearchCalls >= this.maxPendingRequests) {
+      throw new SearchOverloadError(
+        `Concurrent semantic search capacity exceeded (limit: ${this.maxPendingRequests})`
+      )
+    }
+
+    this.clearIdleTimer()
+    this.activeSearchCalls++
+    try {
+      const queryKey =
+        request.source.kind === 'library'
+          ? `photo:library:${request.source.fileLocationId}`
+          : `photo:external:${request.source.queryToken}`
+      const requestGen = this.advanceQueryGeneration(queryKey)
+
+      let queryVector: Float32Array | null = null
+      if (libraryPhoto) {
+        const cached = this.catalog.getPhotoSemanticEmbedding(
+          libraryPhoto.id,
+          modelStatus.modelId,
+          modelStatus.preprocessingVersion
+        )
+        if (
+          cached &&
+          cached.isCurrent &&
+          cached.discoveryObservationId === libraryPhoto.discoveryObservationId &&
+          cached.modelCommit === modelStatus.modelCommit &&
+          cached.modelManifestSha256.toLowerCase() === modelStatus.modelManifestSha256.toLowerCase()
+        ) {
+          queryVector = cached.vector
+        } else {
+          queryVector = await this.computeImageQueryVector({
+            locationId: libraryPhoto.id,
+            sourcePath: libraryPhoto.originalPath,
+            expectedByteSize: libraryPhoto.byteSize,
+            expectedMtimeMs: libraryPhoto.filesystemMtimeMs,
+            modelInstallDir: modelDir
+          })
+        }
+      } else if (externalEntry) {
+        const st = statSync(externalEntry.filePath)
+        if (!st.isFile()) {
+          throw new Error('Selected path is not a readable image file.')
+        }
+        queryVector = await this.computeImageQueryVector({
+          locationId: -1,
+          sourcePath: externalEntry.filePath,
+          expectedByteSize: st.size,
+          expectedMtimeMs: st.mtimeMs,
+          modelInstallDir: modelDir,
+          approvedRootsOverride: [dirname(externalEntry.filePath)]
+        })
+      }
+
+      if (!queryVector) {
+        throw new Error('Could not compute an image signature for that photo.')
+      }
+
+      if (requestGen !== this.currentQueryGeneration || this.isShuttingDown) {
+        throw new SearchCancelledError('Search superseded by a newer query')
+      }
+
+      const filters: QueryFileLocationsOptions =
+        request.source.kind === 'library'
+          ? { category: 'photo', excludeFileLocationId: request.source.fileLocationId }
+          : { category: 'photo' }
+
+      const dbRes = await this.runVectorDatabaseSearch({
+        queryVector,
+        filters,
+        limit,
+        offset,
+        minScore,
+        requestGen
+      })
+
+      return {
+        ...dbRes,
+        queryLatencyMs: performance.now() - t0,
+        modelStatus: 'ready',
+        reference
+      }
+    } finally {
+      this.activeSearchCalls = Math.max(0, this.activeSearchCalls - 1)
+      if (
+        this.activeSearchCalls === 0 &&
+        this.activeRequests.size === 0 &&
+        this.worker &&
+        !this.isShuttingDown
+      ) {
+        this.scheduleIdleTimer()
+      }
+    }
+  }
+
+  private async computeImageQueryVector(params: {
+    locationId: number
+    sourcePath: string
+    expectedByteSize: number
+    expectedMtimeMs: number | null
+    modelInstallDir: string
+    approvedRootsOverride?: readonly string[]
+  }): Promise<Float32Array> {
+    if (!this.thumbnailCoordinator) {
+      throw new Error('Image analysis worker is unavailable.')
+    }
+    const embedRes = await this.thumbnailCoordinator.requestSemanticEmbedding({
+      locationId: params.locationId,
+      sourcePath: params.sourcePath,
+      expectedByteSize: params.expectedByteSize,
+      expectedMtimeMs: params.expectedMtimeMs,
+      modelInstallDir: params.modelInstallDir,
+      priority: 'normal',
+      approvedRootsOverride: params.approvedRootsOverride
+    })
+    if (embedRes.status !== 'ready') {
+      if (embedRes.status === 'error' && embedRes.code === 'QUEUE_FULL') {
+        throw new SearchOverloadError(
+          'Photo similarity search is temporarily busy. Please try again in a moment.'
+        )
+      }
+      throw new Error(
+        embedRes.status === 'error'
+          ? embedRes.message
+          : embedRes.status === 'unsupported'
+            ? embedRes.reason
+            : 'Could not read the selected photo.'
+      )
+    }
+    return embedRes.vector
+  }
+
+  private advanceQueryGeneration(queryKey: string): number {
+    if (this.activeQueryKey === queryKey) {
+      return this.currentQueryGeneration
+    }
+
+    this.currentQueryGeneration++
+    this.activeQueryKey = queryKey
+    this.cachedEmbeddingResult = null
+    this.embeddingInFlightPromise = null
+    const requestGen = this.currentQueryGeneration
+
+    let hadOlderActiveWork = false
+    for (const [id, req] of this.activeRequests.entries()) {
+      if (req.generation < requestGen) {
+        hadOlderActiveWork = true
+        clearTimeout(req.timer)
+        this.activeRequests.delete(id)
+        req.reject(new SearchCancelledError('Search superseded by a newer query'))
+      }
+    }
+
+    if (this.worker && hadOlderActiveWork) {
+      this.terminateWorker(this.worker)
+    }
+
+    return requestGen
+  }
+
+  private async runVectorDatabaseSearch(params: {
+    readonly queryVector: Float32Array
+    readonly filters: QueryFileLocationsOptions
+    readonly limit: number
+    readonly offset: number
+    readonly minScore: number
+    readonly requestGen: number
+  }): Promise<{
+    items: SemanticSearchResultItem[]
+    totalMatched: number
+    eligibleCount: number
+    unindexedCount: number
+    staleCount: number
+    corruptCount: number
+    offset: number
+    limit: number
+    hasMore: boolean
+  }> {
+    const { queryVector, filters, limit, offset, minScore, requestGen } = params
+
+    const executeSearchDbOnWorker = async (): Promise<{
+      rankedItems: readonly WorkerRankedItem[]
+      totalMatched: number
+      eligibleCount: number
+      unindexedCount: number
+      staleCount: number
+      corruptCount: number
+      offset: number
+      limit: number
+      hasMore: boolean
+      queryLatencyMs: number
+    }> => {
+      const worker = await this.ensureWorker(requestGen)
+      if (requestGen !== this.currentQueryGeneration || this.isShuttingDown) {
+        throw new SearchCancelledError('Search superseded before worker search')
+      }
+
+      const messageId = this.nextMessageId++
+      const catalogPath = this.catalog.getCatalogPath()
+
+      const searchDbPromise = new Promise<{
+        rankedItems: readonly WorkerRankedItem[]
+        totalMatched: number
+        eligibleCount: number
+        unindexedCount: number
+        staleCount: number
+        corruptCount: number
+        offset: number
+        limit: number
+        hasMore: boolean
+        queryLatencyMs: number
+      }>((resolvePromise, rejectPromise) => {
+        const timer = setTimeout(() => {
+          this.activeRequests.delete(messageId)
+          if (this.worker === worker) {
+            this.terminateWorker(worker)
+          }
+          rejectPromise(new SearchTimeoutError(`Search request ${messageId} timed out`))
+        }, this.requestTimeoutMs)
+
+        this.activeRequests.set(messageId, {
+          id: messageId,
+          generation: requestGen,
+          resolve: (res) => {
+            resolvePromise({
+              rankedItems: res.rankedItems ?? [],
+              totalMatched: res.totalMatched ?? 0,
+              eligibleCount: res.eligibleCount ?? 0,
+              unindexedCount: res.unindexedCount ?? 0,
+              staleCount: res.staleCount ?? 0,
+              corruptCount: res.corruptCount ?? 0,
+              offset: res.offset ?? offset,
+              limit: res.limit ?? limit,
+              hasMore: res.hasMore ?? false,
+              queryLatencyMs: res.queryLatencyMs ?? 0
+            })
+          },
+          reject: rejectPromise,
+          timer
+        })
+      })
+
+      worker.postMessage({
+        id: messageId,
+        action: 'search_database',
+        catalogPath,
+        queryVector,
+        filters,
+        limit,
+        offset,
+        minScore
+      })
+
+      return await searchDbPromise
+    }
+
+    const runSearchDatabasePass = (): Promise<{
+      rankedItems: readonly WorkerRankedItem[]
+      totalMatched: number
+      eligibleCount: number
+      unindexedCount: number
+      staleCount: number
+      corruptCount: number
+      offset: number
+      limit: number
+      hasMore: boolean
+      queryLatencyMs: number
+    }> => {
+      const next = this.searchDbQueue.then(async () => {
+        if (requestGen !== this.currentQueryGeneration || this.isShuttingDown) {
+          throw new SearchCancelledError('Search superseded while queued')
+        }
+        return await executeSearchDbOnWorker()
+      })
+      this.searchDbQueue = next.then(
+        () => undefined,
+        () => undefined
+      )
+      return next
+    }
+
+    const hydrateAndRevalidate = (
+      rankedItems: readonly WorkerRankedItem[]
+    ): { items: SemanticSearchResultItem[]; droppedStaleCount: number } => {
+      const hydrated: SemanticSearchResultItem[] = []
+      let droppedStaleCount = 0
+
+      for (let i = 0; i < rankedItems.length; i++) {
+        const match = rankedItems[i]
+        if (!match) continue
+
+        const photo = this.catalog.getFileLocationById(match.fileLocationId)
+        if (!photo || photo.category !== 'photo' || photo.discoveryObservationId <= 0) {
+          droppedStaleCount++
+          continue
+        }
+
+        const obsMatches =
+          match.discoveryObservationId === undefined ||
+          match.discoveryObservationId === photo.discoveryObservationId
+        const sizeMatches =
+          match.observedByteSize === undefined || match.observedByteSize === photo.byteSize
+        const mtimeMatches =
+          match.observedMtimeMs === undefined ||
+          isObservationTimestampMatching(match.observedMtimeMs, photo.filesystemMtimeMs)
+        const hashMatches =
+          match.contentSha256 === undefined ||
+          photo.activeHash === null ||
+          match.contentSha256.toLowerCase() === photo.activeHash.toLowerCase()
+
+        if (!obsMatches || !sizeMatches || !mtimeMatches || !hashMatches) {
+          droppedStaleCount++
+          continue
+        }
+
+        hydrated.push({
+          photo: {
+            id: photo.id,
+            sourceId: photo.sourceId,
+            originalPath: photo.originalPath,
+            fileName: photo.fileName,
+            extension: photo.extension,
+            category: 'photo',
+            mediaKind: photo.mediaKind ?? 'photo',
+            discoveryObservationId: photo.discoveryObservationId,
+            byteSize: photo.byteSize,
+            filesystemBirthtimeMs: photo.filesystemBirthtimeMs,
+            filesystemMtimeMs: photo.filesystemMtimeMs,
+            inferredCaptureTimeMs: photo.inferredCaptureTimeMs,
+            firstDiscoveredAtMs: photo.firstDiscoveredAtMs,
+            lastSeenAtMs: photo.lastSeenAtMs,
+            activeHash: photo.activeHash,
+            activeHashVerifiedAtMs: photo.activeHashVerifiedAtMs,
+            rating: photo.rating ?? null,
+            flag: photo.flag ?? 'none',
+            annotationVersion: photo.annotationVersion ?? 0
+          },
+          score: match.score,
+          rank: offset + hydrated.length + 1
+        })
+      }
+
+      return { items: hydrated, droppedStaleCount }
+    }
+
+    let workerResult = await runSearchDatabasePass()
+
+    if (requestGen !== this.currentQueryGeneration || this.isShuttingDown) {
+      throw new SearchCancelledError('Search superseded by a newer query')
+    }
+
+    let { items, droppedStaleCount } = hydrateAndRevalidate(workerResult.rankedItems)
+
+    if (droppedStaleCount > 0) {
+      workerResult = await runSearchDatabasePass()
+      if (requestGen !== this.currentQueryGeneration || this.isShuttingDown) {
+        throw new SearchCancelledError('Search superseded by a newer query')
+      }
+      const rehydrated = hydrateAndRevalidate(workerResult.rankedItems)
+      items = rehydrated.items
+      droppedStaleCount = rehydrated.droppedStaleCount
+    }
+
+    const reconciledTotalMatched = Math.max(0, workerResult.totalMatched - droppedStaleCount)
+    const reconciledEligibleCount = Math.max(0, workerResult.eligibleCount - droppedStaleCount)
+    const reconciledStaleCount = workerResult.staleCount + droppedStaleCount
+    const reconciledHasMore = offset + items.length < reconciledTotalMatched && workerResult.hasMore
+
+    return {
+      items,
+      totalMatched: reconciledTotalMatched,
+      eligibleCount: reconciledEligibleCount,
+      unindexedCount: workerResult.unindexedCount,
+      staleCount: reconciledStaleCount,
+      corruptCount: workerResult.corruptCount,
+      offset,
+      limit,
+      hasMore: reconciledHasMore
     }
   }
 }

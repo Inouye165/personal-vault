@@ -45,18 +45,24 @@ export function VaultImportPanel() {
 
   // 1. Load active vault & latest job on mount
   const loadInitialState = useCallback(async () => {
+    if (typeof window.api?.getActiveVault !== 'function') return
     setIsLoading(true)
     setActionError(null)
     try {
-      if (!window.api) return
       const vaultRes = await window.api.getActiveVault()
       setActiveVault(vaultRes.vault)
 
-      const activeJobRes = await window.api.getActiveImportJob()
+      const activeJobRes =
+        typeof window.api.getActiveImportJob === 'function'
+          ? await window.api.getActiveImportJob()
+          : { job: null }
       if (activeJobRes.job) {
         setActiveJob(activeJobRes.job)
       } else {
-        const latestJobRes = await window.api.getLatestImportJob()
+        const latestJobRes =
+          typeof window.api.getLatestImportJob === 'function'
+            ? await window.api.getLatestImportJob()
+            : { job: null }
         const latestJob = latestJobRes.job
         setActiveJob(latestJob && latestJob.vaultId === vaultRes.vault?.vaultId ? latestJob : null)
       }
@@ -130,7 +136,7 @@ export function VaultImportPanel() {
 
   // 3. Subscribe to real-time progress events
   useEffect(() => {
-    if (!window.api) return
+    if (typeof window.api?.onImportProgress !== 'function') return
     const unsubscribe = window.api.onImportProgress((evt) => {
       setProgress(evt)
       if (
@@ -140,9 +146,11 @@ export function VaultImportPanel() {
         evt.status === 'interrupted'
       ) {
         void loadCandidates()
-        void window.api.getLatestImportJob().then((res) => {
-          if (res.job) setActiveJob(res.job)
-        })
+        if (typeof window.api?.getLatestImportJob === 'function') {
+          void window.api.getLatestImportJob().then((res) => {
+            if (res.job) setActiveJob(res.job)
+          })
+        }
       }
     })
     return () => {
@@ -295,21 +303,6 @@ export function VaultImportPanel() {
 
   return (
     <div className="vault-panel-container">
-      {/* 1. Distinct Operations Notice */}
-      <div className="vault-notice-card" role="region" aria-label="Operations Distinction">
-        <div className="vault-notice-header">
-          <HelpCircle size={18} className="notice-icon" aria-hidden="true" />
-          <strong>Operations Distinction & Source Preservation</strong>
-        </div>
-        <p>
-          Verified vault copying copies selected originals into managed vault storage, verifies
-          byte-for-byte SHA-256 integrity, and generates portable metadata sidecars.
-          <strong> Catalog removal</strong>, <strong>vault-copy deletion</strong>, and
-          <strong> original deletion</strong> are distinct operations. Your original files remain
-          strictly read-only and will never be touched, modified, or deleted.
-        </p>
-      </div>
-
       {actionError && (
         <div className="notice notice-error" role="alert">
           <AlertCircle size={16} aria-hidden="true" />
@@ -317,14 +310,17 @@ export function VaultImportPanel() {
         </div>
       )}
 
-      {/* 2. Vault Storage Setup Card (when uninitialized or initializing new directory) */}
+      {/* 1. Vault Storage Setup Card (when uninitialized or initializing new directory) */}
       {(!activeVault || selectedVaultDir) && (
         <div className="vault-setup-card">
           <div className="setup-header">
             <Archive size={24} className="setup-icon" aria-hidden="true" />
             <div>
-              <h2>Vault Storage Setup</h2>
-              <p>Choose and initialize a local folder to store your verified vault copies.</p>
+              <h2>Choose where to keep your vault</h2>
+              <p>
+                Pick a local folder to store verified copies of items you select. Your originals
+                stay as they are.
+              </p>
             </div>
           </div>
 
@@ -701,6 +697,23 @@ export function VaultImportPanel() {
       )}
 
       <ExportPanel selectedLocationIds={Array.from(selectedLocationIds)} />
+
+      <details className="vault-details-disclosure" data-testid="vault-technical-details">
+        <summary>Details</summary>
+        <div className="vault-notice-card" role="region" aria-label="Operations Distinction">
+          <div className="vault-notice-header">
+            <HelpCircle size={18} className="notice-icon" aria-hidden="true" />
+            <strong>Operations Distinction &amp; Source Preservation</strong>
+          </div>
+          <p>
+            Verified vault copying copies selected originals into managed vault storage, verifies
+            byte-for-byte SHA-256 integrity, and generates portable metadata sidecars.
+            <strong> Catalog removal</strong>, <strong>vault-copy deletion</strong>, and
+            <strong> original deletion</strong> are distinct operations. Your original files remain
+            strictly read-only and will never be touched, modified, or deleted.
+          </p>
+        </div>
+      </details>
     </div>
   )
 }

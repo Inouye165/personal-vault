@@ -18,6 +18,7 @@ import {
   Minimize2,
   Pause,
   Play,
+  Search,
   Volume2,
   VolumeX,
   X,
@@ -109,6 +110,7 @@ export interface MediaViewerModalProps {
   readonly onNavigate: (nextIndex: number) => void
   readonly onClose: () => void
   readonly onOpenDetails: (item: PhotoItem) => void
+  readonly onFindSimilar?: (item: PhotoItem) => void
   readonly ensureRangeLoaded?: (startIndex: number, endIndex: number) => void
   readonly restoreFocusTo?: () => HTMLElement | null
 }
@@ -123,6 +125,7 @@ interface MediaViewerItemContentProps {
   readonly onNavigateNext: () => void
   readonly onClose: () => void
   readonly onOpenDetails: (item: PhotoItem) => void
+  readonly onFindSimilar?: (item: PhotoItem) => void
 }
 
 function MediaViewerItemContent({
@@ -134,7 +137,8 @@ function MediaViewerItemContent({
   onNavigatePrev,
   onNavigateNext,
   onClose,
-  onOpenDetails
+  onOpenDetails,
+  onFindSimilar
 }: MediaViewerItemContentProps): ReactElement {
   const isVideo = item.mediaKind === 'video'
   const stageRef = useRef<HTMLDivElement>(null)
@@ -648,6 +652,21 @@ function MediaViewerItemContent({
             </button>
           </div>
 
+          {!isVideo && onFindSimilar && (
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              data-testid="viewer-find-similar-btn"
+              onClick={() => {
+                onClose()
+                onFindSimilar(item)
+              }}
+            >
+              <Search size={14} aria-hidden="true" />
+              <span>Find similar</span>
+            </button>
+          )}
+
           <button
             type="button"
             className="btn btn-secondary btn-sm"
@@ -1021,6 +1040,7 @@ export function MediaViewerModal({
   onNavigate,
   onClose,
   onOpenDetails,
+  onFindSimilar,
   ensureRangeLoaded,
   restoreFocusTo
 }: MediaViewerModalProps): ReactElement | null {
@@ -1098,6 +1118,7 @@ export function MediaViewerModal({
           onNavigateNext={handleNavigateNext}
           onClose={onClose}
           onOpenDetails={onOpenDetails}
+          onFindSimilar={onFindSimilar}
         />
       </div>
     </div>

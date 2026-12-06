@@ -130,6 +130,9 @@ import type {
   SemanticSearchResponse,
   SemanticSearchCancelRequest,
   SemanticSearchCancelResponse,
+  PickQueryPhotoResponse,
+  SearchByPhotoRequest,
+  SearchByPhotoResponse,
   GetDocumentsPageRequest,
   GetDocumentsPageResponse,
   GetDocumentDetailRequest,
@@ -293,6 +296,8 @@ export interface VaultApi {
   cancelPhotosSemanticSearch: (
     request?: SemanticSearchCancelRequest
   ) => Promise<SemanticSearchCancelResponse>
+  pickQueryPhoto: () => Promise<PickQueryPhotoResponse>
+  searchByPhoto: (request: SearchByPhotoRequest) => Promise<SearchByPhotoResponse>
   searchPhotosMetadataAware: (
     request: MetadataAwarePhotoSearchRequest
   ) => Promise<MetadataAwarePhotoSearchResponse>

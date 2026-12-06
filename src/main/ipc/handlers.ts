@@ -1,5 +1,8 @@
-import { existsSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import { existsSync, statSync } from 'node:fs'
+import { basename } from 'node:path'
 import { app, dialog, ipcMain, type BrowserWindow } from 'electron'
+import sharp from 'sharp'
 import { IPC_CHANNELS } from '../../shared/contracts/channels'
 import {
   AppInfoSchema,
@@ -125,6 +128,11 @@ import {
   SemanticSearchResponseSchema,
   SemanticSearchCancelRequestSchema,
   SemanticSearchCancelResponseSchema,
+  PickQueryPhotoResponseSchema,
+  SearchByPhotoRequestSchema,
+  SearchByPhotoResponseSchema,
+  type PickQueryPhotoResponse,
+  type SearchByPhotoResponse,
   type SemanticSearchResponse,
   type SemanticSearchCancelResponse,
   UnifiedSearchPhotosRequestSchema,
@@ -308,6 +316,12 @@ export function registerIpcHandlers({
           photoMetadataCoordinator: photoMetadataCoordinator ?? null
         })
       : null)
+
+  const queryPhotoTokens = new Map<
+    string,
+    { readonly filePath: string; readonly fileName: string; readonly previewDataUrl: string | null }
+  >()
+  const MAX_QUERY_PHOTO_TOKENS = 20
 
   const handle = <Args extends unknown[], Result>(
     channel: string,
@@ -1824,6 +1838,145 @@ export function registerIpcHandlers({
       const validated = validatePayload(SemanticSearchCancelResponseSchema, response)
       if (!validated.success) {
         throw new Error(`Invalid outgoing SemanticSearchCancelResponse: ${validated.error}`)
+      }
+      return validated.data
+    }
+  )
+
+  handle(IPC_CHANNELS.SEMANTIC_PICK_QUERY_PHOTO, async (): Promise<PickQueryPhotoResponse> => {
+    const overridePath = process.env.PV_TEST_QUERY_PHOTO_PATH?.trim() || null
+    let selectedPath: string | null = null
+    if (overridePath && existsSync(overridePath)) {
+      selectedPath = overridePath
+    } else {
+      const win = getMainWindow ? getMainWindow() : null
+      const dialogOpts: Electron.OpenDialogOptions = {
+        title: 'Choose a photo to search with',
+        properties: ['openFile'],
+        filters: [
+          {
+            name: 'Photos',
+            extensions: ['jpg', 'jpeg', 'png', 'webp', 'heic', 'heif', 'tiff', 'tif', 'gif', 'bmp']
+          }
+        ]
+      }
+      const res = win
+        ? await dialog.showOpenDialog(win, dialogOpts)
+        : await dialog.showOpenDialog(dialogOpts)
+      if (!res.canceled && res.filePaths.length > 0) {
+        selectedPath = res.filePaths[0] ?? null
+      }
+    }
+
+    if (!selectedPath) {
+      const empty = validatePayload(PickQueryPhotoResponseSchema, {
+        canceled: true,
+        queryToken: null,
+        fileName: null,
+        previewDataUrl: null
+      })
+      if (!empty.success) {
+        throw new Error(`Invalid outgoing PickQueryPhotoResponse: ${empty.error}`)
+      }
+      return empty.data
+    }
+
+    const st = statSync(selectedPath)
+    if (!st.isFile()) {
+      throw new Error('Please choose a valid image file.')
+    }
+
+    let previewDataUrl: string | null = null
+    try {
+      const previewBuf = await sharp(selectedPath)
+        .rotate()
+        .resize(200, 200, { fit: 'inside', withoutEnlargement: true })
+        .jpeg({ quality: 80 })
+        .toBuffer()
+      const candidateUrl = `data:image/jpeg;base64,${previewBuf.toString('base64')}`
+      if (candidateUrl.length <= 250_000) {
+        previewDataUrl = candidateUrl
+      }
+    } catch {
+      previewDataUrl = null
+    }
+
+    const fileName = basename(selectedPath) || 'photo'
+    const queryToken = randomUUID()
+    if (queryPhotoTokens.size >= MAX_QUERY_PHOTO_TOKENS) {
+      const oldest = queryPhotoTokens.keys().next().value
+      if (oldest !== undefined) {
+        queryPhotoTokens.delete(oldest)
+      }
+    }
+    queryPhotoTokens.set(queryToken, {
+      filePath: selectedPath,
+      fileName,
+      previewDataUrl
+    })
+
+    const validated = validatePayload(PickQueryPhotoResponseSchema, {
+      canceled: false,
+      queryToken,
+      fileName,
+      previewDataUrl
+    })
+    if (!validated.success) {
+      throw new Error(`Invalid outgoing PickQueryPhotoResponse: ${validated.error}`)
+    }
+    return validated.data
+  })
+
+  handle(
+    IPC_CHANNELS.SEMANTIC_SEARCH_BY_PHOTO,
+    async (raw: unknown): Promise<SearchByPhotoResponse> => {
+      const parsed = validatePayload(SearchByPhotoRequestSchema, raw)
+      if (!parsed.success) {
+        throw new Error(`Invalid incoming SearchByPhotoRequest: ${parsed.error}`)
+      }
+      if (!semanticSearchCoordinator) {
+        const fallbackRef =
+          parsed.data.source.kind === 'library'
+            ? {
+                kind: 'library' as const,
+                fileLocationId: parsed.data.source.fileLocationId,
+                fileName:
+                  catalog?.getFileLocationById(parsed.data.source.fileLocationId)?.fileName ??
+                  'Photo'
+              }
+            : {
+                kind: 'external' as const,
+                fileName: queryPhotoTokens.get(parsed.data.source.queryToken)?.fileName ?? 'Photo',
+                previewDataUrl:
+                  queryPhotoTokens.get(parsed.data.source.queryToken)?.previewDataUrl ?? null
+              }
+        const empty = validatePayload(SearchByPhotoResponseSchema, {
+          items: [],
+          totalMatched: 0,
+          eligibleCount: 0,
+          unindexedCount: 0,
+          staleCount: 0,
+          corruptCount: 0,
+          offset: parsed.data.offset,
+          limit: parsed.data.limit,
+          hasMore: false,
+          queryLatencyMs: 0,
+          modelStatus: 'unprovisioned',
+          reference: fallbackRef
+        })
+        if (!empty.success) {
+          throw new Error(`Invalid outgoing SearchByPhotoResponse: ${empty.error}`)
+        }
+        return empty.data
+      }
+
+      const result = await semanticSearchCoordinator.searchByPhoto(
+        parsed.data,
+        (token) => queryPhotoTokens.get(token) ?? null
+      )
+      const validated = validatePayload(SearchByPhotoResponseSchema, result)
+      if (!validated.success) {
+        throw new Error(`Invalid outgoing SearchByPhotoResponse: ${validated.error}`)
       }
       return validated.data
     }

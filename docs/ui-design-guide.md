@@ -50,19 +50,32 @@ Use the existing styles in `src/renderer/src/index.css` and the spacing, heading
 
 Write short sentences in active voice. Use sentence case, familiar verbs, and the same name in navigation, headings, and buttons. Use KB, MB, and GB where file size helps. Keep providers, model names, timings, and scores in diagnostics.
 
-| User-facing label            | Technical language for diagnostics         |
-| ---------------------------- | ------------------------------------------ |
-| Search                       | Unified Search, query, retrieval           |
-| Best matches                 | Similarity score, relevance, percent match |
-| Search inside documents      | Embeddings, indexing, BGE                  |
-| Search photos by description | CLIP, vector space                         |
-| Read text in scanned pages   | OCR                                        |
-| One-time setup download      | Model weights and provider names           |
-| Similar photos               | Review                                     |
-| Duplicate files              | Duplicates                                 |
-| Items in your library        | Catalog counts                             |
+| User-facing label                | Technical language for diagnostics         |
+| -------------------------------- | ------------------------------------------ |
+| Search                           | Unified Search, query, retrieval           |
+| Best matches                     | Similarity score, relevance, percent match |
+| Search inside documents          | Embeddings, indexing, BGE                  |
+| Search photos by description     | CLIP, vector space                         |
+| Read text in scanned pages       | OCR                                        |
+| One-time setup download          | Model weights and provider names           |
+| Duplicate files                  | Duplicates                                 |
+| Photos that look almost the same | Similarity, perceptual hash                |
+| Items in your library            | Catalog counts                             |
 
-Use **Similar photos** and **Duplicate files** consistently wherever those destinations are named. Describe privacy at the point of the decision. For on-device search setup, say **Your files stay on this computer**. Describe the destination separately when the user chooses a cloud backup.
+Use **Duplicate files** and **Photos that look almost the same** consistently wherever those views or sections are named. Describe privacy at the point of the decision. For on-device search setup, say **Your files stay on this computer**. Describe the destination separately when the user chooses a cloud backup.
+
+## Navigation rules
+
+- The sidebar has exactly these destinations: All Items, Photos, Documents,
+  Duplicate files, Backup & Restore. Do not add, rename, or repurpose a
+  sidebar item without explicit approval from the product owner.
+- Actions on items ("find similar", "add to backup", "move to trash") are
+  not pages. They live on the item (viewer or "..." menu) and on the search
+  box, and they show their results in the standard Gallery.
+- A sidebar label must match the page it opens. If you change one, change
+  the other and report it.
+- Features that start from an item (similar photos, related documents)
+  must be reachable from that item, with a visible way back.
 
 ## 6. Setup, downloads, and long jobs
 

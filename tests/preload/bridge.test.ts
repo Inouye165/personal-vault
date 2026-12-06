@@ -116,6 +116,8 @@ describe('preload bridge', () => {
         'getPhotoMetadataDetail',
         'getPhotoMetadataFacets',
         'searchPhotosSemantic',
+        'pickQueryPhoto',
+        'searchByPhoto',
         'cancelPhotosSemanticSearch',
         'searchPhotosMetadataAware',
         'listSavedEvents',

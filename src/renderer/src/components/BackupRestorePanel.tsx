@@ -21,6 +21,7 @@ import {
   ShieldCheck,
   XCircle
 } from 'lucide-react'
+import { VaultImportPanel } from './VaultImportPanel'
 import type {
   BackupDestinationRecordDto,
   BackupGoogleDriveAuthStatusDto,
@@ -2499,6 +2500,24 @@ export function BackupRestorePanel() {
           </div>
         </article>
       </section>
+
+      <details
+        className="backup-restore-card backup-vault-disclosure"
+        data-testid="backup-vault-export-section"
+      >
+        <summary className="backup-vault-disclosure-summary">
+          <div>
+            <strong>Vault storage &amp; saving selected items</strong>
+            <p className="backup-restore-card-sub" style={{ marginTop: 4 }}>
+              Choose where to keep your vault copies or save a copy of selected items to another
+              folder.
+            </p>
+          </div>
+        </summary>
+        <div className="backup-vault-disclosure-body">
+          <VaultImportPanel />
+        </div>
+      </details>
     </div>
   )
 }

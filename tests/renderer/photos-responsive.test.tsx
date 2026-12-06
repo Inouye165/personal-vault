@@ -212,7 +212,7 @@ describe('PhotosPanel responsive layout, virtualization, filters & accessibility
     const photos = Array.from({ length: 12 }, (_, idx) => makePhoto(idx + 1))
     installMockApi(photos)
 
-    render(<PhotosPanel />)
+    const { rerender } = render(<PhotosPanel similarityTarget={null} />)
 
     const grid = await waitFor(() => {
       const el = document.querySelector('.photos-grid-container') as HTMLDivElement | null
@@ -236,11 +236,11 @@ describe('PhotosPanel responsive layout, virtualization, filters & accessibility
     const wideCols = Number(grid.getAttribute('data-grid-columns'))
     expect(wideCols).toBeGreaterThanOrEqual(6)
 
-    // Switch to Visual Similarity and back to Photo Grid
-    fireEvent.click(screen.getByRole('button', { name: /visual similarity/i }))
+    // Switch to Find similar view and back to Photo Grid
+    rerender(<PhotosPanel similarityTarget={{ kind: 'library', photo: photos[0]! }} />)
     expect(document.querySelector('.photos-grid-container')).toBeNull()
 
-    fireEvent.click(screen.getByRole('button', { name: /photo grid/i }))
+    rerender(<PhotosPanel similarityTarget={null} />)
     const remountedGrid = await waitFor(() => {
       const el = document.querySelector('.photos-grid-container') as HTMLDivElement | null
       expect(el).not.toBeNull()

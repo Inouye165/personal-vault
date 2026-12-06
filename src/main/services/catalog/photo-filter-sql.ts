@@ -62,6 +62,11 @@ export function buildPhotoFilterClauses(options: QueryFileLocationsOptions): Pho
     }
   }
 
+  if (typeof options.excludeFileLocationId === 'number') {
+    conditions.push('f.id != ?')
+    params.push(options.excludeFileLocationId)
+  }
+
   if (options.ratingFilter && options.ratingFilter !== 'all') {
     if (options.ratingFilter === 'unrated') {
       conditions.push('(a.rating IS NULL OR a.id IS NULL)')
