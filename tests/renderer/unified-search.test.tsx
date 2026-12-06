@@ -344,7 +344,33 @@ function installMockApi(overrides: Partial<VaultApi> = {}): VaultApi {
       errorMessage: null,
       updatedAtMs: 1000
     })),
-    getDocumentSemanticProgress: vi.fn(async () => null),
+    getDocumentSemanticProgress: vi.fn(async () => ({
+      jobId: null,
+      status: 'idle' as const,
+      scopeKind: null,
+      docModelId: 'Xenova/bge-small-en-v1.5',
+      docModelCommit: 'ea104dac',
+      docModelManifestSha256: 'a'.repeat(64),
+      chunkingRecipeVersion: 'doc_tok_chunk_v1',
+      totalItems: 1,
+      processedItems: 1,
+      indexedItems: 1,
+      truncatedItems: 0,
+      emptyTextItems: 0,
+      failedItems: 0,
+      reusedItems: 0,
+      skippedStaleItems: 0,
+      pendingItems: 0,
+      activeFileLocationId: null,
+      activeTextSourceKind: null,
+      startedAtMs: null,
+      updatedAtMs: null,
+      completedAtMs: null,
+      lastError: null,
+      coverageReady: true,
+      coverageRefreshing: false,
+      coverage: makeDocsResponse({ indexedDocuments: 1 }).result!.coverage
+    })),
     getDocumentClassificationProgress: vi.fn(async () => null),
     onDocumentClassificationProgress: vi.fn(() => () => {}),
     getDocumentClassificationFacets: vi.fn(async () => null),
@@ -924,9 +950,7 @@ describe('Stage 7F Slice 2 — Unified Search UI & Hook Integration', () => {
     await act(async () => {
       fireEvent.click(within(nav).getByRole('button', { name: 'Documents' }))
     })
-    const contentSearch = await screen.findByTestId('documents-content-search')
-    fireEvent.click(within(contentSearch).getByText('Search document contents'))
-    const docsTabInput = screen.getByTestId('doc-semantic-search-input')
+    const docsTabInput = await screen.findByTestId('doc-semantic-search-input')
     expect(docsTabInput).toBeVisible()
     await act(async () => {
       fireEvent.change(docsTabInput, { target: { value: 'tax' } })

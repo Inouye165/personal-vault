@@ -4579,19 +4579,117 @@ select:focus-visible {
   font-size: inherit;
 }
 
-.documents-prepare-controls {
+.documents-search-form {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  flex: 1 1 20rem;
+  min-width: 0;
+}
+
+.documents-filename-only-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.875rem;
+  color: var(--text-main);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.documents-setup-card {
+  padding: 0.875rem 1rem;
+  border-radius: 12px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+.documents-setup-card--compact {
+  padding: 0.625rem 0.875rem;
+}
+
+.documents-setup-primary-row,
+.documents-setup-status-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.documents-setup-status {
+  display: flex;
+  flex-direction: column;
   gap: 0.5rem;
 }
 
-.documents-prepare-scans > summary {
-  cursor: pointer;
+.documents-setup-status-text,
+.documents-setup-summary-line {
+  margin: 0;
   font-weight: 600;
+  color: var(--text-main);
+  font-size: 0.9375rem;
 }
 
-.documents-prepare-scans > .btn {
+.documents-setup-error-summary {
+  margin: 0;
+  font-weight: 600;
+  color: var(--status-error, #b91c1c);
+}
+
+.documents-setup-complete {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.5rem 1rem;
+}
+
+.documents-prepare-options,
+.documents-setup-details {
+  margin-top: 0.25rem;
+}
+
+.documents-prepare-options > summary,
+.documents-setup-details > summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 0.875rem;
+  color: var(--text-main);
+}
+
+.documents-prepare-options > summary:focus-visible,
+.documents-setup-details > summary:focus-visible,
+.documents-filename-only-toggle input:focus-visible,
+.documents-option-checkbox input:focus-visible {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 2px;
+}
+
+.documents-option-checkbox {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
   margin-top: 0.5rem;
+  font-size: 0.9rem;
+  font-weight: 500;
+  color: var(--text-main);
+  cursor: pointer;
+}
+
+.documents-setup-reasons {
+  margin: 0.5rem 0 0.25rem;
+  padding-left: 1.25rem;
+  font-size: 0.875rem;
+  color: var(--text-main);
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
 }
 
 .documents-view-toolbar {

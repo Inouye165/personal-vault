@@ -585,6 +585,10 @@ export function registerDocumentIpcHandlers({
     return validateDocSemanticModelStatusOut(status)
   })
 
+  handle(IPC_CHANNELS.DOC_SEMANTIC_MODEL_STATUS_EVENT, (): never => {
+    throw new Error('Event-only channel cannot be invoked')
+  })
+
   handle(IPC_CHANNELS.DOC_SEMANTIC_INDEX_SELECTED, async (rawRequest: unknown) => {
     const req = validatePayload(IndexSelectedDocumentsRequestSchema, rawRequest)
     if (!req.success) {
@@ -598,6 +602,7 @@ export function registerDocumentIpcHandlers({
       fileLocationIds: req.data.fileLocationIds,
       forceReindex: req.data.forceReindex
     })
+    await docSemanticCoordinator.refreshCoverage()
     return validateDocSemanticProgressOut(docSemanticCoordinator.getProgress())
   })
 
@@ -616,6 +621,7 @@ export function registerDocumentIpcHandlers({
       retryFailed: req.data.retryFailed,
       forceReindex: req.data.forceReindex
     })
+    await docSemanticCoordinator.refreshCoverage()
     return validateDocSemanticProgressOut(docSemanticCoordinator.getProgress())
   })
 
@@ -632,6 +638,7 @@ export function registerDocumentIpcHandlers({
       throw new Error('Document semantic coordinator is not initialized')
     }
     await docSemanticCoordinator.resumeIndexing()
+    await docSemanticCoordinator.refreshCoverage()
     return validateDocSemanticProgressOut(docSemanticCoordinator.getProgress())
   })
 
@@ -650,6 +657,34 @@ export function registerDocumentIpcHandlers({
     await docSemanticCoordinator.refreshCoverage()
     return validateDocSemanticProgressOut(docSemanticCoordinator.getProgress())
   })
+
+  handle(IPC_CHANNELS.DOC_SEMANTIC_INDEX_PROGRESS_EVENT, (): never => {
+    throw new Error('Event-only channel cannot be invoked')
+  })
+
+  if (docSemanticModelManager && getMainWindow) {
+    docSemanticModelManager.onStatusChange((status) => {
+      const win = getMainWindow()
+      if (win && !win.isDestroyed()) {
+        const res = validatePayload(DocSemanticModelStatusSchema, status)
+        if (res.success) {
+          win.webContents.send(IPC_CHANNELS.DOC_SEMANTIC_MODEL_STATUS_EVENT, res.data)
+        }
+      }
+    })
+  }
+
+  if (docSemanticCoordinator && getMainWindow) {
+    docSemanticCoordinator.onProgress((progress) => {
+      const win = getMainWindow()
+      if (win && !win.isDestroyed()) {
+        const res = validatePayload(DocSemanticProgressSchema, progress)
+        if (res.success) {
+          win.webContents.send(IPC_CHANNELS.DOC_SEMANTIC_INDEX_PROGRESS_EVENT, res.data)
+        }
+      }
+    })
+  }
 
   handle(IPC_CHANNELS.DOC_SEMANTIC_SEARCH, async (rawRequest: unknown) => {
     const req = validatePayload(DocSemanticSearchRequestSchema, rawRequest)

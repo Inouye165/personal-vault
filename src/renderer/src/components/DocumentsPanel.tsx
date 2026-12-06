@@ -14,6 +14,11 @@ import type {
   DocumentPurposeFilter,
   DocumentPurposeLabel
 } from '../../../shared/validation/document-schemas'
+import {
+  DOC_SEMANTIC_MODEL_TOTAL_BYTES,
+  OCR_MODEL_TOTAL_BYTES
+} from '../../../shared/constants/document-model-manifests'
+import { formatApproxMb, formatDownloadProgress } from '../hooks/document-search-setup'
 import { useDocuments } from '../hooks/useDocuments'
 import { useFocusTrap } from '../hooks/useFocusTrap'
 import { useMediaQuery } from '../hooks/useMediaQuery'
@@ -212,6 +217,7 @@ export function DocumentsPanel({ scanJobs }: { readonly scanJobs?: ScanJobsPanel
     docSemProgress?.status === 'paused' || docSemProgress?.status === 'interrupted'
   const docSemCoverage = docSemProgress?.coverage
   const [docSearchDraft, setDocSearchDraft] = useState('')
+  const [searchModeChoice, setSearchModeChoice] = useState<'auto' | 'content' | 'filename'>('auto')
   const [showScanPanel, setShowScanPanel] = useState(false)
   const [documentView, setDocumentView] = useState<'gallery' | 'list'>('gallery')
   const canBrowse = docs.totalCount > 0 || docs.items.length > 0 || hasActiveFilter
@@ -220,6 +226,138 @@ export function DocumentsPanel({ scanJobs }: { readonly scanJobs?: ScanJobsPanel
     scanJobs?.selectedRoots.length || (completedScanId !== null && !scanJobs?.job?.errorCount)
       ? null
       : (scanJobs?.job ?? null)
+
+  const libraryCount = Math.max(docs.libraryDocumentCount, docs.totalCount)
+  const searchModelBytes =
+    docSemModel?.totalBytes && docSemModel.totalBytes > 0
+      ? docSemModel.totalBytes
+      : DOC_SEMANTIC_MODEL_TOTAL_BYTES
+  const ocrModelBytes =
+    ocrModel?.requiredBytes && ocrModel.requiredBytes > 0
+      ? ocrModel.requiredBytes
+      : OCR_MODEL_TOTAL_BYTES
+
+  const isContentSearchAvailable = isDocSemModelReady && (docSemCoverage?.indexedDocuments ?? 0) > 0
+  const effectiveSearchMode: 'content' | 'filename' = !isContentSearchAvailable
+    ? 'filename'
+    : searchModeChoice === 'filename'
+      ? 'filename'
+      : searchModeChoice === 'content'
+        ? 'content'
+        : docs.filenameQuery.trim().length > 0
+          ? 'filename'
+          : 'content'
+  const showContentSearchResults =
+    effectiveSearchMode === 'content' &&
+    (docs.docSearchResults !== null || docs.docSearchError !== null)
+
+  const setup = docs.setupState
+  const isBackendRunning =
+    isJobRunning || isDocSemModelBusy || isOcrModelInstalling || isOcrRunning || isDocSemRunning
+  const isSetupWorking = setup.isRunning || isBackendRunning
+  const isSetupPausedOrInterrupted =
+    !isSetupWorking &&
+    (isJobPausedOrInterrupted || isOcrPausedOrInterrupted || isDocSemPausedOrInterrupted)
+
+  const rawBackendError =
+    setup.failure?.detail ??
+    docs.extractionActionError ??
+    docs.docSemanticModelActionError ??
+    docs.docSemanticIndexError ??
+    docs.ocrModelActionError ??
+    docs.ocrActionError ??
+    (progress?.status === 'failed' ? (progress.lastError ?? 'Text extraction failed.') : null) ??
+    (ocrProgress?.status === 'failed'
+      ? (ocrProgress.lastError ?? 'Reading scanned pages failed.')
+      : null) ??
+    (docSemProgress?.status === 'failed'
+      ? (docSemProgress.lastError ?? 'Search indexing failed.')
+      : null) ??
+    (docSemModel?.state === 'error' || docSemModel?.state === 'corrupt'
+      ? (docSemModel.errorMessage ?? 'Search files failed verification.')
+      : null) ??
+    (ocrModel?.state === 'error' ? (ocrModel.error ?? 'Scan-reading files failed.') : null)
+  const hasSetupFailure = !isSetupWorking && rawBackendError !== null
+
+  const extCov = progress?.coverage
+  const ocrCov = ocrProgress?.coverage
+  const indexedDocs = docSemCoverage?.indexedDocuments ?? 0
+  const remainingUnextracted = (extCov?.notExtractedDocuments ?? 0) + (extCov?.staleDocuments ?? 0)
+  const remainingUnindexed =
+    (docSemCoverage?.unindexedTracks ?? 0) + (docSemCoverage?.staleTracks ?? 0)
+  const hasRemainingWork = remainingUnextracted > 0 || remainingUnindexed > 0
+  const isSetupComplete =
+    !isSetupWorking &&
+    !hasSetupFailure &&
+    !isSetupPausedOrInterrupted &&
+    ((isDocSemModelReady && indexedDocs > 0 && !hasRemainingWork) ||
+      (setup.completedRun && isDocSemModelReady))
+
+  const unpreparedCount = Math.max(0, libraryCount - indexedDocs)
+  const scannedNoTextCount = Math.max(
+    0,
+    (extCov?.noTextDocuments ?? 0) -
+      (ocrProgress?.coverageReady ? (ocrCov?.extractedDocuments ?? 0) : 0)
+  )
+  const passwordProtectedCount = extCov?.passwordProtectedDocuments ?? 0
+  const unsupportedCount = extCov?.unsupportedDocuments ?? 0
+  const failedCount = (extCov?.failedDocuments ?? 0) + (docSemCoverage?.failedTracks ?? 0)
+  const emptyTextCount = docSemCoverage?.emptyTextTracks ?? 0
+  const truncatedTrackCount = docSemCoverage?.truncatedTracks ?? 0
+
+  let activeLabel = ''
+  let activeValue = 0
+  let activeMax = Math.max(1, libraryCount)
+  let activeIsDownload = false
+
+  if (setup.activeStep === 'extracting' || isJobRunning) {
+    const total = progress?.totalDocuments || libraryCount
+    const done = progress?.processedDocuments ?? 0
+    activeLabel = `Reading text · ${done} of ${total} ${total === 1 ? 'document' : 'documents'}`
+    activeValue = done
+    activeMax = Math.max(1, total)
+  } else if (setup.activeStep === 'downloading_search' || isDocSemModelBusy) {
+    activeIsDownload = true
+    if (docSemModel?.state === 'verifying') {
+      activeLabel = 'Checking search files…'
+      activeValue = searchModelBytes
+      activeMax = Math.max(1, searchModelBytes)
+    } else {
+      const doneBytes = docSemModel?.downloadedBytes ?? 0
+      activeLabel = `Downloading search files · ${formatDownloadProgress(doneBytes, searchModelBytes)}`
+      activeValue = doneBytes
+      activeMax = Math.max(1, searchModelBytes)
+    }
+  } else if (setup.activeStep === 'downloading_ocr' || isOcrModelInstalling) {
+    activeIsDownload = true
+    const doneBytes = ocrModel?.downloadedBytes ?? 0
+    activeLabel = `Downloading scan-reading files · ${formatDownloadProgress(doneBytes, ocrModelBytes)}`
+    activeValue = doneBytes
+    activeMax = Math.max(1, ocrModelBytes)
+  } else if (setup.activeStep === 'reading_scans' || isOcrRunning) {
+    const total = ocrProgress?.totalItems || ocrCov?.ocrNeededDocuments || libraryCount
+    const done = ocrProgress?.processedItems ?? 0
+    activeLabel = `Reading scanned pages · ${done} of ${total} ${total === 1 ? 'document' : 'documents'}`
+    activeValue = done
+    activeMax = Math.max(1, total)
+  } else if (setup.activeStep === 'indexing' || isDocSemRunning) {
+    const total = docSemProgress?.totalItems || libraryCount
+    const done = docSemProgress?.processedItems ?? 0
+    activeLabel = `Indexing for search · ${done} of ${total} ${total === 1 ? 'document' : 'documents'}`
+    activeValue = done
+    activeMax = Math.max(1, total)
+  } else if (setup.isRunning) {
+    activeLabel = 'Preparing documents for search…'
+  }
+
+  let interruptedSummary = 'Search setup paused. Your progress is saved.'
+  if (isJobPausedOrInterrupted && progress) {
+    interruptedSummary = `Reading text stopped at ${progress.processedDocuments} of ${progress.totalDocuments} documents. Your progress is saved.`
+  } else if (isOcrPausedOrInterrupted && ocrProgress) {
+    interruptedSummary = `Reading scanned pages stopped at ${ocrProgress.processedItems} of ${ocrProgress.totalItems} documents. Your progress is saved.`
+  } else if (isDocSemPausedOrInterrupted && docSemProgress) {
+    interruptedSummary = `Indexing stopped at ${docSemProgress.processedItems} of ${docSemProgress.totalItems} documents. Your progress is saved.`
+  }
 
   return (
     <section className="documents-panel" aria-labelledby="documents-heading">
@@ -251,9 +389,6 @@ export function DocumentsPanel({ scanJobs }: { readonly scanJobs?: ScanJobsPanel
       {scanJobs && (showScanPanel || isEmpty || documentScanJob?.status === 'running') && (
         <section className="backup-restore-step" aria-labelledby="documents-add-heading">
           <div className="backup-restore-step-header">
-            <span className="backup-step-badge" aria-hidden="true">
-              1
-            </span>
             <h3 id="documents-add-heading">Add documents</h3>
           </div>
           <p className="documents-subtitle">
@@ -265,32 +400,147 @@ export function DocumentsPanel({ scanJobs }: { readonly scanJobs?: ScanJobsPanel
       )}
       {canBrowse && (
         <div className="documents-toolbar">
-          <div className="documents-search-box">
-            <Search size={16} aria-hidden="true" />
-            <input
-              type="search"
-              className="documents-search-input"
-              placeholder="Search by filename"
-              aria-label="Filter documents by filename"
-              maxLength={200}
-              value={docs.filenameQuery}
-              onChange={(e) => docs.setFilenameQuery(e.target.value)}
-            />
-            {docs.filenameQuery.length > 0 && (
+          {effectiveSearchMode === 'content' ? (
+            <form
+              className="documents-search-form"
+              data-testid="doc-semantic-search-form"
+              role="search"
+              onSubmit={(e) => {
+                e.preventDefault()
+                void docs.runDocSemanticSearch(docSearchDraft, 0)
+              }}
+            >
+              <div className="documents-search-box">
+                <Search size={16} aria-hidden="true" />
+                <input
+                  type="search"
+                  className="documents-search-input"
+                  data-testid="doc-semantic-search-input"
+                  placeholder="Search your documents, e.g. ‘my lease’"
+                  aria-label="Search your documents"
+                  maxLength={500}
+                  value={docSearchDraft}
+                  onChange={(e) => {
+                    const next = e.target.value
+                    setDocSearchDraft(next)
+                    if (
+                      next.length === 0 &&
+                      (docs.docSearchResults !== null || docs.docSearchError)
+                    ) {
+                      docs.clearDocSemanticSearch()
+                    }
+                  }}
+                />
+                {(docs.docSearchResults !== null ||
+                  docSearchDraft.length > 0 ||
+                  docs.docSearchError) && (
+                  <button
+                    type="button"
+                    className="documents-clear-btn"
+                    data-testid="doc-semantic-search-clear-btn"
+                    aria-label="Clear document search"
+                    onClick={() => {
+                      setDocSearchDraft('')
+                      docs.clearDocSemanticSearch()
+                    }}
+                  >
+                    <X size={14} aria-hidden="true" />
+                  </button>
+                )}
+              </div>
               <button
-                type="button"
-                className="documents-clear-btn"
-                onClick={() => docs.setFilenameQuery('')}
-                aria-label="Clear filename filter"
+                type="submit"
+                className="btn btn-primary"
+                data-testid="doc-semantic-search-submit-btn"
+                disabled={docSearchDraft.trim().length === 0 || docs.isDocSearching}
               >
-                <X size={14} aria-hidden="true" />
+                {docs.isDocSearching ? 'Searching…' : 'Search'}
               </button>
-            )}
-          </div>
+              {docs.isDocSearching && (
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  data-testid="doc-semantic-search-cancel-btn"
+                  onClick={() => void docs.cancelDocSemanticSearch()}
+                >
+                  Cancel
+                </button>
+              )}
+            </form>
+          ) : (
+            <div className="documents-search-box">
+              <Search size={16} aria-hidden="true" />
+              <input
+                type="search"
+                className="documents-search-input"
+                placeholder="Search by filename"
+                aria-label="Filter documents by filename"
+                maxLength={200}
+                value={docs.filenameQuery}
+                onChange={(e) => docs.setFilenameQuery(e.target.value)}
+              />
+              {docs.filenameQuery.length > 0 && (
+                <button
+                  type="button"
+                  className="documents-clear-btn"
+                  onClick={() => docs.setFilenameQuery('')}
+                  aria-label="Clear filename filter"
+                >
+                  <X size={14} aria-hidden="true" />
+                </button>
+              )}
+            </div>
+          )}
+
+          {isContentSearchAvailable && (
+            <label className="documents-filename-only-toggle">
+              <input
+                type="checkbox"
+                data-testid="documents-filename-only-toggle"
+                checked={effectiveSearchMode === 'filename'}
+                onChange={(e) => {
+                  if (e.target.checked) {
+                    setSearchModeChoice('filename')
+                    setDocSearchDraft('')
+                    docs.clearDocSemanticSearch()
+                  } else {
+                    setSearchModeChoice('content')
+                    docs.setFilenameQuery('')
+                  }
+                }}
+              />
+              <span>Filename only</span>
+            </label>
+          )}
 
           <details className="documents-filters">
             <summary>Filters{hasActiveFilter ? ' (active)' : ''}</summary>
             <div className="documents-filter-group">
+              {isContentSearchAvailable && (
+                <>
+                  <label htmlFor="doc-semantic-track-filter" className="visually-hidden">
+                    Filter search results by text source
+                  </label>
+                  <select
+                    id="doc-semantic-track-filter"
+                    className="documents-ext-select"
+                    aria-label="Filter search results by text source"
+                    data-testid="doc-semantic-track-filter"
+                    value={docs.docSearchTrackFilter ?? ''}
+                    onChange={(e) =>
+                      docs.setDocSearchTrackFilter(
+                        e.target.value === 'native' || e.target.value === 'ocr'
+                          ? e.target.value
+                          : null
+                      )
+                    }
+                  >
+                    <option value="">All document text</option>
+                    <option value="native">Typed text</option>
+                    <option value="ocr">Text from scans</option>
+                  </select>
+                </>
+              )}
               <label htmlFor="documents-ext-filter" className="visually-hidden">
                 Filter by file extension
               </label>
@@ -417,433 +667,213 @@ export function DocumentsPanel({ scanJobs }: { readonly scanJobs?: ScanJobsPanel
       )}
 
       {canBrowse && (
-        <section className="backup-restore-step" aria-labelledby="documents-prepare-heading">
-          <div className="backup-restore-step-header">
-            <span className="backup-step-badge" aria-hidden="true">
-              2
-            </span>
-            <h3 id="documents-prepare-heading">Make documents searchable</h3>
-          </div>
-          <p className="documents-subtitle">
-            Read the text first, set up search if needed, then prepare the documents. The setup
-            downloads search files. Your documents stay on this computer.
-          </p>
-          <div className="documents-prepare-controls">
-            {!isJobRunning && !isJobPausedOrInterrupted && (
-              <button
-                type="button"
-                className="btn btn-secondary"
-                onClick={() => void docs.startScopeExtraction('all')}
-              >
-                Read document text
-              </button>
-            )}
-            {isJobPausedOrInterrupted && (
-              <button
-                type="button"
-                className="btn btn-secondary"
-                onClick={() => void docs.resumeExtraction()}
-              >
-                Resume reading text
-              </button>
-            )}
-            {docSemModel && !isDocSemModelReady && !isDocSemModelBusy && (
-              <button
-                type="button"
-                className="btn btn-primary"
-                onClick={() => void docs.downloadDocSemanticModel()}
-              >
-                {docs.docSemanticModelActionError
-                  ? 'Retry search setup'
-                  : 'Set up search by meaning'}
-              </button>
-            )}
-            {isDocSemModelReady &&
-              !isJobRunning &&
-              !isOcrRunning &&
-              !isDocSemRunning &&
-              !isJobPausedOrInterrupted &&
-              !isOcrPausedOrInterrupted &&
-              !isDocSemPausedOrInterrupted && (
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  onClick={() => void docs.startDocSemanticIndexing()}
-                >
-                  Prepare documents for search
-                </button>
-              )}
-            {isDocSemPausedOrInterrupted && (
-              <button
-                type="button"
-                className="btn btn-primary"
-                onClick={() => void docs.resumeDocSemanticIndexing()}
-              >
-                Resume search preparation
-              </button>
-            )}
-          </div>
-          {isDocSemModelBusy && (
-            <p role="status" className="documents-subtitle">
-              Setting up search.
-              {docSemModel.totalBytes > 0 &&
-                ` ${formatBytes(docSemModel.downloadedBytes)} of ${formatBytes(docSemModel.totalBytes)}`}
-            </p>
-          )}
-          {isJobRunning && (
-            <p role="status" className="documents-subtitle">
-              Reading document text ({progress.processedDocuments} of {progress.totalDocuments}).
-            </p>
-          )}
-          {isDocSemRunning && (
-            <p role="status" className="documents-subtitle">
-              Preparing documents for search ({docSemProgress.processedItems} of{' '}
-              {docSemProgress.totalItems}).
-            </p>
-          )}
-          {docSemProgress?.coverageReady && docSemCoverage && (
-            <p className="documents-subtitle">
-              {docSemCoverage.indexedDocuments}{' '}
-              {docSemCoverage.indexedDocuments === 1 ? 'document' : 'documents'} ready for content
-              search.
-            </p>
-          )}
-          {(docs.extractionActionError ||
-            docs.docSemanticModelActionError ||
-            docs.docSemanticIndexError) && (
-            <p role="alert">Search preparation couldn’t finish. Open Document tools for details.</p>
-          )}
-          {ocrModel && (
-            <details className="documents-prepare-scans">
-              <summary>Read words from scanned pages</summary>
-              <p className="documents-subtitle">
-                Use this for scanned PDFs. It reads words such as captions and chart labels.
-              </p>
-              {!isOcrModelReady && !isOcrModelInstalling && (
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  onClick={() => void docs.downloadOcrModel()}
-                >
-                  Set up reading for scans
-                </button>
-              )}
-              {isOcrModelReady && !isOcrRunning && !isOcrPausedOrInterrupted && (
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  onClick={() => void docs.startScopeOcr()}
-                >
-                  Read scanned pages
-                </button>
-              )}
-              {isOcrPausedOrInterrupted && (
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  onClick={() => void docs.resumeOcr()}
-                >
-                  Resume reading scanned pages
-                </button>
-              )}
-              {(isOcrModelInstalling || isOcrRunning) && (
-                <p role="status">
-                  {isOcrModelInstalling
-                    ? 'Setting up reading for scans.'
-                    : 'Reading scanned pages.'}
-                </p>
-              )}
-              {docs.ocrActionError && (
-                <p role="alert">
-                  Reading scanned pages couldn’t finish. See Document tools for details.
-                </p>
-              )}
-            </details>
-          )}
-        </section>
-      )}
-      {canBrowse && isDocSemModelReady && (
-        <details className="documents-disclosure" data-testid="documents-content-search">
-          <summary>
-            <span className="backup-step-badge" aria-hidden="true">
-              3
-            </span>{' '}
-            Search document contents
-          </summary>
-          <div className="documents-disclosure-body">
-            <p className="documents-subtitle">
-              Search by meaning in document text and words read from scans.
-            </p>
-            <form
-              className="doc-semantic-search-form"
-              data-testid="doc-semantic-search-form"
-              onSubmit={(e) => {
-                e.preventDefault()
-                void docs.runDocSemanticSearch(docSearchDraft, 0)
-              }}
-            >
-              <input
-                type="search"
-                className="documents-search-input"
-                data-testid="doc-semantic-search-input"
-                placeholder="Try “car insurance”"
-                aria-label="Search document meaning"
-                maxLength={500}
-                value={docSearchDraft}
-                onChange={(e) => setDocSearchDraft(e.target.value)}
-              />
-              <select
-                className="documents-ext-select"
-                aria-label="Filter semantic results by source track"
-                data-testid="doc-semantic-track-filter"
-                value={docs.docSearchTrackFilter ?? ''}
-                onChange={(e) =>
-                  docs.setDocSearchTrackFilter(
-                    e.target.value === 'native' || e.target.value === 'ocr' ? e.target.value : null
-                  )
-                }
-              >
-                <option value="">All document text</option>
-                <option value="native">Typed text</option>
-                <option value="ocr">Text from scans</option>
-              </select>
-              <button
-                type="submit"
-                className="btn btn-primary"
-                data-testid="doc-semantic-search-submit-btn"
-                disabled={
-                  !isDocSemModelReady || docSearchDraft.trim().length === 0 || docs.isDocSearching
-                }
-              >
-                {docs.isDocSearching ? 'Searching…' : 'Search contents'}
-              </button>
-              {docs.isDocSearching && (
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  data-testid="doc-semantic-search-cancel-btn"
-                  onClick={() => void docs.cancelDocSemanticSearch()}
-                >
-                  Cancel
-                </button>
-              )}
-              {(docs.docSearchResults !== null ||
-                docSearchDraft.length > 0 ||
-                docs.docSearchError) && (
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  data-testid="doc-semantic-search-clear-btn"
-                  onClick={() => {
-                    setDocSearchDraft('')
-                    docs.clearDocSemanticSearch()
-                  }}
-                >
-                  Clear
-                </button>
-              )}
-            </form>
-
-            {docs.docSearchError && (
-              <div
-                className="notice notice-error"
-                role="alert"
-                data-testid="doc-semantic-search-error"
-              >
-                {docs.docSearchError}
-              </div>
-            )}
-
-            {docs.docSearchResults && (
-              <div
-                className="doc-semantic-results"
-                data-testid="doc-semantic-search-results"
-                aria-label="Document Semantic Search Results"
-              >
-                <div className="doc-semantic-results-header">
-                  <span>
-                    {docs.docSearchResults.totalMatched} matching{' '}
-                    {docs.docSearchResults.totalMatched === 1 ? 'document' : 'documents'} ·{' '}
-                    {docs.docSearchResults.queryLatencyMs} ms
-                    {docs.docSearchResults.queryTruncated
-                      ? ` (query truncated at ${docs.docSearchResults.queryTokenCount} tokens)`
-                      : ''}
-                  </span>
-                  {docs.docSearchResults.corruptChunkCount > 0 && (
-                    <span className="notice-inline-warning">
-                      {docs.docSearchResults.corruptChunkCount} corrupt chunks excluded
-                    </span>
-                  )}
-                  {(docs.docSearchResults.clutterFilterActive ||
-                    docs.clutterFilter !== 'show_all') && (
-                    <span
-                      className="notice-inline-warning"
-                      data-testid="doc-semantic-clutter-disclosure"
-                    >
-                      Clutter filter active: clutter documents are excluded before semantic ranking.
-                    </span>
-                  )}
-                </div>
-
-                {docs.docSearchResults.items.length === 0 ? (
-                  <p className="doc-semantic-empty" data-testid="doc-semantic-search-empty">
-                    No matching indexed document chunks found.
-                  </p>
-                ) : (
-                  <ul className="doc-semantic-result-list">
-                    {docs.docSearchResults.items.map((item) => (
-                      <li
-                        key={`${item.fileLocationId}:${item.winningChunkId}`}
-                        className="doc-semantic-result-card"
-                        data-testid={`doc-semantic-result-${item.fileLocationId}`}
-                      >
-                        <div className="doc-semantic-result-top">
-                          <button
-                            type="button"
-                            className="doc-semantic-result-title-btn"
-                            onClick={() => docs.selectDocument(item.fileLocationId)}
-                          >
-                            {item.fileName}
-                          </button>
-                          <span className="doc-semantic-score-badge">
-                            {Math.round(Math.max(0, item.score) * 100)}% match
-                          </span>
-                          <span
-                            className={`doc-semantic-track-badge doc-semantic-track-${item.textSourceKind}`}
-                          >
-                            {item.textSourceKind === 'ocr'
-                              ? 'OCR text (machine-recognized)'
-                              : 'Native text'}
-                          </span>
-                          {item.truncated && (
-                            <span
-                              className="doc-semantic-partial-badge"
-                              data-testid={`doc-semantic-partial-${item.fileLocationId}`}
-                            >
-                              Partially indexed: first {item.indexedCharCount.toLocaleString()} of{' '}
-                              {item.normalizedCharCount.toLocaleString()} chars (
-                              {Math.round(item.coverageRatio * 100)}%)
-                            </span>
-                          )}
-                        </div>
-                        <pre className="doc-semantic-snippet">{item.winningSnippet}</pre>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-
-                {(docs.docSearchOffset > 0 || docs.docSearchResults.hasMore) && (
-                  <div className="doc-semantic-pagination">
-                    <button
-                      type="button"
-                      className="btn btn-secondary"
-                      disabled={docs.docSearchOffset === 0 || docs.isDocSearching}
-                      onClick={() =>
-                        void docs.runDocSemanticSearch(
-                          docs.docSearchQuery,
-                          Math.max(0, docs.docSearchOffset - docs.limit)
-                        )
-                      }
-                    >
-                      Previous
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-secondary"
-                      disabled={!docs.docSearchResults.hasMore || docs.isDocSearching}
-                      onClick={() =>
-                        void docs.runDocSemanticSearch(
-                          docs.docSearchQuery,
-                          docs.docSearchOffset + docs.limit
-                        )
-                      }
-                    >
-                      Next
-                    </button>
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
-        </details>
-      )}
-
-      {docs.extractionActionError && (
-        <div className="notice notice-error" role="alert">
-          <strong>Extraction error:</strong> {docs.extractionActionError}
-        </div>
-      )}
-
-      {progress && progress.status !== 'idle' && (
-        <div
-          className="documents-extraction-banner"
-          data-testid="documents-extraction-progress"
-          role="status"
+        <section
+          className={`documents-setup-card${isSetupComplete ? ' documents-setup-card--compact' : ''}`}
+          data-testid="documents-search-setup-card"
+          aria-label="Document search setup"
         >
-          <div className="documents-extraction-banner-main">
-            <span className="documents-extraction-status-title">
-              Text extraction ({progress.scopeKind ?? 'catalog'}):{' '}
-              <strong>{progress.status}</strong> — {progress.processedDocuments}/
-              {progress.totalDocuments} processed
-              {progress.extractedDocuments > 0 ? ` · ${progress.extractedDocuments} extracted` : ''}
-              {progress.noTextDocuments > 0 ? ` · ${progress.noTextDocuments} no text/OCR` : ''}
-              {progress.passwordProtectedDocuments > 0
-                ? ` · ${progress.passwordProtectedDocuments} password protected`
-                : ''}
-              {progress.unsupportedDocuments > 0
-                ? ` · ${progress.unsupportedDocuments} unsupported`
-                : ''}
-              {progress.failedDocuments > 0 ? ` · ${progress.failedDocuments} failed` : ''}
-              {progress.truncatedDocuments > 0 ? ` · ${progress.truncatedDocuments} truncated` : ''}
-            </span>
-            {progress.totalDocuments > 0 && (
+          {isSetupWorking ? (
+            <div
+              className="documents-setup-status"
+              data-testid="documents-setup-status"
+              role="status"
+            >
+              <div className="documents-setup-status-row">
+                <span className="documents-setup-status-text">{activeLabel}</span>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  data-testid="documents-setup-stop-btn"
+                  onClick={() => void docs.pauseOrCancelSetup()}
+                >
+                  {activeIsDownload ? 'Cancel' : 'Pause'}
+                </button>
+              </div>
               <progress
                 className="documents-progress-bar"
-                value={progress.processedDocuments}
-                max={progress.totalDocuments}
-                aria-label="Document extraction progress"
+                value={activeValue}
+                max={activeMax}
+                aria-label="Document search setup progress"
               />
-            )}
-          </div>
-          <div className="documents-extraction-actions">
-            {isJobRunning && (
-              <>
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  onClick={() => void docs.pauseExtraction()}
-                >
-                  Pause
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  onClick={() => void docs.cancelExtraction()}
-                >
-                  Cancel
-                </button>
-              </>
-            )}
-            {isJobPausedOrInterrupted && (
-              <>
+              <p className="documents-subtitle">
+                You can keep browsing your documents while this runs.
+              </p>
+            </div>
+          ) : hasSetupFailure ? (
+            <div className="documents-setup-error" data-testid="documents-setup-error" role="alert">
+              <div className="documents-setup-status-row">
+                <div>
+                  <p className="documents-setup-error-summary">
+                    {setup.failure?.summary ??
+                      'Personal Vault couldn’t finish preparing your documents.'}{' '}
+                    Completed work was saved.
+                  </p>
+                </div>
                 <button
                   type="button"
                   className="btn btn-primary"
-                  onClick={() => void docs.resumeExtraction()}
+                  data-testid="documents-setup-retry-btn"
+                  onClick={() => void docs.startOrResumeSetup({ isRetry: true })}
                 >
-                  Resume
+                  Try again
                 </button>
+              </div>
+              <details className="documents-setup-details">
+                <summary>Details</summary>
+                <p className="documents-subtitle">{rawBackendError}</p>
+              </details>
+            </div>
+          ) : isSetupPausedOrInterrupted ? (
+            <div
+              className="documents-setup-interrupted"
+              data-testid="documents-setup-interrupted"
+              role="status"
+            >
+              <div className="documents-setup-status-row">
+                <p className="documents-setup-summary-line">{interruptedSummary}</p>
                 <button
                   type="button"
-                  className="btn btn-secondary"
-                  onClick={() => void docs.cancelExtraction()}
+                  className="btn btn-primary"
+                  data-testid="documents-setup-resume-btn"
+                  onClick={() => void docs.startOrResumeSetup()}
                 >
-                  Cancel
+                  Resume setup
                 </button>
-              </>
-            )}
-          </div>
-        </div>
+              </div>
+            </div>
+          ) : isSetupComplete ? (
+            <div className="documents-setup-complete" data-testid="documents-setup-complete">
+              {unpreparedCount === 0 ? (
+                <p className="documents-setup-summary-line">
+                  {indexedDocs} {indexedDocs === 1 ? 'document is' : 'documents are'} searchable
+                </p>
+              ) : (
+                <>
+                  <p className="documents-setup-summary-line">
+                    {indexedDocs} of {libraryCount}{' '}
+                    {libraryCount === 1 ? 'document is' : 'documents are'} searchable ·{' '}
+                    {unpreparedCount} couldn’t be prepared
+                  </p>
+                  <details
+                    className="documents-setup-details"
+                    data-testid="documents-setup-details"
+                  >
+                    <summary>Details</summary>
+                    <ul className="documents-setup-reasons">
+                      {scannedNoTextCount > 0 && (
+                        <li>
+                          {scannedNoTextCount} scanned without text
+                          {!isOcrRunning && (
+                            <>
+                              {' '}
+                              <button
+                                type="button"
+                                className="btn btn-secondary btn-xs"
+                                onClick={() =>
+                                  void docs.startOrResumeSetup({
+                                    includeScannedPages: true,
+                                    ocrOnly: true
+                                  })
+                                }
+                              >
+                                Read scanned pages
+                              </button>
+                            </>
+                          )}
+                        </li>
+                      )}
+                      {passwordProtectedCount > 0 && (
+                        <li>{passwordProtectedCount} password-protected</li>
+                      )}
+                      {unsupportedCount > 0 && <li>{unsupportedCount} unsupported format</li>}
+                      {failedCount > 0 && (
+                        <li>
+                          {failedCount} couldn’t be read{' '}
+                          <button
+                            type="button"
+                            className="btn btn-secondary btn-xs"
+                            onClick={() => void docs.startOrResumeSetup({ isRetry: true })}
+                          >
+                            Retry failed
+                          </button>
+                        </li>
+                      )}
+                      {emptyTextCount > 0 && <li>{emptyTextCount} had no readable words</li>}
+                      {scannedNoTextCount === 0 &&
+                        passwordProtectedCount === 0 &&
+                        unsupportedCount === 0 &&
+                        failedCount === 0 &&
+                        emptyTextCount === 0 && (
+                          <li>{unpreparedCount} didn’t have indexable text yet</li>
+                        )}
+                      {truncatedTrackCount > 0 && (
+                        <li>
+                          {truncatedTrackCount} long{' '}
+                          {truncatedTrackCount === 1 ? 'document was' : 'documents were'} partially
+                          indexed
+                        </li>
+                      )}
+                    </ul>
+                    <p className="documents-subtitle">
+                      This searches document text and words read from scans. Pictures and charts
+                      without words aren’t analyzed yet.
+                    </p>
+                  </details>
+                </>
+              )}
+            </div>
+          ) : (
+            <div className="documents-setup-before">
+              <div className="documents-setup-primary-row">
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  data-testid="documents-make-searchable-btn"
+                  onClick={() => void docs.startOrResumeSetup()}
+                >
+                  {indexedDocs > 0
+                    ? `Make remaining documents searchable (${indexedDocs} of ${libraryCount} ready)`
+                    : `Make ${libraryCount} ${libraryCount === 1 ? 'document' : 'documents'} searchable`}
+                </button>
+              </div>
+              <p className="documents-subtitle">
+                {isDocSemModelReady
+                  ? 'Search files are already installed on this computer. Your documents stay on this computer.'
+                  : `One-time download · about ${formatApproxMb(searchModelBytes)} from Hugging Face. Your documents stay on this computer.`}
+              </p>
+              <p className="documents-subtitle">
+                Searches document text and words read from scans. Pictures and charts without words
+                aren’t analyzed yet.
+              </p>
+              <details
+                className="documents-prepare-options"
+                data-testid="documents-prepare-options"
+              >
+                <summary>Options</summary>
+                <label className="documents-option-checkbox">
+                  <input
+                    type="checkbox"
+                    data-testid="documents-option-read-scans"
+                    checked={setup.includeScannedPages}
+                    onChange={(e) => docs.setIncludeScannedPages(e.target.checked)}
+                  />
+                  <span>Read scanned pages</span>
+                </label>
+                <p className="documents-subtitle">
+                  Reads printed words on scanned pages, such as captions and chart labels. Pictures
+                  and charts without words need separate image analysis.
+                </p>
+                {setup.includeScannedPages && (
+                  <p className="documents-subtitle" data-testid="documents-ocr-download-disclosure">
+                    {isOcrModelReady
+                      ? 'Scan-reading files are already installed on this computer. Your documents stay on this computer.'
+                      : `Additional one-time download · about ${formatApproxMb(ocrModelBytes)} from GitHub. Your documents stay on this computer.`}
+                  </p>
+                )}
+              </details>
+            </div>
+          )}
+        </section>
       )}
 
       {docs.error && (
@@ -938,99 +968,228 @@ export function DocumentsPanel({ scanJobs }: { readonly scanJobs?: ScanJobsPanel
         </div>
       )}
 
-      {(docs.items.length > 0 || isDetailOpen) && (
+      {(docs.items.length > 0 || showContentSearchResults || isDetailOpen) && (
         <div className="documents-workspace">
-          {docs.items.length > 0 && (
+          {(docs.items.length > 0 || showContentSearchResults) && (
             <div className="documents-list-pane">
-              <div className="documents-view-toolbar">
-                <div className="documents-view-toggle" role="group" aria-label="Document view">
-                  <button
-                    type="button"
-                    className="btn btn-secondary"
-                    aria-pressed={documentView === 'gallery'}
-                    onClick={() => setDocumentView('gallery')}
-                  >
-                    <LayoutGrid size={16} aria-hidden="true" /> Gallery
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-secondary"
-                    aria-pressed={documentView === 'list'}
-                    onClick={() => setDocumentView('list')}
-                  >
-                    <List size={16} aria-hidden="true" /> List
-                  </button>
-                </div>
-              </div>
-              <ul
-                className={'documents-list documents-list--' + documentView}
-                aria-label="Document list"
-              >
-                {docs.items.map((doc) => {
-                  const isSelected = docs.selectedFileLocationId === doc.fileLocationId
-                  return (
-                    <li key={doc.fileLocationId} className="documents-list-item">
-                      <button
-                        type="button"
-                        className={'documents-row-btn' + (isSelected ? ' is-selected' : '')}
-                        aria-pressed={isSelected}
-                        onClick={(e) => {
-                          lastRowButtonRef.current = e.currentTarget
-                          void docs.selectDocument(doc.fileLocationId)
-                        }}
-                      >
-                        {documentView === 'gallery' ? (
-                          <DocumentThumbnail
-                            key={doc.discoveryObservationId + ':' + doc.extractionStatus}
-                            document={doc}
-                          />
-                        ) : (
-                          <span className="documents-row-icon" aria-hidden="true">
-                            <FileText size={18} />
+              {showContentSearchResults ? (
+                <div className="documents-content-results-pane">
+                  {docs.docSearchError && (
+                    <div
+                      className="notice notice-error"
+                      role="alert"
+                      data-testid="doc-semantic-search-error"
+                    >
+                      {docs.docSearchError}
+                    </div>
+                  )}
+
+                  {docs.docSearchResults && (
+                    <div
+                      className="doc-semantic-results"
+                      data-testid="doc-semantic-search-results"
+                      aria-label="Document Semantic Search Results"
+                    >
+                      <div className="doc-semantic-results-header">
+                        <span>
+                          {docs.docSearchResults.totalMatched} matching{' '}
+                          {docs.docSearchResults.totalMatched === 1 ? 'document' : 'documents'} ·{' '}
+                          {docs.docSearchResults.queryLatencyMs} ms
+                          {docs.docSearchResults.queryTruncated
+                            ? ` (query truncated at ${docs.docSearchResults.queryTokenCount} tokens)`
+                            : ''}
+                        </span>
+                        {docs.docSearchResults.corruptChunkCount > 0 && (
+                          <span className="notice-inline-warning">
+                            {docs.docSearchResults.corruptChunkCount} corrupt chunks excluded
                           </span>
                         )}
-                        <span className="documents-row-main">
-                          <span className="documents-row-title" title={doc.fileName}>
-                            {doc.fileName}
+                        {(docs.docSearchResults.clutterFilterActive ||
+                          docs.clutterFilter !== 'show_all') && (
+                          <span
+                            className="notice-inline-warning"
+                            data-testid="doc-semantic-clutter-disclosure"
+                          >
+                            Clutter filter active: clutter documents are excluded before semantic
+                            ranking.
                           </span>
-                          <span className="documents-row-caption">
-                            {getDocumentFileType(doc.extension)} · {formatBytes(doc.byteSize)}
-                            {doc.classification?.effectivePurposeLabels.length ? (
-                              <span data-testid={'document-purpose-' + doc.fileLocationId}>
-                                {' · '}
-                                {formatPurposeSummary(doc.classification)}
-                              </span>
-                            ) : null}
-                          </span>
-                        </span>
-                      </button>
-                    </li>
-                  )
-                })}
-              </ul>
+                        )}
+                      </div>
 
-              {(totalPages > 1 || docs.offset > 0) && (
-                <div className="documents-pagination">
-                  <button
-                    type="button"
-                    className="btn btn-secondary"
-                    disabled={docs.offset === 0 || docs.isLoading}
-                    onClick={() => docs.goToPage(docs.offset - docs.limit)}
-                  >
-                    Previous
-                  </button>
-                  <span className="documents-page-indicator">
-                    Page {currentPage} of {totalPages}
-                  </span>
-                  <button
-                    type="button"
-                    className="btn btn-secondary"
-                    disabled={docs.offset + docs.limit >= docs.totalCount || docs.isLoading}
-                    onClick={() => docs.goToPage(docs.offset + docs.limit)}
-                  >
-                    Next
-                  </button>
+                      {docs.docSearchResults.items.length === 0 ? (
+                        <p className="doc-semantic-empty" data-testid="doc-semantic-search-empty">
+                          No matching document text found.
+                        </p>
+                      ) : (
+                        <ul className="doc-semantic-result-list">
+                          {docs.docSearchResults.items.map((item) => (
+                            <li
+                              key={`${item.fileLocationId}:${item.winningChunkId}`}
+                              className="doc-semantic-result-card"
+                              data-testid={`doc-semantic-result-${item.fileLocationId}`}
+                            >
+                              <div className="doc-semantic-result-top">
+                                <button
+                                  type="button"
+                                  className="doc-semantic-result-title-btn"
+                                  onClick={() => docs.selectDocument(item.fileLocationId)}
+                                >
+                                  {item.fileName}
+                                </button>
+                                <span className="doc-semantic-score-badge">
+                                  {Math.round(Math.max(0, item.score) * 100)}% match
+                                </span>
+                                <span
+                                  className={`doc-semantic-track-badge doc-semantic-track-${item.textSourceKind}`}
+                                >
+                                  {item.textSourceKind === 'ocr'
+                                    ? 'OCR text (machine-recognized)'
+                                    : 'Native text'}
+                                </span>
+                                {item.truncated && (
+                                  <span
+                                    className="doc-semantic-partial-badge"
+                                    data-testid={`doc-semantic-partial-${item.fileLocationId}`}
+                                  >
+                                    Partially indexed: first{' '}
+                                    {item.indexedCharCount.toLocaleString()} of{' '}
+                                    {item.normalizedCharCount.toLocaleString()} chars (
+                                    {Math.round(item.coverageRatio * 100)}%)
+                                  </span>
+                                )}
+                              </div>
+                              <pre className="doc-semantic-snippet">{item.winningSnippet}</pre>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+
+                      {(docs.docSearchOffset > 0 || docs.docSearchResults.hasMore) && (
+                        <div className="doc-semantic-pagination">
+                          <button
+                            type="button"
+                            className="btn btn-secondary"
+                            disabled={docs.docSearchOffset === 0 || docs.isDocSearching}
+                            onClick={() =>
+                              void docs.runDocSemanticSearch(
+                                docs.docSearchQuery,
+                                Math.max(0, docs.docSearchOffset - docs.limit)
+                              )
+                            }
+                          >
+                            Previous
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-secondary"
+                            disabled={!docs.docSearchResults.hasMore || docs.isDocSearching}
+                            onClick={() =>
+                              void docs.runDocSemanticSearch(
+                                docs.docSearchQuery,
+                                docs.docSearchOffset + docs.limit
+                              )
+                            }
+                          >
+                            Next
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
+              ) : (
+                <>
+                  <div className="documents-view-toolbar">
+                    <div className="documents-view-toggle" role="group" aria-label="Document view">
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        aria-pressed={documentView === 'gallery'}
+                        onClick={() => setDocumentView('gallery')}
+                      >
+                        <LayoutGrid size={16} aria-hidden="true" /> Gallery
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        aria-pressed={documentView === 'list'}
+                        onClick={() => setDocumentView('list')}
+                      >
+                        <List size={16} aria-hidden="true" /> List
+                      </button>
+                    </div>
+                  </div>
+                  <ul
+                    className={'documents-list documents-list--' + documentView}
+                    aria-label="Document list"
+                  >
+                    {docs.items.map((doc) => {
+                      const isSelected = docs.selectedFileLocationId === doc.fileLocationId
+                      return (
+                        <li key={doc.fileLocationId} className="documents-list-item">
+                          <button
+                            type="button"
+                            className={'documents-row-btn' + (isSelected ? ' is-selected' : '')}
+                            aria-pressed={isSelected}
+                            onClick={(e) => {
+                              lastRowButtonRef.current = e.currentTarget
+                              void docs.selectDocument(doc.fileLocationId)
+                            }}
+                          >
+                            {documentView === 'gallery' ? (
+                              <DocumentThumbnail
+                                key={doc.discoveryObservationId + ':' + doc.extractionStatus}
+                                document={doc}
+                              />
+                            ) : (
+                              <span className="documents-row-icon" aria-hidden="true">
+                                <FileText size={18} />
+                              </span>
+                            )}
+                            <span className="documents-row-main">
+                              <span className="documents-row-title" title={doc.fileName}>
+                                {doc.fileName}
+                              </span>
+                              <span className="documents-row-caption">
+                                {getDocumentFileType(doc.extension)} · {formatBytes(doc.byteSize)}
+                                {doc.classification?.effectivePurposeLabels.length ? (
+                                  <span data-testid={'document-purpose-' + doc.fileLocationId}>
+                                    {' · '}
+                                    {formatPurposeSummary(doc.classification)}
+                                  </span>
+                                ) : null}
+                              </span>
+                            </span>
+                          </button>
+                        </li>
+                      )
+                    })}
+                  </ul>
+
+                  {(totalPages > 1 || docs.offset > 0) && (
+                    <div className="documents-pagination">
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        disabled={docs.offset === 0 || docs.isLoading}
+                        onClick={() => docs.goToPage(docs.offset - docs.limit)}
+                      >
+                        Previous
+                      </button>
+                      <span className="documents-page-indicator">
+                        Page {currentPage} of {totalPages}
+                      </span>
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        disabled={docs.offset + docs.limit >= docs.totalCount || docs.isLoading}
+                        onClick={() => docs.goToPage(docs.offset + docs.limit)}
+                      >
+                        Next
+                      </button>
+                    </div>
+                  )}
+                </>
               )}
             </div>
           )}
@@ -1719,6 +1878,88 @@ export function DocumentsPanel({ scanJobs }: { readonly scanJobs?: ScanJobsPanel
         <details className="documents-disclosure" data-testid="documents-tools">
           <summary>Document tools</summary>
           <div className="documents-disclosure-body">
+            {docs.extractionActionError && (
+              <div className="notice notice-error" role="alert">
+                <strong>Extraction error:</strong> {docs.extractionActionError}
+              </div>
+            )}
+            {progress && progress.status !== 'idle' && (
+              <div
+                className="documents-extraction-banner"
+                data-testid="documents-extraction-progress"
+                role="status"
+              >
+                <div className="documents-extraction-banner-main">
+                  <span className="documents-extraction-status-title">
+                    Text extraction ({progress.scopeKind ?? 'catalog'}):{' '}
+                    <strong>{progress.status}</strong> — {progress.processedDocuments}/
+                    {progress.totalDocuments} processed
+                    {progress.extractedDocuments > 0
+                      ? ` · ${progress.extractedDocuments} extracted`
+                      : ''}
+                    {progress.noTextDocuments > 0
+                      ? ` · ${progress.noTextDocuments} no text/OCR`
+                      : ''}
+                    {progress.passwordProtectedDocuments > 0
+                      ? ` · ${progress.passwordProtectedDocuments} password protected`
+                      : ''}
+                    {progress.unsupportedDocuments > 0
+                      ? ` · ${progress.unsupportedDocuments} unsupported`
+                      : ''}
+                    {progress.failedDocuments > 0 ? ` · ${progress.failedDocuments} failed` : ''}
+                    {progress.truncatedDocuments > 0
+                      ? ` · ${progress.truncatedDocuments} truncated`
+                      : ''}
+                  </span>
+                  {progress.totalDocuments > 0 && (
+                    <progress
+                      className="documents-progress-bar"
+                      value={progress.processedDocuments}
+                      max={progress.totalDocuments}
+                      aria-label="Document extraction progress"
+                    />
+                  )}
+                </div>
+                <div className="documents-extraction-actions">
+                  {isJobRunning && (
+                    <>
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        onClick={() => void docs.pauseExtraction()}
+                      >
+                        Pause
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        onClick={() => void docs.cancelExtraction()}
+                      >
+                        Cancel
+                      </button>
+                    </>
+                  )}
+                  {isJobPausedOrInterrupted && (
+                    <>
+                      <button
+                        type="button"
+                        className="btn btn-primary"
+                        onClick={() => void docs.resumeExtraction()}
+                      >
+                        Resume
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        onClick={() => void docs.cancelExtraction()}
+                      >
+                        Cancel
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+            )}
             {docs.totalCount > 0 && !isJobRunning && !isJobPausedOrInterrupted && (
               <button
                 type="button"

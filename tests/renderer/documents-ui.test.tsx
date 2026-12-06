@@ -290,7 +290,7 @@ describe('Stage 7A — DocumentsPanel UI', () => {
     expect(screen.getByText('PDF')).toBeVisible()
     expect(screen.queryByText('Not extracted')).not.toBeInTheDocument()
     expect(screen.queryByText(doc1.originalPath)).not.toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: 'Read document text' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Make 1 document searchable' }))
     expect(startDocumentExtraction).toHaveBeenCalledWith(expect.objectContaining({ scope: 'all' }))
     fireEvent.click(screen.getByRole('button', { name: 'List' }))
     expect(screen.getByRole('button', { name: 'List' })).toHaveAttribute('aria-pressed', 'true')

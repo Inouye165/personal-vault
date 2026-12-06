@@ -1810,6 +1810,19 @@ const api: VaultApi = {
     return result.data
   },
 
+  onDocSemanticModelStatus(callback: (status: DocSemanticModelStatusDto) => void): () => void {
+    const handler = (_event: Electron.IpcRendererEvent, rawPayload: unknown) => {
+      const result = validatePayload(DocSemanticModelStatusSchema, rawPayload)
+      if (result.success) {
+        callback(result.data)
+      }
+    }
+    ipcRenderer.on(IPC_CHANNELS.DOC_SEMANTIC_MODEL_STATUS_EVENT, handler)
+    return () => {
+      ipcRenderer.removeListener(IPC_CHANNELS.DOC_SEMANTIC_MODEL_STATUS_EVENT, handler)
+    }
+  },
+
   async indexSelectedDocuments(
     request: IndexSelectedDocumentsRequest
   ): Promise<DocumentSemanticProgressDto> {
@@ -1874,6 +1887,21 @@ const api: VaultApi = {
       throw new Error(`Invalid getDocumentSemanticProgress response from main: ${result.error}`)
     }
     return result.data
+  },
+
+  onDocumentSemanticProgress(
+    callback: (progress: DocumentSemanticProgressDto) => void
+  ): () => void {
+    const handler = (_event: Electron.IpcRendererEvent, rawPayload: unknown) => {
+      const result = validatePayload(DocSemanticProgressSchema, rawPayload)
+      if (result.success) {
+        callback(result.data)
+      }
+    }
+    ipcRenderer.on(IPC_CHANNELS.DOC_SEMANTIC_INDEX_PROGRESS_EVENT, handler)
+    return () => {
+      ipcRenderer.removeListener(IPC_CHANNELS.DOC_SEMANTIC_INDEX_PROGRESS_EVENT, handler)
+    }
   },
 
   async searchDocumentsSemantic(

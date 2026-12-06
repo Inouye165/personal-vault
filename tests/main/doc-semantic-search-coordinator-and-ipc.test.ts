@@ -438,6 +438,51 @@ parentPort.on('message', (msg) => {
     expect(DocSemanticSearchCancelResponseSchema.safeParse(cancelRes).success).toBe(true)
     expect(Object.keys(cancelRes)).toEqual(['cancelled'])
 
+    // Event-only channels reject direct invoke and forward validated payloads to webContents.send
+    const sentEvents: Array<{ channel: string; payload: unknown }> = []
+    const mockWin = {
+      isDestroyed: () => false,
+      webContents: {
+        send: (channel: string, payload: unknown) => {
+          sentEvents.push({ channel, payload })
+        }
+      }
+    }
+    const eventHandlers = new Map<string, (...args: unknown[]) => unknown>()
+    registerDocumentIpcHandlers({
+      handle: (channel, fn) => {
+        eventHandlers.set(channel, fn as (...args: unknown[]) => unknown)
+      },
+      catalog,
+      docSemanticModelManager: modelManager,
+      docSemanticCoordinator: indexCoordinator,
+      docSearchCoordinator: searchCoordinator,
+      getMainWindow: () => mockWin as never
+    })
+    const modelEventHandler = eventHandlers.get(
+      (IPC_CHANNELS as Record<string, string>).DOC_SEMANTIC_MODEL_STATUS_EVENT!
+    )
+    const indexEventHandler = eventHandlers.get(
+      (IPC_CHANNELS as Record<string, string>).DOC_SEMANTIC_INDEX_PROGRESS_EVENT!
+    )
+    expect(modelEventHandler).toBeDefined()
+    expect(indexEventHandler).toBeDefined()
+    expect(() => modelEventHandler!()).toThrow(/Event-only channel/i)
+    expect(() => indexEventHandler!()).toThrow(/Event-only channel/i)
+
+    await modelManager.removeModel()
+    expect(sentEvents.some((e) => e.channel === 'doc-semantic:model-status-event')).toBe(true)
+    await modelManager.importFromDirectory(sourceModelDir)
+    expect(
+      sentEvents.some(
+        (e) =>
+          e.channel === 'doc-semantic:model-status-event' &&
+          (e.payload as { state?: string }).state === 'ready'
+      )
+    ).toBe(true)
+    await eventHandlers.get(IPC_CHANNELS.DOC_SEMANTIC_INDEX_START)!({})
+    expect(sentEvents.some((e) => e.channel === 'doc-semantic:index-progress')).toBe(true)
+
     await searchCoordinator.shutdown()
     await indexCoordinator.shutdown()
     await workerRunner.shutdown()

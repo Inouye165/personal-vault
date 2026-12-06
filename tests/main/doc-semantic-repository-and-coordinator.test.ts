@@ -830,4 +830,66 @@ setTimeout(() => {
     await coordinator.shutdown()
     await runner.shutdown()
   })
+
+  it('emits running, resumed, and completed progress snapshots via onProgress', async () => {
+    const modelManager = new DocSemanticModelManager({
+      modelsRootDir: modelsRoot,
+      getApprovedRoots: () => ['D:\\fixtures\\docs'],
+      getVaultRoot: () => null,
+      artifacts
+    })
+    await modelManager.importFromDirectory(sourceModelDir)
+
+    const runner = new DocumentSemanticWorkerRunner({
+      workerBudget: new AppWorkerBudget(3),
+      workerScriptPath: mockWorkerPath
+    })
+    const coordinator = new DocumentSemanticCoordinator({
+      catalog,
+      modelManager,
+      workerRunner: runner,
+      workerBudget: new AppWorkerBudget(3),
+      snapshotWorkerScriptPath: existsSync(BUILT_SNAPSHOT_WORKER)
+        ? BUILT_SNAPSHOT_WORKER
+        : undefined
+    })
+    coordinator.initialize()
+
+    seedCatalogDocument(catalog, {
+      fileName: 'lease.txt',
+      sha256: 'f'.repeat(64),
+      nativeText: 'Residential lease agreement monthly rent.'
+    })
+    seedCatalogDocument(catalog, {
+      fileName: 'invoice.txt',
+      sha256: '1'.repeat(64),
+      nativeText: 'Cloud invoice total due.'
+    })
+
+    const snapshots: Array<{
+      status: string
+      processedItems: number
+      totalItems: number
+      indexedDocuments: number
+    }> = []
+    const unsub = coordinator.onProgress((p) => {
+      snapshots.push({
+        status: p.status,
+        processedItems: p.processedItems,
+        totalItems: p.totalItems,
+        indexedDocuments: p.coverage.indexedDocuments
+      })
+    })
+
+    await coordinator.startIndexing({ scopeKind: 'unindexed_or_stale' })
+    await coordinator.refreshCoverage()
+
+    expect(snapshots.some((s) => s.status === 'running' && s.totalItems === 2)).toBe(true)
+    expect(snapshots.some((s) => s.status === 'running' && s.processedItems === 1)).toBe(true)
+    expect(snapshots.some((s) => s.status === 'completed' && s.processedItems === 2)).toBe(true)
+
+    unsub()
+    await coordinator.shutdown()
+    await runner.shutdown()
+  })
 })

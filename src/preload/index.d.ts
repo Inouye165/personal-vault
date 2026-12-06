@@ -349,6 +349,7 @@ export interface VaultApi {
   downloadDocSemanticModel: () => Promise<DocSemanticModelStatusDto>
   importDocSemanticModel: () => Promise<DocSemanticModelStatusDto>
   cancelDocSemanticModel: () => Promise<DocSemanticModelStatusDto>
+  onDocSemanticModelStatus: (callback: (status: DocSemanticModelStatusDto) => void) => () => void
   indexSelectedDocuments: (
     request: IndexSelectedDocumentsRequest
   ) => Promise<DocumentSemanticProgressDto>
@@ -359,6 +360,9 @@ export interface VaultApi {
   resumeDocumentSemanticIndexing: () => Promise<DocumentSemanticProgressDto>
   cancelDocumentSemanticIndexing: () => Promise<DocumentSemanticProgressDto>
   getDocumentSemanticProgress: () => Promise<DocumentSemanticProgressDto>
+  onDocumentSemanticProgress: (
+    callback: (progress: DocumentSemanticProgressDto) => void
+  ) => () => void
   searchDocumentsSemantic: (
     request: DocSemanticSearchRequest
   ) => Promise<DocSemanticSearchResponseDto>
