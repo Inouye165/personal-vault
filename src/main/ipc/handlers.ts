@@ -873,7 +873,8 @@ export function registerIpcHandlers({
       includeUnknownDimensions: parsed.data.includeUnknownDimensions,
       fileTypeBasis: parsed.data.fileTypeBasis,
       fileTypeValue: parsed.data.fileTypeValue,
-      onlyUnknownDetectedFormat: parsed.data.onlyUnknownDetectedFormat
+      onlyUnknownDetectedFormat: parsed.data.onlyUnknownDetectedFormat,
+      filenameQuery: parsed.data.filenameQuery
     }
     const res = catalog.queryFileLocations({
       ...filterArgs,

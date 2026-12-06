@@ -527,7 +527,8 @@ export const GetPhotosPageRequestSchema = z
     includeUnknownDimensions: z.boolean().default(false),
     fileTypeBasis: PhotoFileTypeBasisSchema.default('detected_format'),
     fileTypeValue: z.string().max(32).nullable().default(null),
-    onlyUnknownDetectedFormat: z.boolean().default(false)
+    onlyUnknownDetectedFormat: z.boolean().default(false),
+    filenameQuery: z.string().max(200).optional()
   })
   .strict()
 export type GetPhotosPageRequest = z.input<typeof GetPhotosPageRequestSchema>

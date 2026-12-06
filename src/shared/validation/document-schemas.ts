@@ -558,7 +558,8 @@ export const HydratedDocSearchItemSchema = z.object({
   originalPath: z.string(),
   fileName: z.string(),
   extension: z.string(),
-  winningSnippet: z.string()
+  winningSnippet: z.string(),
+  byteSize: z.number().int().nonnegative().optional()
 })
 export type HydratedDocSearchItemDto = z.infer<typeof HydratedDocSearchItemSchema>
 

@@ -322,12 +322,13 @@ export class ThumbnailCoordinator {
       const done = () => {
         if (!settled) {
           settled = true
+          this.removeWorker(idleEntry)
+          this.processNext()
           resolveExit()
         }
       }
       idleEntry.worker.once('exit', done)
       void idleEntry.worker.terminate().catch(() => {
-        this.workers = this.workers.filter((w) => w !== idleEntry)
         done()
       })
     })
