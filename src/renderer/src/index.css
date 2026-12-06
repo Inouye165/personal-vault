@@ -5685,13 +5685,49 @@ select:focus-visible {
   min-width: 0;
 }
 
+.scan-search-options {
+  min-width: 0;
+  text-align: left;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  margin: 12px 0;
+  padding: 8px 12px;
+}
+
+.scan-search-options label {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 4px 0;
+}
+
+.scan-search-options p {
+  margin-block: 4px 8px;
+}
+
+.scan-search-preparation {
+  max-width: 1200px;
+  margin: 12px auto;
+}
+
 .unified-docs-list {
   list-style: none;
   margin: 0;
   padding: 0;
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 190px), 1fr));
   gap: 8px;
+}
+
+.unified-options > summary {
+  width: fit-content;
+  cursor: pointer;
+  padding-block: 4px;
+}
+
+.unified-search-panel:not(:has(.unified-diagnostics[open])) .unified-similarity-badge,
+.unified-search-panel:not(:has(.unified-diagnostics[open])) .unified-coverage-notes {
+  display: none;
 }
 
 .unified-doc-card {

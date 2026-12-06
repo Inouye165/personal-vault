@@ -3,7 +3,6 @@ import {
   AlertCircle,
   FileImage,
   FileText,
-  Info,
   Loader2,
   RotateCcw,
   SlidersHorizontal
@@ -22,6 +21,8 @@ import {
   UNIFIED_SEARCH_PAGE_SIZE,
   type UseUnifiedSearchResult
 } from '../hooks/useUnifiedSearch'
+import { DocumentNameMatches } from './DocumentNameMatches'
+import { DocumentThumbnail } from './DocumentThumbnail'
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`
@@ -146,6 +147,7 @@ function UnifiedDocCard({
 
   return (
     <li className="unified-doc-card" data-testid={`unified-doc-result-${item.fileLocationId}`}>
+      <DocumentThumbnail document={item} fallbackExcerpt={item.winningSnippet.slice(0, 220)} />
       <div className="unified-doc-card-top">
         <button
           type="button"
@@ -259,10 +261,9 @@ export function UnifiedSearchPanel({
       <div className="unified-search-header">
         <div className="unified-search-title-row">
           <div>
-            <h2 className="unified-search-title">Unified Search</h2>
+            <h2 className="unified-search-title">Search results</h2>
             <p className="unified-search-subtitle">
-              Query: <strong>{search.submittedQuery}</strong> · Per-modality results (up to{' '}
-              {UNIFIED_SEARCH_PAGE_SIZE} per page)
+              Results for <strong>{search.submittedQuery}</strong>
             </p>
           </div>
           <div className="unified-modality-selector" role="group" aria-label="Search modality">
@@ -281,184 +282,182 @@ export function UnifiedSearchPanel({
           </div>
         </div>
 
-        <p className="unified-score-disclaimer" role="note">
-          <Info size={13} aria-hidden="true" />
-          <span>
-            Photo (CLIP) and document (BGE) similarity scores use different vector spaces and are
-            uncalibrated — scores and counts are reported separately and are not comparable across
-            sections.
-          </span>
-        </p>
-
-        {/* Compact explicitly scoped quick filters */}
-        <div className="unified-quick-filters" aria-label="Scoped Quick Filters">
-          <fieldset
-            className="unified-filter-group"
-            disabled={!photosActive}
-            aria-label="Photo quick filters (Photos only)"
-          >
-            <legend className="unified-filter-legend">
-              <SlidersHorizontal size={12} aria-hidden="true" />
-              <span>Photos only</span>
-            </legend>
-            <div className="unified-filter-controls">
-              <select
-                className="unified-filter-select"
-                aria-label="Photo format basis (Photos only)"
-                data-testid="unified-photo-format-basis"
-                value={search.photoFilters.fileTypeBasis}
-                onChange={(e) =>
-                  search.updatePhotoFilters({
-                    fileTypeBasis: e.target.value as PhotoFileTypeBasis,
-                    fileTypeValue: null,
-                    onlyUnknownDetectedFormat: false
-                  })
-                }
-              >
-                <option value="detected_format">Detected format</option>
-                <option value="filename_extension">Filename extension</option>
-              </select>
-
-              <select
-                className="unified-filter-select"
-                aria-label="Photo format filter (Photos only)"
-                data-testid="unified-photo-format-value"
-                disabled={photoValueSelectDisabled}
-                value={selectedPhotoFormatValue}
-                onChange={(e) => {
-                  const val = e.target.value
-                  if (val === '__unknown__') {
+        <details className="unified-options">
+          <summary>{search.hasAnyQuickFilter ? 'Filters (active)' : 'Filters'}</summary>
+          <div className="unified-quick-filters" aria-label="Scoped Quick Filters">
+            <fieldset
+              className="unified-filter-group"
+              disabled={!photosActive}
+              aria-label="Photo quick filters (Photos only)"
+            >
+              <legend className="unified-filter-legend">
+                <SlidersHorizontal size={12} aria-hidden="true" />
+                <span>Photos only</span>
+              </legend>
+              <div className="unified-filter-controls">
+                <select
+                  className="unified-filter-select"
+                  aria-label="Photo format basis (Photos only)"
+                  data-testid="unified-photo-format-basis"
+                  value={search.photoFilters.fileTypeBasis}
+                  onChange={(e) =>
                     search.updatePhotoFilters({
+                      fileTypeBasis: e.target.value as PhotoFileTypeBasis,
                       fileTypeValue: null,
-                      onlyUnknownDetectedFormat: true
-                    })
-                  } else {
-                    search.updatePhotoFilters({
-                      fileTypeValue: val || null,
                       onlyUnknownDetectedFormat: false
                     })
                   }
-                }}
-              >
-                <option value="">
-                  {search.photoFilters.fileTypeBasis === 'detected_format'
-                    ? 'All photo formats'
-                    : 'All photo extensions'}
-                </option>
-                {search.photoFilters.fileTypeBasis === 'detected_format' && (
-                  <option value="__unknown__">Unknown detected format</option>
-                )}
-                {!photoFacetHasSelected && search.photoFilters.fileTypeValue && (
-                  <option value={search.photoFilters.fileTypeValue}>
-                    {search.photoFilters.fileTypeValue}
-                  </option>
-                )}
-                {search.photoFileTypeFacets.map((f) => (
-                  <option key={f.normalizedValue} value={f.normalizedValue}>
-                    {f.displayLabel} ({f.count})
-                  </option>
-                ))}
-              </select>
-            </div>
-          </fieldset>
+                >
+                  <option value="detected_format">Detected format</option>
+                  <option value="filename_extension">Filename extension</option>
+                </select>
 
-          <fieldset
-            className="unified-filter-group"
-            disabled={!docsActive}
-            aria-label="Document quick filters (Documents only)"
-          >
-            <legend className="unified-filter-legend">
-              <SlidersHorizontal size={12} aria-hidden="true" />
-              <span>Documents only</span>
-            </legend>
-            <div className="unified-filter-controls">
-              <label className="unified-filter-checkbox">
-                <input
-                  type="checkbox"
-                  data-testid="unified-doc-hide-clutter"
-                  aria-label="Hide clutter (Documents only)"
-                  checked={search.documentFilters.clutterFilter === 'hide_clutter'}
+                <select
+                  className="unified-filter-select"
+                  aria-label="Photo format filter (Photos only)"
+                  data-testid="unified-photo-format-value"
+                  disabled={photoValueSelectDisabled}
+                  value={selectedPhotoFormatValue}
+                  onChange={(e) => {
+                    const val = e.target.value
+                    if (val === '__unknown__') {
+                      search.updatePhotoFilters({
+                        fileTypeValue: null,
+                        onlyUnknownDetectedFormat: true
+                      })
+                    } else {
+                      search.updatePhotoFilters({
+                        fileTypeValue: val || null,
+                        onlyUnknownDetectedFormat: false
+                      })
+                    }
+                  }}
+                >
+                  <option value="">
+                    {search.photoFilters.fileTypeBasis === 'detected_format'
+                      ? 'All photo formats'
+                      : 'All photo extensions'}
+                  </option>
+                  {search.photoFilters.fileTypeBasis === 'detected_format' && (
+                    <option value="__unknown__">Unknown detected format</option>
+                  )}
+                  {!photoFacetHasSelected && search.photoFilters.fileTypeValue && (
+                    <option value={search.photoFilters.fileTypeValue}>
+                      {search.photoFilters.fileTypeValue}
+                    </option>
+                  )}
+                  {search.photoFileTypeFacets.map((f) => (
+                    <option key={f.normalizedValue} value={f.normalizedValue}>
+                      {f.displayLabel} ({f.count})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </fieldset>
+
+            <fieldset
+              className="unified-filter-group"
+              disabled={!docsActive}
+              aria-label="Document quick filters (Documents only)"
+            >
+              <legend className="unified-filter-legend">
+                <SlidersHorizontal size={12} aria-hidden="true" />
+                <span>Documents only</span>
+              </legend>
+              <div className="unified-filter-controls">
+                <label className="unified-filter-checkbox">
+                  <input
+                    type="checkbox"
+                    data-testid="unified-doc-hide-clutter"
+                    aria-label="Hide clutter (Documents only)"
+                    checked={search.documentFilters.clutterFilter === 'hide_clutter'}
+                    onChange={(e) =>
+                      search.updateDocumentFilters({
+                        clutterFilter: e.target.checked ? 'hide_clutter' : 'show_all'
+                      })
+                    }
+                  />
+                  <span>Hide clutter</span>
+                </label>
+
+                <select
+                  className="unified-filter-select"
+                  aria-label="Document text source (Documents only)"
+                  data-testid="unified-doc-text-source"
+                  value={search.documentFilters.textSourceKindFilter ?? ''}
+                  onChange={(e) => {
+                    const val = e.target.value
+                    search.updateDocumentFilters({
+                      textSourceKindFilter: val === 'native' || val === 'ocr' ? val : null
+                    })
+                  }}
+                >
+                  <option value="">All text sources</option>
+                  <option value="native">Native text only</option>
+                  <option value="ocr">OCR text only</option>
+                </select>
+
+                <select
+                  className="unified-filter-select"
+                  aria-label="Document extension (Documents only)"
+                  data-testid="unified-doc-extension"
+                  value={search.documentFilters.extensionFilter ?? ''}
                   onChange={(e) =>
                     search.updateDocumentFilters({
-                      clutterFilter: e.target.checked ? 'hide_clutter' : 'show_all'
+                      extensionFilter: e.target.value || null
                     })
                   }
-                />
-                <span>Hide clutter</span>
-              </label>
+                >
+                  <option value="">All doc extensions</option>
+                  {!docFacetHasSelected && search.documentFilters.extensionFilter && (
+                    <option value={search.documentFilters.extensionFilter}>
+                      {search.documentFilters.extensionFilter}
+                    </option>
+                  )}
+                  {search.docExtensionFacets.map((f) => (
+                    <option key={f.extension || '__none__'} value={f.extension}>
+                      {f.extension || '(no extension)'} ({f.count})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </fieldset>
 
-              <select
-                className="unified-filter-select"
-                aria-label="Document text source (Documents only)"
-                data-testid="unified-doc-text-source"
-                value={search.documentFilters.textSourceKindFilter ?? ''}
-                onChange={(e) => {
-                  const val = e.target.value
-                  search.updateDocumentFilters({
-                    textSourceKindFilter: val === 'native' || val === 'ocr' ? val : null
-                  })
-                }}
-              >
-                <option value="">All text sources</option>
-                <option value="native">Native text only</option>
-                <option value="ocr">OCR text only</option>
-              </select>
-
-              <select
-                className="unified-filter-select"
-                aria-label="Document extension (Documents only)"
-                data-testid="unified-doc-extension"
-                value={search.documentFilters.extensionFilter ?? ''}
-                onChange={(e) =>
-                  search.updateDocumentFilters({
-                    extensionFilter: e.target.value || null
-                  })
-                }
-              >
-                <option value="">All doc extensions</option>
-                {!docFacetHasSelected && search.documentFilters.extensionFilter && (
-                  <option value={search.documentFilters.extensionFilter}>
-                    {search.documentFilters.extensionFilter}
-                  </option>
-                )}
-                {search.docExtensionFacets.map((f) => (
-                  <option key={f.extension || '__none__'} value={f.extension}>
-                    {f.extension || '(no extension)'} ({f.count})
-                  </option>
-                ))}
-              </select>
-            </div>
-          </fieldset>
-
-          <div className="unified-filter-links">
-            {search.hasAnyQuickFilter && (
+            <div className="unified-filter-links">
+              {search.hasAnyQuickFilter && (
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  data-testid="unified-reset-filters-btn"
+                  onClick={search.resetQuickFilters}
+                >
+                  <RotateCcw size={13} aria-hidden="true" />
+                  <span>Reset quick filters</span>
+                </button>
+              )}
               <button
                 type="button"
                 className="btn btn-secondary btn-sm"
-                data-testid="unified-reset-filters-btn"
-                onClick={search.resetQuickFilters}
+                onClick={() => onNavigateTab('photos')}
               >
-                <RotateCcw size={13} aria-hidden="true" />
-                <span>Reset quick filters</span>
+                More photo filters
               </button>
-            )}
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm"
-              onClick={() => onNavigateTab('photos')}
-            >
-              More photo filters
-            </button>
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm"
-              onClick={() => onNavigateTab('documents')}
-            >
-              More document filters
-            </button>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => onNavigateTab('documents')}
+              >
+                More document filters
+              </button>
+            </div>
           </div>
-        </div>
-
+        </details>
+        <details className="unified-options unified-diagnostics">
+          <summary>Search details</summary>
+          <p className="unified-score-disclaimer">
+            Photo and document similarity scores are not comparable.
+          </p>
+        </details>
         {showMixedScopeDisclosure && (
           <div
             className="unified-scope-disclosure"
@@ -535,9 +534,6 @@ export function UnifiedSearchPanel({
                   </span>
                 )}
               </div>
-              <p className="unified-modality-model-note">
-                CLIP relative similarity (Xenova/clip-vit-base-patch32)
-              </p>
             </div>
 
             {search.photos.phase === 'loading' && (
@@ -551,18 +547,15 @@ export function UnifiedSearchPanel({
               <div className="notice unified-modality-notice" role="status">
                 <AlertCircle size={15} aria-hidden="true" />
                 <div>
-                  <strong>Photo search model is not installed.</strong>
-                  <p>
-                    {search.photos.errorMessage ??
-                      'Open the Photos tab to download or import the offline CLIP model.'}
-                  </p>
+                  <strong>Search by what’s in your photos</strong>
+                  <p>Set this up once in Photos to find pictures by what they show.</p>
                 </div>
                 <button
                   type="button"
                   className="btn btn-secondary btn-sm"
                   onClick={() => onNavigateTab('photos')}
                 >
-                  Open Photos tab
+                  Set up photo search
                 </button>
               </div>
             )}
@@ -571,11 +564,8 @@ export function UnifiedSearchPanel({
               <div className="notice notice-error unified-modality-notice" role="alert">
                 <AlertCircle size={15} aria-hidden="true" />
                 <div>
-                  <strong>Photo search model is corrupt or invalid.</strong>
-                  <p>
-                    {search.photos.errorMessage ??
-                      'Re-download or re-import the verified CLIP model in the Photos tab.'}
-                  </p>
+                  <strong>Photo search needs setup again.</strong>
+                  <p>Open setup to repair search on this computer.</p>
                 </div>
                 <button
                   type="button"
@@ -603,7 +593,13 @@ export function UnifiedSearchPanel({
                           ? 'Photo search cancelled'
                           : 'Photo search failed'}
                   </strong>
-                  <p>{search.photos.errorMessage ?? 'Please retry photo search.'}</p>
+                  <p>You can retry photo search.</p>
+                  {search.photos.errorMessage && (
+                    <details>
+                      <summary>Details</summary>
+                      <p>{search.photos.errorMessage}</p>
+                    </details>
+                  )}
                 </div>
                 <button
                   type="button"
@@ -643,8 +639,7 @@ export function UnifiedSearchPanel({
                     <p>No matching photos found.</p>
                     {photoResult.eligibleCount === 0 && (
                       <p className="unified-empty-hint">
-                        No photos are indexed for semantic search yet. Open the Photos tab to index
-                        your photos.
+                        Open Photos to prepare your pictures for search.
                       </p>
                     )}
                   </div>
@@ -723,10 +718,20 @@ export function UnifiedSearchPanel({
                   </span>
                 )}
               </div>
-              <p className="unified-modality-model-note">
-                BGE relative similarity (Xenova/bge-small-en-v1.5)
-              </p>
             </div>
+
+            {search.documentFilters.textSourceKindFilter === null && (
+              <DocumentNameMatches
+                key={JSON.stringify([
+                  search.submittedQuery,
+                  search.documentFilters.extensionFilter,
+                  search.documentFilters.clutterFilter
+                ])}
+                query={search.submittedQuery.slice(0, 200)}
+                extensionFilter={search.documentFilters.extensionFilter}
+                clutterFilter={search.documentFilters.clutterFilter}
+              />
+            )}
 
             {(docResult?.clutterFilterActive ||
               search.documentFilters.clutterFilter === 'hide_clutter') && (
@@ -735,14 +740,14 @@ export function UnifiedSearchPanel({
                 data-testid="unified-doc-clutter-disclosure"
                 role="note"
               >
-                Clutter filter active: clutter documents are excluded before semantic ranking.
+                Showing documents with clutter hidden.
               </div>
             )}
 
             {search.documents.phase === 'loading' && (
               <div className="unified-modality-status" role="status">
                 <Loader2 size={16} className="spin" aria-hidden="true" />
-                <span>Searching documents…</span>
+                <span>Searching inside documents…</span>
               </div>
             )}
 
@@ -750,18 +755,15 @@ export function UnifiedSearchPanel({
               <div className="notice unified-modality-notice" role="status">
                 <AlertCircle size={15} aria-hidden="true" />
                 <div>
-                  <strong>Document search model is not installed.</strong>
-                  <p>
-                    {search.documents.errorMessage ??
-                      'Open the Documents tab to download or import the offline BGE model.'}
-                  </p>
+                  <strong>Want to search inside documents?</strong>
+                  <p>Set up content search once in Documents. Your files stay on this computer.</p>
                 </div>
                 <button
                   type="button"
                   className="btn btn-secondary btn-sm"
                   onClick={() => onNavigateTab('documents')}
                 >
-                  Open Documents tab
+                  Set up content search
                 </button>
               </div>
             )}
@@ -770,11 +772,8 @@ export function UnifiedSearchPanel({
               <div className="notice notice-error unified-modality-notice" role="alert">
                 <AlertCircle size={15} aria-hidden="true" />
                 <div>
-                  <strong>Document search model is corrupt or invalid.</strong>
-                  <p>
-                    {search.documents.errorMessage ??
-                      'Re-download or re-import the verified BGE model in the Documents tab.'}
-                  </p>
+                  <strong>Document content search needs setup again.</strong>
+                  <p>Open setup to repair search on this computer.</p>
                 </div>
                 <button
                   type="button"
@@ -802,7 +801,13 @@ export function UnifiedSearchPanel({
                           ? 'Document search cancelled'
                           : 'Document search failed'}
                   </strong>
-                  <p>{search.documents.errorMessage ?? 'Please retry document search.'}</p>
+                  <p>You can retry searching inside documents.</p>
+                  {search.documents.errorMessage && (
+                    <details>
+                      <summary>Details</summary>
+                      <p>{search.documents.errorMessage}</p>
+                    </details>
+                  )}
                 </div>
                 <button
                   type="button"
@@ -845,8 +850,7 @@ export function UnifiedSearchPanel({
                     <p>No matching documents found.</p>
                     {docResult.eligibleChunkCount === 0 && (
                       <p className="unified-empty-hint">
-                        No indexed document chunks available yet. Open the Documents tab to extract,
-                        OCR, and index documents.
+                        Open Documents to prepare your files for content search.
                       </p>
                     )}
                   </div>

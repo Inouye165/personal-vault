@@ -78,7 +78,7 @@ function stepFailureSummary(step: Exclude<DocumentSetupStep, 'idle'>): string {
   }
 }
 
-async function runAndAwaitTerminal<T>(
+export async function runAndAwaitTerminal<T>(
   subscribe: ((cb: (value: T) => void) => () => void) | undefined,
   trigger: () => Promise<T>,
   isTerminal: (value: T | null | undefined) => boolean

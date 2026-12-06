@@ -5,6 +5,7 @@ import { EmptyState } from './components/EmptyState'
 import { Header } from './components/Header'
 import { PhotosPanel } from './components/PhotosPanel'
 import { ScanJobsPanel } from './components/ScanJobsPanel'
+import { ScanSearchPreparation } from './components/ScanSearchPreparation'
 import { Sidebar } from './components/Sidebar'
 import { UnifiedSearchPanel } from './components/UnifiedSearchPanel'
 import { UpdateBanner } from './components/UpdateBanner'
@@ -62,6 +63,8 @@ export function App() {
   const scanPanelProps = {
     job: scanJobs.job,
     selectedRoots: scanJobs.selectedRoots,
+    searchOptions: scanJobs.searchOptions,
+    onSearchOptionsChange: scanJobs.setSearchOptions,
     actionError: scanJobs.actionError,
     onSelectRoots: scanJobs.selectRoots,
     onStartScan: scanJobs.startScan,
@@ -118,6 +121,15 @@ export function App() {
           onDismissError={() => void updater.dismissUpdateError()}
         />
         <div className="content-area">
+          {scanJobs.searchPreparation && (
+            <ScanSearchPreparation
+              key={scanJobs.searchPreparation.jobId}
+              options={scanJobs.searchPreparation.options}
+              phase={scanJobs.searchPreparation.phase}
+              onNavigate={selectTab}
+              onDismiss={scanJobs.dismissSearchPreparation}
+            />
+          )}
           {state.phase === 'loading' && (
             <div className="notice" role="status">
               Connecting to Personal Vault…

@@ -1,10 +1,35 @@
 import { useCallback, useEffect, useState } from 'react'
 import type { ScanJobProgress } from '../../../shared/validation/ipc-schemas'
 
+export interface ScanSearchOptions {
+  readonly photos: boolean
+  readonly documents: boolean
+}
+
+const BASIC_SEARCH: ScanSearchOptions = { photos: false, documents: false }
+
 export function useScanJobs() {
   const [job, setJob] = useState<ScanJobProgress | null>(null)
   const [selectedRoots, setSelectedRoots] = useState<string[]>([])
   const [actionError, setActionError] = useState<string | null>(null)
+  const [searchOptions, setSearchOptions] = useState(BASIC_SEARCH)
+  const [searchPreparation, setSearchPreparation] = useState<{
+    readonly jobId: number
+    readonly options: ScanSearchOptions
+    readonly phase: 'waiting' | 'ready' | 'stopped'
+  } | null>(null)
+
+  useEffect(() => {
+    if (
+      !job ||
+      (job.status !== 'completed' && job.status !== 'failed' && job.status !== 'cancelled')
+    )
+      return
+    const phase = job.status === 'completed' ? 'ready' : 'stopped'
+    setSearchPreparation((plan) =>
+      plan?.jobId === job.jobId && plan.phase === 'waiting' ? { ...plan, phase } : plan
+    )
+  }, [job, searchPreparation?.jobId])
 
   useEffect(() => {
     let active = true
@@ -51,7 +76,7 @@ export function useScanJobs() {
     try {
       const res = await api.selectRoots()
       if (!res.cancelled && res.rootPaths.length > 0) {
-        setSelectedRoots(res.rootPaths)
+        setSelectedRoots((roots) => [...new Set([...roots, ...res.rootPaths])])
       }
     } catch (err) {
       setActionError(err instanceof Error ? err.message : String(err))
@@ -65,15 +90,28 @@ export function useScanJobs() {
     try {
       const res = await api.startScan({ roots: selectedRoots })
       if (res.success && res.job) {
-        setJob(res.job)
-        setSelectedRoots([])
+        const startedJob = res.job
+        setJob((current) =>
+          current?.jobId === startedJob.jobId && current.updatedAtMs >= startedJob.updatedAtMs
+            ? current
+            : startedJob
+        )
+        setSelectedRoots((roots) => roots.filter((root) => !selectedRoots.includes(root)))
+        if (searchOptions.photos || searchOptions.documents) {
+          setSearchPreparation({
+            jobId: startedJob.jobId,
+            options: searchOptions,
+            phase: 'waiting'
+          })
+        }
+        setSearchOptions(BASIC_SEARCH)
       } else if (res.error) {
         setActionError(res.error)
       }
     } catch (err) {
       setActionError(err instanceof Error ? err.message : String(err))
     }
-  }, [selectedRoots])
+  }, [selectedRoots, searchOptions])
 
   const pauseScan = useCallback(async () => {
     const api = window.api
@@ -129,6 +167,7 @@ export function useScanJobs() {
 
   const clearRoots = useCallback(() => {
     setSelectedRoots([])
+    setSearchOptions(BASIC_SEARCH)
     setActionError(null)
   }, [])
 
@@ -140,6 +179,10 @@ export function useScanJobs() {
   return {
     job,
     selectedRoots,
+    searchOptions,
+    setSearchOptions,
+    searchPreparation,
+    dismissSearchPreparation: () => setSearchPreparation(null),
     actionError,
     selectRoots,
     startScan,

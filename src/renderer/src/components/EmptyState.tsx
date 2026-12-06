@@ -1,6 +1,5 @@
 import { FolderLock } from 'lucide-react'
 import type { NavigationTab } from '../../../shared/validation/ipc-schemas'
-import { viewLabel } from '../views'
 import { ScanJobsPanel, type ScanJobsPanelProps } from './ScanJobsPanel'
 
 export interface EmptyStateProps {
@@ -16,16 +15,14 @@ export function EmptyState({ currentTab, scanJobsProps }: EmptyStateProps) {
           <FolderLock size={24} />
         </div>
         <h2 id="empty-state-heading" className="empty-title">
-          {currentTab === 'documents' ? 'No documents yet' : 'No sources connected'}
+          {currentTab === 'documents' ? 'No documents yet' : 'Add folders to your library'}
         </h2>
         <p className="empty-description">
           {currentTab === 'documents'
             ? 'Choose a folder with PDFs, receipts, or other documents.'
-            : `The ${viewLabel(currentTab)} view is empty because no sources are connected.`}
+            : 'Choose the folders with photos and documents you want to find in Personal Vault.'}
         </p>
-        <p className="empty-note">
-          Your original files are only ever read; they are never modified or deleted by cataloging.
-        </p>
+        <p className="empty-note">Scanning leaves your original files as they are.</p>
 
         {scanJobsProps && (
           <div className="empty-state-scan-section">

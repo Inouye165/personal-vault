@@ -7,6 +7,12 @@ import {
   XCircle
 } from 'lucide-react'
 import type { ScanJobProgress } from '../../../shared/validation/ipc-schemas'
+import {
+  DOC_SEMANTIC_MODEL_TOTAL_BYTES,
+  OCR_MODEL_TOTAL_BYTES
+} from '../../../shared/constants/document-model-manifests'
+import { formatApproxMb } from '../hooks/document-search-setup'
+import type { ScanSearchOptions } from '../hooks/useScanJobs'
 
 export interface ScanJobsPanelProps {
   readonly job: ScanJobProgress | null
@@ -21,6 +27,8 @@ export interface ScanJobsPanelProps {
   readonly onClearRoots: () => void
   readonly onClearJob: () => void
   readonly selectButtonLabel?: string
+  readonly searchOptions?: ScanSearchOptions
+  readonly onSearchOptionsChange?: (options: ScanSearchOptions) => void
 }
 
 export function ScanJobsPanel({
@@ -35,7 +43,9 @@ export function ScanJobsPanel({
   onDismissJob,
   onClearRoots,
   onClearJob,
-  selectButtonLabel = 'Select Source Folders'
+  selectButtonLabel = 'Select Source Folders',
+  searchOptions,
+  onSearchOptionsChange
 }: ScanJobsPanelProps) {
   if (!job) {
     return (
@@ -45,21 +55,23 @@ export function ScanJobsPanel({
             <p>{actionError}</p>
           </div>
         )}
-        <div className="scan-actions-row">
-          <button
-            type="button"
-            className="btn btn-primary"
-            onClick={onSelectRoots}
-            aria-label={selectButtonLabel}
-          >
-            <FolderSearch size={16} aria-hidden="true" />
-            <span>{selectButtonLabel}</span>
-          </button>
-        </div>
+        {selectedRoots.length === 0 && (
+          <div className="scan-actions-row">
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={onSelectRoots}
+              aria-label={selectButtonLabel}
+            >
+              <FolderSearch size={16} aria-hidden="true" />
+              <span>{selectButtonLabel}</span>
+            </button>
+          </div>
+        )}
 
         {selectedRoots.length > 0 && (
           <div className="selected-roots-container">
-            <p className="selected-roots-title">Selected Folders for Scanning:</p>
+            <p className="selected-roots-title">Folders to scan</p>
             <ul className="selected-roots-list">
               {selectedRoots.map((root) => (
                 <li key={root} className="root-item">
@@ -67,6 +79,46 @@ export function ScanJobsPanel({
                 </li>
               ))}
             </ul>
+            {searchOptions && onSearchOptionsChange && (
+              <fieldset className="scan-search-options">
+                <legend>How you’ll find your files</legend>
+                <p>
+                  Right away, you can search document names and filter photos by date and file type.
+                </p>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={searchOptions.photos}
+                    onChange={(event) =>
+                      onSearchOptionsChange({ ...searchOptions, photos: event.target.checked })
+                    }
+                  />
+                  Search by what photos show
+                </label>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={searchOptions.documents}
+                    onChange={(event) =>
+                      onSearchOptionsChange({ ...searchOptions, documents: event.target.checked })
+                    }
+                  />
+                  Search inside documents, including words on scanned pages
+                </label>
+                {(searchOptions.photos || searchOptions.documents) && (
+                  <p>
+                    Setup starts after the scan and covers your library. It may need a one-time
+                    download
+                    {searchOptions.photos ? ' for photo search (about 156 MB)' : ''}
+                    {searchOptions.photos && searchOptions.documents ? ' and' : ''}
+                    {searchOptions.documents
+                      ? ` for document search (about ${formatApproxMb(DOC_SEMANTIC_MODEL_TOTAL_BYTES + OCR_MODEL_TOTAL_BYTES)})`
+                      : ''}
+                    . Your files stay on this computer.
+                  </p>
+                )}
+              </fieldset>
+            )}
             <div className="selected-roots-buttons">
               <button
                 type="button"
@@ -76,6 +128,9 @@ export function ScanJobsPanel({
               >
                 <PlayCircle size={16} aria-hidden="true" />
                 <span>Start Scan</span>
+              </button>
+              <button type="button" className="btn btn-secondary" onClick={onSelectRoots}>
+                Add more folders
               </button>
               <button
                 type="button"

@@ -119,7 +119,7 @@ const mount = async () => {
   })
 }
 
-const emptyHeading = () => screen.queryByRole('heading', { name: /no sources connected/i })
+const emptyHeading = () => screen.queryByRole('heading', { name: /add folders to your library/i })
 
 beforeEach(() => {
   window.api = healthyApi()
@@ -137,7 +137,7 @@ describe('shell: confirmed empty state', () => {
       expect(screen.getByRole('button', { name })).toBeInTheDocument()
     }
     expect(emptyHeading()).toBeInTheDocument()
-    expect(screen.getByText(/never modified or deleted/i)).toBeInTheDocument()
+    expect(screen.getByText(/leaves your original files as they are/i)).toBeInTheDocument()
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
     expect(screen.queryByRole('status')).not.toBeInTheDocument()
   })
@@ -164,7 +164,7 @@ describe('shell: confirmed empty state', () => {
     })
     expect(photos).toHaveAttribute('aria-current', 'page')
     expect(screen.getByRole('button', { name: 'All Items' })).not.toHaveAttribute('aria-current')
-    expect(screen.getByText(/the photos view is empty/i)).toBeInTheDocument()
+    expect(emptyHeading()).toBeInTheDocument()
     expect(window.api.setTab).toHaveBeenCalledWith('photos')
   })
 })

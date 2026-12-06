@@ -181,6 +181,67 @@ describe('Stage 2D — Scan Job UI Integration', () => {
     expect(window.api.startScan).toHaveBeenCalledWith({ roots: ['D:/photos'] })
   })
 
+  it('keeps earlier folders when adding another folder or cancelling the picker', async () => {
+    vi.mocked(window.api.selectRoots)
+      .mockResolvedValueOnce({ cancelled: false, rootPaths: ['D:/photos'] })
+      .mockResolvedValueOnce({ cancelled: false, rootPaths: ['D:/photos', 'D:/documents'] })
+      .mockResolvedValueOnce({ cancelled: true, rootPaths: [] })
+    await mount()
+    for (const label of [/select source folders/i, /add more folders/i, /add more folders/i]) {
+      await act(async () => fireEvent.click(screen.getByRole('button', { name: label })))
+    }
+    expect(screen.getAllByText('D:/photos')).toHaveLength(1)
+    expect(screen.getByText('D:/documents')).toBeInTheDocument()
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: /start scan/i })))
+    expect(window.api.startScan).toHaveBeenCalledWith({ roots: ['D:/photos', 'D:/documents'] })
+  })
+
+  it('offers optional search setup before starting a scan', async () => {
+    let indexing = false
+    const startSemanticIndexing = vi.fn(async () => {
+      indexing = true
+    })
+    const downloadSemanticModel = vi.fn().mockResolvedValue({ state: 'ready' })
+    Object.assign(window.api, {
+      getPhotosPage: vi.fn().mockResolvedValue({ totalCount: 1 }),
+      getSemanticModelStatus: vi.fn().mockResolvedValue({ state: 'missing' }),
+      getSemanticIndexProgress: vi.fn(async () => ({
+        status: indexing ? 'running' : 'idle',
+        currentIndexedPhotos: 0,
+        totalCatalogPhotos: 1,
+        totalPhotos: 1,
+        processedPhotos: 0
+      })),
+      downloadSemanticModel,
+      startSemanticIndexing,
+      getDocumentsPage: vi.fn()
+    })
+    await mount()
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /select source folders/i }))
+    })
+    expect(screen.getByText(/document names/i)).toBeInTheDocument()
+    expect(screen.getByText(/filter photos by date and file type/i)).toBeInTheDocument()
+    const photos = screen.getByRole('checkbox', { name: /search by what photos show/i })
+    const documents = screen.getByRole('checkbox', { name: /search inside documents/i })
+    expect(photos).not.toBeChecked()
+    expect(documents).not.toBeChecked()
+    await act(async () => fireEvent.click(photos))
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: /start scan/i })))
+    expect(screen.getByText('Photo search setup will start after the scan.')).toBeInTheDocument()
+    expect(downloadSemanticModel).not.toHaveBeenCalled()
+    const started = await vi.mocked(window.api.startScan).mock.results[0]?.value
+    await act(async () => {
+      progressCallback?.({ ...started.job!, status: 'completed', updatedAtMs: 2000 })
+    })
+    expect(downloadSemanticModel).toHaveBeenCalledOnce()
+    expect(startSemanticIndexing).toHaveBeenCalledOnce()
+    expect(window.api.getDocumentsPage).not.toHaveBeenCalled()
+    expect(
+      screen.getByRole('progressbar', { name: /preparing photos for search/i })
+    ).toBeInTheDocument()
+  })
+
   it('displays real-time progress, counters, and pause/cancel controls when a job is active', async () => {
     await mount()
 

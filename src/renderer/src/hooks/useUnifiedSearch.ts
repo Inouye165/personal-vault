@@ -155,9 +155,11 @@ function summarizeModalityArrival(
       return `${label}: ${count} ${count === 1 ? 'match' : 'matches'} ready.`
     }
     case 'unprovisioned':
-      return `${label} semantic search model is not installed.`
+      return label === 'Photos'
+        ? 'Photo content search is optional.'
+        : 'Document content search is optional.'
     case 'corrupt':
-      return `${label} semantic search model is corrupt or invalid.`
+      return `${label} content search needs setup again.`
     case 'timed_out':
       return `${label} search timed out.`
     case 'overloaded':
@@ -492,6 +494,21 @@ export function useUnifiedSearch({
   useEffect(() => {
     const wasActive = prevSurfaceActiveRef.current
     prevSurfaceActiveRef.current = isSurfaceActive
+    if (
+      !wasActive &&
+      isSurfaceActive &&
+      activeQueryRef.current &&
+      [photos.phase, documents.phase].some(
+        (phase) => phase === 'unprovisioned' || phase === 'corrupt'
+      )
+    ) {
+      dispatchQueryForCurrentState(
+        activeQueryRef.current,
+        modalityRef.current,
+        photoFiltersRef.current,
+        documentFiltersRef.current
+      )
+    }
     if (wasActive && !isSurfaceActive) {
       queryGenRef.current += 1
       photosPageGenRef.current += 1
@@ -516,7 +533,36 @@ export function useUnifiedSearch({
           : prev
       )
     }
-  }, [cancelActiveOwners, isSurfaceActive])
+  }, [
+    cancelActiveOwners,
+    dispatchQueryForCurrentState,
+    documents.phase,
+    isSurfaceActive,
+    photos.phase
+  ])
+
+  useEffect(() => {
+    if (!isSurfaceActive || !hasActiveSearch) return
+    const refresh = () => {
+      if (!activeQueryRef.current) return
+      dispatchQueryForCurrentState(
+        activeQueryRef.current,
+        modalityRef.current,
+        photoFiltersRef.current,
+        documentFiltersRef.current
+      )
+    }
+    const unsubscribePhotos = window.api?.onSemanticIndexProgress?.((progress) => {
+      if (progress.status === 'completed' && modalityRef.current !== 'documents') refresh()
+    })
+    const unsubscribeDocuments = window.api?.onDocumentSemanticProgress?.((progress) => {
+      if (progress.status === 'completed' && modalityRef.current !== 'photos') refresh()
+    })
+    return () => {
+      unsubscribePhotos?.()
+      unsubscribeDocuments?.()
+    }
+  }, [dispatchQueryForCurrentState, hasActiveSearch, isSurfaceActive])
 
   // Lazy-load document extension facets when unified search opens
   useEffect(() => {

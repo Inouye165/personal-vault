@@ -17,6 +17,7 @@ Use Backup & Restore as the reference for tone and flow. Across Personal Vault, 
 - Preserve completed work on interruption. Show one useful retry or resume action. Summaries should report actual successes and link to reasons for skipped items.
 - Keep names, thumbnails, **Gallery** and **List** consistent between browsing and search. Show best matches first. Put scores, excerpts, and technical search diagnostics in an optional view or disclosure.
 - Use **Search by filename** when that is the only available capability. Say what a broader search covers. Explain when text recognition can read words while visual search is unavailable.
+- When adding folders, keep the folders the user has already picked and show how they can find files immediately. Offer optional content search before scanning so setup can start as soon as the files are ready. Returning to a search should reflect setup completed in another view.
 - On review and duplicate pages, name what is being reviewed, keep originals easy to identify, and label the actual effect of each action. On Backup & Restore, show the destination and verification status, and make opening a recovered copy easy.
 - On completion, return the space to the library. Distinguish library totals from filtered results. Avoid unexplained status dots and use ordinary units in browsing views.
 

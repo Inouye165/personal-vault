@@ -785,7 +785,7 @@ async function main() {
     await submitHeaderQuery(cdp.evaluate, 'mountain')
     await waitForCondition(
       cdp.evaluate,
-      `Boolean(document.querySelector('[data-testid="unified-documents-count"]')) && document.querySelector('[data-testid="unified-photos-section"]')?.textContent?.includes('Photo search model is not installed.')`,
+      `Boolean(document.querySelector('[data-testid="unified-documents-count"]')) && document.querySelector('[data-testid="unified-photos-section"]')?.textContent?.includes('Search by what’s in your photos')`,
       'partial availability (BGE ready, CLIP unprovisioned)'
     )
     const clipStillMissing = await cdp.evaluate(`window.api.getSemanticModelStatus()`)
@@ -896,7 +896,7 @@ async function main() {
     if (
       !independent1.photosReady ||
       independent1.docsHasCount ||
-      !independent1.docsText.includes('Searching documents')
+      !independent1.docsText.includes('Searching inside documents')
     ) {
       throw new Error(`Independent delivery (Photos first) failed: ${JSON.stringify(independent1)}`)
     }
@@ -1059,7 +1059,7 @@ async function main() {
     })()`)
     await waitForCondition(
       cdp.evaluate,
-      `Boolean(document.querySelector('[data-testid="unified-filter-scope-disclosure"]')) && Boolean(document.querySelector('[data-testid="unified-doc-clutter-disclosure"]')) && !document.querySelector('[data-testid="unified-documents-section"]')?.textContent?.includes('Searching documents') && !Array.from(document.querySelectorAll('.unified-doc-card .unified-result-title-btn')).some((b) => b.textContent === 'README.md')`,
+      `Boolean(document.querySelector('[data-testid="unified-filter-scope-disclosure"]')) && Boolean(document.querySelector('[data-testid="unified-doc-clutter-disclosure"]')) && !document.querySelector('[data-testid="unified-documents-section"]')?.textContent?.includes('Searching inside documents') && !Array.from(document.querySelectorAll('.unified-doc-card .unified-result-title-btn')).some((b) => b.textContent === 'README.md')`,
       'Hide clutter excludes README.md in UI and shows scope/clutter disclosures'
     )
 
@@ -1229,7 +1229,7 @@ async function main() {
       await submitHeaderQuery(cdp.evaluate, 'corrupt model probe')
       await waitForCondition(
         cdp.evaluate,
-        `Boolean(document.querySelector('[data-testid="unified-photos-count"]')) && (document.querySelector('[data-testid="unified-documents-section"]')?.textContent ?? '').includes('Document search model is corrupt or invalid.')`,
+        `Boolean(document.querySelector('[data-testid="unified-photos-count"]')) && (document.querySelector('[data-testid="unified-documents-section"]')?.textContent ?? '').includes('Document content search needs setup again.')`,
         'Documents corrupt notice while Photos ready'
       )
     } finally {

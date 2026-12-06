@@ -483,7 +483,7 @@ describe('Stage 7F Slice 2 — Unified Search UI & Hook Integration', () => {
     const photosSection = screen.getByTestId('unified-photos-section')
     const docsSection = screen.getByTestId('unified-documents-section')
     expect(within(photosSection).getByText(/searching photos/i)).toBeInTheDocument()
-    expect(within(docsSection).getByText(/searching documents/i)).toBeInTheDocument()
+    expect(within(docsSection).getByText(/searching inside documents/i)).toBeInTheDocument()
 
     // Photos resolves first while Documents is still pending
     await act(async () => {
@@ -498,7 +498,7 @@ describe('Stage 7F Slice 2 — Unified Search UI & Hook Integration', () => {
     expect(within(photosSection).getByText('sunset_beach.jpg')).toBeInTheDocument()
     expect(within(photosSection).getByText(/27% CLIP similarity/i)).toBeInTheDocument()
     expect(within(photosSection).getByText(/1 photo match/i)).toBeInTheDocument()
-    expect(within(docsSection).getByText(/searching documents/i)).toBeInTheDocument()
+    expect(within(docsSection).getByText(/searching inside documents/i)).toBeInTheDocument()
 
     // Documents resolves second with OCR + Native provenance, partial badge, and inert <pre>
     await act(async () => {
@@ -832,9 +832,7 @@ describe('Stage 7F Slice 2 — Unified Search UI & Hook Integration', () => {
     const docsSection = screen.getByTestId('unified-documents-section')
 
     expect(within(photosSection).getByText('Photo search timed out')).toBeInTheDocument()
-    expect(
-      within(docsSection).getByText('Document search model is not installed.')
-    ).toBeInTheDocument()
+    expect(within(docsSection).getByText('Want to search inside documents?')).toBeInTheDocument()
 
     // Retrying Photos touches ONLY Photos and does not re-call Documents
     await act(async () => {
@@ -844,9 +842,62 @@ describe('Stage 7F Slice 2 — Unified Search UI & Hook Integration', () => {
     expect(searchUnifiedPhotos).toHaveBeenCalledTimes(2)
     expect(searchUnifiedDocuments).toHaveBeenCalledTimes(1)
     expect(within(photosSection).getByText('retried_photo.jpg')).toBeInTheDocument()
-    expect(
-      within(docsSection).getByText('Document search model is not installed.')
-    ).toBeInTheDocument()
+    expect(within(docsSection).getByText('Want to search inside documents?')).toBeInTheDocument()
+  })
+
+  it('shows document filename matches without optional content search', async () => {
+    const getDocumentsPage = vi.fn().mockResolvedValue({
+      items: [{ fileLocationId: 22, fileName: 'Staircase plans.pdf', extension: 'pdf' }],
+      totalCount: 1,
+      offset: 0,
+      limit: 20
+    })
+    const openDocument = vi.fn().mockResolvedValue({ error: null })
+    installMockApi({
+      getDocumentsPage,
+      openDocument,
+      searchUnifiedDocuments: vi
+        .fn()
+        .mockResolvedValue(
+          makeDocsResponse({ status: 'unprovisioned', result: null, errorMessage: 'Model missing' })
+        )
+    })
+    await mountApp()
+    await act(async () => submitHeaderSearch('staircase'))
+    const section = within(screen.getByTestId('unified-documents-section'))
+    expect(getDocumentsPage).toHaveBeenCalledWith(
+      expect.objectContaining({ filenameQuery: 'staircase' })
+    )
+    expect(section.getByText('Staircase plans.pdf')).toBeInTheDocument()
+    expect(section.queryByText('Model missing')).not.toBeInTheDocument()
+    await act(async () =>
+      fireEvent.click(section.getByRole('button', { name: 'Open Staircase plans.pdf' }))
+    )
+    expect(openDocument).toHaveBeenCalledWith({ fileLocationId: 22 })
+  })
+
+  it('refreshes the same query after photo search setup in another view', async () => {
+    const searchUnifiedPhotos = vi
+      .fn()
+      .mockResolvedValueOnce(makePhotosResponse({ status: 'unprovisioned', result: null }))
+      .mockResolvedValueOnce(
+        makePhotosResponse({
+          items: [makePhotoResult(23, 0.8, 1, { fileName: 'stairs.jpg' })]
+        })
+      )
+    installMockApi({ searchUnifiedPhotos })
+    await mountApp()
+    await act(async () => submitHeaderSearch('staircase'))
+    await act(async () =>
+      fireEvent.click(screen.getByRole('button', { name: 'Set up photo search' }))
+    )
+    const nav = screen.getByRole('navigation', { name: /views/i })
+    await act(async () => fireEvent.click(within(nav).getByRole('button', { name: 'All Items' })))
+    expect(searchUnifiedPhotos).toHaveBeenCalledTimes(2)
+    expect(searchUnifiedPhotos.mock.calls[1]?.[0]).toEqual(
+      expect.objectContaining({ query: 'staircase' })
+    )
+    expect(screen.getByText('stairs.jpg')).toBeInTheDocument()
   })
 
   it('isolates Documents retry when Documents errors while Photos stays ready', async () => {
