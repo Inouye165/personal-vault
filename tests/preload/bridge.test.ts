@@ -196,6 +196,7 @@ describe('preload bridge', () => {
         'verifyExportJob',
         'onExportProgress',
         'selectBackupDirectory',
+        'inspectLocalBackupDestination',
         'configureBackupDestination',
         'listBackupDestinations',
         'getBackupSummary',

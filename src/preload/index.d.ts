@@ -10,6 +10,8 @@ import type {
   BackupGoogleDriveFolderDto,
   BackupGoogleDriveListFoldersRequest,
   BackupGoogleDriveListFoldersResponse,
+  BackupInspectLocalDestinationRequest,
+  BackupInspectLocalDestinationResponse,
   BackupJobActionResponse,
   BackupJobRecordDto,
   BackupListDestinationsRequest,
@@ -413,6 +415,9 @@ export interface VaultApi {
   selectBackupDirectory: (
     request?: BackupSelectDirectoryRequest
   ) => Promise<BackupSelectDirectoryResponse>
+  inspectLocalBackupDestination: (
+    request: BackupInspectLocalDestinationRequest
+  ) => Promise<BackupInspectLocalDestinationResponse>
   configureBackupDestination: (
     request: BackupConfigureDestinationRequest
   ) => Promise<BackupDestinationRecordDto>

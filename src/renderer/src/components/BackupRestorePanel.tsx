@@ -26,6 +26,7 @@ import type {
   BackupDestinationRecordDto,
   BackupGoogleDriveAuthStatusDto,
   BackupGoogleDriveFolderDto,
+  BackupInspectLocalDestinationResponse,
   BackupJobRecordDto,
   BackupJobStatusDto,
   BackupRecoverCatalogResponse,
@@ -34,6 +35,7 @@ import type {
   BackupSummaryDto,
   BackupVerifyRecoveryPointResponse
 } from '../../../shared/validation/backup-ipc-schemas'
+import type { VaultImportJobRecord } from '../../../shared/validation/ipc-schemas'
 
 type StorageType = 'usb' | 'nas' | 'google_drive'
 type RepoLoadState = 'idle' | 'loading' | 'loaded' | 'error'
@@ -240,6 +242,60 @@ function getPlainPauseOrFailureDetail(job: BackupJobRecordDto): string | null {
   return null
 }
 
+function formatBackupError(
+  err: unknown,
+  fallback: string
+): { readonly message: string; readonly rawDetail: string | null } {
+  if (!(err instanceof Error)) {
+    return { message: fallback, rawDetail: null }
+  }
+  const raw = err.message
+  const stripped = raw
+    .replace(/^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/i, '')
+    .trim()
+  const lower = stripped.toLowerCase()
+
+  if (lower.includes('non-empty and does not contain a valid repository.json')) {
+    return {
+      message:
+        'This folder contains other files. Choose an empty folder, an existing Personal Vault backup, or let Personal Vault create a dedicated folder.',
+      rawDetail: raw
+    }
+  }
+  if (lower.includes('erofs') || lower.includes('read-only')) {
+    return {
+      message:
+        'This drive or folder is read-only. Unlock the drive or choose another writable folder.',
+      rawDetail: raw
+    }
+  }
+  if (lower.includes('eacces') || lower.includes('eperm') || lower.includes('permission')) {
+    return {
+      message:
+        'Personal Vault does not have permission to write to this folder. Choose another folder or check folder permissions.',
+      rawDetail: raw
+    }
+  }
+  if (lower.includes('enoent') || lower.includes('unavailable') || lower.includes('disconnected')) {
+    return {
+      message:
+        'This drive or folder is unavailable. Reconnect the drive and try again, or choose another folder.',
+      rawDetail: raw
+    }
+  }
+  if (lower.includes('overlaps with')) {
+    return {
+      message:
+        'Backup destination cannot overlap with your scanned folders, vault storage, or app data. Choose a separate folder.',
+      rawDetail: raw
+    }
+  }
+  return {
+    message: stripped || fallback,
+    rawDetail: raw !== stripped ? raw : null
+  }
+}
+
 function getStatusPillClass(status: BackupJobStatusDto): string {
   if (status === 'completed') return 'backup-status-pill backup-status-pill-success'
   if (status === 'failed' || status === 'abandoned') {
@@ -309,6 +365,13 @@ export function BackupRestorePanel() {
   const [copiedRecoverCommand, setCopiedRecoverCommand] = useState<boolean>(false)
 
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
+  const [errorDetail, setErrorDetail] = useState<string | null>(null)
+  const [localInspection, setLocalInspection] =
+    useState<BackupInspectLocalDestinationResponse | null>(null)
+  const [isAddingFilesToBackup, setIsAddingFilesToBackup] = useState<boolean>(false)
+  const [lastVaultCopyOutcome, setLastVaultCopyOutcome] = useState<VaultImportJobRecord | null>(
+    null
+  )
   const [isBusy, setIsBusy] = useState<boolean>(false)
   const lastCompletedJobIdRef = useRef<string | null>(null)
   const repoLoadSeqRef = useRef(0)
@@ -581,19 +644,84 @@ export function BackupRestorePanel() {
     }
   }
 
+  const clearErrors = (): void => {
+    setErrorMessage(null)
+    setErrorDetail(null)
+  }
+
+  const applyInspectionResult = (
+    inspection: BackupInspectLocalDestinationResponse,
+    updatePath: boolean
+  ): boolean => {
+    if (
+      inspection.status === 'unavailable' ||
+      inspection.status === 'read_only' ||
+      inspection.status === 'access_denied' ||
+      inspection.status === 'overlap' ||
+      inspection.status === 'invalid' ||
+      inspection.status === 'invalid_repository'
+    ) {
+      setLocalInspection(null)
+      setErrorMessage(
+        inspection.nextSteps ? `${inspection.message} ${inspection.nextSteps}` : inspection.message
+      )
+      setErrorDetail(inspection.rawError)
+      return false
+    }
+
+    clearErrors()
+    if (inspection.status === 'suggest_subfolder') {
+      setLocalInspection(inspection)
+      return false
+    }
+
+    if (updatePath) {
+      setDestPath(inspection.resolvedPath)
+    }
+    setLocalInspection(inspection.status === 'existing_backup' ? inspection : null)
+    return true
+  }
+
   const handleBrowseFolder = async (
     title: string,
     setter: (dir: string) => void
   ): Promise<void> => {
     if (typeof window.api?.selectBackupDirectory !== 'function') return
-    setErrorMessage(null)
+    clearErrors()
     try {
       const res = await window.api.selectBackupDirectory({ title })
       if (!res.canceled && res.directoryPath) {
         setter(res.directoryPath)
       }
     } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : 'Failed to select folder')
+      const formatted = formatBackupError(err, 'Failed to select folder')
+      setErrorMessage(formatted.message)
+      setErrorDetail(formatted.rawDetail)
+    }
+  }
+
+  const handleBrowseDestinationFolder = async (): Promise<void> => {
+    if (typeof window.api?.selectBackupDirectory !== 'function') return
+    clearErrors()
+    try {
+      const res = await window.api.selectBackupDirectory({
+        title: 'Select Backup Destination Folder'
+      })
+      if (res.canceled || !res.directoryPath) return
+
+      if (typeof window.api?.inspectLocalBackupDestination === 'function') {
+        const inspection = await window.api.inspectLocalBackupDestination({
+          targetPath: res.directoryPath
+        })
+        applyInspectionResult(inspection, true)
+      } else {
+        setLocalInspection(null)
+        setDestPath(res.directoryPath)
+      }
+    } catch (err) {
+      const formatted = formatBackupError(err, 'Failed to select folder')
+      setErrorMessage(formatted.message)
+      setErrorDetail(formatted.rawDetail)
     }
   }
 
@@ -728,6 +856,7 @@ export function BackupRestorePanel() {
 
     if (!destName.trim() || !destPath.trim()) {
       setErrorMessage('Please enter a destination name and folder path.')
+      setErrorDetail(null)
       return
     }
     let maxBytesPerSecond: number | null = null
@@ -735,19 +864,54 @@ export function BackupRestorePanel() {
       const parsedMiB = Number(nasRateCapMiB)
       if (!Number.isFinite(parsedMiB) || parsedMiB <= 0) {
         setErrorMessage('NAS transfer rate limit must be a positive number (MiB/s).')
+        setErrorDetail(null)
         return
       }
       maxBytesPerSecond = Math.max(65536, Math.round(parsedMiB * 1024 * 1024))
     }
 
+    let targetPathToSave = destPath.trim()
+    let shouldCreateDirectory = false
+    if (typeof window.api?.inspectLocalBackupDestination === 'function') {
+      try {
+        const inspection = await window.api.inspectLocalBackupDestination({
+          targetPath: targetPathToSave
+        })
+        const canProceed = applyInspectionResult(inspection, false)
+        if (!canProceed) {
+          return
+        }
+        targetPathToSave = inspection.resolvedPath
+        shouldCreateDirectory = inspection.status === 'ready_new'
+      } catch (err) {
+        const formatted = formatBackupError(err, 'Failed to inspect backup destination')
+        setErrorMessage(formatted.message)
+        setErrorDetail(formatted.rawDetail)
+        return
+      }
+    }
+
+    await saveLocalDestination(targetPathToSave, maxBytesPerSecond, shouldCreateDirectory)
+  }
+
+  const saveLocalDestination = async (
+    targetPathToSave: string,
+    maxBytesPerSecond: number | null,
+    createDirectory: boolean
+  ): Promise<void> => {
+    if (typeof window.api?.configureBackupDestination !== 'function') return
+    clearErrors()
     setIsBusy(true)
     try {
       const created = await window.api.configureBackupDestination({
-        name: destName.trim(),
+        name: destName.trim() || 'Local Backup Folder',
         kind: 'local_fs',
-        targetPath: destPath.trim(),
+        targetPath: targetPathToSave,
+        createDirectory: createDirectory || undefined,
         maxBytesPerSecond
       })
+      setLocalInspection(null)
+      setDestPath(created.targetPath ?? targetPathToSave)
       setRequestedJob(null)
       setSelectedDestId(created.id)
       writeStoredDestinationSelection(created.id)
@@ -768,10 +932,28 @@ export function BackupRestorePanel() {
         await loadRecoveryPointsForDir(nextPath)
       }
     } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : 'Failed to save destination')
+      const formatted = formatBackupError(err, 'Failed to save destination')
+      setErrorMessage(formatted.message)
+      setErrorDetail(formatted.rawDetail)
     } finally {
       setIsBusy(false)
     }
+  }
+
+  const handleUseSuggestedFolder = async (): Promise<void> => {
+    const suggested = localInspection?.suggestedPath
+    if (!suggested) return
+    let maxBytesPerSecond: number | null = null
+    if (storageType === 'nas' && nasRateCapMiB.trim() !== '') {
+      const parsedMiB = Number(nasRateCapMiB)
+      if (Number.isFinite(parsedMiB) && parsedMiB > 0) {
+        maxBytesPerSecond = Math.max(65536, Math.round(parsedMiB * 1024 * 1024))
+      }
+    }
+    const shouldCreate =
+      localInspection.suggestedKind === 'new_folder' ||
+      localInspection.suggestedKind === 'renamed_new_folder'
+    await saveLocalDestination(suggested, maxBytesPerSecond, shouldCreate)
   }
 
   const handleSelectDestination = (dest: BackupDestinationRecordDto): void => {
@@ -1157,1367 +1339,1638 @@ export function BackupRestorePanel() {
         {errorMessage && (
           <div className="notice notice-error backup-callout backup-callout-error" role="alert">
             <XCircle size={18} aria-hidden="true" />
-            <span>{errorMessage}</span>
+            <div style={{ flex: 1 }}>
+              <div>{errorMessage}</div>
+              {errorDetail && (
+                <details style={{ marginTop: '6px' }}>
+                  <summary style={{ cursor: 'pointer', fontSize: '12px' }}>Details</summary>
+                  <code style={{ display: 'block', marginTop: '4px', fontSize: '12px' }}>
+                    {errorDetail}
+                  </code>
+                </details>
+              )}
+            </div>
           </div>
         )}
 
-        {/* 1. Latest Backup Summary Card */}
-        <article className="backup-card backup-summary-card" aria-label="Latest backup summary">
-          <div className="backup-card-header">
-            <div className="backup-summary-status-block">
-              {latestJob ? (
-                <div
-                  className={`backup-summary-headline backup-job-notice${
-                    isLatestFailed
-                      ? ' backup-summary-headline-error'
-                      : isLatestCompleted
-                        ? ' backup-summary-headline-success backup-job-notice-success'
-                        : isLatestResumable
-                          ? ' backup-summary-headline-warn'
-                          : ''
-                  }`}
-                  role={isLatestFailed ? 'alert' : 'status'}
-                >
-                  {isLatestCompleted && <CheckCircle2 size={20} aria-hidden="true" />}
-                  {isLatestFailed && <XCircle size={20} aria-hidden="true" />}
-                  {isLatestResumable && <AlertTriangle size={20} aria-hidden="true" />}
-                  <span>{getPlainJobHeadline(latestJob)}</span>
-                </div>
-              ) : isLatestCompleted ? (
-                <div
-                  className="backup-summary-headline backup-summary-headline-success backup-job-notice backup-job-notice-success"
-                  role="status"
-                >
-                  <CheckCircle2 size={20} aria-hidden="true" />
-                  <span>Backup completed successfully</span>
-                </div>
-              ) : selectedDestination ? (
-                <div className="backup-summary-headline">
-                  <span>No backups run yet</span>
-                </div>
-              ) : (
-                <div className="backup-summary-headline">
-                  <span>Set up a backup destination to get started</span>
-                </div>
-              )}
-
-              {latestVerifiedInfo && (
-                <div>
-                  <span className="backup-verified-pill">
-                    <ShieldCheck size={14} aria-hidden="true" />
-                    Verified on {formatTimestamp(latestVerifiedInfo.verifiedAtMs)}
-                  </span>
-                </div>
-              )}
-            </div>
-
-            <div className="backup-summary-actions">
-              {isLatestRunning && latestJob && (
-                <>
-                  <button
-                    type="button"
-                    className="btn btn-secondary"
-                    onClick={() => void handlePauseJob(latestJob.id)}
-                  >
-                    <Pause size={14} aria-hidden="true" /> Pause
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-secondary"
-                    onClick={() => void handleCancelJob(latestJob.id)}
-                  >
-                    Cancel
-                  </button>
-                </>
-              )}
-
-              {isLatestResumable && latestJob && (
-                <>
-                  <button
-                    type="button"
-                    className="btn btn-primary"
-                    disabled={isBusy || Boolean(activeJob)}
-                    onClick={() => void handleResumeJob(latestJob.id)}
-                  >
-                    <Play size={14} aria-hidden="true" /> Resume
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-secondary"
-                    onClick={() => void handleCancelJob(latestJob.id)}
-                  >
-                    Cancel
-                  </button>
-                </>
-              )}
-
-              {selectedDestination && !isLatestRunning && !isLatestResumable && (
-                <>
-                  <button
-                    type="button"
-                    className="btn btn-primary"
-                    disabled={isBusy || !selectedDestId || Boolean(activeJob)}
-                    onClick={() => void handleStartBackup()}
-                  >
-                    <Play size={14} aria-hidden="true" /> Back up now
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-secondary"
-                    disabled={
-                      isBusy || !latestSnapshotId || !currentTargetKey || isDestinationDisconnected
-                    }
-                    onClick={() =>
-                      latestSnapshotId && void handleVerifyRecoveryPoint(latestSnapshotId)
-                    }
-                  >
-                    <ShieldCheck size={14} aria-hidden="true" /> Verify backup
-                  </button>
-                </>
-              )}
-
-              {destinations.length > 0 && (
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  onClick={() => setIsEditingLocation((prev) => !prev)}
-                >
-                  <MapPin size={14} aria-hidden="true" />{' '}
-                  {isEditingLocation ? 'Close location settings' : 'Change backup location'}
-                </button>
-              )}
-            </div>
-          </div>
-
-          {isLatestRunning && latestJob && (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-              <div className="backup-progress-bar-track" aria-hidden="true">
-                <div
-                  className="backup-progress-bar-fill"
-                  style={{ width: `${progressPercent}%` }}
-                />
-              </div>
-              <div className="backup-metric-sub">
-                {latestJob.totalObjectCount > 0
-                  ? `${latestJob.completedObjectCount} of ${latestJob.totalObjectCount} items backed up (${formatBytes(latestJob.transferredBytes)})`
-                  : 'Preparing catalog and vault files…'}
-              </div>
-            </div>
-          )}
-
-          {(selectedDestination?.kind === 'google_drive' ||
-            selectedDestination?.encryptionMode === 'aes-256-gcm-v1' ||
-            latestJob?.errorCode === 'recovery_secret_required' ||
-            latestJob?.errorCode === 'wrong_recovery_secret') && (
-            <div
-              className="backup-field-row"
-              style={{ marginTop: '8px', alignItems: 'flex-end', flexWrap: 'wrap' }}
-            >
-              <label style={{ flex: 1, minWidth: '240px' }}>
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                  <KeyRound size={14} aria-hidden="true" /> Encryption Recovery Secret
-                </span>
-                <input
-                  type="password"
-                  autoComplete="new-password"
-                  data-testid="backup-recovery-secret-input"
-                  value={backupRecoverySecret}
-                  onChange={(e) => setBackupRecoverySecret(e.target.value)}
-                  placeholder={
-                    isLatestResumable
-                      ? 'Optional to resume if session stayed open; required after restart'
-                      : 'Required to encrypt Google Drive backups'
-                  }
-                  style={{ width: '100%' }}
-                />
-              </label>
-              {(gdriveAuth?.status === 'expired' ||
-                latestJob?.errorCode === 'destination_access_denied') && (
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  disabled={isBusy}
-                  onClick={() => void handleConnectGoogleDrive()}
-                >
-                  <LogIn size={14} aria-hidden="true" /> Reconnect Google Drive
-                </button>
-              )}
-            </div>
-          )}
-
-          {latestJob && getPlainPauseOrFailureDetail(latestJob) && (
-            <div
-              className={`backup-callout ${
-                isLatestFailed ? 'backup-callout-error' : 'backup-callout-warning'
-              }`}
-            >
-              {isLatestFailed ? (
-                <XCircle size={16} aria-hidden="true" />
-              ) : (
-                <AlertTriangle size={16} aria-hidden="true" />
-              )}
-              <span>{getPlainPauseOrFailureDetail(latestJob)}</span>
-            </div>
-          )}
-
-          {selectedDestination && (latestJob || latestRecoveryPoint) && (
-            <div className="backup-summary-grid">
-              <div className="backup-metric">
-                <span className="backup-metric-label">Latest backup</span>
-                <span className="backup-metric-value">{formatTimestamp(latestTimestampMs)}</span>
-                {isLatestCompleted && !latestVerifiedInfo && (
-                  <span className="backup-metric-sub">
-                    Not yet verified — run Verify backup to check every file
-                  </span>
-                )}
-              </div>
-
-              <div className="backup-metric">
-                <span className="backup-metric-label">Destination</span>
-                <span className="backup-metric-value">
-                  {latestDestination?.name ?? selectedDestination.name}
-                </span>
-                <span className="backup-metric-sub">
-                  {latestDestination
-                    ? getDestinationLocationLabel(latestDestination)
-                    : selectedDestination
-                      ? getDestinationLocationLabel(selectedDestination)
-                      : '—'}
-                </span>
-              </div>
-
-              <div className="backup-metric">
-                <span className="backup-metric-label">Vault files included</span>
-                {isDestinationDisconnected || latestVaultCopyCount === null ? (
-                  <>
-                    <span className="backup-metric-value">File count unavailable</span>
-                    <span className="backup-metric-sub">
-                      {repoLoadState === 'loading'
-                        ? 'Checking backup destination…'
-                        : !isDestinationDisconnected &&
-                            isLockedEncryptedSnapshot(matchedLatestRecoveryPoint)
-                          ? 'Encrypted backup is locked — enter the recovery secret to verify or restore.'
-                          : isDestinationDisconnected
-                            ? 'Destination is disconnected or cannot be read.'
-                            : 'File count is not available for this backup.'}
-                    </span>
-                  </>
-                ) : (
-                  <>
-                    <span className="backup-metric-value">
-                      {latestVaultCopyCount === 0
-                        ? '0 vault files'
-                        : `${latestVaultCopyCount} ${latestVaultCopyCount === 1 ? 'vault file' : 'vault files'}`}
-                    </span>
-                    {matchedLatestRecoveryPoint?.vaultName && (
-                      <span className="backup-metric-sub">
-                        Vault: {matchedLatestRecoveryPoint.vaultName}
-                      </span>
-                    )}
-                  </>
-                )}
-              </div>
-            </div>
-          )}
-
-          {isLatestCompleted && !isDestinationDisconnected && latestVaultCopyCount === 0 && (
-            <div className="backup-callout backup-callout-warning" role="status">
-              <AlertTriangle size={18} aria-hidden="true" />
+        {isAddingFilesToBackup ? (
+          <article
+            className="backup-card"
+            aria-label="Add library files to backup"
+            data-testid="backup-add-files-flow"
+          >
+            <div className="backup-card-header" style={{ marginBottom: '12px' }}>
               <div>
-                <strong>No photos or documents were backed up.</strong> Scanned files must be
-                imported into the vault to be included in backups. This backup saved your catalog
-                and annotations only.
+                <h3 style={{ margin: 0 }}>Add library files to backup</h3>
+                <p className="backup-restore-card-sub" style={{ marginTop: '4px' }}>
+                  Choose a vault storage folder (separate from your originals and backup
+                  destination), then select files to copy. Your original files stay untouched.
+                </p>
               </div>
-            </div>
-          )}
-
-          {selectedDestination && backupSummary && !isLatestRunning && !isLatestResumable && (
-            <>
-              <div
-                className="backup-summary-grid"
-                data-testid="backup-prestart-summary"
-                aria-label="Next backup preview"
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => {
+                  setIsAddingFilesToBackup(false)
+                  void refreshState()
+                }}
               >
-                <div className="backup-metric" data-testid="backup-prestart-destination">
-                  <span className="backup-metric-label">Next backup destination</span>
-                  <span className="backup-metric-value">{selectedDestination.name}</span>
-                  <span className="backup-metric-sub">
-                    {getDestinationLocationLabel(selectedDestination)}
-                  </span>
-                </div>
-
-                <div className="backup-metric" data-testid="backup-prestart-files">
-                  <span className="backup-metric-label">Files to back up</span>
-                  <span className="backup-metric-value">
-                    {backupSummary.isCatalogOnly
-                      ? '0 vault files (catalog only)'
-                      : `${backupSummary.vaultFileCount} ${backupSummary.vaultFileCount === 1 ? 'vault file' : 'vault files'}`}
-                  </span>
-                  <span className="backup-metric-sub">
-                    {backupSummary.isCatalogOnly
-                      ? backupSummary.hasActiveVault
-                        ? `Vault "${backupSummary.activeVaultName ?? 'Personal Vault'}" has no imported files yet`
-                        : 'No vault initialized yet'
-                      : backupSummary.activeVaultName
-                        ? `Vault: ${backupSummary.activeVaultName}`
-                        : 'Imported vault files'}
-                    {backupSummary.excludedScannedOnlyCount > 0
-                      ? ` • ${backupSummary.excludedScannedOnlyCount} ${backupSummary.excludedScannedOnlyCount === 1 ? 'scanned-only file' : 'scanned-only files'} excluded`
-                      : ''}
-                  </span>
-                </div>
-
-                <div className="backup-metric" data-testid="backup-prestart-size">
-                  <span className="backup-metric-label">Approximate backup size</span>
-                  <span className="backup-metric-value">
-                    ~{formatBytes(backupSummary.estimatedTotalBytes)}
-                  </span>
-                  <span className="backup-metric-sub">
-                    Vault files: {formatBytes(backupSummary.vaultLogicalBytes)} • Catalog &amp;
-                    annotations:{' '}
-                    {formatBytes(
-                      backupSummary.catalogApproxBytes + backupSummary.annotationsApproxBytes
-                    )}
-                  </span>
-                </div>
-              </div>
-
-              {backupSummary.isCatalogOnly && (
-                <div
-                  className="backup-callout backup-callout-warning"
-                  role="note"
-                  data-testid="backup-prestart-catalog-only-warning"
-                >
-                  <AlertTriangle size={18} aria-hidden="true" />
-                  <div>
-                    <strong>Catalog-only backup:</strong> Starting a backup now will save your
-                    catalog and annotations only (0 vault files).
-                    {backupSummary.excludedScannedOnlyCount > 0
-                      ? ` ${backupSummary.excludedScannedOnlyCount} scanned-only ${backupSummary.excludedScannedOnlyCount === 1 ? 'file is' : 'files are'} outside the vault and will not be copied.`
-                      : ''}{' '}
-                    Open <strong>Review</strong> and run <strong>Start Verified Import</strong>{' '}
-                    first if you want photo or document copies included.
-                  </div>
-                </div>
-              )}
-            </>
-          )}
-
-          {selectedDestination && !latestJob && !latestRecoveryPoint && !backupSummary && (
-            <div className="backup-summary-grid">
-              <div className="backup-metric">
-                <span className="backup-metric-label">Destination</span>
-                <span className="backup-metric-value">{selectedDestination.name}</span>
-                <span className="backup-metric-sub">
-                  {getDestinationLocationLabel(selectedDestination)}
-                </span>
-              </div>
-              <div className="backup-metric">
-                <span className="backup-metric-label">Status</span>
-                <span className="backup-metric-value">Ready</span>
-                <span className="backup-metric-sub">
-                  Click Back up now to create your first backup.
-                </span>
-              </div>
+                Back to Backup &amp; Restore
+              </button>
             </div>
-          )}
-
-          {/* Collapsible Setup / Change Backup Location */}
-          {showLocationEditor && (
-            <div className="backup-location-panel" aria-label="Backup location settings">
-              {destinations.length > 0 && (
-                <div>
-                  <strong style={{ display: 'block', marginBottom: '8px' }}>
-                    Saved backup locations
-                  </strong>
-                  <ul className="backup-dest-list">
-                    {destinations.map((d) => (
-                      <li key={d.id}>
-                        <label className="backup-dest-item">
-                          <input
-                            type="radio"
-                            name="selected-backup-destination"
-                            checked={selectedDestId === d.id}
-                            onChange={() => handleSelectDestination(d)}
-                          />
-                          <span>
-                            <strong>{d.name}</strong> —{' '}
-                            <code>{getDestinationLocationLabel(d)}</code>{' '}
-                            {d.maxBytesPerSecond !== null
-                              ? `(${formatBytes(d.maxBytesPerSecond)}/s limit)`
-                              : '(full speed)'}
-                            {d.dailyBudgetBytes !== null
-                              ? ` • ${formatBytes(d.dailyBudgetBytes)}/24h budget`
-                              : ''}
-                          </span>
-                        </label>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-
-              <div className="backup-form-grid">
-                <strong style={{ color: 'var(--text-main)' }}>
-                  {destinations.length === 0
-                    ? 'Choose where to store your backups'
-                    : 'Add or update backup location'}
-                </strong>
-
-                <div className="backup-radio-group">
-                  <label className="backup-radio-option">
-                    <input
-                      type="radio"
-                      name="backup-storage-type"
-                      checked={storageType === 'usb'}
-                      onChange={() => {
-                        setStorageType('usb')
-                        if (destName === 'NAS Backup Share' || destName === 'Google Drive Backup') {
-                          setDestName('Local Backup Folder')
-                        }
-                      }}
-                    />
-                    Local folder or USB drive (Full speed)
-                  </label>
-                  <label className="backup-radio-option">
-                    <input
-                      type="radio"
-                      name="backup-storage-type"
-                      checked={storageType === 'nas'}
-                      onChange={() => {
-                        setStorageType('nas')
-                        if (
-                          destName === 'Local Backup Folder' ||
-                          destName === 'USB Backup Drive' ||
-                          destName === 'Google Drive Backup'
-                        ) {
-                          setDestName('NAS Backup Share')
-                        }
-                      }}
-                    />
-                    NAS / Network Share (Speed-limited)
-                  </label>
-                  <label className="backup-radio-option">
-                    <input
-                      type="radio"
-                      name="backup-storage-type"
-                      checked={storageType === 'google_drive'}
-                      onChange={() => {
-                        setStorageType('google_drive')
-                        if (
-                          destName === 'Local Backup Folder' ||
-                          destName === 'USB Backup Drive' ||
-                          destName === 'NAS Backup Share'
-                        ) {
-                          setDestName('Google Drive Backup')
-                        }
-                        if (gdriveAuth?.status === 'connected' && gdriveFolders.length === 0) {
-                          void loadGoogleDriveFolders()
-                        }
-                      }}
-                    />
-                    <Cloud size={14} aria-hidden="true" style={{ marginRight: '4px' }} />
-                    Google Drive (Encrypted cloud)
-                  </label>
-                </div>
-
-                <label>
-                  Destination Name
-                  <input
-                    type="text"
-                    value={destName}
-                    onChange={(e) => setDestName(e.target.value)}
-                    placeholder={
-                      storageType === 'google_drive'
-                        ? 'e.g. Google Drive Backup'
-                        : 'e.g. Local Backup Folder, USB Backup Drive, or \\NAS\\Backups\\PersonalVault'
-                    }
-                    style={{ width: '100%' }}
-                  />
-                </label>
-
-                {storageType === 'google_drive' ? (
-                  <div
-                    className="backup-gdrive-panel"
-                    style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}
-                  >
+            <VaultImportPanel
+              defaultFilter="unimported"
+              onVaultOrImportUpdated={(job) => {
+                if (job) {
+                  setLastVaultCopyOutcome(job)
+                }
+                void refreshState()
+              }}
+              onReturnToBackup={() => {
+                setIsAddingFilesToBackup(false)
+                void refreshState()
+              }}
+            />
+          </article>
+        ) : (
+          <>
+            {/* 1. Latest Backup Summary Card */}
+            <article className="backup-card backup-summary-card" aria-label="Latest backup summary">
+              <div className="backup-card-header">
+                <div className="backup-summary-status-block">
+                  {latestJob ? (
                     <div
-                      className="backup-field-row"
-                      style={{ justifyContent: 'space-between', alignItems: 'center' }}
+                      className={`backup-summary-headline backup-job-notice${
+                        isLatestFailed
+                          ? ' backup-summary-headline-error'
+                          : isLatestCompleted
+                            ? ' backup-summary-headline-success backup-job-notice-success'
+                            : isLatestResumable
+                              ? ' backup-summary-headline-warn'
+                              : ''
+                      }`}
+                      role={isLatestFailed ? 'alert' : 'status'}
                     >
-                      <div>
-                        <strong>Google Drive Account</strong>
-                        <div style={{ fontSize: '13px', color: 'var(--text-muted)' }}>
-                          {gdriveAuth?.status === 'connected'
-                            ? `Connected as ${gdriveAuth.accountEmail ?? gdriveAuth.accountDisplayName ?? 'Google Account'}`
-                            : gdriveAuth?.status === 'expired'
-                              ? `Authorization expired${gdriveAuth.accountEmail ? ` (${gdriveAuth.accountEmail})` : ''} — reconnect to continue`
-                              : 'Not connected'}
-                        </div>
-                      </div>
-                      <div style={{ display: 'flex', gap: '8px' }}>
-                        {gdriveAuth?.status === 'connected' ? (
-                          <button
-                            type="button"
-                            className="btn btn-secondary"
-                            disabled={isBusy}
-                            onClick={() => void handleDisconnectGoogleDrive()}
-                          >
-                            <LogOut size={14} aria-hidden="true" /> Disconnect
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            className="btn btn-primary"
-                            disabled={isBusy}
-                            onClick={() => void handleConnectGoogleDrive()}
-                          >
-                            <LogIn size={14} aria-hidden="true" />{' '}
-                            {gdriveAuth?.status === 'expired'
-                              ? 'Reconnect Google Drive'
-                              : 'Connect Google Drive'}
-                          </button>
-                        )}
-                      </div>
+                      {isLatestCompleted && <CheckCircle2 size={20} aria-hidden="true" />}
+                      {isLatestFailed && <XCircle size={20} aria-hidden="true" />}
+                      {isLatestResumable && <AlertTriangle size={20} aria-hidden="true" />}
+                      <span>{getPlainJobHeadline(latestJob)}</span>
                     </div>
+                  ) : isLatestCompleted ? (
+                    <div
+                      className="backup-summary-headline backup-summary-headline-success backup-job-notice backup-job-notice-success"
+                      role="status"
+                    >
+                      <CheckCircle2 size={20} aria-hidden="true" />
+                      <span>Backup completed successfully</span>
+                    </div>
+                  ) : selectedDestination ? (
+                    <div className="backup-summary-headline">
+                      <span>No backups run yet</span>
+                    </div>
+                  ) : (
+                    <div className="backup-summary-headline">
+                      <span>Set up a backup destination to get started</span>
+                    </div>
+                  )}
 
-                    {gdriveAuth?.status === 'connected' && (
-                      <>
-                        <div className="backup-field-row" style={{ alignItems: 'flex-end' }}>
-                          <label style={{ flex: 1, minWidth: '220px' }}>
-                            Google Drive Backup Folder
-                            <select
-                              value={selectedDriveFolderId}
-                              onChange={(e) => setSelectedDriveFolderId(e.target.value)}
-                              style={{ width: '100%' }}
-                            >
-                              {gdriveFolders.length === 0 ? (
-                                <option value="">No folders loaded</option>
-                              ) : (
-                                gdriveFolders.map((folder) => (
-                                  <option key={folder.id} value={folder.id}>
-                                    {folder.name}
-                                  </option>
-                                ))
-                              )}
-                            </select>
-                          </label>
-                          <button
-                            type="button"
-                            className="btn btn-secondary"
-                            disabled={isBusy || isLoadingDriveFolders}
-                            onClick={() => void loadGoogleDriveFolders()}
-                          >
-                            <RefreshCw size={14} aria-hidden="true" /> Refresh folders
-                          </button>
-                        </div>
+                  {latestVerifiedInfo && (
+                    <div>
+                      <span className="backup-verified-pill">
+                        <ShieldCheck size={14} aria-hidden="true" />
+                        Verified on {formatTimestamp(latestVerifiedInfo.verifiedAtMs)}
+                      </span>
+                    </div>
+                  )}
+                </div>
 
-                        <div className="backup-field-row" style={{ alignItems: 'flex-end' }}>
-                          <label style={{ flex: 1, minWidth: '220px' }}>
-                            Or Create New Folder
-                            <input
-                              type="text"
-                              value={newDriveFolderName}
-                              onChange={(e) => setNewDriveFolderName(e.target.value)}
-                              placeholder="PersonalVault Backups"
-                              style={{ width: '100%' }}
-                            />
-                          </label>
-                          <button
-                            type="button"
-                            className="btn btn-secondary"
-                            disabled={isBusy || !newDriveFolderName.trim()}
-                            onClick={() => void handleCreateDriveFolder()}
-                          >
-                            <FolderPlus size={14} aria-hidden="true" /> Create folder
-                          </button>
-                        </div>
-
-                        <div className="backup-field-row">
-                          <label style={{ flex: 1, minWidth: '180px' }}>
-                            Upload Speed Limit (MiB/s, optional)
-                            <input
-                              type="number"
-                              min="0.0625"
-                              step="0.5"
-                              value={driveRateCapMiB}
-                              onChange={(e) => setDriveRateCapMiB(e.target.value)}
-                              placeholder="Unlimited"
-                              style={{ width: '100%' }}
-                            />
-                          </label>
-                          <label style={{ flex: 1, minWidth: '180px' }}>
-                            Rolling 24h Upload Budget (MiB, min 16)
-                            <input
-                              type="number"
-                              min="16"
-                              step="64"
-                              value={driveDailyBudgetMiB}
-                              onChange={(e) => setDriveDailyBudgetMiB(e.target.value)}
-                              style={{ width: '100%' }}
-                            />
-                          </label>
-                        </div>
-                      </>
-                    )}
-                  </div>
-                ) : (
-                  <>
-                    <div className="backup-field-row">
-                      <label style={{ flex: 1, minWidth: '220px' }}>
-                        Destination Folder (Any local drive or network path)
-                        <input
-                          type="text"
-                          value={destPath}
-                          onChange={(e) => setDestPath(e.target.value)}
-                          placeholder="D:\PersonalVaultBackup or \\NAS\Backups\PersonalVault"
-                          style={{ width: '100%' }}
-                        />
-                      </label>
+                <div className="backup-summary-actions">
+                  {isLatestRunning && latestJob && (
+                    <>
                       <button
                         type="button"
                         className="btn btn-secondary"
+                        onClick={() => void handlePauseJob(latestJob.id)}
+                      >
+                        <Pause size={14} aria-hidden="true" /> Pause
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        onClick={() => void handleCancelJob(latestJob.id)}
+                      >
+                        Cancel
+                      </button>
+                    </>
+                  )}
+
+                  {isLatestResumable && latestJob && (
+                    <>
+                      <button
+                        type="button"
+                        className="btn btn-primary"
+                        disabled={isBusy || Boolean(activeJob)}
+                        onClick={() => void handleResumeJob(latestJob.id)}
+                      >
+                        <Play size={14} aria-hidden="true" /> Resume
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        onClick={() => void handleCancelJob(latestJob.id)}
+                      >
+                        Cancel
+                      </button>
+                    </>
+                  )}
+
+                  {selectedDestination && !isLatestRunning && !isLatestResumable && (
+                    <>
+                      {backupSummary &&
+                      backupSummary.vaultFileCount === 0 &&
+                      backupSummary.excludedScannedOnlyCount > 0 ? (
+                        <>
+                          <button
+                            type="button"
+                            className="btn btn-primary"
+                            disabled={isBusy || Boolean(activeJob)}
+                            onClick={() => {
+                              setLastVaultCopyOutcome(null)
+                              setIsAddingFilesToBackup(true)
+                            }}
+                          >
+                            <FolderPlus size={14} aria-hidden="true" /> Add files to backup
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-secondary"
+                            disabled={isBusy || !selectedDestId || Boolean(activeJob)}
+                            onClick={() => void handleStartBackup()}
+                            title="Saves your catalog and annotations only (0 library files)"
+                          >
+                            <Play size={14} aria-hidden="true" /> Back up catalog only
+                          </button>
+                        </>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            className="btn btn-primary"
+                            disabled={isBusy || !selectedDestId || Boolean(activeJob)}
+                            onClick={() => void handleStartBackup()}
+                          >
+                            <Play size={14} aria-hidden="true" /> Back up now
+                          </button>
+                          {backupSummary && backupSummary.excludedScannedOnlyCount > 0 && (
+                            <button
+                              type="button"
+                              className="btn btn-secondary"
+                              disabled={isBusy || Boolean(activeJob)}
+                              onClick={() => {
+                                setLastVaultCopyOutcome(null)
+                                setIsAddingFilesToBackup(true)
+                              }}
+                            >
+                              <FolderPlus size={14} aria-hidden="true" /> Add more files
+                            </button>
+                          )}
+                        </>
+                      )}
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        disabled={
+                          isBusy ||
+                          !latestSnapshotId ||
+                          !currentTargetKey ||
+                          isDestinationDisconnected
+                        }
                         onClick={() =>
-                          void handleBrowseFolder('Select Backup Destination Folder', setDestPath)
+                          latestSnapshotId && void handleVerifyRecoveryPoint(latestSnapshotId)
                         }
                       >
-                        <FolderOpen size={14} aria-hidden="true" /> Browse…
+                        <ShieldCheck size={14} aria-hidden="true" /> Verify backup
                       </button>
-                    </div>
+                    </>
+                  )}
 
-                    {storageType === 'nas' && (
-                      <label>
-                        NAS Transfer Speed Limit (MiB/s, min 64 KiB/s)
-                        <input
-                          type="number"
-                          min="0.0625"
-                          step="0.5"
-                          value={nasRateCapMiB}
-                          onChange={(e) => setNasRateCapMiB(e.target.value)}
-                          style={{ width: '180px' }}
-                        />
-                      </label>
-                    )}
-                  </>
-                )}
-
-                <div style={{ display: 'flex', gap: '8px' }}>
-                  <button
-                    type="button"
-                    className="btn btn-primary"
-                    disabled={isBusy}
-                    onClick={() => void handleSaveDestination()}
-                  >
-                    Save destination
-                  </button>
                   {destinations.length > 0 && (
                     <button
                       type="button"
                       className="btn btn-secondary"
-                      onClick={() => setIsEditingLocation(false)}
+                      onClick={() => setIsEditingLocation((prev) => !prev)}
                     >
-                      Cancel
+                      <MapPin size={14} aria-hidden="true" />{' '}
+                      {isEditingLocation ? 'Close location settings' : 'Change backup location'}
                     </button>
                   )}
                 </div>
               </div>
-            </div>
-          )}
 
-          <div className="backup-scope-footnote" role="note">
-            <ShieldAlert size={15} aria-hidden="true" />
-            <span>
-              <strong>Files outside the vault are excluded:</strong> backups save your catalog,
-              annotations/collections, and imported vault files only. Original source folders,
-              thumbnails, and offline AI models are not copied.
-            </span>
-          </div>
-        </article>
-
-        {/* 2. Backup History */}
-        <article className="backup-card" aria-labelledby="backup-history-heading">
-          <div className="backup-card-header">
-            <div>
-              <h3 id="backup-history-heading">Backup History</h3>
-              <p className="backup-card-subtitle">
-                {selectedDestination
-                  ? `Backups for ${selectedDestination.name}`
-                  : 'Your past backups will appear here.'}
-              </p>
-            </div>
-            {selectedDestination && (
-              <button
-                type="button"
-                className="btn btn-secondary"
-                disabled={repoLoadState === 'loading'}
-                onClick={() => {
-                  void refreshState()
-                  if (
-                    selectedDestination?.kind === 'google_drive' &&
-                    selectedDestination.targetPath
-                  ) {
-                    void loadRecoveryPointsForTarget({
-                      destinationKind: 'google_drive',
-                      driveFolderId: selectedDestination.targetPath
-                    })
-                  } else if (repoDir.trim()) {
-                    void loadRecoveryPointsForDir(repoDir)
-                  }
-                }}
-                aria-label="Refresh backup history"
-              >
-                <RefreshCw size={14} aria-hidden="true" /> Refresh
-              </button>
-            )}
-          </div>
-
-          {repoLoadState === 'error' && repoLoadError && (
-            <div className="backup-callout backup-callout-warning">
-              <AlertTriangle size={16} aria-hidden="true" />
-              <span>
-                Backup destination is disconnected or unavailable ({repoLoadError}). Reconnect it to
-                inspect backed-up file counts or verify recovery points.
-              </span>
-            </div>
-          )}
-
-          {historyItems.length === 0 ? (
-            <p style={{ color: 'var(--text-muted)', margin: 0 }}>No backups recorded yet.</p>
-          ) : (
-            <ul className="backup-history-list">
-              {historyItems.map((item) => {
-                const { job, rp, snapshotId } = item
-                const isRunning = job?.status === 'capturing' || job?.status === 'running'
-                const isResumable =
-                  job?.status === 'paused' ||
-                  job?.status === 'interrupted' ||
-                  job?.status === 'queued_destination_unavailable'
-                const isExpanded = Boolean(expandedDetails[item.key])
-                const verifiedInfo = currentTargetKey
-                  ? (verifiedByKey[`${currentTargetKey}::${snapshotId}`] ?? null)
-                  : null
-                const canVerify =
-                  Boolean(rp?.isComplete) && !isRunning && !isResumable && Boolean(currentTargetKey)
-
-                return (
-                  <li key={item.key} className="backup-history-item">
-                    <div className="backup-history-row">
-                      <div className="backup-history-primary">
-                        <div className="backup-history-title">
-                          <span>{formatTimestamp(item.timestampMs)}</span>
-                          {job ? (
-                            <span
-                              className={`${getStatusPillClass(job.status)} backup-status-pill-cap`}
-                              data-testid={`backup-job-status-${job.id}`}
-                            >
-                              {job.status}
-                            </span>
-                          ) : (
-                            <span
-                              className={
-                                rp?.isComplete
-                                  ? 'backup-status-pill backup-status-pill-success'
-                                  : 'backup-status-pill backup-status-pill-warn'
-                              }
-                            >
-                              {rp?.isComplete ? 'Completed' : 'Incomplete'}
-                            </span>
-                          )}
-                          {verifiedInfo && (
-                            <span className="backup-verified-pill">
-                              <ShieldCheck size={12} aria-hidden="true" />
-                              Verified on {formatTimestamp(verifiedInfo.verifiedAtMs)}
-                            </span>
-                          )}
-                        </div>
-                        <div className="backup-history-meta">
-                          {item.destinationName} •{' '}
-                          {rp
-                            ? formatVaultFileCount(rp.vaultCopyCount, {
-                                isLockedEncrypted: isLockedEncryptedSnapshot(rp),
-                                hasVaultName: rp.vaultName !== null
-                              })
-                            : 'File count unavailable'}
-                        </div>
-                      </div>
-
-                      <div className="backup-history-actions">
-                        {isRunning && job && (
-                          <button
-                            type="button"
-                            className="btn btn-secondary"
-                            onClick={() => void handlePauseJob(job.id)}
-                          >
-                            <Pause size={14} aria-hidden="true" /> Pause
-                          </button>
-                        )}
-                        {isResumable && job && (
-                          <button
-                            type="button"
-                            className="btn btn-secondary"
-                            disabled={isBusy || Boolean(activeJob)}
-                            onClick={() => void handleResumeJob(job.id)}
-                          >
-                            <Play size={14} aria-hidden="true" /> Resume
-                          </button>
-                        )}
-                        {(isRunning || isResumable) && job && (
-                          <button
-                            type="button"
-                            className="btn btn-secondary"
-                            onClick={() => void handleCancelJob(job.id)}
-                          >
-                            Cancel
-                          </button>
-                        )}
-                        {canVerify && (
-                          <button
-                            type="button"
-                            className="btn btn-secondary"
-                            disabled={isBusy}
-                            onClick={() => void handleVerifyRecoveryPoint(snapshotId)}
-                          >
-                            <ShieldCheck size={14} aria-hidden="true" /> Verify
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          className="btn btn-secondary"
-                          aria-expanded={isExpanded}
-                          onClick={() =>
-                            setExpandedDetails((prev) => ({
-                              ...prev,
-                              [item.key]: !prev[item.key]
-                            }))
-                          }
-                        >
-                          {isExpanded ? (
-                            <ChevronDown size={14} aria-hidden="true" />
-                          ) : (
-                            <ChevronRight size={14} aria-hidden="true" />
-                          )}
-                          Details
-                        </button>
-                      </div>
-                    </div>
-
-                    {job?.errorMessage && (
-                      <div style={{ color: 'var(--danger-text)', fontSize: '13px' }}>
-                        {job.errorMessage}
-                      </div>
-                    )}
-
-                    {isExpanded && (
-                      <div className="backup-details-drawer">
-                        <div>
-                          <span>Snapshot ID: </span>
-                          <code>{snapshotId}</code>
-                        </div>
-                        <div>
-                          <span>Backup chunks: </span>
-                          <code>
-                            {job
-                              ? `${job.completedObjectCount}/${job.totalObjectCount}`
-                              : (rp?.totalObjectCount ?? '—')}
-                          </code>
-                        </div>
-                        {job && (
-                          <div>
-                            <span>Written / Reused: </span>
-                            <code>
-                              written: {job.writtenChunkCount}, reused: {job.reusedChunkCount}
-                            </code>
-                          </div>
-                        )}
-                        <div>
-                          <span>Logical size: </span>
-                          <code>
-                            {formatBytes(job?.totalLogicalBytes ?? rp?.totalLogicalBytes ?? null)}
-                          </code>
-                        </div>
-                      </div>
-                    )}
-                  </li>
-                )
-              })}
-            </ul>
-          )}
-        </article>
-
-        {/* 3. Guided Restore Flow */}
-        <article className="backup-card" aria-labelledby="restore-files-heading">
-          <div className="backup-card-header">
-            <div>
-              <h3 id="restore-files-heading">Restore Files</h3>
-              <p className="backup-card-subtitle">
-                Recover your catalog and vault files into a separate folder without modifying your
-                current library.
-              </p>
-            </div>
-            <button
-              type="button"
-              className="btn btn-secondary"
-              onClick={() => {
-                setUseCustomRestoreSource((prev) => {
-                  const next = !prev
-                  restoreLoadSeqRef.current += 1
-                  if (!next) {
-                    setRestoreRepoDir(repoDir)
-                    if (repoLoadState === 'loaded' && currentTargetKey) {
-                      setRestoreRecoveryPoints(recoveryPoints)
-                      setRestoreLoadedRepoDir(currentTargetKey)
-                      setSelectedRestoreSnapshotId(
-                        recoveryPoints.find((rp) => rp.isComplete)?.snapshotId ?? ''
-                      )
-                    } else {
-                      setRestoreRecoveryPoints([])
-                      setRestoreLoadedRepoDir('')
-                      setSelectedRestoreSnapshotId('')
-                    }
-                  } else if (
-                    (restoreRepoDir.trim() ? `dir:${restoreRepoDir.trim()}` : '') !==
-                    restoreLoadedRepoDir.trim()
-                  ) {
-                    setRestoreRecoveryPoints([])
-                    setRestoreLoadedRepoDir('')
-                    setSelectedRestoreSnapshotId('')
-                  }
-                  return next
-                })
-              }}
-            >
-              {useCustomRestoreSource
-                ? 'Use configured destination'
-                : 'Choose another backup folder'}
-            </button>
-          </div>
-
-          {useCustomRestoreSource && (
-            <div className="backup-field-row">
-              <label style={{ flex: 1, minWidth: '220px' }}>
-                Backup Repository Folder
-                <input
-                  type="text"
-                  value={restoreRepoDir}
-                  onChange={(e) => {
-                    const nextVal = e.target.value
-                    setRestoreRepoDir(nextVal)
-                    const nextKey = nextVal.trim() ? `dir:${nextVal.trim()}` : ''
-                    if (nextKey !== restoreLoadedRepoDir.trim()) {
-                      restoreLoadSeqRef.current += 1
-                      setRestoreRecoveryPoints([])
-                      setRestoreLoadedRepoDir('')
-                      setSelectedRestoreSnapshotId('')
-                    }
-                  }}
-                  placeholder="Path to backup folder"
-                  style={{ width: '100%' }}
-                />
-              </label>
-              <button
-                type="button"
-                className="btn btn-secondary"
-                onClick={() =>
-                  void handleBrowseFolder('Select Backup Folder to Restore From', (dir) => {
-                    setRestoreRepoDir(dir)
-                    setRestoreRecoveryPoints([])
-                    setRestoreLoadedRepoDir('')
-                    setSelectedRestoreSnapshotId('')
-                    void loadRecoveryPointsForDir(dir, true)
-                  })
-                }
-              >
-                <FolderOpen size={14} aria-hidden="true" /> Browse…
-              </button>
-              <button
-                type="button"
-                className="btn btn-secondary"
-                disabled={isBusy || !restoreRepoDir.trim()}
-                onClick={() => void loadRecoveryPointsForDir(restoreRepoDir, true)}
-              >
-                Load backups
-              </button>
-            </div>
-          )}
-
-          <div className="backup-restore-steps">
-            {/* Step 1: Choose a backup */}
-            <div className="backup-restore-step">
-              <div className="backup-restore-step-header">
-                <span className="backup-step-badge">1</span>
-                <span>Choose a backup</span>
-              </div>
-
-              {restoreSourceNeedsReload && (
-                <div className="backup-callout backup-callout-warning">
-                  <AlertTriangle size={16} aria-hidden="true" />
-                  <span>
-                    Backup folder changed. Click <strong>Load backups</strong> to load backups from
-                    the new folder before restoring.
-                  </span>
-                </div>
-              )}
-
-              {completeRestoreChoices.length === 0 ? (
-                <p style={{ color: 'var(--text-muted)', margin: 0, fontSize: '13px' }}>
-                  No complete backups found at this location yet.
-                </p>
-              ) : (
-                <div className="backup-restore-choice-list">
-                  {completeRestoreChoices.map((rp) => {
-                    const isSelected = selectedRestoreSnapshotId === rp.snapshotId
-                    const activeRestoreRepo = restoreLoadedRepoDir.trim()
-                    const verifiedInfo = activeRestoreRepo
-                      ? verifiedByKey[`${activeRestoreRepo}::${rp.snapshotId}`]
-                      : null
-
-                    return (
-                      <label
-                        key={rp.snapshotId}
-                        className={`backup-restore-choice${
-                          isSelected ? ' backup-restore-choice-selected' : ''
-                        }`}
-                      >
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                          <input
-                            type="radio"
-                            name="restore-backup-choice"
-                            checked={isSelected}
-                            onChange={() => setSelectedRestoreSnapshotId(rp.snapshotId)}
-                          />
-                          <div>
-                            <div style={{ fontWeight: 500, color: 'var(--text-main)' }}>
-                              {formatTimestamp(rp.completedAtMs ?? rp.createdAtMs)}
-                            </div>
-                            <div style={{ fontSize: '12.5px', color: 'var(--text-muted)' }}>
-                              {formatVaultFileCount(rp.vaultCopyCount, {
-                                isLockedEncrypted: isLockedEncryptedSnapshot(rp),
-                                hasVaultName: rp.vaultName !== null
-                              })}
-                              {rp.vaultName ? ` (${rp.vaultName})` : ''} •{' '}
-                              {formatBytes(rp.totalLogicalBytes)}
-                            </div>
-                          </div>
-                        </div>
-                        {verifiedInfo && (
-                          <span className="backup-verified-pill">
-                            <ShieldCheck size={12} aria-hidden="true" />
-                            Verified
-                          </span>
-                        )}
-                      </label>
-                    )
-                  })}
-                </div>
-              )}
-            </div>
-
-            {/* Step 2: Choose one restore location */}
-            <div className="backup-restore-step">
-              <div className="backup-restore-step-header">
-                <span className="backup-step-badge">2</span>
-                <span>Choose one restore location</span>
-              </div>
-              <p style={{ color: 'var(--text-muted)', margin: 0, fontSize: '13px' }}>
-                Pick one new or empty folder. Personal Vault will prepare separate{' '}
-                <code>profile</code> and <code>vault</code> subfolders inside it, keeping your
-                current library untouched.
-              </p>
-
-              <div className="backup-field-row">
-                <label style={{ flex: 1, minWidth: '240px' }}>
-                  Restore Location (empty folder)
-                  <input
-                    type="text"
-                    value={restoreLocationDir}
-                    onChange={(e) => setRestoreLocationDir(e.target.value)}
-                    placeholder="e.g. D:\RestoredVault"
-                    style={{ width: '100%' }}
-                  />
-                </label>
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  onClick={() =>
-                    void handleBrowseFolder('Select Empty Restore Location', setRestoreLocationDir)
-                  }
-                >
-                  <FolderOpen size={14} aria-hidden="true" /> Browse…
-                </button>
-              </div>
-
-              {preparedProfilePreview && (
-                <div className="backup-restore-subfolders">
-                  <div>
-                    Profile subfolder: <code>{preparedProfilePreview}</code>
+              {isLatestRunning && latestJob && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                  <div className="backup-progress-bar-track" aria-hidden="true">
+                    <div
+                      className="backup-progress-bar-fill"
+                      style={{ width: `${progressPercent}%` }}
+                    />
                   </div>
-                  {selectedRestoreVaultState === 'catalog_only' ? (
-                    <div>No vault subfolder needed (this backup contains catalog data only).</div>
-                  ) : selectedRestoreVaultState === 'unknown' ? (
-                    <div>
-                      Vault subfolder (created if this encrypted backup includes a vault):{' '}
-                      <code>{preparedVaultPreview}</code>
-                    </div>
-                  ) : (
-                    <div>
-                      Vault subfolder: <code>{preparedVaultPreview}</code>
-                    </div>
-                  )}
+                  <div className="backup-metric-sub">
+                    {latestJob.totalObjectCount > 0
+                      ? `${latestJob.completedObjectCount} of ${latestJob.totalObjectCount} items backed up (${formatBytes(latestJob.transferredBytes)})`
+                      : 'Preparing catalog and vault files…'}
+                  </div>
                 </div>
               )}
 
-              {(restoreLoadedRepoDir.startsWith('gdrive:') ||
-                selectedRestoreChoice?.integrityStatus === 'sealed_unverified' ||
-                (!useCustomRestoreSource &&
-                  selectedDestination?.encryptionMode === 'aes-256-gcm-v1')) && (
-                <div className="backup-field-row">
+              {(selectedDestination?.kind === 'google_drive' ||
+                selectedDestination?.encryptionMode === 'aes-256-gcm-v1' ||
+                latestJob?.errorCode === 'recovery_secret_required' ||
+                latestJob?.errorCode === 'wrong_recovery_secret') && (
+                <div
+                  className="backup-field-row"
+                  style={{ marginTop: '8px', alignItems: 'flex-end', flexWrap: 'wrap' }}
+                >
                   <label style={{ flex: 1, minWidth: '240px' }}>
                     <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                      <KeyRound size={14} aria-hidden="true" /> Recovery Secret (for encrypted
-                      restore)
+                      <KeyRound size={14} aria-hidden="true" /> Encryption Recovery Secret
                     </span>
                     <input
                       type="password"
                       autoComplete="new-password"
-                      data-testid="restore-recovery-secret-input"
-                      value={restoreRecoverySecret}
-                      onChange={(e) => setRestoreRecoverySecret(e.target.value)}
-                      placeholder="Enter backup encryption recovery secret"
+                      data-testid="backup-recovery-secret-input"
+                      value={backupRecoverySecret}
+                      onChange={(e) => setBackupRecoverySecret(e.target.value)}
+                      placeholder={
+                        isLatestResumable
+                          ? 'Optional to resume if session stayed open; required after restart'
+                          : 'Required to encrypt Google Drive backups'
+                      }
                       style={{ width: '100%' }}
                     />
                   </label>
+                  {(gdriveAuth?.status === 'expired' ||
+                    latestJob?.errorCode === 'destination_access_denied') && (
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      disabled={isBusy}
+                      onClick={() => void handleConnectGoogleDrive()}
+                    >
+                      <LogIn size={14} aria-hidden="true" /> Reconnect Google Drive
+                    </button>
+                  )}
                 </div>
               )}
 
-              <div>
+              {latestJob && getPlainPauseOrFailureDetail(latestJob) && (
+                <div
+                  className={`backup-callout ${
+                    isLatestFailed ? 'backup-callout-error' : 'backup-callout-warning'
+                  }`}
+                >
+                  {isLatestFailed ? (
+                    <XCircle size={16} aria-hidden="true" />
+                  ) : (
+                    <AlertTriangle size={16} aria-hidden="true" />
+                  )}
+                  <span>{getPlainPauseOrFailureDetail(latestJob)}</span>
+                </div>
+              )}
+
+              {selectedDestination && (latestJob || latestRecoveryPoint) && (
+                <div className="backup-summary-grid">
+                  <div className="backup-metric">
+                    <span className="backup-metric-label">Latest backup</span>
+                    <span className="backup-metric-value">
+                      {formatTimestamp(latestTimestampMs)}
+                    </span>
+                    {isLatestCompleted && !latestVerifiedInfo && (
+                      <span className="backup-metric-sub">
+                        Not yet verified — run Verify backup to check every file
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="backup-metric">
+                    <span className="backup-metric-label">Destination</span>
+                    <span className="backup-metric-value">
+                      {latestDestination?.name ?? selectedDestination.name}
+                    </span>
+                    <span className="backup-metric-sub">
+                      {latestDestination
+                        ? getDestinationLocationLabel(latestDestination)
+                        : selectedDestination
+                          ? getDestinationLocationLabel(selectedDestination)
+                          : '—'}
+                    </span>
+                  </div>
+
+                  <div className="backup-metric">
+                    <span className="backup-metric-label">Vault files included</span>
+                    {isDestinationDisconnected || latestVaultCopyCount === null ? (
+                      <>
+                        <span className="backup-metric-value">File count unavailable</span>
+                        <span className="backup-metric-sub">
+                          {repoLoadState === 'loading'
+                            ? 'Checking backup destination…'
+                            : !isDestinationDisconnected &&
+                                isLockedEncryptedSnapshot(matchedLatestRecoveryPoint)
+                              ? 'Encrypted backup is locked — enter the recovery secret to verify or restore.'
+                              : isDestinationDisconnected
+                                ? 'Destination is disconnected or cannot be read.'
+                                : 'File count is not available for this backup.'}
+                        </span>
+                      </>
+                    ) : (
+                      <>
+                        <span className="backup-metric-value">
+                          {latestVaultCopyCount === 0
+                            ? '0 vault files'
+                            : `${latestVaultCopyCount} ${latestVaultCopyCount === 1 ? 'vault file' : 'vault files'}`}
+                        </span>
+                        {matchedLatestRecoveryPoint?.vaultName && (
+                          <span className="backup-metric-sub">
+                            Vault: {matchedLatestRecoveryPoint.vaultName}
+                          </span>
+                        )}
+                      </>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {lastVaultCopyOutcome && (
+                <div
+                  className={`backup-callout ${
+                    lastVaultCopyOutcome.failedFiles > 0 || lastVaultCopyOutcome.status === 'failed'
+                      ? 'backup-callout-warning'
+                      : 'backup-callout-success'
+                  }`}
+                  role="status"
+                  data-testid="backup-vault-copy-outcome"
+                >
+                  {lastVaultCopyOutcome.failedFiles > 0 ||
+                  lastVaultCopyOutcome.status === 'failed' ? (
+                    <AlertTriangle size={18} aria-hidden="true" />
+                  ) : (
+                    <CheckCircle2 size={18} aria-hidden="true" />
+                  )}
+                  <div>
+                    <strong>
+                      Added {lastVaultCopyOutcome.verifiedFiles}{' '}
+                      {lastVaultCopyOutcome.verifiedFiles === 1 ? 'file' : 'files'} to vault storage
+                    </strong>
+                    {lastVaultCopyOutcome.failedFiles > 0
+                      ? ` (${lastVaultCopyOutcome.failedFiles} failed)`
+                      : ''}
+                    {lastVaultCopyOutcome.totalFiles >
+                    lastVaultCopyOutcome.verifiedFiles + lastVaultCopyOutcome.failedFiles
+                      ? ` (${
+                          lastVaultCopyOutcome.totalFiles -
+                          lastVaultCopyOutcome.verifiedFiles -
+                          lastVaultCopyOutcome.failedFiles
+                        } skipped)`
+                      : ''}
+                    .{' '}
+                    {backupSummary && backupSummary.vaultFileCount > 0
+                      ? `Back up now is ready for ${backupSummary.vaultFileCount} included ${
+                          backupSummary.vaultFileCount === 1 ? 'file' : 'files'
+                        }.`
+                      : ''}
+                    {backupSummary && backupSummary.excludedScannedOnlyCount > 0
+                      ? ` ${backupSummary.excludedScannedOnlyCount} scanned-only ${
+                          backupSummary.excludedScannedOnlyCount === 1 ? 'file is' : 'files are'
+                        } still excluded.`
+                      : ''}
+                  </div>
+                </div>
+              )}
+
+              {isLatestCompleted && !isDestinationDisconnected && latestVaultCopyCount === 0 && (
+                <div className="backup-callout backup-callout-warning" role="status">
+                  <AlertTriangle size={18} aria-hidden="true" />
+                  <div>
+                    <strong>No photos or documents were backed up.</strong> Scanned files must be
+                    imported into the vault to be included in backups. This backup saved your
+                    catalog and annotations only.
+                  </div>
+                </div>
+              )}
+
+              {selectedDestination && backupSummary && !isLatestRunning && !isLatestResumable && (
+                <>
+                  <div
+                    className="backup-summary-grid"
+                    data-testid="backup-prestart-summary"
+                    aria-label="Next backup preview"
+                  >
+                    <div className="backup-metric" data-testid="backup-prestart-destination">
+                      <span className="backup-metric-label">Next backup destination</span>
+                      <span className="backup-metric-value">{selectedDestination.name}</span>
+                      <span className="backup-metric-sub">
+                        {getDestinationLocationLabel(selectedDestination)}
+                      </span>
+                    </div>
+
+                    <div className="backup-metric" data-testid="backup-prestart-files">
+                      <span className="backup-metric-label">Files to back up</span>
+                      <span className="backup-metric-value">
+                        {backupSummary.isCatalogOnly
+                          ? '0 files included (catalog only)'
+                          : `${backupSummary.vaultFileCount} ${backupSummary.vaultFileCount === 1 ? 'file' : 'files'} included`}
+                      </span>
+                      <span className="backup-metric-sub">
+                        {backupSummary.isCatalogOnly
+                          ? backupSummary.excludedScannedOnlyCount > 0
+                            ? `${backupSummary.excludedScannedOnlyCount} library ${backupSummary.excludedScannedOnlyCount === 1 ? 'file is' : 'files are'} outside vault storage (excluded)`
+                            : backupSummary.hasActiveVault
+                              ? `Vault "${backupSummary.activeVaultName ?? 'Personal Vault'}" has no copied files yet`
+                              : 'No vault storage folder chosen yet'
+                          : backupSummary.activeVaultName
+                            ? `In vault storage (${backupSummary.activeVaultName})`
+                            : 'In vault storage'}
+                        {!backupSummary.isCatalogOnly && backupSummary.excludedScannedOnlyCount > 0
+                          ? ` • ${backupSummary.excludedScannedOnlyCount} ${backupSummary.excludedScannedOnlyCount === 1 ? 'file' : 'files'} still excluded`
+                          : ''}
+                      </span>
+                    </div>
+
+                    <div className="backup-metric" data-testid="backup-prestart-size">
+                      <span className="backup-metric-label">Approximate backup size</span>
+                      <span className="backup-metric-value">
+                        ~{formatBytes(backupSummary.estimatedTotalBytes)}
+                      </span>
+                      <span className="backup-metric-sub">
+                        Vault files: {formatBytes(backupSummary.vaultLogicalBytes)} • Catalog &amp;
+                        annotations:{' '}
+                        {formatBytes(
+                          backupSummary.catalogApproxBytes + backupSummary.annotationsApproxBytes
+                        )}
+                      </span>
+                    </div>
+                  </div>
+
+                  {backupSummary.isCatalogOnly && (
+                    <div
+                      className="backup-callout backup-callout-warning"
+                      role="note"
+                      data-testid="backup-prestart-catalog-only-warning"
+                    >
+                      <AlertTriangle size={18} aria-hidden="true" />
+                      <div>
+                        <strong>Only files copied into vault storage are backed up.</strong>{' '}
+                        {backupSummary.excludedScannedOnlyCount > 0
+                          ? `Your ${backupSummary.excludedScannedOnlyCount} browsable library ${backupSummary.excludedScannedOnlyCount === 1 ? 'file stays' : 'files stay'} in original folders and will not be backed up until you add ${backupSummary.excludedScannedOnlyCount === 1 ? 'it' : 'them'} to vault storage.`
+                          : 'No files are in vault storage yet.'}{' '}
+                        Use <strong>Add files to backup</strong> to copy files safely without
+                        altering your originals, or choose <strong>Back up catalog only</strong> to
+                        save your catalog and tags without media copies.
+                      </div>
+                    </div>
+                  )}
+                </>
+              )}
+
+              {selectedDestination && !latestJob && !latestRecoveryPoint && !backupSummary && (
+                <div className="backup-summary-grid">
+                  <div className="backup-metric">
+                    <span className="backup-metric-label">Destination</span>
+                    <span className="backup-metric-value">{selectedDestination.name}</span>
+                    <span className="backup-metric-sub">
+                      {getDestinationLocationLabel(selectedDestination)}
+                    </span>
+                  </div>
+                  <div className="backup-metric">
+                    <span className="backup-metric-label">Status</span>
+                    <span className="backup-metric-value">Ready</span>
+                    <span className="backup-metric-sub">
+                      Click Back up now to create your first backup.
+                    </span>
+                  </div>
+                </div>
+              )}
+
+              {/* Collapsible Setup / Change Backup Location */}
+              {showLocationEditor && (
+                <div className="backup-location-panel" aria-label="Backup location settings">
+                  {destinations.length > 0 && (
+                    <div>
+                      <strong style={{ display: 'block', marginBottom: '8px' }}>
+                        Saved backup locations
+                      </strong>
+                      <ul className="backup-dest-list">
+                        {destinations.map((d) => (
+                          <li key={d.id}>
+                            <label className="backup-dest-item">
+                              <input
+                                type="radio"
+                                name="selected-backup-destination"
+                                checked={selectedDestId === d.id}
+                                onChange={() => handleSelectDestination(d)}
+                              />
+                              <span>
+                                <strong>{d.name}</strong> —{' '}
+                                <code>{getDestinationLocationLabel(d)}</code>{' '}
+                                {d.maxBytesPerSecond !== null
+                                  ? `(${formatBytes(d.maxBytesPerSecond)}/s limit)`
+                                  : '(full speed)'}
+                                {d.dailyBudgetBytes !== null
+                                  ? ` • ${formatBytes(d.dailyBudgetBytes)}/24h budget`
+                                  : ''}
+                              </span>
+                            </label>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+
+                  <div className="backup-form-grid">
+                    <strong style={{ color: 'var(--text-main)' }}>
+                      {destinations.length === 0
+                        ? 'Choose where to store your backups'
+                        : 'Add or update backup location'}
+                    </strong>
+
+                    <div className="backup-radio-group">
+                      <label className="backup-radio-option">
+                        <input
+                          type="radio"
+                          name="backup-storage-type"
+                          checked={storageType === 'usb'}
+                          onChange={() => {
+                            setStorageType('usb')
+                            if (
+                              destName === 'NAS Backup Share' ||
+                              destName === 'Google Drive Backup'
+                            ) {
+                              setDestName('Local Backup Folder')
+                            }
+                          }}
+                        />
+                        Local folder or USB drive (Full speed)
+                      </label>
+                      <label className="backup-radio-option">
+                        <input
+                          type="radio"
+                          name="backup-storage-type"
+                          checked={storageType === 'nas'}
+                          onChange={() => {
+                            setStorageType('nas')
+                            if (
+                              destName === 'Local Backup Folder' ||
+                              destName === 'USB Backup Drive' ||
+                              destName === 'Google Drive Backup'
+                            ) {
+                              setDestName('NAS Backup Share')
+                            }
+                          }}
+                        />
+                        NAS / Network Share (Speed-limited)
+                      </label>
+                      <label className="backup-radio-option">
+                        <input
+                          type="radio"
+                          name="backup-storage-type"
+                          checked={storageType === 'google_drive'}
+                          onChange={() => {
+                            setStorageType('google_drive')
+                            if (
+                              destName === 'Local Backup Folder' ||
+                              destName === 'USB Backup Drive' ||
+                              destName === 'NAS Backup Share'
+                            ) {
+                              setDestName('Google Drive Backup')
+                            }
+                            if (gdriveAuth?.status === 'connected' && gdriveFolders.length === 0) {
+                              void loadGoogleDriveFolders()
+                            }
+                          }}
+                        />
+                        <Cloud size={14} aria-hidden="true" style={{ marginRight: '4px' }} />
+                        Google Drive (Encrypted cloud)
+                      </label>
+                    </div>
+
+                    <label>
+                      Destination Name
+                      <input
+                        type="text"
+                        value={destName}
+                        onChange={(e) => setDestName(e.target.value)}
+                        placeholder={
+                          storageType === 'google_drive'
+                            ? 'e.g. Google Drive Backup'
+                            : 'e.g. Local Backup Folder, USB Backup Drive, or \\NAS\\Backups\\PersonalVault'
+                        }
+                        style={{ width: '100%' }}
+                      />
+                    </label>
+
+                    {storageType === 'google_drive' ? (
+                      <div
+                        className="backup-gdrive-panel"
+                        style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}
+                      >
+                        <div
+                          className="backup-field-row"
+                          style={{ justifyContent: 'space-between', alignItems: 'center' }}
+                        >
+                          <div>
+                            <strong>Google Drive Account</strong>
+                            <div style={{ fontSize: '13px', color: 'var(--text-muted)' }}>
+                              {gdriveAuth?.status === 'connected'
+                                ? `Connected as ${gdriveAuth.accountEmail ?? gdriveAuth.accountDisplayName ?? 'Google Account'}`
+                                : gdriveAuth?.status === 'expired'
+                                  ? `Authorization expired${gdriveAuth.accountEmail ? ` (${gdriveAuth.accountEmail})` : ''} — reconnect to continue`
+                                  : 'Not connected'}
+                            </div>
+                          </div>
+                          <div style={{ display: 'flex', gap: '8px' }}>
+                            {gdriveAuth?.status === 'connected' ? (
+                              <button
+                                type="button"
+                                className="btn btn-secondary"
+                                disabled={isBusy}
+                                onClick={() => void handleDisconnectGoogleDrive()}
+                              >
+                                <LogOut size={14} aria-hidden="true" /> Disconnect
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                className="btn btn-primary"
+                                disabled={isBusy}
+                                onClick={() => void handleConnectGoogleDrive()}
+                              >
+                                <LogIn size={14} aria-hidden="true" />{' '}
+                                {gdriveAuth?.status === 'expired'
+                                  ? 'Reconnect Google Drive'
+                                  : 'Connect Google Drive'}
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        {gdriveAuth?.status === 'connected' && (
+                          <>
+                            <div className="backup-field-row" style={{ alignItems: 'flex-end' }}>
+                              <label style={{ flex: 1, minWidth: '220px' }}>
+                                Google Drive Backup Folder
+                                <select
+                                  value={selectedDriveFolderId}
+                                  onChange={(e) => setSelectedDriveFolderId(e.target.value)}
+                                  style={{ width: '100%' }}
+                                >
+                                  {gdriveFolders.length === 0 ? (
+                                    <option value="">No folders loaded</option>
+                                  ) : (
+                                    gdriveFolders.map((folder) => (
+                                      <option key={folder.id} value={folder.id}>
+                                        {folder.name}
+                                      </option>
+                                    ))
+                                  )}
+                                </select>
+                              </label>
+                              <button
+                                type="button"
+                                className="btn btn-secondary"
+                                disabled={isBusy || isLoadingDriveFolders}
+                                onClick={() => void loadGoogleDriveFolders()}
+                              >
+                                <RefreshCw size={14} aria-hidden="true" /> Refresh folders
+                              </button>
+                            </div>
+
+                            <div className="backup-field-row" style={{ alignItems: 'flex-end' }}>
+                              <label style={{ flex: 1, minWidth: '220px' }}>
+                                Or Create New Folder
+                                <input
+                                  type="text"
+                                  value={newDriveFolderName}
+                                  onChange={(e) => setNewDriveFolderName(e.target.value)}
+                                  placeholder="PersonalVault Backups"
+                                  style={{ width: '100%' }}
+                                />
+                              </label>
+                              <button
+                                type="button"
+                                className="btn btn-secondary"
+                                disabled={isBusy || !newDriveFolderName.trim()}
+                                onClick={() => void handleCreateDriveFolder()}
+                              >
+                                <FolderPlus size={14} aria-hidden="true" /> Create folder
+                              </button>
+                            </div>
+
+                            <div className="backup-field-row">
+                              <label style={{ flex: 1, minWidth: '180px' }}>
+                                Upload Speed Limit (MiB/s, optional)
+                                <input
+                                  type="number"
+                                  min="0.0625"
+                                  step="0.5"
+                                  value={driveRateCapMiB}
+                                  onChange={(e) => setDriveRateCapMiB(e.target.value)}
+                                  placeholder="Unlimited"
+                                  style={{ width: '100%' }}
+                                />
+                              </label>
+                              <label style={{ flex: 1, minWidth: '180px' }}>
+                                Rolling 24h Upload Budget (MiB, min 16)
+                                <input
+                                  type="number"
+                                  min="16"
+                                  step="64"
+                                  value={driveDailyBudgetMiB}
+                                  onChange={(e) => setDriveDailyBudgetMiB(e.target.value)}
+                                  style={{ width: '100%' }}
+                                />
+                              </label>
+                            </div>
+                          </>
+                        )}
+                      </div>
+                    ) : (
+                      <>
+                        <div className="backup-field-row">
+                          <label style={{ flex: 1, minWidth: '220px' }}>
+                            Destination Folder (Any local drive or network path)
+                            <input
+                              type="text"
+                              value={destPath}
+                              onChange={(e) => {
+                                setDestPath(e.target.value)
+                                setLocalInspection(null)
+                              }}
+                              placeholder="D:\PersonalVaultBackup or \\NAS\Backups\PersonalVault"
+                              style={{ width: '100%' }}
+                            />
+                          </label>
+                          <button
+                            type="button"
+                            className="btn btn-secondary"
+                            onClick={() => void handleBrowseDestinationFolder()}
+                          >
+                            <FolderOpen size={14} aria-hidden="true" /> Browse…
+                          </button>
+                        </div>
+
+                        {localInspection?.status === 'suggest_subfolder' &&
+                          localInspection.suggestedPath && (
+                            <div
+                              className="backup-callout backup-callout-warning"
+                              role="region"
+                              aria-label="Suggested backup folder"
+                              data-testid="backup-suggested-folder-card"
+                              style={{
+                                flexDirection: 'column',
+                                alignItems: 'flex-start',
+                                gap: '8px'
+                              }}
+                            >
+                              <div>
+                                <strong>{localInspection.message}</strong>
+                                {localInspection.nextSteps && (
+                                  <div style={{ marginTop: '4px', fontSize: '13px' }}>
+                                    {localInspection.nextSteps}
+                                  </div>
+                                )}
+                              </div>
+                              <div>
+                                <code data-testid="backup-suggested-folder-path">
+                                  {localInspection.suggestedPath}
+                                </code>
+                              </div>
+                              {localInspection.existingRepository && (
+                                <details>
+                                  <summary style={{ cursor: 'pointer', fontSize: '12px' }}>
+                                    Details
+                                  </summary>
+                                  <div style={{ marginTop: '4px', fontSize: '12px' }}>
+                                    Repository ID:{' '}
+                                    <code>{localInspection.existingRepository.repositoryId}</code> •
+                                    Format v{localInspection.existingRepository.formatVersion} •
+                                    Created{' '}
+                                    {formatTimestamp(
+                                      localInspection.existingRepository.createdAtMs
+                                    )}
+                                  </div>
+                                </details>
+                              )}
+                              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                                <button
+                                  type="button"
+                                  className="btn btn-primary"
+                                  disabled={isBusy}
+                                  onClick={() => void handleUseSuggestedFolder()}
+                                >
+                                  Use this folder
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn btn-secondary"
+                                  disabled={isBusy}
+                                  onClick={() => {
+                                    setLocalInspection(null)
+                                    void handleBrowseDestinationFolder()
+                                  }}
+                                >
+                                  Choose another folder
+                                </button>
+                              </div>
+                            </div>
+                          )}
+
+                        {localInspection?.status === 'existing_backup' && (
+                          <div
+                            className="backup-callout backup-callout-success"
+                            role="status"
+                            data-testid="backup-existing-repo-card"
+                            style={{
+                              flexDirection: 'column',
+                              alignItems: 'flex-start',
+                              gap: '6px'
+                            }}
+                          >
+                            <div>{localInspection.message}</div>
+                            {localInspection.existingRepository && (
+                              <details>
+                                <summary style={{ cursor: 'pointer', fontSize: '12px' }}>
+                                  Details
+                                </summary>
+                                <div style={{ marginTop: '4px', fontSize: '12px' }}>
+                                  Repository ID:{' '}
+                                  <code>{localInspection.existingRepository.repositoryId}</code> •
+                                  Format v{localInspection.existingRepository.formatVersion} •
+                                  Created{' '}
+                                  {formatTimestamp(localInspection.existingRepository.createdAtMs)}
+                                </div>
+                              </details>
+                            )}
+                          </div>
+                        )}
+
+                        {storageType === 'nas' && (
+                          <label>
+                            NAS Transfer Speed Limit (MiB/s, min 64 KiB/s)
+                            <input
+                              type="number"
+                              min="0.0625"
+                              step="0.5"
+                              value={nasRateCapMiB}
+                              onChange={(e) => setNasRateCapMiB(e.target.value)}
+                              style={{ width: '180px' }}
+                            />
+                          </label>
+                        )}
+                      </>
+                    )}
+
+                    <div style={{ display: 'flex', gap: '8px' }}>
+                      <button
+                        type="button"
+                        className="btn btn-primary"
+                        disabled={isBusy}
+                        onClick={() => void handleSaveDestination()}
+                      >
+                        Save destination
+                      </button>
+                      {destinations.length > 0 && (
+                        <button
+                          type="button"
+                          className="btn btn-secondary"
+                          onClick={() => setIsEditingLocation(false)}
+                        >
+                          Cancel
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              <div className="backup-scope-footnote" role="note">
+                <ShieldAlert size={15} aria-hidden="true" />
+                <span>
+                  <strong>Files outside the vault are excluded:</strong> backups save your catalog,
+                  annotations/collections, and imported vault files only. Original source folders,
+                  thumbnails, and offline AI models are not copied.
+                </span>
+              </div>
+            </article>
+
+            {/* 2. Backup History */}
+            <article className="backup-card" aria-labelledby="backup-history-heading">
+              <div className="backup-card-header">
+                <div>
+                  <h3 id="backup-history-heading">Backup History</h3>
+                  <p className="backup-card-subtitle">
+                    {selectedDestination
+                      ? `Backups for ${selectedDestination.name}`
+                      : 'Your past backups will appear here.'}
+                  </p>
+                </div>
+                {selectedDestination && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    disabled={repoLoadState === 'loading'}
+                    onClick={() => {
+                      void refreshState()
+                      if (
+                        selectedDestination?.kind === 'google_drive' &&
+                        selectedDestination.targetPath
+                      ) {
+                        void loadRecoveryPointsForTarget({
+                          destinationKind: 'google_drive',
+                          driveFolderId: selectedDestination.targetPath
+                        })
+                      } else if (repoDir.trim()) {
+                        void loadRecoveryPointsForDir(repoDir)
+                      }
+                    }}
+                    aria-label="Refresh backup history"
+                  >
+                    <RefreshCw size={14} aria-hidden="true" /> Refresh
+                  </button>
+                )}
+              </div>
+
+              {repoLoadState === 'error' && repoLoadError && (
+                <div className="backup-callout backup-callout-warning">
+                  <AlertTriangle size={16} aria-hidden="true" />
+                  <span>
+                    Backup destination is disconnected or unavailable ({repoLoadError}). Reconnect
+                    it to inspect backed-up file counts or verify recovery points.
+                  </span>
+                </div>
+              )}
+
+              {historyItems.length === 0 ? (
+                <p style={{ color: 'var(--text-muted)', margin: 0 }}>No backups recorded yet.</p>
+              ) : (
+                <ul className="backup-history-list">
+                  {historyItems.map((item) => {
+                    const { job, rp, snapshotId } = item
+                    const isRunning = job?.status === 'capturing' || job?.status === 'running'
+                    const isResumable =
+                      job?.status === 'paused' ||
+                      job?.status === 'interrupted' ||
+                      job?.status === 'queued_destination_unavailable'
+                    const isExpanded = Boolean(expandedDetails[item.key])
+                    const verifiedInfo = currentTargetKey
+                      ? (verifiedByKey[`${currentTargetKey}::${snapshotId}`] ?? null)
+                      : null
+                    const canVerify =
+                      Boolean(rp?.isComplete) &&
+                      !isRunning &&
+                      !isResumable &&
+                      Boolean(currentTargetKey)
+
+                    return (
+                      <li key={item.key} className="backup-history-item">
+                        <div className="backup-history-row">
+                          <div className="backup-history-primary">
+                            <div className="backup-history-title">
+                              <span>{formatTimestamp(item.timestampMs)}</span>
+                              {job ? (
+                                <span
+                                  className={`${getStatusPillClass(job.status)} backup-status-pill-cap`}
+                                  data-testid={`backup-job-status-${job.id}`}
+                                >
+                                  {job.status}
+                                </span>
+                              ) : (
+                                <span
+                                  className={
+                                    rp?.isComplete
+                                      ? 'backup-status-pill backup-status-pill-success'
+                                      : 'backup-status-pill backup-status-pill-warn'
+                                  }
+                                >
+                                  {rp?.isComplete ? 'Completed' : 'Incomplete'}
+                                </span>
+                              )}
+                              {verifiedInfo && (
+                                <span className="backup-verified-pill">
+                                  <ShieldCheck size={12} aria-hidden="true" />
+                                  Verified on {formatTimestamp(verifiedInfo.verifiedAtMs)}
+                                </span>
+                              )}
+                            </div>
+                            <div className="backup-history-meta">
+                              {item.destinationName} •{' '}
+                              {rp
+                                ? formatVaultFileCount(rp.vaultCopyCount, {
+                                    isLockedEncrypted: isLockedEncryptedSnapshot(rp),
+                                    hasVaultName: rp.vaultName !== null
+                                  })
+                                : 'File count unavailable'}
+                            </div>
+                          </div>
+
+                          <div className="backup-history-actions">
+                            {isRunning && job && (
+                              <button
+                                type="button"
+                                className="btn btn-secondary"
+                                onClick={() => void handlePauseJob(job.id)}
+                              >
+                                <Pause size={14} aria-hidden="true" /> Pause
+                              </button>
+                            )}
+                            {isResumable && job && (
+                              <button
+                                type="button"
+                                className="btn btn-secondary"
+                                disabled={isBusy || Boolean(activeJob)}
+                                onClick={() => void handleResumeJob(job.id)}
+                              >
+                                <Play size={14} aria-hidden="true" /> Resume
+                              </button>
+                            )}
+                            {(isRunning || isResumable) && job && (
+                              <button
+                                type="button"
+                                className="btn btn-secondary"
+                                onClick={() => void handleCancelJob(job.id)}
+                              >
+                                Cancel
+                              </button>
+                            )}
+                            {canVerify && (
+                              <button
+                                type="button"
+                                className="btn btn-secondary"
+                                disabled={isBusy}
+                                onClick={() => void handleVerifyRecoveryPoint(snapshotId)}
+                              >
+                                <ShieldCheck size={14} aria-hidden="true" /> Verify
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              className="btn btn-secondary"
+                              aria-expanded={isExpanded}
+                              onClick={() =>
+                                setExpandedDetails((prev) => ({
+                                  ...prev,
+                                  [item.key]: !prev[item.key]
+                                }))
+                              }
+                            >
+                              {isExpanded ? (
+                                <ChevronDown size={14} aria-hidden="true" />
+                              ) : (
+                                <ChevronRight size={14} aria-hidden="true" />
+                              )}
+                              Details
+                            </button>
+                          </div>
+                        </div>
+
+                        {job?.errorMessage && (
+                          <div style={{ color: 'var(--danger-text)', fontSize: '13px' }}>
+                            {job.errorMessage}
+                          </div>
+                        )}
+
+                        {isExpanded && (
+                          <div className="backup-details-drawer">
+                            <div>
+                              <span>Snapshot ID: </span>
+                              <code>{snapshotId}</code>
+                            </div>
+                            <div>
+                              <span>Backup chunks: </span>
+                              <code>
+                                {job
+                                  ? `${job.completedObjectCount}/${job.totalObjectCount}`
+                                  : (rp?.totalObjectCount ?? '—')}
+                              </code>
+                            </div>
+                            {job && (
+                              <div>
+                                <span>Written / Reused: </span>
+                                <code>
+                                  written: {job.writtenChunkCount}, reused: {job.reusedChunkCount}
+                                </code>
+                              </div>
+                            )}
+                            <div>
+                              <span>Logical size: </span>
+                              <code>
+                                {formatBytes(
+                                  job?.totalLogicalBytes ?? rp?.totalLogicalBytes ?? null
+                                )}
+                              </code>
+                            </div>
+                          </div>
+                        )}
+                      </li>
+                    )
+                  })}
+                </ul>
+              )}
+            </article>
+
+            {/* 3. Guided Restore Flow */}
+            <article className="backup-card" aria-labelledby="restore-files-heading">
+              <div className="backup-card-header">
+                <div>
+                  <h3 id="restore-files-heading">Restore Files</h3>
+                  <p className="backup-card-subtitle">
+                    Recover your catalog and vault files into a separate folder without modifying
+                    your current library.
+                  </p>
+                </div>
                 <button
                   type="button"
-                  className="btn btn-primary"
-                  disabled={
-                    isBusy ||
-                    !isRestoreSourceSynced ||
-                    !selectedRestoreSnapshotId ||
-                    !restoreLocationDir.trim()
-                  }
-                  onClick={() => void handleRestoreFiles()}
+                  className="btn btn-secondary"
+                  onClick={() => {
+                    setUseCustomRestoreSource((prev) => {
+                      const next = !prev
+                      restoreLoadSeqRef.current += 1
+                      if (!next) {
+                        setRestoreRepoDir(repoDir)
+                        if (repoLoadState === 'loaded' && currentTargetKey) {
+                          setRestoreRecoveryPoints(recoveryPoints)
+                          setRestoreLoadedRepoDir(currentTargetKey)
+                          setSelectedRestoreSnapshotId(
+                            recoveryPoints.find((rp) => rp.isComplete)?.snapshotId ?? ''
+                          )
+                        } else {
+                          setRestoreRecoveryPoints([])
+                          setRestoreLoadedRepoDir('')
+                          setSelectedRestoreSnapshotId('')
+                        }
+                      } else if (
+                        (restoreRepoDir.trim() ? `dir:${restoreRepoDir.trim()}` : '') !==
+                        restoreLoadedRepoDir.trim()
+                      ) {
+                        setRestoreRecoveryPoints([])
+                        setRestoreLoadedRepoDir('')
+                        setSelectedRestoreSnapshotId('')
+                      }
+                      return next
+                    })
+                  }}
                 >
-                  <RotateCcw size={14} aria-hidden="true" /> Restore files
+                  {useCustomRestoreSource
+                    ? 'Use configured destination'
+                    : 'Choose another backup folder'}
                 </button>
               </div>
-            </div>
 
-            {/* Step 3: Where your files went & how to open */}
-            {restoreResult && (
-              <div className="backup-restore-result-box" role="status">
-                <div className="backup-restore-step-header">
-                  <CheckCircle2
-                    size={18}
-                    style={{ color: 'var(--success-text)' }}
-                    aria-hidden="true"
-                  />
-                  <span>Restore complete — {restoreResult.verifiedFileCount} files restored</span>
+              {useCustomRestoreSource && (
+                <div className="backup-field-row">
+                  <label style={{ flex: 1, minWidth: '220px' }}>
+                    Backup Repository Folder
+                    <input
+                      type="text"
+                      value={restoreRepoDir}
+                      onChange={(e) => {
+                        const nextVal = e.target.value
+                        setRestoreRepoDir(nextVal)
+                        const nextKey = nextVal.trim() ? `dir:${nextVal.trim()}` : ''
+                        if (nextKey !== restoreLoadedRepoDir.trim()) {
+                          restoreLoadSeqRef.current += 1
+                          setRestoreRecoveryPoints([])
+                          setRestoreLoadedRepoDir('')
+                          setSelectedRestoreSnapshotId('')
+                        }
+                      }}
+                      placeholder="Path to backup folder"
+                      style={{ width: '100%' }}
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    onClick={() =>
+                      void handleBrowseFolder('Select Backup Folder to Restore From', (dir) => {
+                        setRestoreRepoDir(dir)
+                        setRestoreRecoveryPoints([])
+                        setRestoreLoadedRepoDir('')
+                        setSelectedRestoreSnapshotId('')
+                        void loadRecoveryPointsForDir(dir, true)
+                      })
+                    }
+                  >
+                    <FolderOpen size={14} aria-hidden="true" /> Browse…
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    disabled={isBusy || !restoreRepoDir.trim()}
+                    onClick={() => void loadRecoveryPointsForDir(restoreRepoDir, true)}
+                  >
+                    Load backups
+                  </button>
+                </div>
+              )}
+
+              <div className="backup-restore-steps">
+                {/* Step 1: Choose a backup */}
+                <div className="backup-restore-step">
+                  <div className="backup-restore-step-header">
+                    <span className="backup-step-badge">1</span>
+                    <span>Choose a backup</span>
+                  </div>
+
+                  {restoreSourceNeedsReload && (
+                    <div className="backup-callout backup-callout-warning">
+                      <AlertTriangle size={16} aria-hidden="true" />
+                      <span>
+                        Backup folder changed. Click <strong>Load backups</strong> to load backups
+                        from the new folder before restoring.
+                      </span>
+                    </div>
+                  )}
+
+                  {completeRestoreChoices.length === 0 ? (
+                    <p style={{ color: 'var(--text-muted)', margin: 0, fontSize: '13px' }}>
+                      No complete backups found at this location yet.
+                    </p>
+                  ) : (
+                    <div className="backup-restore-choice-list">
+                      {completeRestoreChoices.map((rp) => {
+                        const isSelected = selectedRestoreSnapshotId === rp.snapshotId
+                        const activeRestoreRepo = restoreLoadedRepoDir.trim()
+                        const verifiedInfo = activeRestoreRepo
+                          ? verifiedByKey[`${activeRestoreRepo}::${rp.snapshotId}`]
+                          : null
+
+                        return (
+                          <label
+                            key={rp.snapshotId}
+                            className={`backup-restore-choice${
+                              isSelected ? ' backup-restore-choice-selected' : ''
+                            }`}
+                          >
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                              <input
+                                type="radio"
+                                name="restore-backup-choice"
+                                checked={isSelected}
+                                onChange={() => setSelectedRestoreSnapshotId(rp.snapshotId)}
+                              />
+                              <div>
+                                <div style={{ fontWeight: 500, color: 'var(--text-main)' }}>
+                                  {formatTimestamp(rp.completedAtMs ?? rp.createdAtMs)}
+                                </div>
+                                <div style={{ fontSize: '12.5px', color: 'var(--text-muted)' }}>
+                                  {formatVaultFileCount(rp.vaultCopyCount, {
+                                    isLockedEncrypted: isLockedEncryptedSnapshot(rp),
+                                    hasVaultName: rp.vaultName !== null
+                                  })}
+                                  {rp.vaultName ? ` (${rp.vaultName})` : ''} •{' '}
+                                  {formatBytes(rp.totalLogicalBytes)}
+                                </div>
+                              </div>
+                            </div>
+                            {verifiedInfo && (
+                              <span className="backup-verified-pill">
+                                <ShieldCheck size={12} aria-hidden="true" />
+                                Verified
+                              </span>
+                            )}
+                          </label>
+                        )
+                      })}
+                    </div>
+                  )}
                 </div>
 
-                {restoreResult.restoredVaultPath && (
-                  <div style={{ fontSize: '13px' }}>
-                    <strong>Restored vault files:</strong>{' '}
-                    <code>{restoreResult.restoredVaultPath}</code>
-                    <div style={{ color: 'var(--text-muted)', marginTop: '2px' }}>
-                      Open this folder in File Explorer to browse and open your restored photos and
-                      documents directly.
+                {/* Step 2: Choose one restore location */}
+                <div className="backup-restore-step">
+                  <div className="backup-restore-step-header">
+                    <span className="backup-step-badge">2</span>
+                    <span>Choose one restore location</span>
+                  </div>
+                  <p style={{ color: 'var(--text-muted)', margin: 0, fontSize: '13px' }}>
+                    Pick one new or empty folder. Personal Vault will prepare separate{' '}
+                    <code>profile</code> and <code>vault</code> subfolders inside it, keeping your
+                    current library untouched.
+                  </p>
+
+                  <div className="backup-field-row">
+                    <label style={{ flex: 1, minWidth: '240px' }}>
+                      Restore Location (empty folder)
+                      <input
+                        type="text"
+                        value={restoreLocationDir}
+                        onChange={(e) => setRestoreLocationDir(e.target.value)}
+                        placeholder="e.g. D:\RestoredVault"
+                        style={{ width: '100%' }}
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      onClick={() =>
+                        void handleBrowseFolder(
+                          'Select Empty Restore Location',
+                          setRestoreLocationDir
+                        )
+                      }
+                    >
+                      <FolderOpen size={14} aria-hidden="true" /> Browse…
+                    </button>
+                  </div>
+
+                  {preparedProfilePreview && (
+                    <div className="backup-restore-subfolders">
+                      <div>
+                        Profile subfolder: <code>{preparedProfilePreview}</code>
+                      </div>
+                      {selectedRestoreVaultState === 'catalog_only' ? (
+                        <div>
+                          No vault subfolder needed (this backup contains catalog data only).
+                        </div>
+                      ) : selectedRestoreVaultState === 'unknown' ? (
+                        <div>
+                          Vault subfolder (created if this encrypted backup includes a vault):{' '}
+                          <code>{preparedVaultPreview}</code>
+                        </div>
+                      ) : (
+                        <div>
+                          Vault subfolder: <code>{preparedVaultPreview}</code>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {(restoreLoadedRepoDir.startsWith('gdrive:') ||
+                    selectedRestoreChoice?.integrityStatus === 'sealed_unverified' ||
+                    (!useCustomRestoreSource &&
+                      selectedDestination?.encryptionMode === 'aes-256-gcm-v1')) && (
+                    <div className="backup-field-row">
+                      <label style={{ flex: 1, minWidth: '240px' }}>
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                          <KeyRound size={14} aria-hidden="true" /> Recovery Secret (for encrypted
+                          restore)
+                        </span>
+                        <input
+                          type="password"
+                          autoComplete="new-password"
+                          data-testid="restore-recovery-secret-input"
+                          value={restoreRecoverySecret}
+                          onChange={(e) => setRestoreRecoverySecret(e.target.value)}
+                          placeholder="Enter backup encryption recovery secret"
+                          style={{ width: '100%' }}
+                        />
+                      </label>
+                    </div>
+                  )}
+
+                  <div>
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      disabled={
+                        isBusy ||
+                        !isRestoreSourceSynced ||
+                        !selectedRestoreSnapshotId ||
+                        !restoreLocationDir.trim()
+                      }
+                      onClick={() => void handleRestoreFiles()}
+                    >
+                      <RotateCcw size={14} aria-hidden="true" /> Restore files
+                    </button>
+                  </div>
+                </div>
+
+                {/* Step 3: Where your files went & how to open */}
+                {restoreResult && (
+                  <div className="backup-restore-result-box" role="status">
+                    <div className="backup-restore-step-header">
+                      <CheckCircle2
+                        size={18}
+                        style={{ color: 'var(--success-text)' }}
+                        aria-hidden="true"
+                      />
+                      <span>
+                        Restore complete — {restoreResult.verifiedFileCount} files restored
+                      </span>
+                    </div>
+
+                    {restoreResult.restoredVaultPath && (
+                      <div style={{ fontSize: '13px' }}>
+                        <strong>Restored vault files:</strong>{' '}
+                        <code>{restoreResult.restoredVaultPath}</code>
+                        <div style={{ color: 'var(--text-muted)', marginTop: '2px' }}>
+                          Open this folder in File Explorer to browse and open your restored photos
+                          and documents directly.
+                        </div>
+                      </div>
+                    )}
+
+                    <div style={{ fontSize: '13px' }}>
+                      <strong>Restored profile:</strong>{' '}
+                      <code>{restoreResult.restoredProfilePath}</code>
+                    </div>
+
+                    <div style={{ fontSize: '13px' }}>
+                      <strong>How to open the restored copy in Personal Vault:</strong>
+                      <div className="backup-command-row" style={{ marginTop: '6px' }}>
+                        <code className="backup-command-code">{launchCommand}</code>
+                        <button
+                          type="button"
+                          className="btn btn-secondary"
+                          onClick={() => {
+                            void navigator.clipboard?.writeText(launchCommand)
+                            setCopiedCommand(true)
+                          }}
+                        >
+                          <Copy size={14} aria-hidden="true" />{' '}
+                          {copiedCommand ? 'Copied' : 'Copy launch flag'}
+                        </button>
+                      </div>
                     </div>
                   </div>
                 )}
-
-                <div style={{ fontSize: '13px' }}>
-                  <strong>Restored profile:</strong>{' '}
-                  <code>{restoreResult.restoredProfilePath}</code>
-                </div>
-
-                <div style={{ fontSize: '13px' }}>
-                  <strong>How to open the restored copy in Personal Vault:</strong>
-                  <div className="backup-command-row" style={{ marginTop: '6px' }}>
-                    <code className="backup-command-code">{launchCommand}</code>
-                    <button
-                      type="button"
-                      className="btn btn-secondary"
-                      onClick={() => {
-                        void navigator.clipboard?.writeText(launchCommand)
-                        setCopiedCommand(true)
-                      }}
-                    >
-                      <Copy size={14} aria-hidden="true" />{' '}
-                      {copiedCommand ? 'Copied' : 'Copy launch flag'}
-                    </button>
-                  </div>
-                </div>
               </div>
-            )}
-          </div>
-        </article>
+            </article>
 
-        {/* Recover catalog from an existing surviving vault */}
-        <article
-          className="backup-card"
-          aria-label="Recover from an existing vault"
-          data-testid="recover-from-vault-section"
-          style={{ marginTop: '16px' }}
-        >
-          <div className="backup-card-header">
-            <h2 className="backup-card-title">
-              <ShieldCheck size={18} aria-hidden="true" /> Recover from an existing vault
-            </h2>
-          </div>
-          <div className="backup-restore-body">
-            <p className="backup-card-subtitle" style={{ marginTop: 0 }}>
-              Rebuild a catalog of <strong>imported files</strong> in a new, empty profile directly
-              from a surviving vault&apos;s manifests. The surviving vault is verified and bound{' '}
-              <strong>read-only</strong> without modifying it or your active profile.
-            </p>
-            <div className="backup-notice-box" role="note">
-              <AlertTriangle size={16} aria-hidden="true" />
-              <span>
-                <strong>Scope note:</strong> Recovering from an existing vault rebuilds imported
-                vault files and recorded provenance only. Use <strong>Restore from Backup</strong>{' '}
-                above to recover ratings, collections, duplicate reviews, similarity decisions,
-                document overrides, and other user edits.
-              </span>
-            </div>
-
-            <div className="backup-form-field">
-              <label htmlFor="recover-vault-dir-input">Surviving vault folder</label>
-              <div className="backup-path-row">
-                <input
-                  id="recover-vault-dir-input"
-                  data-testid="recover-vault-dir-input"
-                  type="text"
-                  className="backup-input"
-                  placeholder="E:\PersonalVault"
-                  value={recoverVaultDir}
-                  onChange={(e) => setRecoverVaultDir(e.target.value)}
-                />
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  onClick={() =>
-                    void handleBrowseFolder('Select Surviving Vault Folder', setRecoverVaultDir)
-                  }
-                >
-                  <FolderOpen size={14} aria-hidden="true" /> Browse…
-                </button>
+            {/* Recover catalog from an existing surviving vault */}
+            <article
+              className="backup-card"
+              aria-label="Recover from an existing vault"
+              data-testid="recover-from-vault-section"
+              style={{ marginTop: '16px' }}
+            >
+              <div className="backup-card-header">
+                <h2 className="backup-card-title">
+                  <ShieldCheck size={18} aria-hidden="true" /> Recover from an existing vault
+                </h2>
               </div>
-            </div>
-
-            <div className="backup-form-field">
-              <label htmlFor="recover-profile-dir-input">New empty profile folder</label>
-              <div className="backup-path-row">
-                <input
-                  id="recover-profile-dir-input"
-                  data-testid="recover-profile-dir-input"
-                  type="text"
-                  className="backup-input"
-                  placeholder="C:\Users\You\RecoveredProfile"
-                  value={recoverTargetProfileDir}
-                  onChange={(e) => setRecoverTargetProfileDir(e.target.value)}
-                />
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  onClick={() =>
-                    void handleBrowseFolder(
-                      'Select New Empty Profile Folder',
-                      setRecoverTargetProfileDir
-                    )
-                  }
-                >
-                  <FolderOpen size={14} aria-hidden="true" /> Browse…
-                </button>
-              </div>
-            </div>
-
-            <div>
-              <button
-                type="button"
-                className="btn btn-primary"
-                data-testid="recover-catalog-submit-btn"
-                disabled={isBusy || !recoverVaultDir.trim() || !recoverTargetProfileDir.trim()}
-                onClick={() => void handleRecoverFromVault()}
-              >
-                <RotateCcw size={14} aria-hidden="true" /> Recover from an existing vault
-              </button>
-            </div>
-
-            {recoverResult && (
-              <div
-                className="backup-restore-result-box"
-                role="status"
-                data-testid="recover-catalog-result"
-              >
-                <div className="backup-restore-step-header">
-                  <CheckCircle2
-                    size={18}
-                    style={{ color: 'var(--success-text)' }}
-                    aria-hidden="true"
-                  />
+              <div className="backup-restore-body">
+                <p className="backup-card-subtitle" style={{ marginTop: 0 }}>
+                  Rebuild a catalog of <strong>imported files</strong> in a new, empty profile
+                  directly from a surviving vault&apos;s manifests. The surviving vault is verified
+                  and bound <strong>read-only</strong> without modifying it or your active profile.
+                </p>
+                <div className="backup-notice-box" role="note">
+                  <AlertTriangle size={16} aria-hidden="true" />
                   <span>
-                    Catalog rebuilt — {recoverResult.recoveredVaultCopies} verified vault copies (
-                    {recoverResult.recoveredFileLocations} locations)
+                    <strong>Scope note:</strong> Recovering from an existing vault rebuilds imported
+                    vault files and recorded provenance only. Use{' '}
+                    <strong>Restore from Backup</strong> above to recover ratings, collections,
+                    duplicate reviews, similarity decisions, document overrides, and other user
+                    edits.
                   </span>
                 </div>
-                <div style={{ fontSize: '13px' }}>
-                  <strong>Surviving vault (read-only):</strong>{' '}
-                  <code>{recoverResult.sourceVaultDir}</code>
-                </div>
-                <div style={{ fontSize: '13px' }}>
-                  <strong>New recovered profile:</strong>{' '}
-                  <code>{recoverResult.targetProfileDir}</code>
-                </div>
-                <div style={{ fontSize: '13px', color: 'var(--text-muted)' }}>
-                  Ratings, collections, duplicate reviews, similarity decisions, and document
-                  overrides were not present in vault manifests and require a full backup restore.
-                </div>
-                <div style={{ fontSize: '13px' }}>
-                  <strong>How to open the recovered profile in Personal Vault:</strong>
-                  <div className="backup-command-row" style={{ marginTop: '6px' }}>
-                    <code className="backup-command-code">{`--user-data-dir="${recoverResult.targetProfileDir}"`}</code>
+
+                <div className="backup-form-field">
+                  <label htmlFor="recover-vault-dir-input">Surviving vault folder</label>
+                  <div className="backup-path-row">
+                    <input
+                      id="recover-vault-dir-input"
+                      data-testid="recover-vault-dir-input"
+                      type="text"
+                      className="backup-input"
+                      placeholder="E:\PersonalVault"
+                      value={recoverVaultDir}
+                      onChange={(e) => setRecoverVaultDir(e.target.value)}
+                    />
                     <button
                       type="button"
                       className="btn btn-secondary"
-                      onClick={() => {
-                        void navigator.clipboard?.writeText(
-                          `--user-data-dir="${recoverResult.targetProfileDir}"`
-                        )
-                        setCopiedRecoverCommand(true)
-                      }}
+                      onClick={() =>
+                        void handleBrowseFolder('Select Surviving Vault Folder', setRecoverVaultDir)
+                      }
                     >
-                      <Copy size={14} aria-hidden="true" />{' '}
-                      {copiedRecoverCommand ? 'Copied' : 'Copy launch flag'}
+                      <FolderOpen size={14} aria-hidden="true" /> Browse…
                     </button>
                   </div>
                 </div>
+
+                <div className="backup-form-field">
+                  <label htmlFor="recover-profile-dir-input">New empty profile folder</label>
+                  <div className="backup-path-row">
+                    <input
+                      id="recover-profile-dir-input"
+                      data-testid="recover-profile-dir-input"
+                      type="text"
+                      className="backup-input"
+                      placeholder="C:\Users\You\RecoveredProfile"
+                      value={recoverTargetProfileDir}
+                      onChange={(e) => setRecoverTargetProfileDir(e.target.value)}
+                    />
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      onClick={() =>
+                        void handleBrowseFolder(
+                          'Select New Empty Profile Folder',
+                          setRecoverTargetProfileDir
+                        )
+                      }
+                    >
+                      <FolderOpen size={14} aria-hidden="true" /> Browse…
+                    </button>
+                  </div>
+                </div>
+
+                <div>
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    data-testid="recover-catalog-submit-btn"
+                    disabled={isBusy || !recoverVaultDir.trim() || !recoverTargetProfileDir.trim()}
+                    onClick={() => void handleRecoverFromVault()}
+                  >
+                    <RotateCcw size={14} aria-hidden="true" /> Recover from an existing vault
+                  </button>
+                </div>
+
+                {recoverResult && (
+                  <div
+                    className="backup-restore-result-box"
+                    role="status"
+                    data-testid="recover-catalog-result"
+                  >
+                    <div className="backup-restore-step-header">
+                      <CheckCircle2
+                        size={18}
+                        style={{ color: 'var(--success-text)' }}
+                        aria-hidden="true"
+                      />
+                      <span>
+                        Catalog rebuilt — {recoverResult.recoveredVaultCopies} verified vault copies
+                        ({recoverResult.recoveredFileLocations} locations)
+                      </span>
+                    </div>
+                    <div style={{ fontSize: '13px' }}>
+                      <strong>Surviving vault (read-only):</strong>{' '}
+                      <code>{recoverResult.sourceVaultDir}</code>
+                    </div>
+                    <div style={{ fontSize: '13px' }}>
+                      <strong>New recovered profile:</strong>{' '}
+                      <code>{recoverResult.targetProfileDir}</code>
+                    </div>
+                    <div style={{ fontSize: '13px', color: 'var(--text-muted)' }}>
+                      Ratings, collections, duplicate reviews, similarity decisions, and document
+                      overrides were not present in vault manifests and require a full backup
+                      restore.
+                    </div>
+                    <div style={{ fontSize: '13px' }}>
+                      <strong>How to open the recovered profile in Personal Vault:</strong>
+                      <div className="backup-command-row" style={{ marginTop: '6px' }}>
+                        <code className="backup-command-code">{`--user-data-dir="${recoverResult.targetProfileDir}"`}</code>
+                        <button
+                          type="button"
+                          className="btn btn-secondary"
+                          onClick={() => {
+                            void navigator.clipboard?.writeText(
+                              `--user-data-dir="${recoverResult.targetProfileDir}"`
+                            )
+                            setCopiedRecoverCommand(true)
+                          }}
+                        >
+                          <Copy size={14} aria-hidden="true" />{' '}
+                          {copiedRecoverCommand ? 'Copied' : 'Copy launch flag'}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
               </div>
-            )}
-          </div>
-        </article>
+            </article>
+          </>
+        )}
       </section>
 
-      <details
-        className="backup-restore-card backup-vault-disclosure"
-        data-testid="backup-vault-export-section"
-      >
-        <summary className="backup-vault-disclosure-summary">
-          <div>
-            <strong>Vault storage &amp; saving selected items</strong>
-            <p className="backup-restore-card-sub" style={{ marginTop: 4 }}>
-              Choose where to keep your vault copies or save a copy of selected items to another
-              folder.
-            </p>
+      {!isAddingFilesToBackup && (
+        <details
+          className="backup-restore-card backup-vault-disclosure"
+          data-testid="backup-vault-export-section"
+        >
+          <summary className="backup-vault-disclosure-summary">
+            <div>
+              <strong>Vault storage &amp; saving selected items</strong>
+              <p className="backup-restore-card-sub" style={{ marginTop: 4 }}>
+                Choose where to keep your vault copies or save a copy of selected items to another
+                folder.
+              </p>
+            </div>
+          </summary>
+          <div className="backup-vault-disclosure-body">
+            <VaultImportPanel
+              onVaultOrImportUpdated={(job) => {
+                if (job) {
+                  setLastVaultCopyOutcome(job)
+                }
+                void refreshState()
+              }}
+            />
           </div>
-        </summary>
-        <div className="backup-vault-disclosure-body">
-          <VaultImportPanel />
-        </div>
-      </details>
+        </details>
+      )}
     </div>
   )
 }

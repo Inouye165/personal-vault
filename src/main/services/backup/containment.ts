@@ -6,8 +6,17 @@
  * registered source roots and vaults.
  */
 
-import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs'
+import {
+  accessSync,
+  constants,
+  existsSync,
+  lstatSync,
+  readdirSync,
+  readFileSync,
+  realpathSync
+} from 'node:fs'
 import { dirname, join, normalize, resolve } from 'node:path'
+import type { BackupInspectLocalDestinationResponse } from '../../../shared/validation/backup-ipc-schemas'
 import { BackupRepositoryIdentityV1Schema } from '../../../shared/validation/backup-schemas'
 import { canonicalizeWithAncestorPolicySync, JournalSecurityError } from '../annotations/journal'
 import { isSameOrDescendantPath } from '../catalog/path-normalization'
@@ -309,4 +318,502 @@ export function validateRestoreTargetPaths(
     targetVaultDir: canonicalVault,
     backupRepoDir: canonicalRepo
   }
+}
+
+function isDriveRootPath(resolvedPath: string): boolean {
+  return dirname(resolvedPath) === resolvedPath
+}
+
+function findNearestExistingAncestor(targetPath: string): string | null {
+  let curr = resolve(targetPath)
+  while (true) {
+    if (existsSync(curr)) {
+      return curr
+    }
+    const parent = dirname(curr)
+    if (parent === curr) {
+      return null
+    }
+    curr = parent
+  }
+}
+
+function classifyAccessFailure(err: unknown): {
+  readonly status: 'read_only' | 'access_denied' | 'unavailable'
+  readonly message: string
+  readonly nextSteps: string
+} {
+  const code = (err as NodeJS.ErrnoException | undefined)?.code
+  if (code === 'EROFS') {
+    return {
+      status: 'read_only',
+      message: 'This drive or folder is read-only.',
+      nextSteps:
+        'Unlock the drive or switch off write protection, or choose another writable folder.'
+    }
+  }
+  if (code === 'EACCES' || code === 'EPERM') {
+    return {
+      status: 'access_denied',
+      message: 'Personal Vault does not have permission to write to this folder.',
+      nextSteps: 'Choose a folder you can write to, or check folder permissions.'
+    }
+  }
+  return {
+    status: 'unavailable',
+    message: 'This drive or folder is currently unavailable.',
+    nextSteps: 'Check that the drive is connected and powered on, or choose another folder.'
+  }
+}
+
+function checkProtectedOverlap(
+  candidatePath: string,
+  params: Pick<ValidateBackupDestinationPathParams, 'sourceRoots' | 'vaultRoots' | 'userDataDir'>
+): string | null {
+  const check = (protectedPath: string, kind: string): string | null => {
+    if (!protectedPath) return null
+    const canonicalProtected = canonicalizeProtectedPath(protectedPath)
+    if (
+      isSameOrDescendantPath(canonicalProtected, candidatePath) ||
+      isSameOrDescendantPath(candidatePath, canonicalProtected)
+    ) {
+      return kind
+    }
+    return null
+  }
+  for (const src of params.sourceRoots) {
+    const hit = check(src, 'a scanned source folder')
+    if (hit) return hit
+  }
+  for (const vault of params.vaultRoots) {
+    const hit = check(vault, 'your vault storage')
+    if (hit) return hit
+  }
+  return check(params.userDataDir, 'app data storage')
+}
+
+function tryReadBackupRepositoryInfo(
+  dirPath: string
+):
+  | {
+      readonly valid: true
+      readonly info: { repositoryId: string; formatVersion: number; createdAtMs: number }
+    }
+  | { readonly valid: false; readonly error: string }
+  | null {
+  const repoJsonPath = join(dirPath, 'repository.json')
+  if (!existsSync(repoJsonPath)) return null
+  try {
+    const parsed = BackupRepositoryIdentityV1Schema.parse(
+      JSON.parse(readFileSync(repoJsonPath, 'utf8'))
+    )
+    return {
+      valid: true,
+      info: {
+        repositoryId: parsed.repositoryId,
+        formatVersion: parsed.formatVersion,
+        createdAtMs: parsed.createdAtMs
+      }
+    }
+  } catch (err) {
+    return { valid: false, error: err instanceof Error ? err.message : String(err) }
+  }
+}
+
+function suggestDedicatedSubfolder(
+  parentDir: string,
+  isDriveRoot: boolean,
+  params: ValidateBackupDestinationPathParams
+): BackupInspectLocalDestinationResponse {
+  const baseName = 'Personal Vault Backup'
+  const baseCandidate = join(parentDir, baseName)
+
+  for (let index = 1; index <= 50; index++) {
+    const folderName = index === 1 ? baseName : `${baseName} ${index}`
+    const candidate = join(parentDir, folderName)
+    try {
+      assertNoSymlinkOrJunctionInChain(candidate, 'backup destination directory')
+    } catch {
+      continue
+    }
+
+    if (!existsSync(candidate)) {
+      const overlapKind = checkProtectedOverlap(candidate, params)
+      if (overlapKind) continue
+      const isRenamed = index > 1
+      return {
+        status: 'suggest_subfolder',
+        resolvedPath: parentDir,
+        isDriveRoot,
+        message: isRenamed
+          ? `"${baseCandidate}" contains other files. Use an available dedicated folder instead:`
+          : isDriveRoot
+            ? `Backups should be kept in a dedicated folder rather than at the root of ${parentDir}.`
+            : `This folder contains other files. Store your backup in a dedicated folder instead:`,
+        nextSteps: 'Confirm to create and use this folder, or choose another folder.',
+        suggestedPath: candidate,
+        suggestedKind: isRenamed ? 'renamed_new_folder' : 'new_folder',
+        conflictPath: isRenamed ? baseCandidate : null,
+        existingRepository: null,
+        rawError: null
+      }
+    }
+
+    let st
+    try {
+      st = lstatSync(candidate)
+    } catch {
+      continue
+    }
+    if (st.isSymbolicLink() || !st.isDirectory()) {
+      continue
+    }
+
+    let canonicalCandidate: string
+    let entries: string[]
+    try {
+      canonicalCandidate = realpathSync(candidate)
+      accessSync(canonicalCandidate, constants.R_OK | constants.W_OK)
+      entries = readdirSync(canonicalCandidate)
+    } catch {
+      continue
+    }
+
+    if (checkProtectedOverlap(canonicalCandidate, params)) {
+      continue
+    }
+
+    if (entries.length === 0) {
+      const isRenamed = index > 1
+      return {
+        status: 'suggest_subfolder',
+        resolvedPath: parentDir,
+        isDriveRoot,
+        message: isRenamed
+          ? `"${baseCandidate}" contains other files. Use this empty folder instead:`
+          : isDriveRoot
+            ? `Backups should be kept in a dedicated folder rather than at the root of ${parentDir}.`
+            : `This folder contains other files. Use this empty dedicated folder instead:`,
+        nextSteps: 'Use this folder or choose another folder.',
+        suggestedPath: canonicalCandidate,
+        suggestedKind: isRenamed ? 'renamed_new_folder' : 'empty_folder',
+        conflictPath: isRenamed ? baseCandidate : null,
+        existingRepository: null,
+        rawError: null
+      }
+    }
+
+    const repoCheck = tryReadBackupRepositoryInfo(canonicalCandidate)
+    if (repoCheck?.valid) {
+      return {
+        status: 'suggest_subfolder',
+        resolvedPath: parentDir,
+        isDriveRoot,
+        message: `Found an existing Personal Vault backup in "${canonicalCandidate}".`,
+        nextSteps:
+          'Use this folder to keep your existing backup history, or choose another folder.',
+        suggestedPath: canonicalCandidate,
+        suggestedKind: 'existing_backup',
+        conflictPath: null,
+        existingRepository: repoCheck.info,
+        rawError: null
+      }
+    }
+  }
+
+  return {
+    status: 'invalid',
+    resolvedPath: parentDir,
+    isDriveRoot,
+    message: 'Could not find an available dedicated backup folder name in this location.',
+    nextSteps: 'Create an empty folder manually and select it.',
+    suggestedPath: null,
+    suggestedKind: null,
+    conflictPath: null,
+    existingRepository: null,
+    rawError: null
+  }
+}
+
+export function inspectLocalBackupDestination(
+  params: ValidateBackupDestinationPathParams
+): BackupInspectLocalDestinationResponse {
+  if (
+    !params.destinationDir ||
+    typeof params.destinationDir !== 'string' ||
+    !params.destinationDir.trim()
+  ) {
+    return {
+      status: 'invalid',
+      resolvedPath: '',
+      isDriveRoot: false,
+      message: 'Please choose or enter a backup folder path.',
+      nextSteps: 'Click Browse to select a folder or drive.',
+      suggestedPath: null,
+      suggestedKind: null,
+      conflictPath: null,
+      existingRepository: null,
+      rawError: null
+    }
+  }
+
+  const resolvedDest = resolve(params.destinationDir.trim())
+  const isDriveRoot = isDriveRootPath(resolvedDest)
+
+  try {
+    assertNoSymlinkOrJunctionInChain(resolvedDest, 'backup destination directory')
+  } catch (err) {
+    return {
+      status: 'invalid',
+      resolvedPath: resolvedDest,
+      isDriveRoot,
+      message: 'Symbolic links and directory junctions cannot be used for backup destinations.',
+      nextSteps: 'Choose a regular folder on a local drive, USB drive, or network share.',
+      suggestedPath: null,
+      suggestedKind: null,
+      conflictPath: null,
+      existingRepository: null,
+      rawError: err instanceof Error ? err.message : String(err)
+    }
+  }
+
+  if (!existsSync(resolvedDest)) {
+    const ancestor = findNearestExistingAncestor(resolvedDest)
+    if (!ancestor) {
+      return {
+        status: 'unavailable',
+        resolvedPath: resolvedDest,
+        isDriveRoot,
+        message: 'This drive or location is not connected.',
+        nextSteps: 'Reconnect the drive and try again, or choose another folder.',
+        suggestedPath: null,
+        suggestedKind: null,
+        conflictPath: null,
+        existingRepository: null,
+        rawError: `Path does not exist: ${resolvedDest}`
+      }
+    }
+
+    try {
+      accessSync(ancestor, constants.R_OK | constants.W_OK)
+    } catch (err) {
+      const classified = classifyAccessFailure(err)
+      return {
+        status: classified.status,
+        resolvedPath: resolvedDest,
+        isDriveRoot,
+        message: classified.message,
+        nextSteps: classified.nextSteps,
+        suggestedPath: null,
+        suggestedKind: null,
+        conflictPath: null,
+        existingRepository: null,
+        rawError: err instanceof Error ? err.message : String(err)
+      }
+    }
+
+    if (isDriveRoot) {
+      return {
+        status: 'unavailable',
+        resolvedPath: resolvedDest,
+        isDriveRoot: true,
+        message: `Drive ${resolvedDest} is not available.`,
+        nextSteps: 'Reconnect the drive and try again, or choose another folder.',
+        suggestedPath: null,
+        suggestedKind: null,
+        conflictPath: null,
+        existingRepository: null,
+        rawError: `Drive root does not exist: ${resolvedDest}`
+      }
+    }
+
+    let canonicalNew: string
+    try {
+      canonicalNew = isUncPath(resolvedDest)
+        ? resolvedDest
+        : canonicalizeWithAncestorPolicySync(resolvedDest)
+    } catch (err) {
+      return {
+        status: 'unavailable',
+        resolvedPath: resolvedDest,
+        isDriveRoot,
+        message: 'This drive or folder path cannot be accessed right now.',
+        nextSteps: 'Check that the drive is connected, or choose another folder.',
+        suggestedPath: null,
+        suggestedKind: null,
+        conflictPath: null,
+        existingRepository: null,
+        rawError: err instanceof Error ? err.message : String(err)
+      }
+    }
+
+    const overlapKind = checkProtectedOverlap(canonicalNew, params)
+    if (overlapKind) {
+      return {
+        status: 'overlap',
+        resolvedPath: canonicalNew,
+        isDriveRoot,
+        message: `Backup destination cannot be inside ${overlapKind}.`,
+        nextSteps: 'Choose a separate folder or drive for backups.',
+        suggestedPath: null,
+        suggestedKind: null,
+        conflictPath: null,
+        existingRepository: null,
+        rawError: null
+      }
+    }
+
+    return {
+      status: 'ready_new',
+      resolvedPath: canonicalNew,
+      isDriveRoot,
+      message: 'This folder will be created when you save the destination.',
+      nextSteps: null,
+      suggestedPath: null,
+      suggestedKind: null,
+      conflictPath: null,
+      existingRepository: null,
+      rawError: null
+    }
+  }
+
+  let st
+  try {
+    st = lstatSync(resolvedDest)
+  } catch (err) {
+    const classified = classifyAccessFailure(err)
+    return {
+      status: classified.status,
+      resolvedPath: resolvedDest,
+      isDriveRoot,
+      message: classified.message,
+      nextSteps: classified.nextSteps,
+      suggestedPath: null,
+      suggestedKind: null,
+      conflictPath: null,
+      existingRepository: null,
+      rawError: err instanceof Error ? err.message : String(err)
+    }
+  }
+
+  if (st.isSymbolicLink() || !st.isDirectory()) {
+    return {
+      status: 'invalid',
+      resolvedPath: resolvedDest,
+      isDriveRoot,
+      message: 'The selected path is not a regular folder.',
+      nextSteps: 'Choose a regular folder instead.',
+      suggestedPath: null,
+      suggestedKind: null,
+      conflictPath: null,
+      existingRepository: null,
+      rawError: null
+    }
+  }
+
+  const canonicalDest = realpathSync(resolvedDest)
+
+  try {
+    accessSync(canonicalDest, constants.R_OK | constants.W_OK)
+  } catch (err) {
+    const classified = classifyAccessFailure(err)
+    return {
+      status: classified.status,
+      resolvedPath: canonicalDest,
+      isDriveRoot,
+      message: classified.message,
+      nextSteps: classified.nextSteps,
+      suggestedPath: null,
+      suggestedKind: null,
+      conflictPath: null,
+      existingRepository: null,
+      rawError: err instanceof Error ? err.message : String(err)
+    }
+  }
+
+  const overlapKind = checkProtectedOverlap(canonicalDest, params)
+  if (overlapKind) {
+    return {
+      status: 'overlap',
+      resolvedPath: canonicalDest,
+      isDriveRoot,
+      message: `Backup destination cannot overlap with ${overlapKind}.`,
+      nextSteps: 'Choose a separate folder or drive for backups.',
+      suggestedPath: null,
+      suggestedKind: null,
+      conflictPath: null,
+      existingRepository: null,
+      rawError: null
+    }
+  }
+
+  let entries: string[]
+  try {
+    entries = readdirSync(canonicalDest)
+  } catch (err) {
+    const classified = classifyAccessFailure(err)
+    return {
+      status: classified.status,
+      resolvedPath: canonicalDest,
+      isDriveRoot,
+      message: classified.message,
+      nextSteps: classified.nextSteps,
+      suggestedPath: null,
+      suggestedKind: null,
+      conflictPath: null,
+      existingRepository: null,
+      rawError: err instanceof Error ? err.message : String(err)
+    }
+  }
+
+  if (entries.length === 0) {
+    if (isDriveRoot) {
+      return suggestDedicatedSubfolder(canonicalDest, true, params)
+    }
+    return {
+      status: 'ready_empty',
+      resolvedPath: canonicalDest,
+      isDriveRoot: false,
+      message: 'This empty folder is ready for your backups.',
+      nextSteps: null,
+      suggestedPath: null,
+      suggestedKind: null,
+      conflictPath: null,
+      existingRepository: null,
+      rawError: null
+    }
+  }
+
+  const repoCheck = tryReadBackupRepositoryInfo(canonicalDest)
+  if (repoCheck?.valid) {
+    return {
+      status: 'existing_backup',
+      resolvedPath: canonicalDest,
+      isDriveRoot,
+      message:
+        'This folder already contains a Personal Vault backup. Using it will preserve your backup history.',
+      nextSteps: null,
+      suggestedPath: null,
+      suggestedKind: null,
+      conflictPath: null,
+      existingRepository: repoCheck.info,
+      rawError: null
+    }
+  }
+  if (repoCheck && !repoCheck.valid && !isDriveRoot) {
+    return {
+      status: 'invalid_repository',
+      resolvedPath: canonicalDest,
+      isDriveRoot,
+      message: 'This folder contains a damaged or unrecognized backup repository file.',
+      nextSteps: 'Choose an empty folder or another valid Personal Vault backup folder.',
+      suggestedPath: null,
+      suggestedKind: null,
+      conflictPath: null,
+      existingRepository: null,
+      rawError: repoCheck.error
+    }
+  }
+
+  return suggestDedicatedSubfolder(canonicalDest, isDriveRoot, params)
 }

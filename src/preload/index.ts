@@ -14,6 +14,8 @@ import {
   BackupGoogleDriveFolderSchema,
   BackupGoogleDriveListFoldersRequestSchema,
   BackupGoogleDriveListFoldersResponseSchema,
+  BackupInspectLocalDestinationRequestSchema,
+  BackupInspectLocalDestinationResponseSchema,
   BackupJobActionRequestSchema,
   BackupJobActionResponseSchema,
   BackupJobRecordSchema,
@@ -41,6 +43,8 @@ import {
   type BackupGoogleDriveFolderDto,
   type BackupGoogleDriveListFoldersRequest,
   type BackupGoogleDriveListFoldersResponse,
+  type BackupInspectLocalDestinationRequest,
+  type BackupInspectLocalDestinationResponse,
   type BackupJobActionResponse,
   type BackupJobRecordDto,
   type BackupListDestinationsRequest,
@@ -2279,6 +2283,21 @@ const api: VaultApi = {
     const result = validatePayload(BackupSelectDirectoryResponseSchema, raw)
     if (!result.success) {
       throw new Error(`Invalid selectBackupDirectory response from main: ${result.error}`)
+    }
+    return result.data
+  },
+
+  async inspectLocalBackupDestination(
+    request: BackupInspectLocalDestinationRequest
+  ): Promise<BackupInspectLocalDestinationResponse> {
+    const parsed = validatePayload(BackupInspectLocalDestinationRequestSchema, request)
+    if (!parsed.success) {
+      throw new Error(`Invalid inspectLocalBackupDestination request: ${parsed.error}`)
+    }
+    const raw = await ipcRenderer.invoke(IPC_CHANNELS.BACKUP_INSPECT_LOCAL_DESTINATION, parsed.data)
+    const result = validatePayload(BackupInspectLocalDestinationResponseSchema, raw)
+    if (!result.success) {
+      throw new Error(`Invalid inspectLocalBackupDestination response from main: ${result.error}`)
     }
     return result.data
   },

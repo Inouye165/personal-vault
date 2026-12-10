@@ -680,7 +680,12 @@ export function registerIpcHandlers({
     }
     if (catalog && !catalog.isClosed()) {
       const sourceRoots = catalog.listSources().items.map((s) => s.rootPath)
-      validateVaultSeparation(parsed.data.vaultPath, sourceRoots)
+      const backupTargets = catalog
+        .getBackupRepository()
+        .listDestinations({ enabledOnly: false })
+        .filter((d) => (d.kind === 'local_fs' || d.kind === 'drive_for_desktop') && d.targetPath)
+        .map((d) => d.targetPath!)
+      validateVaultSeparation(parsed.data.vaultPath, sourceRoots, backupTargets)
     }
     const identity = initializeVault(parsed.data)
     if (catalog && !catalog.isClosed()) {
@@ -728,7 +733,12 @@ export function registerIpcHandlers({
       throw new Error('Catalog database is not available')
     }
     const sourceRoots = catalog.listSources().items.map((s) => s.rootPath)
-    validateVaultSeparation(parsed.data.vaultPath, sourceRoots)
+    const backupTargets = catalog
+      .getBackupRepository()
+      .listDestinations({ enabledOnly: false })
+      .filter((d) => (d.kind === 'local_fs' || d.kind === 'drive_for_desktop') && d.targetPath)
+      .map((d) => d.targetPath!)
+    validateVaultSeparation(parsed.data.vaultPath, sourceRoots, backupTargets)
     const record = catalog.setActiveVault(parsed.data.vaultPath)
     const validated = validatePayload(SetActiveVaultResponseSchema, {
       vault: {

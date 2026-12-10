@@ -155,6 +155,7 @@ export const IPC_CHANNELS = {
   EXPORT_VERIFY_JOB: 'export:verify-job',
   EXPORT_PROGRESS_EVENT: 'export:progress-event',
   BACKUP_SELECT_DIRECTORY: 'backup:select-directory',
+  BACKUP_INSPECT_LOCAL_DESTINATION: 'backup:inspect-local-destination',
   BACKUP_CONFIGURE_DESTINATION: 'backup:configure-destination',
   BACKUP_LIST_DESTINATIONS: 'backup:list-destinations',
   BACKUP_GET_SUMMARY: 'backup:get-summary',

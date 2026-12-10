@@ -321,6 +321,7 @@ async function main() {
         'importSemanticModelFromFolder',
         'indexSelectedDocuments',
         'initializeVault',
+        'inspectLocalBackupDestination',
         'installUpdateNow',
         'listBackupDestinations',
         'listBackupJobs',

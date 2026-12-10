@@ -16,6 +16,8 @@ import {
   BackupGoogleDriveFolderSchema,
   BackupGoogleDriveListFoldersRequestSchema,
   BackupGoogleDriveListFoldersResponseSchema,
+  BackupInspectLocalDestinationRequestSchema,
+  BackupInspectLocalDestinationResponseSchema,
   BackupJobActionRequestSchema,
   BackupJobActionResponseSchema,
   BackupJobRecordSchema,
@@ -49,6 +51,7 @@ import {
   verifyRemoteRecoveryPoint
 } from '../services/backup/restore'
 import { recoverCatalogFromVaultManifests } from '../services/backup/catalog-recovery'
+import { inspectLocalBackupDestination } from '../services/backup/containment'
 import type { CatalogDatabase } from '../services/catalog'
 
 type RegisterHandleFn = (
@@ -125,6 +128,19 @@ export function registerBackupIpcHandlers(deps: BackupIpcHandlerDeps): void {
     return BackupSelectDirectoryResponseSchema.parse(result)
   })
 
+  handle(IPC_CHANNELS.BACKUP_INSPECT_LOCAL_DESTINATION, (rawPayload) => {
+    const req = BackupInspectLocalDestinationRequestSchema.parse(rawPayload)
+    const sourceRoots = catalog && !catalog.isClosed() ? catalog.getAllSourceRoots() : []
+    const vaultRoots = getAllRegisteredVaultRoots(catalog)
+    const result = inspectLocalBackupDestination({
+      destinationDir: req.targetPath,
+      sourceRoots,
+      vaultRoots,
+      userDataDir: userDataDir ?? ''
+    })
+    return BackupInspectLocalDestinationResponseSchema.parse(result)
+  })
+
   handle(IPC_CHANNELS.BACKUP_CONFIGURE_DESTINATION, (rawPayload) => {
     if (!backupCoordinator) {
       throw new Error('BackupCoordinator is not initialized')
@@ -134,6 +150,7 @@ export function registerBackupIpcHandlers(deps: BackupIpcHandlerDeps): void {
       name: req.name,
       kind: req.kind,
       targetPath: req.targetPath,
+      createDirectory: req.createDirectory,
       maxBytesPerSecond: req.maxBytesPerSecond ?? null,
       dailyBudgetBytes: req.dailyBudgetBytes ?? null,
       encryptionMode: req.encryptionMode

@@ -605,8 +605,8 @@ describe('ThumbnailCoordinator', () => {
       .toBuffer()
     writeFileSync(p, buf)
     const st = statSync(p)
-    // Warm up cache
-    const warmup = await stuckCoord.requestThumbnail({
+    // Warm up cache using the default 5000ms coordinator so cold worker spawn never races with the 150ms stuck-job timeout
+    const warmup = await coordinator.requestThumbnail({
       locationId: 777,
       sourcePath: p,
       expectedByteSize: st.size,

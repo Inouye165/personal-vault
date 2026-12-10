@@ -25,7 +25,17 @@ import { ExportPanel } from './ExportPanel'
 
 const CANDIDATES_PER_PAGE = 100
 
-export function VaultImportPanel() {
+export interface VaultImportPanelProps {
+  readonly onVaultOrImportUpdated?: (latestJob?: VaultImportJobRecord | null) => void
+  readonly onReturnToBackup?: () => void
+  readonly defaultFilter?: 'all' | 'unimported' | 'imported'
+}
+
+export function VaultImportPanel({
+  onVaultOrImportUpdated,
+  onReturnToBackup,
+  defaultFilter = 'all'
+}: VaultImportPanelProps = {}) {
   const [activeVault, setActiveVault] = useState<VaultRecord | null>(null)
   const [selectedVaultDir, setSelectedVaultDir] = useState<string | null>(null)
   const [vaultNameInput, setVaultNameInput] = useState('Personal Vault')
@@ -33,7 +43,9 @@ export function VaultImportPanel() {
   const [totalCandidates, setTotalCandidates] = useState(0)
   const [candidateOffset, setCandidateOffset] = useState(0)
   const [selectedLocationIds, setSelectedLocationIds] = useState<Set<number>>(new Set())
-  const [candidateFilter, setCandidateFilter] = useState<'all' | 'unimported' | 'imported'>('all')
+  const [candidateFilter, setCandidateFilter] = useState<'all' | 'unimported' | 'imported'>(
+    defaultFilter
+  )
   const [activeJob, setActiveJob] = useState<VaultImportJobRecord | null>(null)
   const [progress, setProgress] = useState<VaultImportProgress | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
@@ -149,14 +161,17 @@ export function VaultImportPanel() {
         if (typeof window.api?.getLatestImportJob === 'function') {
           void window.api.getLatestImportJob().then((res) => {
             if (res.job) setActiveJob(res.job)
+            onVaultOrImportUpdated?.(res.job ?? null)
           })
+        } else {
+          onVaultOrImportUpdated?.(null)
         }
       }
     })
     return () => {
       unsubscribe()
     }
-  }, [loadCandidates])
+  }, [loadCandidates, onVaultOrImportUpdated])
 
   // Directory selection & functional Change Vault
   const handleSelectDirectory = async () => {
@@ -171,6 +186,7 @@ export function VaultImportPanel() {
           setSelectedVaultDir(null)
           setSelectedLocationIds(new Set())
           setCandidateOffset(0)
+          onVaultOrImportUpdated?.(null)
         } catch {
           // Uninitialized directory; prompt initialization UI
           setSelectedVaultDir(res.selectedDirectory)
@@ -196,6 +212,7 @@ export function VaultImportPanel() {
       setSelectedVaultDir(null)
       setSelectedLocationIds(new Set())
       setCandidateOffset(0)
+      onVaultOrImportUpdated?.(null)
     } catch (err) {
       setActionError((err as Error).message)
     } finally {
@@ -487,9 +504,18 @@ export function VaultImportPanel() {
             <div className="job-completed-banner job-failed-banner" role="alert">
               <XCircle size={16} className="text-danger" aria-hidden="true" />
               <span>
-                Import Failed: {activeJob.failedFiles} files failed to copy or verify.
+                Copy failed: {activeJob.failedFiles} files failed to copy or verify.
                 {activeJob.errorMessage ? ` (${activeJob.errorMessage})` : ''}
               </span>
+              {onReturnToBackup && (
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={onReturnToBackup}
+                >
+                  Return to Backup &amp; Restore
+                </button>
+              )}
             </div>
           )}
 
@@ -497,9 +523,18 @@ export function VaultImportPanel() {
             <div className="job-completed-banner job-partial-banner" role="status">
               <AlertCircle size={16} className="text-warning" aria-hidden="true" />
               <span>
-                Completed with Failures: {activeJob.verifiedFiles} files copied,{' '}
-                {activeJob.failedFiles} failed.
+                Completed with issues: {activeJob.verifiedFiles} files copied,{' '}
+                {activeJob.failedFiles} failed
+                {activeJob.totalFiles > activeJob.verifiedFiles + activeJob.failedFiles
+                  ? `, ${activeJob.totalFiles - activeJob.verifiedFiles - activeJob.failedFiles} skipped`
+                  : ''}
+                .
               </span>
+              {onReturnToBackup && (
+                <button type="button" className="btn btn-primary btn-sm" onClick={onReturnToBackup}>
+                  Return to Backup &amp; Restore
+                </button>
+              )}
             </div>
           )}
 
@@ -507,9 +542,18 @@ export function VaultImportPanel() {
             <div className="job-completed-banner" role="status">
               <CheckCircle2 size={16} className="text-success" aria-hidden="true" />
               <span>
-                Verified Success: All {activeJob.verifiedFiles} files verified and published with
-                portable metadata.
+                Verified: {activeJob.verifiedFiles}{' '}
+                {activeJob.verifiedFiles === 1 ? 'file' : 'files'} copied to vault storage
+                {activeJob.totalFiles > activeJob.verifiedFiles
+                  ? ` (${activeJob.totalFiles - activeJob.verifiedFiles} skipped)`
+                  : ''}
+                . Your originals remain untouched.
               </span>
+              {onReturnToBackup && (
+                <button type="button" className="btn btn-primary btn-sm" onClick={onReturnToBackup}>
+                  Return to Backup &amp; Restore
+                </button>
+              )}
             </div>
           )}
         </div>

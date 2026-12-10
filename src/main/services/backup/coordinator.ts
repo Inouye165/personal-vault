@@ -21,6 +21,7 @@ import {
   accessSync,
   constants,
   existsSync,
+  mkdirSync,
   readdirSync,
   readFileSync,
   rmSync,
@@ -111,6 +112,7 @@ export interface ConfigureBackupDestinationInput {
   readonly name: string
   readonly kind: BackupDestinationKind
   readonly targetPath: string | null
+  readonly createDirectory?: boolean
   readonly maxBytesPerSecond?: number | null
   readonly dailyBudgetBytes?: number | null
   readonly encryptionMode?: BackupEncryptionMode
@@ -324,18 +326,24 @@ export class BackupCoordinator {
       }
       const { sourceRoots, vaultRoots } = this.getSourceAndVaultRoots()
       try {
-        validateBackupDestinationPath({
+        const canonicalDest = validateBackupDestinationPath({
           destinationDir: trimmedTarget,
           sourceRoots,
           vaultRoots,
           userDataDir: this.userDataDir,
-          allowUnavailableDestination: true
+          allowUnavailableDestination: !input.createDirectory
         })
+        if (input.createDirectory && !existsSync(canonicalDest)) {
+          mkdirSync(canonicalDest, { recursive: true })
+        }
       } catch (err) {
         if (err instanceof BackupContainmentError) {
           throw err
         }
-        if (classifyBackupDestinationFsError(err) !== 'destination_unavailable') {
+        if (
+          input.createDirectory ||
+          classifyBackupDestinationFsError(err) !== 'destination_unavailable'
+        ) {
           throw err
         }
       }

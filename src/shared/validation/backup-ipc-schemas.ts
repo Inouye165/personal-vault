@@ -94,11 +94,62 @@ export const BackupSelectDirectoryResponseSchema = z
   .strict()
 export type BackupSelectDirectoryResponse = z.infer<typeof BackupSelectDirectoryResponseSchema>
 
+export const BackupInspectLocalDestinationRequestSchema = z
+  .object({
+    targetPath: z.string().trim().min(1)
+  })
+  .strict()
+export type BackupInspectLocalDestinationRequest = z.infer<
+  typeof BackupInspectLocalDestinationRequestSchema
+>
+
+export const BackupLocalRepositoryDetailsSchema = z
+  .object({
+    repositoryId: z.string().min(1),
+    formatVersion: z.number().int().positive(),
+    createdAtMs: z.number().int().nonnegative()
+  })
+  .strict()
+export type BackupLocalRepositoryDetails = z.infer<typeof BackupLocalRepositoryDetailsSchema>
+
+export const BackupInspectLocalDestinationResponseSchema = z
+  .object({
+    status: z.enum([
+      'ready_empty',
+      'ready_new',
+      'existing_backup',
+      'suggest_subfolder',
+      'unavailable',
+      'read_only',
+      'access_denied',
+      'overlap',
+      'invalid',
+      'invalid_repository'
+    ]),
+    resolvedPath: z.string(),
+    isDriveRoot: z.boolean(),
+    message: z.string(),
+    nextSteps: z.string().nullable().default(null),
+    suggestedPath: z.string().nullable().default(null),
+    suggestedKind: z
+      .enum(['new_folder', 'empty_folder', 'renamed_new_folder', 'existing_backup'])
+      .nullable()
+      .default(null),
+    conflictPath: z.string().nullable().default(null),
+    existingRepository: BackupLocalRepositoryDetailsSchema.nullable().default(null),
+    rawError: z.string().nullable().default(null)
+  })
+  .strict()
+export type BackupInspectLocalDestinationResponse = z.infer<
+  typeof BackupInspectLocalDestinationResponseSchema
+>
+
 export const BackupConfigureDestinationRequestSchema = z
   .object({
     name: z.string().trim().min(1).max(120),
     kind: z.enum(['local_fs', 'google_drive']).default('local_fs'),
     targetPath: z.string().trim().min(1),
+    createDirectory: z.boolean().optional(),
     maxBytesPerSecond: z.number().int().min(65536).nullable().optional(),
     dailyBudgetBytes: z.number().int().min(16777216).nullable().optional(),
     encryptionMode: BackupEncryptionModeSchema.optional()
