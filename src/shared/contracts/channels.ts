@@ -120,6 +120,7 @@ export const IPC_CHANNELS = {
   DOC_SEMANTIC_INDEX_PROGRESS_EVENT: 'doc-semantic:index-progress',
   DOC_SEMANTIC_SEARCH: 'doc-semantic:search',
   DOC_SEMANTIC_SEARCH_CANCEL: 'doc-semantic:search-cancel',
+  DOCUMENTS_GET_SEARCH_EXCEPTIONS: 'documents:get-search-exceptions',
   DOCUMENTS_CLASSIFY_SELECTED: 'documents:classify-selected',
   DOCUMENTS_CLASSIFY_START: 'documents:classify-start',
   DOCUMENTS_CLASSIFY_PAUSE: 'documents:classify-pause',

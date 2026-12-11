@@ -891,3 +891,43 @@ export const GetDocumentClassificationFacetsResponseSchema = z.object({
 export type GetDocumentClassificationFacetsResponseDto = z.infer<
   typeof GetDocumentClassificationFacetsResponseSchema
 >
+
+export const DocumentSearchExceptionReasonSchema = z.enum([
+  'password_protected',
+  'unsupported',
+  'no_readable_text',
+  'extraction_failed',
+  'ocr_failed',
+  'indexing_failed',
+  'not_prepared',
+  'unknown'
+])
+export type DocumentSearchExceptionReason = z.infer<typeof DocumentSearchExceptionReasonSchema>
+
+export const DocumentSearchExceptionItemSchema = z.object({
+  fileLocationId: z.number().int().positive(),
+  fileName: z.string().min(1).max(512),
+  extension: z.string().max(32),
+  reasonCode: DocumentSearchExceptionReasonSchema,
+  recoverable: z.boolean(),
+  plainReason: z.string().min(1).max(500),
+  guidance: z.string().min(1).max(500),
+  technicalDetail: z.string().max(1024).nullable()
+})
+export type DocumentSearchExceptionItemDto = z.infer<typeof DocumentSearchExceptionItemSchema>
+
+export const DocumentSearchExceptionsRequestSchema = z
+  .object({
+    limit: z.number().int().min(1).max(200).default(100)
+  })
+  .optional()
+export type DocumentSearchExceptionsRequest = z.input<typeof DocumentSearchExceptionsRequestSchema>
+
+export const DocumentSearchExceptionsResponseSchema = z.object({
+  items: z.array(DocumentSearchExceptionItemSchema),
+  totalCount: z.number().int().nonnegative(),
+  truncated: z.boolean()
+})
+export type DocumentSearchExceptionsResponseDto = z.infer<
+  typeof DocumentSearchExceptionsResponseSchema
+>

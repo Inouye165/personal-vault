@@ -12,7 +12,7 @@ export interface ScanSearchPreparationPlan {
   readonly phase: 'waiting' | 'ready' | 'stopped'
 }
 
-const BASIC_SEARCH: ScanSearchOptions = { photos: false, documents: false }
+const RECOMMENDED_SEARCH: ScanSearchOptions = { photos: true, documents: true }
 
 function preparationPhase(job: ScanJobProgress): 'waiting' | 'ready' | 'stopped' {
   if (job.status === 'completed') return 'ready'
@@ -24,7 +24,7 @@ export function useScanJobs() {
   const [job, setJob] = useState<ScanJobProgress | null>(null)
   const [selectedRoots, setSelectedRoots] = useState<string[]>([])
   const [actionError, setActionError] = useState<string | null>(null)
-  const [searchOptions, setSearchOptions] = useState(BASIC_SEARCH)
+  const [searchOptions, setSearchOptions] = useState(RECOMMENDED_SEARCH)
   const [searchPreparation, setSearchPreparation] = useState<ScanSearchPreparationPlan | null>(null)
 
   const latestProgress = useRef<ScanJobProgress | null>(null)
@@ -121,7 +121,7 @@ export function useScanJobs() {
             } else {
               setSearchPreparation(null)
             }
-            setSearchOptions(BASIC_SEARCH)
+            setSearchOptions(RECOMMENDED_SEARCH)
           }
         } else if (res.error) {
           setActionError(res.error)
@@ -212,7 +212,7 @@ export function useScanJobs() {
 
   const clearRoots = useCallback(() => {
     setSelectedRoots([])
-    setSearchOptions(BASIC_SEARCH)
+    setSearchOptions(RECOMMENDED_SEARCH)
     setActionError(null)
   }, [])
 
@@ -221,12 +221,30 @@ export function useScanJobs() {
     setActionError(null)
   }, [])
 
+  const enableSearchPreparation = useCallback(
+    (options: Partial<ScanSearchOptions>) => {
+      setSearchPreparation((prev) => {
+        const nextOptions: ScanSearchOptions = {
+          photos: Boolean(prev?.options.photos || options.photos),
+          documents: Boolean(prev?.options.documents || options.documents)
+        }
+        return {
+          jobId: prev?.jobId ?? job?.jobId ?? Date.now(),
+          options: nextOptions,
+          phase: 'ready'
+        }
+      })
+    },
+    [job?.jobId]
+  )
+
   return {
     job,
     selectedRoots,
     searchOptions,
     setSearchOptions,
     searchPreparation,
+    enableSearchPreparation,
     dismissSearchPreparation: () => setSearchPreparation(null),
     actionError,
     selectRoots,

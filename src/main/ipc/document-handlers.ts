@@ -14,6 +14,8 @@ import {
   DocumentClassificationProgressSchema,
   DocumentExtractionProgressSchema,
   DocumentOcrProgressSchema,
+  DocumentSearchExceptionsRequestSchema,
+  DocumentSearchExceptionsResponseSchema,
   ExtractSelectedDocumentsRequestSchema,
   GetDocumentClassificationFacetsRequestSchema,
   GetDocumentClassificationFacetsResponseSchema,
@@ -656,6 +658,24 @@ export function registerDocumentIpcHandlers({
     }
     await docSemanticCoordinator.refreshCoverage()
     return validateDocSemanticProgressOut(docSemanticCoordinator.getProgress())
+  })
+
+  handle(IPC_CHANNELS.DOCUMENTS_GET_SEARCH_EXCEPTIONS, (rawRequest?: unknown) => {
+    const req = validatePayload(DocumentSearchExceptionsRequestSchema, rawRequest)
+    if (!req.success) {
+      throw new Error(`Invalid documents:get-search-exceptions request: ${req.error}`)
+    }
+    const limit = req.data?.limit ?? 100
+    const rawResp = docSemanticCoordinator
+      ? docSemanticCoordinator.getSearchExceptions(limit)
+      : catalog
+        ? catalog.getDocumentSemanticRepository().getUnsearchableDocuments(undefined, limit)
+        : { items: [], totalCount: 0, truncated: false }
+    const res = validatePayload(DocumentSearchExceptionsResponseSchema, rawResp)
+    if (!res.success) {
+      throw new Error(`Invalid documents:get-search-exceptions response: ${res.error}`)
+    }
+    return res.data
   })
 
   handle(IPC_CHANNELS.DOC_SEMANTIC_INDEX_PROGRESS_EVENT, (): never => {

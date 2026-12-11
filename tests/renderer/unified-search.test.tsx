@@ -728,10 +728,13 @@ describe('All Items Library Search Redesign & Regressions', () => {
     await mountApp()
     await act(async () => submitHeaderSearch('staircase'))
 
-    // Leave to Photos tab and come back -> refreshes unprovisioned/newly ready photos
+    // Direct one-click Smart Photo Search enablement is offered right from Search; leaving and returning also refreshes newly ready photos
+    expect(screen.getByTestId('unified-enable-photo-search-btn')).toHaveTextContent(
+      'Turn on Smart Photo Search'
+    )
     const nav = screen.getByRole('navigation', { name: /views/i })
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Set up photo search' }))
+      fireEvent.click(within(nav).getByRole('button', { name: 'Photos' }))
     })
     await act(async () => {
       fireEvent.click(within(nav).getByRole('button', { name: 'All Items' }))
@@ -847,7 +850,9 @@ describe('All Items Library Search Redesign & Regressions', () => {
     )
     expect(screen.getByText('Staircase_snapshot.jpg')).toBeInTheDocument()
     expect(screen.getByText('Staircase plans.pdf')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Set up content search' })).toBeInTheDocument()
+    expect(
+      screen.getByRole('button', { name: 'Turn on Smart Document Search' })
+    ).toBeInTheDocument()
     expect(screen.getByTestId('unified-photos-retry-btn')).toBeInTheDocument()
   })
 

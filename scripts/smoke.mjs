@@ -286,6 +286,7 @@ async function main() {
         'getDocumentOcrProgress',
         'getDocumentOcrState',
         'getDocumentPreview',
+        'getDocumentSearchExceptions',
         'getDocumentSemanticProgress',
         'getDocumentTile',
         'getDocumentsPage',

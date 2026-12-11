@@ -13,6 +13,7 @@ import { readFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { Unzip, UnzipInflate } from 'fflate'
 import sharp from 'sharp'
 import { openSharpFromImageBuffer } from '../../thumbnails/heic-decoder'
 import { resolveOcrRuntimeAssets } from './assets'
@@ -390,6 +391,42 @@ export class OcrEngineSession {
   }
 }
 
+async function recognizeRasterBuffer(
+  buffer: Buffer,
+  session: OcrEngineSession
+): Promise<{
+  readonly text: string
+  readonly meanConfidence: number
+  readonly width: number
+  readonly height: number
+}> {
+  ensureSharpConfigured()
+  const { image } = await openSharpFromImageBuffer(
+    buffer,
+    DOCUMENT_OCR_LIMITS.MAX_IMAGE_INPUT_PIXELS
+  )
+  const { data, info } = await image
+    .resize({
+      width: DOCUMENT_OCR_LIMITS.MAX_RASTER_EDGE_PX,
+      height: DOCUMENT_OCR_LIMITS.MAX_RASTER_EDGE_PX,
+      fit: 'inside',
+      withoutEnlargement: true
+    })
+    .flatten({ background: '#ffffff' })
+    .grayscale()
+    .raw()
+    .toBuffer({ resolveWithObject: true })
+
+  const pgm = buildPgmFromGrayscale(data, info.width, info.height)
+  const recognized = session.recognizePgm(pgm, DOCUMENT_OCR_LIMITS.RASTER_DPI)
+  return {
+    text: recognized.text,
+    meanConfidence: recognized.meanConfidence,
+    width: info.width,
+    height: info.height
+  }
+}
+
 async function extractImageOcr(
   buffer: Buffer,
   session: OcrEngineSession,
@@ -412,26 +449,8 @@ async function extractImageOcr(
     })
   }
 
-  ensureSharpConfigured()
   try {
-    const { image } = await openSharpFromImageBuffer(
-      buffer,
-      DOCUMENT_OCR_LIMITS.MAX_IMAGE_INPUT_PIXELS
-    )
-    const { data, info } = await image
-      .resize({
-        width: DOCUMENT_OCR_LIMITS.MAX_RASTER_EDGE_PX,
-        height: DOCUMENT_OCR_LIMITS.MAX_RASTER_EDGE_PX,
-        fit: 'inside',
-        withoutEnlargement: true
-      })
-      .flatten({ background: '#ffffff' })
-      .grayscale()
-      .raw()
-      .toBuffer({ resolveWithObject: true })
-
-    const pgm = buildPgmFromGrayscale(data, info.width, info.height)
-    const recognized = session.recognizePgm(pgm, DOCUMENT_OCR_LIMITS.RASTER_DPI)
+    const recognized = await recognizeRasterBuffer(buffer, session)
     const hasText = recognized.text.length > 0
     const isTruncated = recognized.text.length > maxExtractedChars
     const finalText = hasText ? recognized.text.slice(0, maxExtractedChars) : null
@@ -459,8 +478,8 @@ async function extractImageOcr(
           selectableCharCount: 0,
           rasterImageOpCount: 1,
           maxSingleRasterAreaRatio: 1,
-          width: info.width,
-          height: info.height,
+          width: recognized.width,
+          height: recognized.height,
           effectiveDpi: DOCUMENT_OCR_LIMITS.RASTER_DPI,
           charCount: recognized.text.length,
           confidence: hasText ? recognized.meanConfidence : null
@@ -484,6 +503,310 @@ async function extractImageOcr(
       pageDetails: []
     })
   }
+}
+
+const DOCX_OLE2_MAGIC = Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1])
+
+async function extractDocxOcr(
+  buffer: Buffer,
+  session: OcrEngineSession,
+  options: {
+    readonly maxExtractedChars: number
+    readonly perPageTimeoutMs: number
+    readonly pageDelayMs: number
+  }
+): Promise<DocumentOcrOutcome> {
+  if (buffer.byteLength === 0) {
+    return makeOutcome({
+      status: 'ocr_no_text',
+      extractionMethod: 'ocr_image_tesseract',
+      text: null,
+      pageCount: 0,
+      ocrPageCount: 0,
+      nativeOnlyPageCount: 0,
+      skippedBlankPageCount: 0,
+      meanConfidence: null,
+      truncated: false,
+      truncationReason: null,
+      statusDetail: 'Empty DOCX file (0 bytes)',
+      pageDetails: []
+    })
+  }
+
+  if (
+    buffer.byteLength >= DOCX_OLE2_MAGIC.length &&
+    buffer.subarray(0, DOCX_OLE2_MAGIC.length).equals(DOCX_OLE2_MAGIC)
+  ) {
+    return makeOutcome({
+      status: 'password_protected',
+      extractionMethod: 'ocr_image_tesseract',
+      text: null,
+      pageCount: null,
+      ocrPageCount: 0,
+      nativeOnlyPageCount: 0,
+      skippedBlankPageCount: 0,
+      meanConfidence: null,
+      truncated: false,
+      truncationReason: null,
+      statusDetail: 'DOCX is password protected or encrypted',
+      pageDetails: []
+    })
+  }
+
+  if (
+    buffer.byteLength < 4 ||
+    buffer[0] !== 0x50 ||
+    buffer[1] !== 0x4b ||
+    ((buffer[2] !== 0x03 || buffer[3] !== 0x04) && (buffer[2] !== 0x05 || buffer[3] !== 0x06))
+  ) {
+    return makeOutcome({
+      status: 'corrupt_or_failed',
+      extractionMethod: 'ocr_image_tesseract',
+      text: null,
+      pageCount: null,
+      ocrPageCount: 0,
+      nativeOnlyPageCount: 0,
+      skippedBlankPageCount: 0,
+      meanConfidence: null,
+      truncated: false,
+      truncationReason: null,
+      statusDetail: 'Invalid DOCX archive header',
+      pageDetails: []
+    })
+  }
+
+  let totalDecompressed = 0
+  let entryCount = 0
+  let zipLimitExceededReason: string | null = null
+  let totalCandidateImages = 0
+  const collectedImages: Array<{ readonly name: string; readonly buffer: Buffer }> = []
+
+  class DocxZipLimitError extends Error {
+    public constructor(message: string) {
+      super(message)
+      this.name = 'DocxZipLimitError'
+    }
+  }
+
+  try {
+    const unzip = new Unzip((file) => {
+      entryCount += 1
+      if (entryCount > DOCUMENT_OCR_LIMITS.MAX_DOCX_ZIP_ENTRIES) {
+        throw new DocxZipLimitError(
+          `DOCX archive entry count exceeded limit (${DOCUMENT_OCR_LIMITS.MAX_DOCX_ZIP_ENTRIES})`
+        )
+      }
+      const normalized = file.name.replace(/\\/g, '/')
+      if (!/^word\/media\/[^/]+$/i.test(normalized)) {
+        return
+      }
+      const dotIdx = normalized.lastIndexOf('.')
+      if (dotIdx < 0) return
+      const imgExt = normalized.slice(dotIdx).toLowerCase()
+      if (!SUPPORTED_OCR_IMAGE_EXTENSIONS.has(imgExt)) {
+        return
+      }
+      totalCandidateImages += 1
+      if (totalCandidateImages > DOCUMENT_OCR_LIMITS.MAX_DOCX_IMAGES) {
+        return
+      }
+
+      const chunks: Uint8Array[] = []
+      let entryBytes = 0
+      file.ondata = (err, chunk, final) => {
+        if (err) {
+          throw err
+        }
+        if (chunk) {
+          totalDecompressed += chunk.length
+          entryBytes += chunk.length
+          if (totalDecompressed > DOCUMENT_OCR_LIMITS.MAX_DOCX_DECOMPRESSED_BYTES) {
+            throw new DocxZipLimitError(
+              `DOCX decompressed image size exceeded ${DOCUMENT_OCR_LIMITS.MAX_DOCX_DECOMPRESSED_BYTES} byte limit`
+            )
+          }
+          if (entryBytes > DOCUMENT_OCR_LIMITS.MAX_DOCX_IMAGE_BYTES) {
+            throw new DocxZipLimitError(
+              `DOCX embedded image "${normalized}" exceeded ${DOCUMENT_OCR_LIMITS.MAX_DOCX_IMAGE_BYTES} byte limit`
+            )
+          }
+          chunks.push(chunk)
+        }
+        if (final) {
+          collectedImages.push({
+            name: normalized,
+            buffer: Buffer.concat(chunks.map((c) => Buffer.from(c)))
+          })
+        }
+      }
+      file.start()
+    })
+    unzip.register(UnzipInflate)
+    const UNZIP_CHUNK_BYTES = 32 * 1024
+    const view = new Uint8Array(buffer)
+    for (let offset = 0; offset < view.length; offset += UNZIP_CHUNK_BYTES) {
+      const end = Math.min(offset + UNZIP_CHUNK_BYTES, view.length)
+      unzip.push(view.subarray(offset, end), end === view.length)
+    }
+  } catch (err: unknown) {
+    if (err instanceof DocxZipLimitError) {
+      zipLimitExceededReason = err.message
+    } else {
+      const msg = err instanceof Error ? err.message : String(err)
+      return makeOutcome({
+        status: 'corrupt_or_failed',
+        extractionMethod: 'ocr_image_tesseract',
+        text: null,
+        pageCount: null,
+        ocrPageCount: 0,
+        nativeOnlyPageCount: 0,
+        skippedBlankPageCount: 0,
+        meanConfidence: null,
+        truncated: false,
+        truncationReason: null,
+        statusDetail: `Corrupt DOCX ZIP archive for OCR: ${msg}`,
+        pageDetails: []
+      })
+    }
+  }
+
+  if (collectedImages.length === 0) {
+    if (zipLimitExceededReason) {
+      return makeOutcome({
+        status: 'truncated',
+        extractionMethod: 'ocr_image_tesseract',
+        text: null,
+        pageCount: totalCandidateImages,
+        ocrPageCount: 0,
+        nativeOnlyPageCount: 0,
+        skippedBlankPageCount: 0,
+        meanConfidence: null,
+        truncated: true,
+        truncationReason: zipLimitExceededReason,
+        statusDetail: zipLimitExceededReason,
+        pageDetails: []
+      })
+    }
+    return makeOutcome({
+      status: 'ocr_no_text',
+      extractionMethod: 'ocr_image_tesseract',
+      text: null,
+      pageCount: 0,
+      ocrPageCount: 0,
+      nativeOnlyPageCount: 0,
+      skippedBlankPageCount: 0,
+      meanConfidence: null,
+      truncated: false,
+      truncationReason: null,
+      statusDetail: 'No supported embedded images found in Word document',
+      pageDetails: []
+    })
+  }
+
+  collectedImages.sort((a, b) => a.name.localeCompare(b.name, 'en'))
+
+  const blocks: string[] = []
+  const pageDetails: DocumentOcrPageDetail[] = []
+  const confidences: number[] = []
+  let ocrImageCount = 0
+  let decodeErrors = 0
+  let lastDecodeError: string | null = null
+  let totalChars = 0
+  let truncated =
+    Boolean(zipLimitExceededReason) || totalCandidateImages > DOCUMENT_OCR_LIMITS.MAX_DOCX_IMAGES
+  let truncationReason: string | null =
+    zipLimitExceededReason ??
+    (totalCandidateImages > DOCUMENT_OCR_LIMITS.MAX_DOCX_IMAGES
+      ? `DOCX embedded image count (${totalCandidateImages}) exceeded OCR limit of ${DOCUMENT_OCR_LIMITS.MAX_DOCX_IMAGES} images`
+      : null)
+
+  for (let i = 0; i < collectedImages.length; i++) {
+    if (options.pageDelayMs > 0) {
+      await new Promise((resolve) => setTimeout(resolve, options.pageDelayMs))
+    }
+    const imgStartMs = performance.now()
+    const item = collectedImages[i]!
+    const imageNumber = i + 1
+    try {
+      const recognized = await recognizeRasterBuffer(item.buffer, session)
+      if (performance.now() - imgStartMs > options.perPageTimeoutMs) {
+        throw new Error(`Image ${imageNumber} OCR exceeded ${options.perPageTimeoutMs} ms limit`)
+      }
+      ocrImageCount += 1
+      if (recognized.text.length > 0) {
+        confidences.push(recognized.meanConfidence)
+        const block = `--- Image ${imageNumber} ---\n${recognized.text}`
+        if (totalChars + block.length + 2 > options.maxExtractedChars) {
+          const remaining = Math.max(0, options.maxExtractedChars - totalChars)
+          if (remaining > 0) {
+            blocks.push(block.slice(0, remaining))
+          }
+          truncated = true
+          truncationReason = `OCR text exceeded ${options.maxExtractedChars} character limit`
+          break
+        }
+        blocks.push(block)
+        totalChars += block.length + 2
+      }
+      pageDetails.push({
+        pageNumber: imageNumber,
+        source: 'tesseract_ocr',
+        reason: 'docx_embedded_image',
+        selectableCharCount: 0,
+        rasterImageOpCount: 1,
+        maxSingleRasterAreaRatio: 1,
+        width: recognized.width,
+        height: recognized.height,
+        effectiveDpi: DOCUMENT_OCR_LIMITS.RASTER_DPI,
+        charCount: recognized.text.length,
+        confidence: recognized.text.length > 0 ? recognized.meanConfidence : null
+      })
+    } catch (err: unknown) {
+      decodeErrors += 1
+      lastDecodeError = err instanceof Error ? err.message : String(err)
+    }
+  }
+
+  if (ocrImageCount === 0 && decodeErrors > 0) {
+    return makeOutcome({
+      status: 'corrupt_or_failed',
+      extractionMethod: 'ocr_image_tesseract',
+      text: null,
+      pageCount: collectedImages.length,
+      ocrPageCount: 0,
+      nativeOnlyPageCount: 0,
+      skippedBlankPageCount: 0,
+      meanConfidence: null,
+      truncated: false,
+      truncationReason: null,
+      statusDetail: `Could not read embedded images in Word document: ${lastDecodeError ?? 'unknown error'}`,
+      pageDetails: []
+    })
+  }
+
+  const joined = blocks.join('\n\n').trim()
+  const hasText = joined.length > 0
+  const meanConfidence =
+    confidences.length > 0
+      ? Number((confidences.reduce((a, b) => a + b, 0) / confidences.length).toFixed(2))
+      : null
+
+  return makeOutcome({
+    status: truncated ? 'truncated' : hasText ? 'extracted' : 'ocr_no_text',
+    extractionMethod: 'ocr_image_tesseract',
+    text: hasText ? joined : null,
+    pageCount: collectedImages.length,
+    ocrPageCount: ocrImageCount,
+    nativeOnlyPageCount: 0,
+    skippedBlankPageCount: 0,
+    meanConfidence,
+    truncated,
+    truncationReason,
+    statusDetail:
+      truncationReason ??
+      (hasText ? null : 'No readable text found in embedded Word document images'),
+    pageDetails
+  })
 }
 
 function computeBoundedPageViewport<
@@ -845,6 +1168,14 @@ export async function extractDocumentOcrFromBuffer(
   if (ext === '.pdf') {
     return extractPdfOcr(buffer, session, {
       maxPdfPages,
+      maxExtractedChars,
+      perPageTimeoutMs,
+      pageDelayMs
+    })
+  }
+
+  if (ext === '.docx') {
+    return extractDocxOcr(buffer, session, {
       maxExtractedChars,
       perPageTimeoutMs,
       pageDelayMs

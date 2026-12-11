@@ -255,6 +255,9 @@ function getCompatibleOcrReuseExtensions(extension: string): readonly string[] {
   if (ext === '.pdf') {
     return ['.pdf']
   }
+  if (ext === '.docx') {
+    return ['.docx']
+  }
   if (SUPPORTED_OCR_IMAGE_EXTENSIONS.has(ext)) {
     return Array.from(SUPPORTED_OCR_IMAGE_EXTENSIONS)
   }

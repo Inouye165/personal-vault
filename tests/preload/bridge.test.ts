@@ -173,6 +173,7 @@ describe('preload bridge', () => {
         'onDocumentSemanticProgress',
         'searchDocumentsSemantic',
         'cancelDocumentSemanticSearch',
+        'getDocumentSearchExceptions',
         'classifySelectedDocuments',
         'startDocumentClassification',
         'pauseDocumentClassification',

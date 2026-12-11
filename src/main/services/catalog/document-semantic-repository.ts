@@ -15,6 +15,11 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:f
 import { dirname, join, resolve } from 'node:path'
 import type { DatabaseSync, SQLInputValue } from 'node:sqlite'
 import { Worker } from 'node:worker_threads'
+import type {
+  DocumentSearchExceptionItemDto,
+  DocumentSearchExceptionReason,
+  DocumentSearchExceptionsResponseDto
+} from '../../../shared/validation/document-schemas'
 import { computeNormalizedTextSha256, normalizeDocumentText } from '../documents/semantic/chunker'
 import { DOC_SEMANTIC_EMBEDDING_DIMENSIONS } from '../documents/semantic/manifest'
 import {
@@ -1692,6 +1697,344 @@ export class DocumentSemanticRepository {
       staleTracks,
       corruptChunks,
       indexedDocuments: indexedDocs.size
+    }
+  }
+
+  public getUnsearchableDocuments(
+    compat: DocSemanticCompatibilitySpec = DEFAULT_DOC_SEMANTIC_COMPATIBILITY_SPEC,
+    limit = 100
+  ): DocumentSearchExceptionsResponseDto {
+    const boundedLimit = Math.max(1, Math.min(200, Math.floor(limit)))
+    const nativeRecipe = compat.nativeRecipeVersion ?? DOCUMENT_EXTRACTION_RECIPE_VERSION
+    const ocrSpec = {
+      recipeVersion: compat.ocrRecipeVersion ?? DOCUMENT_OCR_RECIPE_VERSION,
+      ocrModelId: compat.ocrModelId ?? OCR_MODEL_ID,
+      ocrModelManifestSha256: compat.ocrModelManifestSha256 ?? PINNED_OCR_MANIFEST_SHA256,
+      ocrLanguage: compat.ocrLanguage ?? OCR_MODEL_LANGUAGE
+    }
+
+    const docRows = this.db
+      .prepare(
+        `SELECT
+           f.id AS file_location_id,
+           f.file_name,
+           f.extension,
+           d.id AS discovery_observation_id,
+           d.byte_size,
+           d.filesystem_mtime_ms,
+           h.sha256 AS active_hash,
+           e.id AS ext_id,
+           e.discovery_observation_id AS ext_discovery_observation_id,
+           e.content_sha256 AS ext_content_sha256,
+           e.observed_byte_size AS ext_observed_byte_size,
+           e.observed_mtime_ms AS ext_observed_mtime_ms,
+           e.recipe_version AS ext_recipe_version,
+           e.extraction_status AS ext_status,
+           e.status_detail AS ext_status_detail,
+           e.extracted_text AS ext_text,
+           o.id AS ocr_id,
+           o.discovery_observation_id AS ocr_discovery_observation_id,
+           o.content_sha256 AS ocr_content_sha256,
+           o.observed_byte_size AS ocr_observed_byte_size,
+           o.observed_mtime_ms AS ocr_observed_mtime_ms,
+           o.recipe_version AS ocr_recipe_version,
+           o.ocr_model_id,
+           o.ocr_model_manifest_sha256,
+           o.ocr_language,
+           o.ocr_status,
+           o.status_detail AS ocr_status_detail,
+           o.extracted_text AS ocr_text
+         FROM file_locations f
+         JOIN discovery_observations d ON d.file_location_id = f.id AND d.is_current = 1
+         LEFT JOIN hash_observations h ON h.discovery_observation_id = d.id AND h.is_active = 1
+         LEFT JOIN document_extractions e ON e.file_location_id = f.id AND e.is_current = 1
+         LEFT JOIN document_ocr_extractions o ON o.file_location_id = f.id AND o.is_current = 1
+         WHERE f.category = 'document'
+         ORDER BY f.file_name COLLATE NOCASE ASC, f.id ASC;`
+      )
+      .all() as Array<Record<string, unknown>>
+
+    const trackRows = this.db
+      .prepare(`SELECT * FROM document_semantic_tracks WHERE is_current = 1;`)
+      .all() as Array<Record<string, unknown>>
+    const trackMap = new Map<string, Record<string, unknown>>()
+    for (const t of trackRows) {
+      trackMap.set(`${Number(t.file_location_id)}:${String(t.text_source_kind)}`, t)
+    }
+
+    const items: DocumentSearchExceptionItemDto[] = []
+    let totalCount = 0
+
+    const isTrackIndexedForRow = (
+      docRow: Record<string, unknown>,
+      kind: DocTextSourceKind,
+      extractionId: number,
+      recipeVersion: string,
+      sourceText: string,
+      ocrModelId: string | null,
+      ocrModelManifestSha256: string | null,
+      ocrLanguage: string | null
+    ): { indexed: boolean; failedDetail: string | null; emptyText: boolean } => {
+      const fileId = Number(docRow.file_location_id)
+      const existing = trackMap.get(`${fileId}:${kind}`)
+      if (!existing) {
+        return { indexed: false, failedDetail: null, emptyText: false }
+      }
+      const compatible = isDocSemanticTrackCompatible(
+        {
+          discovery_observation_id: Number(docRow.discovery_observation_id),
+          byte_size: Number(docRow.byte_size),
+          filesystem_mtime_ms:
+            docRow.filesystem_mtime_ms === null ? null : Number(docRow.filesystem_mtime_ms),
+          active_hash: (docRow.active_hash as string | null) ?? null,
+          sem_is_current: Number(existing.is_current),
+          sem_discovery_observation_id: Number(existing.discovery_observation_id),
+          sem_content_sha256: String(existing.content_sha256),
+          sem_observed_byte_size: Number(existing.observed_byte_size),
+          sem_observed_mtime_ms:
+            existing.observed_mtime_ms === null ? null : Number(existing.observed_mtime_ms),
+          sem_content_revision: String(existing.content_revision),
+          sem_source_extraction_id: Number(existing.source_extraction_id),
+          sem_source_recipe_version: String(existing.source_recipe_version),
+          sem_source_ocr_model_id: (existing.source_ocr_model_id as string | null) ?? null,
+          sem_source_ocr_model_manifest_sha256:
+            (existing.source_ocr_model_manifest_sha256 as string | null) ?? null,
+          sem_source_ocr_language: (existing.source_ocr_language as string | null) ?? null,
+          sem_normalized_text_sha256: String(existing.normalized_text_sha256),
+          sem_doc_model_id: String(existing.doc_model_id),
+          sem_doc_model_commit: String(existing.doc_model_commit),
+          sem_doc_model_manifest_sha256: String(existing.doc_model_manifest_sha256),
+          sem_chunking_recipe_version: String(existing.chunking_recipe_version),
+          sem_max_content_tokens_per_chunk: Number(existing.max_content_tokens_per_chunk),
+          sem_overlap_tokens: Number(existing.overlap_tokens),
+          sem_max_chunks_per_document: Number(existing.max_chunks_per_document),
+          sem_max_text_chars_for_indexing: Number(existing.max_text_chars_for_indexing),
+          current_source_extraction_id: extractionId,
+          current_source_recipe_version: recipeVersion,
+          current_source_text: sourceText,
+          current_source_ocr_model_id: ocrModelId,
+          current_source_ocr_model_manifest_sha256: ocrModelManifestSha256,
+          current_source_ocr_language: ocrLanguage
+        },
+        compat,
+        kind
+      )
+      if (!compatible) {
+        return { indexed: false, failedDetail: null, emptyText: false }
+      }
+      const status = String(existing.status) as DocSemanticTrackStatus
+      if (status === 'indexed' || status === 'truncated') {
+        return { indexed: true, failedDetail: null, emptyText: false }
+      }
+      if (status === 'failed') {
+        return {
+          indexed: false,
+          failedDetail: (existing.error_message as string | null) ?? null,
+          emptyText: false
+        }
+      }
+      if (status === 'empty_text') {
+        return { indexed: false, failedDetail: null, emptyText: true }
+      }
+      return { indexed: false, failedDetail: null, emptyText: false }
+    }
+
+    for (const row of docRows) {
+      const nativeCompatible =
+        row.ext_id !== null &&
+        isExtractionRowCompatible(
+          {
+            discovery_observation_id: Number(row.discovery_observation_id),
+            byte_size: Number(row.byte_size),
+            filesystem_mtime_ms:
+              row.filesystem_mtime_ms === null ? null : Number(row.filesystem_mtime_ms),
+            active_hash: (row.active_hash as string | null) ?? null,
+            ext_discovery_observation_id:
+              row.ext_discovery_observation_id === null
+                ? null
+                : Number(row.ext_discovery_observation_id),
+            ext_content_sha256: (row.ext_content_sha256 as string | null) ?? null,
+            ext_observed_byte_size:
+              row.ext_observed_byte_size === null ? null : Number(row.ext_observed_byte_size),
+            ext_observed_mtime_ms:
+              row.ext_observed_mtime_ms === null ? null : Number(row.ext_observed_mtime_ms),
+            ext_recipe_version: (row.ext_recipe_version as string | null) ?? null
+          },
+          nativeRecipe
+        )
+
+      const ocrCompatible =
+        row.ocr_id !== null &&
+        isOcrExtractionRowCompatible(
+          {
+            discovery_observation_id: Number(row.discovery_observation_id),
+            byte_size: Number(row.byte_size),
+            filesystem_mtime_ms:
+              row.filesystem_mtime_ms === null ? null : Number(row.filesystem_mtime_ms),
+            active_hash: (row.active_hash as string | null) ?? null,
+            ocr_discovery_observation_id:
+              row.ocr_discovery_observation_id === null
+                ? null
+                : Number(row.ocr_discovery_observation_id),
+            ocr_content_sha256: (row.ocr_content_sha256 as string | null) ?? null,
+            ocr_observed_byte_size:
+              row.ocr_observed_byte_size === null ? null : Number(row.ocr_observed_byte_size),
+            ocr_observed_mtime_ms:
+              row.ocr_observed_mtime_ms === null ? null : Number(row.ocr_observed_mtime_ms),
+            ocr_recipe_version: (row.ocr_recipe_version as string | null) ?? null,
+            ocr_model_id: (row.ocr_model_id as string | null) ?? null,
+            ocr_model_manifest_sha256: (row.ocr_model_manifest_sha256 as string | null) ?? null,
+            ocr_language: (row.ocr_language as string | null) ?? null
+          },
+          ocrSpec
+        )
+
+      const nativeCheck =
+        nativeCompatible &&
+        (row.ext_status === 'extracted' || row.ext_status === 'truncated') &&
+        row.ext_text !== null
+          ? isTrackIndexedForRow(
+              row,
+              'native',
+              Number(row.ext_id),
+              String(row.ext_recipe_version),
+              String(row.ext_text),
+              null,
+              null,
+              null
+            )
+          : { indexed: false, failedDetail: null, emptyText: false }
+
+      const ocrCheck =
+        ocrCompatible &&
+        (row.ocr_status === 'extracted' || row.ocr_status === 'truncated') &&
+        row.ocr_text !== null
+          ? isTrackIndexedForRow(
+              row,
+              'ocr',
+              Number(row.ocr_id),
+              String(row.ocr_recipe_version),
+              String(row.ocr_text),
+              (row.ocr_model_id as string | null) ?? null,
+              (row.ocr_model_manifest_sha256 as string | null) ?? null,
+              (row.ocr_language as string | null) ?? null
+            )
+          : { indexed: false, failedDetail: null, emptyText: false }
+
+      if (nativeCheck.indexed || ocrCheck.indexed) {
+        continue
+      }
+
+      totalCount += 1
+      if (items.length >= boundedLimit) {
+        continue
+      }
+
+      const extStatus = nativeCompatible ? (row.ext_status as string | null) : null
+      const ocrStatus = ocrCompatible ? (row.ocr_status as string | null) : null
+      const extDetail = (row.ext_status_detail as string | null) ?? null
+      const ocrDetail = (row.ocr_status_detail as string | null) ?? null
+      const indexFailureDetail = nativeCheck.failedDetail ?? ocrCheck.failedDetail
+
+      let reasonCode: DocumentSearchExceptionReason
+      let recoverable: boolean
+      let plainReason: string
+      let guidance: string
+      let technicalDetail: string | null
+
+      if (
+        indexFailureDetail !== null ||
+        nativeCheck.failedDetail !== null ||
+        ocrCheck.failedDetail !== null
+      ) {
+        reasonCode = 'indexing_failed'
+        recoverable = true
+        plainReason =
+          'Personal Vault read text from this file, but preparing it for Smart Search failed.'
+        guidance = 'Try Retry to prepare this file again. You can still find it by filename.'
+        technicalDetail = indexFailureDetail
+      } else if (extStatus === 'password_protected' || ocrStatus === 'password_protected') {
+        reasonCode = 'password_protected'
+        recoverable = false
+        plainReason = 'This file is password-protected, so its contents can’t be read.'
+        guidance =
+          'You can still find this file by filename, or remove the password on a copy and scan it again.'
+        technicalDetail = extDetail ?? ocrDetail
+      } else if (extStatus === 'unsupported') {
+        reasonCode = 'unsupported'
+        recoverable = false
+        plainReason = 'This file type isn’t supported for content search yet.'
+        guidance = 'You can still find this file by filename and open it in its regular app.'
+        technicalDetail = extDetail
+      } else if (ocrStatus === 'corrupt_or_failed') {
+        reasonCode = 'ocr_failed'
+        recoverable = true
+        plainReason = 'Reading scanned pages or embedded images in this file failed.'
+        guidance = 'Try Retry. If the file is damaged, you can still find it by filename.'
+        technicalDetail = ocrDetail
+      } else if (extStatus === 'corrupt_or_failed') {
+        reasonCode = 'extraction_failed'
+        recoverable = true
+        plainReason = 'Reading text from this file failed.'
+        guidance = 'Try Retry. If the file is damaged, you can still find it by filename.'
+        technicalDetail = extDetail
+      } else if (nativeCheck.emptyText || ocrCheck.emptyText) {
+        reasonCode = 'no_readable_text'
+        recoverable = false
+        plainReason = 'No readable words were found inside this file.'
+        guidance = 'You can still find this file by its filename.'
+        technicalDetail = ocrDetail ?? extDetail
+      } else if (extStatus === 'no_text_ocr_required') {
+        if (!ocrCompatible || ocrStatus === null) {
+          reasonCode = 'not_prepared'
+          recoverable = true
+          plainReason =
+            'This file has no selectable text and hasn’t been checked for scanned pages or images yet.'
+          guidance = 'Try Retry or run scanned-page reading in Documents to check it.'
+          technicalDetail = extDetail
+        } else if (ocrStatus === 'ocr_no_text' || ocrStatus === 'unsupported') {
+          reasonCode = 'no_readable_text'
+          recoverable = false
+          plainReason = 'No readable words were found in this file or its images.'
+          guidance = 'You can still find this file by its filename.'
+          technicalDetail = ocrDetail ?? extDetail
+        } else {
+          reasonCode = 'unknown'
+          recoverable = true
+          plainReason = 'Personal Vault couldn’t confirm why this file’s contents weren’t indexed.'
+          guidance = 'You can try Retry or continue to your library and find it by filename.'
+          technicalDetail = ocrDetail ?? extDetail
+        }
+      } else if (!nativeCompatible || extStatus === null) {
+        reasonCode = 'not_prepared'
+        recoverable = true
+        plainReason = 'This file hasn’t been prepared for content search yet.'
+        guidance = 'Try Retry to prepare remaining files.'
+        technicalDetail = null
+      } else {
+        reasonCode = 'unknown'
+        recoverable = true
+        plainReason = 'Personal Vault couldn’t confirm why this file’s contents weren’t indexed.'
+        guidance = 'You can try Retry or continue to your library and find it by filename.'
+        technicalDetail = extDetail ?? ocrDetail
+      }
+
+      items.push({
+        fileLocationId: Number(row.file_location_id),
+        fileName: String(row.file_name),
+        extension: String(row.extension ?? ''),
+        reasonCode,
+        recoverable,
+        plainReason,
+        guidance,
+        technicalDetail: technicalDetail ? technicalDetail.slice(0, 1024) : null
+      })
+    }
+
+    return {
+      items,
+      totalCount,
+      truncated: totalCount > items.length
     }
   }
 

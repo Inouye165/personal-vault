@@ -1,6 +1,7 @@
 import { useState, type ReactElement } from 'react'
 import { AlertTriangle, CheckCircle2, Loader2, X } from 'lucide-react'
 import type { ScanSearchPreparationState } from '../hooks/useScanSearchPreparation'
+import { SearchExceptionsHelp } from './SearchExceptionsHelpButton'
 
 export interface CompactSearchPrepBannerProps {
   readonly searchPrep: ScanSearchPreparationState
@@ -57,6 +58,25 @@ export function CompactSearchPrepBanner({
           )}
           <span className={pillClass}>{summary.pillLabel}</span>
           <span className="compact-search-prep-text">{summary.headline}</span>
+          {summary.needsAttention && !summary.isActive && (
+            <SearchExceptionsHelp
+              includeDocuments={
+                Boolean(plan.options.documents) &&
+                (documents.kind === 'partial' || documents.kind === 'failed')
+              }
+              includePhotos={
+                Boolean(plan.options.photos) &&
+                (photos.kind === 'partial' || photos.kind === 'failed')
+              }
+              docFallbackDetail={documents.detailError}
+              photoFallbackDetail={photos.detailError}
+              canRetryDocuments={documents.canRetry}
+              canRetryPhotos={photos.canRetry}
+              onRetryDocuments={searchPrep.retryDocuments}
+              onRetryPhotos={searchPrep.retryPhotos}
+              testIdPrefix="compact-search-exceptions"
+            />
+          )}
         </div>
 
         <div className="compact-search-prep-actions">

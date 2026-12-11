@@ -289,9 +289,12 @@ export function DocumentsPanel({ scanJobs }: { readonly scanJobs?: ScanJobsPanel
   const ocrCov = ocrProgress?.coverage
   const indexedDocs = docSemCoverage?.indexedDocuments ?? 0
   const remainingUnextracted = (extCov?.notExtractedDocuments ?? 0) + (extCov?.staleDocuments ?? 0)
+  const remainingOcrNeeded =
+    isOcrModelReady && ocrProgress?.coverageReady ? (ocrCov?.ocrNeededDocuments ?? 0) : 0
   const remainingUnindexed =
     (docSemCoverage?.unindexedTracks ?? 0) + (docSemCoverage?.staleTracks ?? 0)
-  const hasRemainingWork = remainingUnextracted > 0 || remainingUnindexed > 0
+  const hasRemainingWork =
+    remainingUnextracted > 0 || remainingOcrNeeded > 0 || remainingUnindexed > 0
   const isSetupComplete =
     !isSetupWorking &&
     !hasSetupFailure &&
@@ -301,10 +304,14 @@ export function DocumentsPanel({ scanJobs }: { readonly scanJobs?: ScanJobsPanel
     (indexedDocs > 0 || setup.completedRun || docSemProgress?.status === 'completed')
 
   const unpreparedCount = Math.max(0, libraryCount - indexedDocs)
+  const ocrPendingCount = ocrProgress?.coverageReady ? (ocrCov?.ocrNeededDocuments ?? 0) : 0
   const scannedNoTextCount = Math.max(
     0,
-    (extCov?.noTextDocuments ?? 0) -
-      (ocrProgress?.coverageReady ? (ocrCov?.extractedDocuments ?? 0) : 0)
+    Math.max(
+      ocrPendingCount,
+      (extCov?.noTextDocuments ?? 0) -
+        (ocrProgress?.coverageReady ? (ocrCov?.extractedDocuments ?? 0) : 0)
+    )
   )
   const passwordProtectedCount = extCov?.passwordProtectedDocuments ?? 0
   const unsupportedCount = extCov?.unsupportedDocuments ?? 0
@@ -750,17 +757,34 @@ export function DocumentsPanel({ scanJobs }: { readonly scanJobs?: ScanJobsPanel
             </div>
           ) : isSetupComplete ? (
             <div className="documents-setup-complete" data-testid="documents-setup-complete">
-              {unpreparedCount === 0 ? (
+              {unpreparedCount === 0 && ocrPendingCount === 0 ? (
                 <p className="documents-setup-summary-line">
                   {indexedDocs} {indexedDocs === 1 ? 'document is' : 'documents are'} searchable
                 </p>
               ) : (
                 <>
-                  <p className="documents-setup-summary-line">
-                    {indexedDocs} of {libraryCount}{' '}
-                    {libraryCount === 1 ? 'document is' : 'documents are'} searchable ·{' '}
-                    {unpreparedCount} couldn’t be prepared
-                  </p>
+                  <div className="documents-setup-status-row">
+                    <p className="documents-setup-summary-line">
+                      {unpreparedCount > 0
+                        ? `${indexedDocs} of ${libraryCount} ${libraryCount === 1 ? 'document is' : 'documents are'} searchable · ${unpreparedCount} couldn’t be prepared`
+                        : `${indexedDocs} ${indexedDocs === 1 ? 'document is' : 'documents are'} searchable · ${ocrPendingCount} ${ocrPendingCount === 1 ? 'document has' : 'documents have'} scanned pages or Word images ready to read`}
+                    </p>
+                    {ocrPendingCount > 0 && !isOcrRunning && (
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        data-testid="documents-read-scans-inline-btn"
+                        onClick={() =>
+                          void docs.startOrResumeSetup({
+                            includeScannedPages: true,
+                            ocrOnly: true
+                          })
+                        }
+                      >
+                        Read scanned pages &amp; Word images
+                      </button>
+                    )}
+                  </div>
                   <details
                     className="documents-setup-details"
                     data-testid="documents-setup-details"
@@ -864,7 +888,8 @@ export function DocumentsPanel({ scanJobs }: { readonly scanJobs?: ScanJobsPanel
                   <span>Read scanned pages</span>
                 </label>
                 <p className="documents-subtitle">
-                  Turn this on if you have scanned PDFs. You can add them later.
+                  Turn this on to read scanned PDFs and text inside Word images. You can add them
+                  later.
                 </p>
                 {setup.includeScannedPages && (
                   <p className="documents-subtitle" data-testid="documents-ocr-download-disclosure">

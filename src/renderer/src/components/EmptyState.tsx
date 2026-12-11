@@ -23,7 +23,9 @@ export function EmptyState({ currentTab, scanJobsProps, queuedSearchMessage }: E
             ? 'Choose a folder with PDFs, receipts, or other documents.'
             : 'Choose the folders with photos and documents you want to find in Personal Vault.'}
         </p>
-        <p className="empty-note">Scanning leaves your original files as they are.</p>
+        {(!scanJobsProps || (scanJobsProps.selectedRoots.length === 0 && !scanJobsProps.job)) && (
+          <p className="empty-note">Scanning leaves your original files as they are.</p>
+        )}
 
         {scanJobsProps && (
           <div className="empty-state-scan-section">

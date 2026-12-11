@@ -139,6 +139,26 @@ export function App() {
     }
   }, [scanJobs.job?.jobId, scanJobs.job?.status, scanJobs.job?.updatedAtMs, refreshStatus])
 
+  // When Smart Photo Search finishes direct setup during an active unified search, refresh photos
+  const prevPhotoReadyRef = useRef(searchPrep.photos.kind === 'ready')
+  useEffect(() => {
+    const isPhotoReady = searchPrep.photos.kind === 'ready'
+    if (
+      !prevPhotoReadyRef.current &&
+      isPhotoReady &&
+      unifiedSearch.hasActiveSearch &&
+      unifiedSearch.photos.semanticPhase === 'unprovisioned'
+    ) {
+      unifiedSearch.retryPhotos()
+    }
+    prevPhotoReadyRef.current = isPhotoReady
+  }, [
+    searchPrep.photos.kind,
+    unifiedSearch.hasActiveSearch,
+    unifiedSearch.photos.semanticPhase,
+    unifiedSearch.retryPhotos
+  ])
+
   const scanPanelProps = {
     job: scanJobs.job,
     selectedRoots: scanJobs.selectedRoots,
@@ -292,6 +312,10 @@ export function App() {
                       isBackgroundHidden={isDuplicateReviewOpen}
                       onNavigateTab={selectTab}
                       onFindSimilarPhoto={handleFindSimilarPhoto}
+                      onEnablePhotoSearch={() => scanJobs.enableSearchPreparation({ photos: true })}
+                      onEnableDocumentSearch={() =>
+                        scanJobs.enableSearchPreparation({ documents: true })
+                      }
                     />
                   </>
                 ) : scanJobs.job?.status === 'completed' ? (

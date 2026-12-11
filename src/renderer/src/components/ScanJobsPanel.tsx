@@ -9,7 +9,8 @@ import {
 import type { ScanJobProgress } from '../../../shared/validation/ipc-schemas'
 import {
   DOC_SEMANTIC_MODEL_TOTAL_BYTES,
-  OCR_MODEL_TOTAL_BYTES
+  OCR_MODEL_TOTAL_BYTES,
+  PHOTO_SEMANTIC_MODEL_TOTAL_BYTES
 } from '../../../shared/constants/document-model-manifests'
 import { formatApproxMb } from '../hooks/document-search-setup'
 import type { ScanSearchOptions } from '../hooks/useScanJobs'
@@ -81,42 +82,65 @@ export function ScanJobsPanel({
                 </li>
               ))}
             </ul>
+            <p className="scan-originals-reassurance" data-testid="scan-originals-reassurance">
+              Your original files stay as they are — scanning never alters, moves, or deletes them.
+            </p>
             {searchOptions && onSearchOptionsChange && (
               <fieldset className="scan-search-options">
-                <legend>How you’ll find your files</legend>
-                <p>
-                  Right away, you can search document names and filter photos by date and file type.
+                <legend>Choose how you want to search</legend>
+                <p className="scan-search-basic-note">
+                  <strong>Basic Search</strong> is always available — find files by filename,
+                  capture date, and file type right away with no download.
                 </p>
-                <label>
-                  <input
-                    type="checkbox"
-                    checked={searchOptions.photos}
-                    onChange={(event) =>
-                      onSearchOptionsChange({ ...searchOptions, photos: event.target.checked })
-                    }
-                  />
-                  Search by what photos show
-                </label>
-                <label>
-                  <input
-                    type="checkbox"
-                    checked={searchOptions.documents}
-                    onChange={(event) =>
-                      onSearchOptionsChange({ ...searchOptions, documents: event.target.checked })
-                    }
-                  />
-                  Search inside documents, including words on scanned pages
-                </label>
-                {(searchOptions.photos || searchOptions.documents) && (
-                  <p>
-                    Setup starts after the scan and covers your library. It may need a one-time
-                    download
-                    {searchOptions.photos ? ' for photo search (about 156 MB)' : ''}
-                    {searchOptions.photos && searchOptions.documents ? ' and' : ''}
-                    {searchOptions.documents
-                      ? ` for document search (about ${formatApproxMb(DOC_SEMANTIC_MODEL_TOTAL_BYTES + OCR_MODEL_TOTAL_BYTES)})`
-                      : ''}
-                    . Your files stay on this computer.
+                <div className="scan-search-options-list">
+                  <label className="scan-search-option-card">
+                    <input
+                      type="checkbox"
+                      checked={searchOptions.photos}
+                      onChange={(event) =>
+                        onSearchOptionsChange({ ...searchOptions, photos: event.target.checked })
+                      }
+                    />
+                    <div className="scan-search-option-body">
+                      <div className="scan-search-option-title-row">
+                        <strong>Smart Photo Search</strong>
+                        <span className="scan-recommended-badge">Recommended</span>
+                      </div>
+                      <span className="scan-search-option-desc">
+                        Find photos by what they show, such as “dog on a beach”. One-time download
+                        (about {formatApproxMb(PHOTO_SEMANTIC_MODEL_TOTAL_BYTES)}), works offline,
+                        and your files stay on this computer.
+                      </span>
+                    </div>
+                  </label>
+                  <label className="scan-search-option-card">
+                    <input
+                      type="checkbox"
+                      checked={searchOptions.documents}
+                      onChange={(event) =>
+                        onSearchOptionsChange({
+                          ...searchOptions,
+                          documents: event.target.checked
+                        })
+                      }
+                    />
+                    <div className="scan-search-option-body">
+                      <div className="scan-search-option-title-row">
+                        <strong>Smart Document Search</strong>
+                        <span className="scan-recommended-badge">Recommended</span>
+                      </div>
+                      <span className="scan-search-option-desc">
+                        Find words inside PDFs, Word documents, and scanned pages, such as a phrase
+                        from a lease. One-time download (about{' '}
+                        {formatApproxMb(DOC_SEMANTIC_MODEL_TOTAL_BYTES + OCR_MODEL_TOTAL_BYTES)}),
+                        works offline, and your files stay on this computer.
+                      </span>
+                    </div>
+                  </label>
+                </div>
+                {!searchOptions.photos && !searchOptions.documents && (
+                  <p className="scan-search-skip-note">
+                    You can turn on Smart Search later from Search without repeating folder setup.
                   </p>
                 )}
               </fieldset>
@@ -126,10 +150,18 @@ export function ScanJobsPanel({
                 type="button"
                 className="btn btn-primary"
                 onClick={onStartScan}
-                aria-label="Start Scan"
+                aria-label={
+                  searchOptions?.photos || searchOptions?.documents
+                    ? 'Scan and set up Smart Search'
+                    : 'Scan'
+                }
               >
                 <PlayCircle size={16} aria-hidden="true" />
-                <span>Start Scan</span>
+                <span>
+                  {searchOptions?.photos || searchOptions?.documents
+                    ? 'Scan and set up Smart Search'
+                    : 'Scan'}
+                </span>
               </button>
               <button type="button" className="btn btn-secondary" onClick={onSelectRoots}>
                 Add more folders

@@ -230,6 +230,8 @@ import {
   DocSemanticSearchResponseSchema,
   DocSemanticSearchCancelRequestSchema,
   DocSemanticSearchCancelResponseSchema,
+  DocumentSearchExceptionsRequestSchema,
+  DocumentSearchExceptionsResponseSchema,
   UnifiedSearchPhotosRequestSchema,
   UnifiedSearchPhotosResponseSchema,
   UnifiedSearchDocumentsRequestSchema,
@@ -382,6 +384,8 @@ import {
   type DocSemanticSearchRequest,
   type DocSemanticSearchResponseDto,
   type DocSemanticSearchCancelRequest,
+  type DocumentSearchExceptionsRequest,
+  type DocumentSearchExceptionsResponseDto,
   type UnifiedSearchPhotosRequest,
   type UnifiedSearchPhotosResponse,
   type UnifiedSearchDocumentsRequest,
@@ -1970,6 +1974,32 @@ const api: VaultApi = {
     const result = validatePayload(DocSemanticSearchCancelResponseSchema, raw)
     if (!result.success) {
       throw new Error(`Invalid cancelDocumentSemanticSearch response from main: ${result.error}`)
+    }
+    return result.data
+  },
+
+  async getDocumentSearchExceptions(
+    request?: DocumentSearchExceptionsRequest
+  ): Promise<DocumentSearchExceptionsResponseDto> {
+    if (request !== undefined) {
+      const parsed = validatePayload(DocumentSearchExceptionsRequestSchema, request)
+      if (!parsed.success) {
+        throw new Error(`Invalid getDocumentSearchExceptions request: ${parsed.error}`)
+      }
+      const raw = await ipcRenderer.invoke(
+        IPC_CHANNELS.DOCUMENTS_GET_SEARCH_EXCEPTIONS,
+        parsed.data
+      )
+      const result = validatePayload(DocumentSearchExceptionsResponseSchema, raw)
+      if (!result.success) {
+        throw new Error(`Invalid getDocumentSearchExceptions response from main: ${result.error}`)
+      }
+      return result.data
+    }
+    const raw = await ipcRenderer.invoke(IPC_CHANNELS.DOCUMENTS_GET_SEARCH_EXCEPTIONS)
+    const result = validatePayload(DocumentSearchExceptionsResponseSchema, raw)
+    if (!result.success) {
+      throw new Error(`Invalid getDocumentSearchExceptions response from main: ${result.error}`)
     }
     return result.data
   },

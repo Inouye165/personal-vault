@@ -33,6 +33,8 @@ export interface PhotoReadinessState {
   readonly message: string
   readonly indexedCount: number
   readonly totalCount: number
+  readonly unpreparedCount: number
+  readonly failedCount: number
   readonly downloadedBytes: number
   readonly requiredBytes: number
   readonly processedPhotos: number
@@ -48,6 +50,7 @@ export interface DocumentReadinessState {
   readonly activeStep: DocumentSetupStep
   readonly verifiedSearchableCount: number | null
   readonly verifiedTotalCount: number | null
+  readonly unpreparedCount: number
   readonly progressValue: number | null
   readonly progressMax: number | null
   readonly detailError: string | null
@@ -301,16 +304,16 @@ export function summarizeScanSearchReadiness(
   let headline: string
   if (wantsPhotos && wantsDocs) {
     if (isCleanDoneKind(photos.kind) && documents.kind === 'partial') {
-      headline = 'Photo search is ready. Document search is partially ready.'
+      headline = `Photo search is ready. ${documents.message}`
     } else if (isCleanDoneKind(photos.kind) && dAttn) {
       headline = 'Photo search is ready. Document search needs attention.'
     } else if (isCleanDoneKind(documents.kind) && photos.kind === 'partial') {
-      headline = 'Document search is ready. Photo search is partially ready.'
+      headline = `Document search is ready. ${photos.message}`
     } else if (isCleanDoneKind(documents.kind) && pAttn) {
       headline = 'Document search is ready. Photo search needs attention.'
     } else if (photos.kind === 'partial' || documents.kind === 'partial') {
       headline =
-        'Search setup finished with some skipped or unreadable files. You can browse your library and review items needing attention below.'
+        'Search setup finished. Some files’ contents couldn’t be searched. You can continue to your library or review what happened.'
     } else {
       headline =
         'Search setup couldn’t finish. You can still browse and search by filename, or try again below.'
@@ -318,12 +321,12 @@ export function summarizeScanSearchReadiness(
   } else if (wantsPhotos) {
     headline =
       photos.kind === 'partial'
-        ? 'Photo search is partially ready.'
+        ? photos.message
         : 'Photo search needs attention. You can still browse your photos, or try again below.'
   } else {
     headline =
       documents.kind === 'partial'
-        ? 'Document search is partially ready.'
+        ? documents.message
         : 'Document search needs attention. You can still browse and search filenames, or try again below.'
   }
 
@@ -335,7 +338,7 @@ export function summarizeScanSearchReadiness(
     isActive: false,
     isComplete: false,
     needsAttention: true,
-    pillLabel: anyFailed ? 'Needs attention' : 'Partial',
+    pillLabel: anyFailed ? 'Needs attention' : 'Finished with exceptions',
     pillTone: anyFailed ? 'error' : 'warn'
   }
 }
@@ -540,6 +543,11 @@ export function useScanSearchPreparation(
     const baseCounts = {
       indexedCount: indexProgress.currentIndexedPhotos,
       totalCount: indexProgress.totalCatalogPhotos,
+      unpreparedCount: Math.max(
+        indexProgress.failedPhotos + indexProgress.unsupportedPhotos,
+        Math.max(0, indexProgress.totalCatalogPhotos - indexProgress.currentIndexedPhotos)
+      ),
+      failedCount: indexProgress.failedPhotos,
       downloadedBytes: modelStatus.downloadedBytes,
       requiredBytes: modelStatus.requiredBytes,
       processedPhotos: indexProgress.processedPhotos,
@@ -654,13 +662,14 @@ export function useScanSearchPreparation(
     }
     if (indexProgress.failedPhotos > 0 || indexProgress.unsupportedPhotos > 0) {
       if (indexProgress.currentIndexedPhotos > 0) {
+        const issueCount =
+          baseCounts.unpreparedCount > 0
+            ? baseCounts.unpreparedCount
+            : indexProgress.failedPhotos + indexProgress.unsupportedPhotos
         return {
           kind: 'partial',
-          statusPill: 'Partial',
-          message: formatPhotoCount(
-            indexProgress.currentIndexedPhotos,
-            indexProgress.totalCatalogPhotos
-          ),
+          statusPill: 'Finished with exceptions',
+          message: `Search setup finished. ${issueCount} ${issueCount === 1 ? 'photo’s contents couldn’t be searched.' : 'photos’ contents couldn’t be searched.'} ${indexProgress.currentIndexedPhotos} of ${indexProgress.totalCatalogPhotos} photos are searchable.`,
           ...baseCounts,
           detailError,
           canRetry: indexProgress.failedPhotos > 0
@@ -680,13 +689,11 @@ export function useScanSearchPreparation(
       indexProgress.currentIndexedPhotos > 0 &&
       indexProgress.currentIndexedPhotos < indexProgress.totalCatalogPhotos
     ) {
+      const issueCount = baseCounts.unpreparedCount
       return {
         kind: 'partial',
-        statusPill: 'Partial',
-        message: formatPhotoCount(
-          indexProgress.currentIndexedPhotos,
-          indexProgress.totalCatalogPhotos
-        ),
+        statusPill: 'Finished with exceptions',
+        message: `Search setup finished. ${issueCount} ${issueCount === 1 ? 'photo’s contents couldn’t be searched.' : 'photos’ contents couldn’t be searched.'} ${indexProgress.currentIndexedPhotos} of ${indexProgress.totalCatalogPhotos} photos are searchable.`,
         ...baseCounts,
         detailError: null,
         canRetry: true
@@ -715,6 +722,7 @@ export function useScanSearchPreparation(
         activeStep: 'idle',
         verifiedSearchableCount: null,
         verifiedTotalCount: null,
+        unpreparedCount: 0,
         progressValue: null,
         progressMax: null,
         detailError: null,
@@ -729,6 +737,7 @@ export function useScanSearchPreparation(
         activeStep: 'idle',
         verifiedSearchableCount: null,
         verifiedTotalCount: null,
+        unpreparedCount: 0,
         progressValue: null,
         progressMax: null,
         detailError: null,
@@ -743,6 +752,7 @@ export function useScanSearchPreparation(
         activeStep: 'idle',
         verifiedSearchableCount: null,
         verifiedTotalCount: null,
+        unpreparedCount: 0,
         progressValue: null,
         progressMax: null,
         detailError: null,
@@ -757,6 +767,7 @@ export function useScanSearchPreparation(
         activeStep: 'idle',
         verifiedSearchableCount: 0,
         verifiedTotalCount: 0,
+        unpreparedCount: 0,
         progressValue: null,
         progressMax: null,
         detailError: null,
@@ -772,17 +783,18 @@ export function useScanSearchPreparation(
       catalogTotalCandidates.length > 0 ? Math.max(...catalogTotalCandidates) : null
 
     if (docTriggerPhase === 'failed' || docSetupSnap.failure) {
+      const vCount = docSemProgress?.coverageReady ? docSemProgress.coverage.indexedDocuments : null
+      const vTotal = docSemProgress?.coverageReady
+        ? Math.max(docSemProgress.coverage.indexedDocuments, knownCatalogTotal ?? 0)
+        : knownCatalogTotal
       return {
         kind: 'failed',
         statusPill: 'Needs attention',
         message: docSetupSnap.failure?.summary ?? 'Document search setup needs attention.',
         activeStep: docSetupSnap.activeStep,
-        verifiedSearchableCount: docSemProgress?.coverageReady
-          ? docSemProgress.coverage.indexedDocuments
-          : null,
-        verifiedTotalCount: docSemProgress?.coverageReady
-          ? Math.max(docSemProgress.coverage.indexedDocuments, knownCatalogTotal ?? 0)
-          : knownCatalogTotal,
+        verifiedSearchableCount: vCount,
+        verifiedTotalCount: vTotal,
+        unpreparedCount: vCount !== null && vTotal !== null ? Math.max(0, vTotal - vCount) : 0,
         progressValue: null,
         progressMax: null,
         detailError: docSetupSnap.failure?.detail ?? docTriggerError,
@@ -805,6 +817,7 @@ export function useScanSearchPreparation(
         activeStep: docSetupSnap.activeStep,
         verifiedSearchableCount: null,
         verifiedTotalCount: null,
+        unpreparedCount: 0,
         progressValue: desc.progressValue,
         progressMax: desc.progressMax,
         detailError: null,
@@ -812,17 +825,18 @@ export function useScanSearchPreparation(
       }
     }
     if (!docSetupSnap.completedRun) {
+      const vCount = docSemProgress?.coverageReady ? docSemProgress.coverage.indexedDocuments : null
+      const vTotal = docSemProgress?.coverageReady
+        ? Math.max(docSemProgress.coverage.indexedDocuments, knownCatalogTotal ?? 0)
+        : knownCatalogTotal
       return {
         kind: 'stopped',
         statusPill: 'Paused',
         message: 'Document search setup stopped before finishing.',
         activeStep: 'idle',
-        verifiedSearchableCount: docSemProgress?.coverageReady
-          ? docSemProgress.coverage.indexedDocuments
-          : null,
-        verifiedTotalCount: docSemProgress?.coverageReady
-          ? Math.max(docSemProgress.coverage.indexedDocuments, knownCatalogTotal ?? 0)
-          : knownCatalogTotal,
+        verifiedSearchableCount: vCount,
+        verifiedTotalCount: vTotal,
+        unpreparedCount: vCount !== null && vTotal !== null ? Math.max(0, vTotal - vCount) : 0,
         progressValue: null,
         progressMax: null,
         detailError: null,
@@ -853,6 +867,7 @@ export function useScanSearchPreparation(
         activeStep: 'idle',
         verifiedSearchableCount: 0,
         verifiedTotalCount: verifiedTotal,
+        unpreparedCount: verifiedTotal ?? 0,
         progressValue: null,
         progressMax: null,
         detailError:
@@ -862,13 +877,23 @@ export function useScanSearchPreparation(
     }
 
     if (coverageReady && (unpreparedCount > 0 || hasFailures)) {
+      const issueCount =
+        unpreparedCount > 0 ? unpreparedCount : failedTracks + failedExt + failedOcr
+      const searchableSummary =
+        verifiedCount !== null && verifiedTotal !== null
+          ? ` ${verifiedCount} of ${verifiedTotal} documents are searchable.`
+          : ''
       return {
         kind: 'partial',
-        statusPill: 'Partial',
-        message: `${verifiedCount} of ${verifiedTotal} documents are searchable · ${unpreparedCount} couldn’t be prepared.`,
+        statusPill: 'Finished with exceptions',
+        message:
+          issueCount > 0
+            ? `Search setup finished. ${issueCount} ${issueCount === 1 ? 'document’s contents couldn’t be searched.' : 'documents’ contents couldn’t be searched.'}${searchableSummary}`
+            : `Search setup finished.${searchableSummary}`,
         activeStep: 'idle',
         verifiedSearchableCount: verifiedCount,
         verifiedTotalCount: verifiedTotal,
+        unpreparedCount: issueCount,
         progressValue: null,
         progressMax: null,
         detailError:
@@ -884,6 +909,7 @@ export function useScanSearchPreparation(
       activeStep: 'idle',
       verifiedSearchableCount: verifiedCount,
       verifiedTotalCount: verifiedTotal,
+      unpreparedCount: 0,
       progressValue: null,
       progressMax: null,
       detailError: null,

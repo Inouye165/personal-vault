@@ -276,7 +276,14 @@ function formatBackupError(
       rawDetail: raw
     }
   }
-  if (lower.includes('enoent') || lower.includes('unavailable') || lower.includes('disconnected')) {
+  if (
+    lower.includes('enoent') ||
+    lower.includes('no such file') ||
+    lower.includes('cannot find the path') ||
+    lower.includes('does not exist') ||
+    lower.includes('unavailable') ||
+    lower.includes('disconnected')
+  ) {
     return {
       message:
         'This drive or folder is unavailable. Reconnect the drive and try again, or choose another folder.',
@@ -439,11 +446,11 @@ export function BackupRestorePanel() {
           })
         }
       } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Backup destination cannot be read'
+        const formatted = formatBackupError(err, 'Backup destination cannot be read')
         if (repoSeq !== null && repoSeq === repoLoadSeqRef.current) {
           setRecoveryPoints([])
           setRepoLoadState('error')
-          setRepoLoadError(msg)
+          setRepoLoadError(formatted.message)
         }
         if (restoreSeq !== null && restoreSeq === restoreLoadSeqRef.current) {
           setRestoreRecoveryPoints([])
@@ -451,7 +458,8 @@ export function BackupRestorePanel() {
           setSelectedRestoreSnapshotId('')
         }
         if (forRestoreOnly && restoreSeq === restoreLoadSeqRef.current) {
-          setErrorMessage(msg)
+          setErrorMessage(formatted.message)
+          setErrorDetail(formatted.rawDetail)
         }
       }
     },
@@ -626,6 +634,7 @@ export function BackupRestorePanel() {
       return
     }
     setErrorMessage(null)
+    setErrorDetail(null)
     setRecoverResult(null)
     setCopiedRecoverCommand(false)
     setIsBusy(true)
@@ -636,9 +645,9 @@ export function BackupRestorePanel() {
       })
       setRecoverResult(res)
     } catch (err) {
-      setErrorMessage(
-        err instanceof Error ? err.message : 'Failed to recover catalog from existing vault'
-      )
+      const formatted = formatBackupError(err, 'Failed to recover catalog from existing vault')
+      setErrorMessage(formatted.message)
+      setErrorDetail(formatted.rawDetail)
     } finally {
       setIsBusy(false)
     }
@@ -782,19 +791,16 @@ export function BackupRestorePanel() {
 
   const handleSaveDestination = async (): Promise<void> => {
     if (typeof window.api?.configureBackupDestination !== 'function') return
-    setErrorMessage(null)
+    clearErrors()
 
     if (storageType === 'google_drive') {
-      if (!destName.trim()) {
-        setErrorMessage('Please enter a destination name.')
-        return
-      }
+      const resolvedDriveDestName = destName.trim() || 'Google Drive Backup'
       if (gdriveAuth?.status !== 'connected') {
         setErrorMessage('Connect your Google Drive account before saving this destination.')
         return
       }
       if (!selectedDriveFolderId) {
-        setErrorMessage('Select or create a Google Drive backup folder.')
+        setErrorMessage('Select or create a Google Drive backup folder before saving.')
         return
       }
       let maxBytesPerSecond: number | null = null
@@ -818,7 +824,7 @@ export function BackupRestorePanel() {
       setIsBusy(true)
       try {
         const created = await window.api.configureBackupDestination({
-          name: destName.trim(),
+          name: resolvedDriveDestName,
           kind: 'google_drive',
           targetPath: selectedDriveFolderId,
           encryptionMode: 'aes-256-gcm-v1',
@@ -854,8 +860,10 @@ export function BackupRestorePanel() {
       return
     }
 
-    if (!destName.trim() || !destPath.trim()) {
-      setErrorMessage('Please enter a destination name and folder path.')
+    if (!destPath.trim()) {
+      setErrorMessage(
+        'Choose a destination folder before saving. Click Browse… to select an empty folder or existing Personal Vault backup, or type a folder path.'
+      )
       setErrorDetail(null)
       return
     }
@@ -904,7 +912,8 @@ export function BackupRestorePanel() {
     setIsBusy(true)
     try {
       const created = await window.api.configureBackupDestination({
-        name: destName.trim() || 'Local Backup Folder',
+        name:
+          destName.trim() || (storageType === 'nas' ? 'NAS Backup Share' : 'Local Backup Folder'),
         kind: 'local_fs',
         targetPath: targetPathToSave,
         createDirectory: createDirectory || undefined,
@@ -1157,6 +1166,7 @@ export function BackupRestorePanel() {
       : activeRestoreTarget
 
     setErrorMessage(null)
+    setErrorDetail(null)
     setRestoreResult(null)
     setCopiedCommand(false)
     setIsBusy(true)
@@ -1172,7 +1182,9 @@ export function BackupRestorePanel() {
       })
       setRestoreResult(res)
     } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : 'Restore failed')
+      const formatted = formatBackupError(err, 'Restore failed')
+      setErrorMessage(formatted.message)
+      setErrorDetail(formatted.rawDetail)
     } finally {
       setIsBusy(false)
     }

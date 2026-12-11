@@ -8,6 +8,7 @@ import type {
   DocSemanticModelStatusDto,
   DocumentExtractionProgressDto,
   DocumentOcrProgressDto,
+  DocumentSearchExceptionItemDto,
   DocumentSemanticProgressDto,
   DocumentSummaryItem,
   OcrModelStatusDto
@@ -271,6 +272,7 @@ function createHarness() {
   }
   let extProgress = makeDocExtProgress('completed', 2, 0)
   const ocrProgress = makeDocOcrProgress('completed')
+  let docExceptions: DocumentSearchExceptionItemDto[] = []
   let docSemProgress = makeDocSemanticProgress({
     status: 'completed',
     indexedDocuments: 2,
@@ -372,6 +374,12 @@ function createHarness() {
     }),
     onSemanticModelStatus: vi.fn(() => () => {}),
     getSemanticIndexProgress: vi.fn(async () => photoIndexProgress),
+    getSemanticIndexJobItems: vi.fn(async () => ({
+      items: [],
+      totalCount: 0,
+      page: 1,
+      pageSize: 100
+    })),
     startSemanticIndexing: vi.fn(async () => {
       photoIndexProgress = {
         ...photoIndexProgress,
@@ -402,6 +410,11 @@ function createHarness() {
     downloadDocSemanticModel: vi.fn(async () => docSemModelStatus),
     onDocSemanticModelStatus: vi.fn(() => () => {}),
     getDocumentSemanticProgress: vi.fn(async () => docSemProgress),
+    getDocumentSearchExceptions: vi.fn(async () => ({
+      items: docExceptions,
+      totalCount: docExceptions.length,
+      truncated: false
+    })),
     startDocumentSemanticIndexing: vi.fn(async () => docSemProgress),
     resumeDocumentSemanticIndexing: vi.fn(async () => docSemProgress),
     onDocumentSemanticProgress: vi.fn((cb: (p: DocumentSemanticProgressDto) => void) => {
@@ -456,6 +469,9 @@ function createHarness() {
     setDocSemProgress(next: DocumentSemanticProgressDto) {
       docSemProgress = next
       for (const cb of docSemProgressListeners) cb(next)
+    },
+    setDocExceptions(next: DocumentSearchExceptionItemDto[]) {
+      docExceptions = next
     },
     setPhotoModelStatus(next: SemanticModelStatusResponse) {
       photoModelStatus = next
@@ -517,12 +533,10 @@ describe('Post-scan handoff redesign', () => {
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: /select source folders/i }))
     })
+    expect(screen.getByRole('checkbox', { name: /smart photo search/i })).toBeChecked()
+    expect(screen.getByRole('checkbox', { name: /smart document search/i })).toBeChecked()
     await act(async () => {
-      fireEvent.click(screen.getByRole('checkbox', { name: /search by what photos show/i }))
-      fireEvent.click(screen.getByRole('checkbox', { name: /search inside documents/i }))
-    })
-    await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: /start scan/i }))
+      fireEvent.click(screen.getByRole('button', { name: /scan and set up smart search/i }))
     })
 
     // Only one scan card with queued search notice; no Catalog Inventory
@@ -672,11 +686,13 @@ describe('Post-scan handoff redesign', () => {
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: /select source folders/i }))
     })
+    // Uncheck Photo search so only Document search runs
     await act(async () => {
-      fireEvent.click(screen.getByRole('checkbox', { name: /search inside documents/i }))
+      fireEvent.click(screen.getByRole('checkbox', { name: /smart photo search/i }))
     })
+    expect(screen.getByRole('checkbox', { name: /smart document search/i })).toBeChecked()
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: /start scan/i }))
+      fireEvent.click(screen.getByRole('button', { name: /scan and set up smart search/i }))
     })
 
     h.setLibraryItems([], [makeDoc(1, 'notes.txt'), makeDoc(2, 'lease.md')])
@@ -725,7 +741,11 @@ describe('Post-scan handoff redesign', () => {
       fireEvent.click(screen.getByRole('button', { name: /select source folders/i }))
     })
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: /start scan/i }))
+      fireEvent.click(screen.getByRole('checkbox', { name: /smart photo search/i }))
+      fireEvent.click(screen.getByRole('checkbox', { name: /smart document search/i }))
+    })
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /^scan$/i }))
     })
 
     h.setLibraryItems([makePhoto(1, 'vacation.jpg')], [])
@@ -801,12 +821,10 @@ describe('Post-scan handoff redesign', () => {
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: /select source folders/i }))
     })
+    expect(screen.getByRole('checkbox', { name: /smart photo search/i })).toBeChecked()
+    expect(screen.getByRole('checkbox', { name: /smart document search/i })).toBeChecked()
     await act(async () => {
-      fireEvent.click(screen.getByRole('checkbox', { name: /search by what photos show/i }))
-      fireEvent.click(screen.getByRole('checkbox', { name: /search inside documents/i }))
-    })
-    await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: /start scan/i }))
+      fireEvent.click(screen.getByRole('button', { name: /scan and set up smart search/i }))
     })
 
     h.setLibraryItems([makePhoto(1, 'a.jpg')], [makeDoc(2, 'doc.txt'), makeDoc(3, 'doc2.txt')])
@@ -866,7 +884,29 @@ describe('Post-scan handoff redesign', () => {
       )
     })
 
-    // Also verify partial readiness (some indexed, some failed) shows Partial pill & retry
+    // Also verify partial readiness shows plain-language status (no "Partial" badge) + accessible ? explanation + retry
+    h.setDocExceptions([
+      {
+        fileLocationId: 3,
+        fileName: 'doc2.txt',
+        extension: '.txt',
+        reasonCode: 'indexing_failed',
+        plainReason: 'Personal Vault could not finish indexing this document for Smart Search.',
+        guidance: 'Click Retry to try preparing this document again.',
+        technicalDetail: 'Worker exited with code 1',
+        recoverable: true
+      },
+      {
+        fileLocationId: 4,
+        fileName: 'legacy.doc',
+        extension: '.doc',
+        reasonCode: 'unsupported',
+        plainReason: 'This file format is not supported for text extraction.',
+        guidance: 'You can still find this file in your library by filename.',
+        technicalDetail: null,
+        recoverable: false
+      }
+    ])
     const partialProgress = makeDocSemanticProgress({
       status: 'completed',
       indexedDocuments: 1,
@@ -877,7 +917,7 @@ describe('Post-scan handoff redesign', () => {
     })
     h.setLibraryItems(
       [makePhoto(1, 'a.jpg')],
-      [makeDoc(2, 'doc.txt'), makeDoc(3, 'doc2.txt'), makeDoc(4, 'doc3.txt')]
+      [makeDoc(2, 'doc.txt'), makeDoc(3, 'doc2.txt'), makeDoc(4, 'legacy.doc')]
     )
     h.setExtProgress(makeDocExtProgress('completed', 3, 0))
     await act(async () => {
@@ -885,13 +925,38 @@ describe('Post-scan handoff redesign', () => {
     })
     await waitFor(() => {
       expect(within(card).getByTestId('scan-completion-search-status')).toHaveTextContent(
-        'Photo search is ready. Document search is partially ready.'
+        'Photo search is ready. Search setup finished. 2 documents’ contents couldn’t be searched. 1 of 3 documents are searchable.'
       )
     })
+    expect(within(card).queryByText(/^Partial$/i)).not.toBeInTheDocument()
     expect(within(card).getByTestId('scan-readiness-documents')).toHaveTextContent(
-      '1 of 3 documents are searchable · 2 couldn’t be prepared.'
+      'Finished with exceptions'
+    )
+    expect(within(card).getByTestId('scan-readiness-documents')).toHaveTextContent(
+      'Search setup finished. 2 documents’ contents couldn’t be searched. 1 of 3 documents are searchable.'
     )
     expect(within(card).getByTestId('scan-retry-doc-search-btn')).toBeInTheDocument()
+
+    // Open accessible ? button, inspect affected files & Details, then close with Escape and confirm focus returns
+    const helpBtn = within(card).getByTestId('scan-doc-exceptions-help-btn')
+    await act(async () => {
+      fireEvent.click(helpBtn)
+    })
+    const helpPanel = await within(card).findByTestId('scan-doc-exceptions-help-panel')
+    expect(helpPanel).toHaveTextContent('doc2.txt')
+    expect(helpPanel).toHaveTextContent('legacy.doc')
+    expect(helpPanel).toHaveTextContent('Worker exited with code 1')
+    expect(
+      within(helpPanel).getByTestId('scan-doc-exceptions-help-retry-docs-btn')
+    ).toBeInTheDocument()
+
+    await act(async () => {
+      fireEvent.keyDown(window, { key: 'Escape' })
+    })
+    await waitFor(() => {
+      expect(within(card).queryByTestId('scan-doc-exceptions-help-panel')).not.toBeInTheDocument()
+    })
+    expect(document.activeElement).toBe(helpBtn)
   })
 
   it('supports adding more folders to an existing library and preserves Review duplicates route', async () => {
@@ -905,6 +970,10 @@ describe('Post-scan handoff redesign', () => {
     expect(within(libraryView).getByTestId('all-items-library-counts')).toHaveTextContent(
       '2 items across 1 folder'
     )
+    expect(
+      screen.queryByRole('heading', { name: /add folders to your library/i })
+    ).not.toBeInTheDocument()
+    expect(screen.getByTestId('all-items-add-folders-btn')).toBeInTheDocument()
 
     // Verify Review duplicates menu route still opens from All Items "..." and hides handoff UI
     await act(async () => {
@@ -929,7 +998,9 @@ describe('Post-scan handoff redesign', () => {
     await act(async () => {
       fireEvent.click(screen.getByTestId('all-items-add-folders-btn'))
     })
-    expect(screen.queryByRole('button', { name: /start scan/i })).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('button', { name: /scan and set up smart search|^scan$/i })
+    ).not.toBeInTheDocument()
 
     // Select folder -> stages Start Scan while keeping existing library visible underneath
     await act(async () => {
@@ -941,7 +1012,7 @@ describe('Post-scan handoff redesign', () => {
     )
 
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: /start scan/i }))
+      fireEvent.click(screen.getByRole('button', { name: /scan and set up smart search/i }))
     })
 
     h.setLibraryItems(

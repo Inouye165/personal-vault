@@ -802,7 +802,7 @@ async function main() {
     await submitHeaderQuery(cdp.evaluate, 'mountain')
     await waitForCondition(
       cdp.evaluate,
-      `Boolean(document.querySelector('[data-testid^="unified-doc-result-"]')) && (document.querySelector('[data-testid="unified-search-panel"]')?.textContent ?? '').includes('Set up photo search')`,
+      `Boolean(document.querySelector('[data-testid^="unified-doc-result-"]')) && (document.querySelector('[data-testid="unified-search-panel"]')?.textContent ?? '').includes('Turn on Smart Photo Search')`,
       'partial availability (BGE ready, CLIP unprovisioned) with filename photo match'
     )
     const partialPhotoMatchCheck = await cdp.evaluate(
@@ -823,12 +823,17 @@ async function main() {
       '[PASS] 3. Partial availability, filename matches, & offline safety verified (Documents ready while Photos unprovisioned; 0 automatic downloads)'
     )
 
-    // Provision CLIP via Set up photo search button, extract photo metadata, index photos
+    // Verify Turn on Smart Photo Search button is shown in Search, then import CLIP model and index photos
+    const hasEnablePhotoBtn =
+      await cdp.evaluate(`Boolean(Array.from(document.querySelectorAll('[data-testid="unified-search-panel"] button')).find((b) =>
+      b.textContent?.includes('Turn on Smart Photo Search')
+    ))`)
+    if (!hasEnablePhotoBtn) {
+      throw new Error('Expected Turn on Smart Photo Search button in unified search panel')
+    }
     await cdp.evaluate(`(() => {
-      const btn = Array.from(document.querySelectorAll('[data-testid="unified-search-panel"] button')).find((b) =>
-        b.textContent?.includes('Set up photo search')
-      );
-      btn?.click();
+      const navBtn = Array.from(document.querySelectorAll('.nav-item')).find((b) => b.textContent?.trim() === 'Photos');
+      navBtn?.click();
     })()`)
     await waitForCondition(
       cdp.evaluate,

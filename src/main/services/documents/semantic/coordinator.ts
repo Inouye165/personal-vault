@@ -747,6 +747,12 @@ export class DocumentSemanticCoordinator {
     })
   }
 
+  public getSearchExceptions(limit = 100) {
+    return this.catalog
+      .getDocumentSemanticRepository()
+      .getUnsearchableDocuments(this.getCompatibilitySpec(), limit)
+  }
+
   public getProgress(): DocumentSemanticProgress {
     const spec = this.getCompatibilitySpec()
     const specKey = this.formatSpecKey(spec)

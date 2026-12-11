@@ -56,3 +56,9 @@ export const OCR_MODEL_TOTAL_BYTES: number = REQUIRED_OCR_MODEL_ARTIFACTS.reduce
   (acc, item) => acc + item.byteSize,
   0
 )
+
+/**
+ * Exact byte total of `REQUIRED_MODEL_ARTIFACTS` in `src/main/services/semantic/manifest.ts`
+ * (`Xenova/clip-vit-base-patch32` quantized ONNX + config/tokenizer artifacts).
+ */
+export const PHOTO_SEMANTIC_MODEL_TOTAL_BYTES = 155_851_918 as const

@@ -157,7 +157,7 @@ export function doesDocumentRowRequireOcr(
   if (SUPPORTED_OCR_IMAGE_EXTENSIONS.has(ext)) {
     return true
   }
-  if (ext !== '.pdf') {
+  if (ext !== '.pdf' && ext !== '.docx') {
     return false
   }
 
@@ -168,6 +168,20 @@ export function doesDocumentRowRequireOcr(
     !isExtractionRowCompatible(row, nativeRecipeVersion)
   ) {
     return true
+  }
+
+  if (ext === '.docx') {
+    switch (row.ext_status) {
+      case 'no_text_ocr_required':
+      case 'extracted':
+      case 'truncated':
+        // NULL means extracted before embedded image counting shipped (existing catalogs)
+        return row.ext_ocr_candidate_page_count === null || row.ext_ocr_candidate_page_count > 0
+      case 'password_protected':
+      case 'unsupported':
+      case 'corrupt_or_failed':
+        return false
+    }
   }
 
   switch (row.ext_status) {

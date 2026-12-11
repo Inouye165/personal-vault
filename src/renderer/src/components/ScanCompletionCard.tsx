@@ -5,6 +5,7 @@ import type {
   ScanSearchPreparationState,
   SearchReadinessKind
 } from '../hooks/useScanSearchPreparation'
+import { SearchExceptionsHelp } from './SearchExceptionsHelpButton'
 
 export interface ScanCompletionCardProps {
   readonly job: ScanJobProgress
@@ -224,7 +225,20 @@ export function ScanCompletionCard({
                       {searchPrep.photos.statusPill}
                     </span>
                   </div>
-                  <p className="scan-completion-search-row-msg">{searchPrep.photos.message}</p>
+                  <div className="scan-completion-search-row-msg-line">
+                    <p className="scan-completion-search-row-msg">{searchPrep.photos.message}</p>
+                    {(searchPrep.photos.kind === 'partial' ||
+                      searchPrep.photos.kind === 'failed') && (
+                      <SearchExceptionsHelp
+                        includeDocuments={false}
+                        includePhotos
+                        photoFallbackDetail={searchPrep.photos.detailError}
+                        canRetryPhotos={searchPrep.photos.canRetry}
+                        onRetryPhotos={searchPrep.retryPhotos}
+                        testIdPrefix="scan-photo-exceptions"
+                      />
+                    )}
+                  </div>
                   {searchPrep.photos.kind === 'downloading' && (
                     <progress
                       className="scan-prep-progress"
@@ -274,7 +288,20 @@ export function ScanCompletionCard({
                       {searchPrep.documents.statusPill}
                     </span>
                   </div>
-                  <p className="scan-completion-search-row-msg">{searchPrep.documents.message}</p>
+                  <div className="scan-completion-search-row-msg-line">
+                    <p className="scan-completion-search-row-msg">{searchPrep.documents.message}</p>
+                    {(searchPrep.documents.kind === 'partial' ||
+                      searchPrep.documents.kind === 'failed') && (
+                      <SearchExceptionsHelp
+                        includeDocuments
+                        includePhotos={false}
+                        docFallbackDetail={searchPrep.documents.detailError}
+                        canRetryDocuments={searchPrep.documents.canRetry}
+                        onRetryDocuments={searchPrep.retryDocuments}
+                        testIdPrefix="scan-doc-exceptions"
+                      />
+                    )}
+                  </div>
                   {searchPrep.documents.kind === 'preparing' && (
                     <progress
                       className="scan-prep-progress"

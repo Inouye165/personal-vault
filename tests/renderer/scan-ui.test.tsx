@@ -173,7 +173,7 @@ describe('Stage 2D — Scan Job UI Integration', () => {
     expect(window.api.selectRoots).toHaveBeenCalled()
     expect(screen.getByText('D:/photos')).toBeInTheDocument()
 
-    const startBtn = screen.getByRole('button', { name: /start scan/i })
+    const startBtn = screen.getByRole('button', { name: /scan and set up smart search/i })
     await act(async () => {
       fireEvent.click(startBtn)
     })
@@ -192,7 +192,9 @@ describe('Stage 2D — Scan Job UI Integration', () => {
     }
     expect(screen.getAllByText('D:/photos')).toHaveLength(1)
     expect(screen.getByText('D:/documents')).toBeInTheDocument()
-    await act(async () => fireEvent.click(screen.getByRole('button', { name: /start scan/i })))
+    await act(async () =>
+      fireEvent.click(screen.getByRole('button', { name: /scan and set up smart search/i }))
+    )
     expect(window.api.startScan).toHaveBeenCalledWith({ roots: ['D:/photos', 'D:/documents'] })
   })
 
@@ -220,14 +222,31 @@ describe('Stage 2D — Scan Job UI Integration', () => {
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: /select source folders/i }))
     })
-    expect(screen.getByText(/document names/i)).toBeInTheDocument()
-    expect(screen.getByText(/filter photos by date and file type/i)).toBeInTheDocument()
-    const photos = screen.getByRole('checkbox', { name: /search by what photos show/i })
-    const documents = screen.getByRole('checkbox', { name: /search inside documents/i })
-    expect(photos).not.toBeChecked()
-    expect(documents).not.toBeChecked()
+    expect(screen.getByText(/choose how you want to search/i)).toBeInTheDocument()
+    expect(screen.getByText(/basic search/i)).toBeInTheDocument()
+    expect(screen.getAllByTestId('scan-originals-reassurance')).toHaveLength(1)
+    expect(screen.getByText(/dog on a beach/i)).toBeInTheDocument()
+    expect(screen.getByText(/phrase from a lease/i)).toBeInTheDocument()
+    expect(screen.getAllByText('Recommended')).toHaveLength(2)
+
+    const photos = screen.getByRole('checkbox', { name: /smart photo search/i })
+    const documents = screen.getByRole('checkbox', { name: /smart document search/i })
+    expect(photos).toBeChecked()
+    expect(documents).toBeChecked()
+
+    // Unchecking both switches button label to Scan
     await act(async () => fireEvent.click(photos))
-    await act(async () => fireEvent.click(screen.getByRole('button', { name: /start scan/i })))
+    await act(async () => fireEvent.click(documents))
+    expect(screen.getByRole('button', { name: /^scan$/i })).toBeInTheDocument()
+    expect(
+      screen.getByText(/turn on smart search later from search without repeating folder setup/i)
+    ).toBeInTheDocument()
+
+    // Re-checking Photos switches button back to Scan and set up Smart Search
+    await act(async () => fireEvent.click(photos))
+    await act(async () =>
+      fireEvent.click(screen.getByRole('button', { name: /scan and set up smart search/i }))
+    )
     expect(screen.getByText('Photo search setup will start after the scan.')).toBeInTheDocument()
     expect(downloadSemanticModel).not.toHaveBeenCalled()
     const started = await vi.mocked(window.api.startScan).mock.results[0]?.value

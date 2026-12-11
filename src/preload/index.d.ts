@@ -166,6 +166,8 @@ import type {
   DocSemanticSearchRequest,
   DocSemanticSearchResponseDto,
   DocSemanticSearchCancelRequest,
+  DocumentSearchExceptionsRequest,
+  DocumentSearchExceptionsResponseDto,
   MetadataAwarePhotoSearchRequest,
   MetadataAwarePhotoSearchResponse,
   SavedEventsListResponse,
@@ -376,6 +378,9 @@ export interface VaultApi {
   cancelDocumentSemanticSearch: (
     request?: DocSemanticSearchCancelRequest
   ) => Promise<{ cancelled: boolean }>
+  getDocumentSearchExceptions: (
+    request?: DocumentSearchExceptionsRequest
+  ) => Promise<DocumentSearchExceptionsResponseDto>
   classifySelectedDocuments: (
     request: ClassifySelectedDocumentsRequest
   ) => Promise<DocumentClassificationProgressDto>

@@ -36,6 +36,8 @@ export interface UnifiedSearchPanelProps {
   readonly isBackgroundHidden?: boolean
   readonly onNavigateTab: (tab: NavigationTab) => void
   readonly onFindSimilarPhoto?: (photo: PhotoItem) => void
+  readonly onEnablePhotoSearch?: () => void
+  readonly onEnableDocumentSearch?: () => void
 }
 
 type SelectedResultDetail =
@@ -52,12 +54,14 @@ function ModalitySetupOrErrorNotice({
   phase,
   errorMessage,
   onNavigateTab,
+  onEnableDirect,
   onRetry
 }: {
   readonly kind: 'photos' | 'documents'
   readonly phase: UnifiedModalityPhase
   readonly errorMessage: string | null
   readonly onNavigateTab: (tab: NavigationTab) => void
+  readonly onEnableDirect?: () => void
   readonly onRetry: () => void
 }): ReactElement | null {
   if (phase === 'idle' || phase === 'ready') return null
@@ -79,21 +83,36 @@ function ModalitySetupOrErrorNotice({
         <AlertCircle size={15} aria-hidden="true" />
         <div>
           <strong>
-            {kind === 'photos' ? 'Search what’s in your photos' : 'Search inside documents'}
+            {kind === 'photos' ? 'Turn on Smart Photo Search' : 'Turn on Smart Document Search'}
           </strong>
           <p>
             {kind === 'photos'
-              ? 'Filename matches are shown. Set up photo search once to find pictures by what they show.'
-              : 'Filename matches are shown. Set up content search once to search words inside documents.'}
+              ? 'Filename matches are shown. Turn on Smart Photo Search once to find pictures by what they show (about 156 MB, works offline, stays on this computer).'
+              : 'Filename matches are shown. Turn on Smart Document Search once to search words inside PDFs, Word files, and scanned pages (about 39 MB, works offline, stays on this computer).'}
           </p>
         </div>
-        <button
-          type="button"
-          className="btn btn-secondary btn-sm"
-          onClick={() => onNavigateTab(kind === 'photos' ? 'photos' : 'documents')}
-        >
-          {kind === 'photos' ? 'Set up photo search' : 'Set up content search'}
-        </button>
+        {onEnableDirect ? (
+          <button
+            type="button"
+            className="btn btn-primary btn-sm"
+            data-testid={
+              kind === 'photos'
+                ? 'unified-enable-photo-search-btn'
+                : 'unified-enable-doc-search-btn'
+            }
+            onClick={onEnableDirect}
+          >
+            {kind === 'photos' ? 'Turn on Smart Photo Search' : 'Turn on Smart Document Search'}
+          </button>
+        ) : (
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            onClick={() => onNavigateTab(kind === 'photos' ? 'photos' : 'documents')}
+          >
+            {kind === 'photos' ? 'Set up photo search' : 'Set up content search'}
+          </button>
+        )}
       </div>
     )
   }
@@ -161,7 +180,9 @@ export function UnifiedSearchPanel({
   isMobileViewport,
   isBackgroundHidden = false,
   onNavigateTab,
-  onFindSimilarPhoto
+  onFindSimilarPhoto,
+  onEnablePhotoSearch,
+  onEnableDocumentSearch
 }: UnifiedSearchPanelProps): ReactElement {
   const isNarrowMedia = useMediaQuery('(max-width: 900px)')
   const isNarrowViewport = isNarrowMedia || isMobileViewport
@@ -740,6 +761,7 @@ export function UnifiedSearchPanel({
                   phase={search.photos.semanticPhase}
                   errorMessage={search.photos.semanticErrorMessage}
                   onNavigateTab={onNavigateTab}
+                  onEnableDirect={onEnablePhotoSearch}
                   onRetry={search.retryPhotos}
                 />
               )}
@@ -749,6 +771,7 @@ export function UnifiedSearchPanel({
                   phase={search.documents.semanticPhase}
                   errorMessage={search.documents.semanticErrorMessage}
                   onNavigateTab={onNavigateTab}
+                  onEnableDirect={onEnableDocumentSearch}
                   onRetry={search.retryDocuments}
                 />
               )}
@@ -777,6 +800,7 @@ export function UnifiedSearchPanel({
                   phase={search.photos.semanticPhase}
                   errorMessage={search.photos.semanticErrorMessage}
                   onNavigateTab={onNavigateTab}
+                  onEnableDirect={onEnablePhotoSearch}
                   onRetry={search.retryPhotos}
                 />
                 {renderPhotosCollection()}
@@ -804,6 +828,7 @@ export function UnifiedSearchPanel({
                   phase={search.documents.semanticPhase}
                   errorMessage={search.documents.semanticErrorMessage}
                   onNavigateTab={onNavigateTab}
+                  onEnableDirect={onEnableDocumentSearch}
                   onRetry={search.retryDocuments}
                 />
                 {renderDocsCollection()}
@@ -817,6 +842,7 @@ export function UnifiedSearchPanel({
                   phase={search.photos.semanticPhase}
                   errorMessage={search.photos.semanticErrorMessage}
                   onNavigateTab={onNavigateTab}
+                  onEnableDirect={onEnablePhotoSearch}
                   onRetry={search.retryPhotos}
                 />
               )}
@@ -827,6 +853,7 @@ export function UnifiedSearchPanel({
                   phase={search.documents.semanticPhase}
                   errorMessage={search.documents.semanticErrorMessage}
                   onNavigateTab={onNavigateTab}
+                  onEnableDirect={onEnableDocumentSearch}
                   onRetry={search.retryDocuments}
                 />
               )}

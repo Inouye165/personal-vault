@@ -1600,4 +1600,114 @@ describe('BackupRestorePanel — Redesigned everyday view', () => {
       /Added 10 files to vault storage \(1 failed\) \(1 skipped\)/i
     )
   })
+
+  it('uses sensible destination name defaults, explains missing folders clearly, and hides raw IPC errors on restore/recover', async () => {
+    let savedDestinations: (typeof baseDest)[] = []
+    const configureBackupDestination = vi.fn().mockImplementation(async (req) => {
+      const created = {
+        ...baseDest,
+        id: 'dest-new',
+        name: req.name,
+        targetPath: req.targetPath
+      }
+      savedDestinations = [created]
+      return created
+    })
+    const inspectLocalBackupDestination = vi.fn().mockResolvedValue({
+      status: 'ready_empty',
+      inputPath: 'D:\\SafeBackup',
+      resolvedPath: 'D:\\SafeBackup',
+      suggestedPath: null,
+      message: 'This empty folder is ready for your backups.',
+      nextSteps: null,
+      existingRepository: null
+    })
+    const listRecoveryPoints = vi
+      .fn()
+      .mockRejectedValue(
+        new Error(
+          "Error invoking remote method 'backup:list-recovery-points': Error: ENOENT: no such file or directory"
+        )
+      )
+    const restoreRecoveryPoint = vi
+      .fn()
+      .mockRejectedValue(
+        new Error(
+          "Error invoking remote method 'backup:restore-recovery-point': Error: ENOENT: no such file or directory"
+        )
+      )
+    const recoverCatalogFromVault = vi
+      .fn()
+      .mockRejectedValue(
+        new Error(
+          "Error invoking remote method 'backup:recover-catalog-from-vault': Error: cannot find the path specified"
+        )
+      )
+
+    Object.assign(window, {
+      api: {
+        listBackupDestinations: vi.fn().mockImplementation(async () => savedDestinations),
+        listBackupJobs: vi.fn().mockResolvedValue({ items: [], total: 0, limit: 20, offset: 0 }),
+        getActiveBackupJob: vi.fn().mockResolvedValue(null),
+        onBackupProgress: vi.fn().mockReturnValue(() => {}),
+        selectBackupDirectory: vi.fn().mockResolvedValue({ canceled: true, directoryPath: null }),
+        configureBackupDestination,
+        inspectLocalBackupDestination,
+        listRecoveryPoints,
+        restoreRecoveryPoint,
+        recoverCatalogFromVault
+      }
+    })
+
+    render(<BackupRestorePanel />)
+
+    // Clicking Save destination with empty folder gives clear guidance on how to proceed
+    await screen.findByText(/Local folder or USB drive/i)
+    fireEvent.click(screen.getByRole('button', { name: /Save destination/i }))
+    expect(
+      await screen.findByText(/Choose a destination folder before saving/i)
+    ).toBeInTheDocument()
+
+    // Clearing Destination Name still saves cleanly using sensible default when folder is given
+    fireEvent.change(screen.getByLabelText(/Destination Name/i), { target: { value: '   ' } })
+    fireEvent.change(screen.getByLabelText(/Destination Folder/i), {
+      target: { value: 'D:\\SafeBackup' }
+    })
+    fireEvent.click(screen.getByRole('button', { name: /Save destination/i }))
+    await waitFor(() => {
+      expect(configureBackupDestination).toHaveBeenCalledWith(
+        expect.objectContaining({
+          name: 'Local Backup Folder',
+          targetPath: 'D:\\SafeBackup'
+        })
+      )
+    })
+
+    // Disconnected / ENOENT repo load formats cleanly without exposing raw remote-method error text
+    await waitFor(() => {
+      expect(
+        screen.getByText(/Backup destination is disconnected or unavailable/i)
+      ).toBeInTheDocument()
+    })
+    expect(screen.queryByText(/Error invoking remote method/i)).not.toBeInTheDocument()
+
+    // Recover catalog ENOENT error is formatted plainly with Technical details tucked away
+    fireEvent.change(screen.getByTestId('recover-vault-dir-input'), {
+      target: { value: 'Z:\\MissingVault' }
+    })
+    fireEvent.change(screen.getByTestId('recover-profile-dir-input'), {
+      target: { value: 'D:\\NewProfile' }
+    })
+    fireEvent.click(screen.getByTestId('recover-catalog-submit-btn'))
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent(/This drive or folder is unavailable/i)
+    })
+    const alertEl = screen.getByRole('alert')
+    const detailsEl = alertEl.querySelector('details')
+    expect(detailsEl).not.toBeNull()
+    expect(detailsEl?.open).toBe(false)
+    expect(alertEl.querySelector('div > div > div')).not.toHaveTextContent(
+      /Error invoking remote method/i
+    )
+  })
 })
