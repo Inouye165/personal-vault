@@ -959,6 +959,115 @@ describe('Post-scan handoff redesign', () => {
     expect(document.activeElement).toBe(helpBtn)
   })
 
+  it('R2-HIGH-5. Fetches unsupported photo items alongside failed items in SearchExceptionsHelpButton', async () => {
+    const h = createHarness()
+    h.api.getSemanticIndexJobItems = vi
+      .fn()
+      .mockImplementation(async (req?: { status?: string }) => {
+        if (req?.status === 'unsupported') {
+          return {
+            jobId: 'job-photo-1',
+            items: [
+              {
+                id: 11,
+                jobId: 'job-photo-1',
+                fileLocationId: 77,
+                originalPath: 'D:\\Photos\\corrupt-raw.xyz',
+                discoveryObservationId: 77,
+                expectedByteSize: 128,
+                expectedMtimeMs: 1000,
+                status: 'unsupported',
+                errorCode: 'unsupported_format',
+                errorMessage: 'Unsupported image format',
+                updatedAtMs: 1000
+              }
+            ],
+            totalCount: 1,
+            page: 1,
+            pageSize: 100
+          }
+        }
+        return { jobId: 'job-photo-1', items: [], totalCount: 0, page: 1, pageSize: 100 }
+      })
+    const partialPhotoProgress: SemanticIndexProgressResponse = {
+      jobId: 'job-photo-1',
+      status: 'completed',
+      modelId: 'clip',
+      modelCommit: '1',
+      preprocessingVersion: 'v1',
+      totalPhotos: 2,
+      processedPhotos: 2,
+      reusedPhotos: 0,
+      unsupportedPhotos: 1,
+      failedPhotos: 0,
+      pendingPhotos: 0,
+      totalCatalogPhotos: 2,
+      currentIndexedPhotos: 1,
+      startedAtMs: 1000,
+      updatedAtMs: 2000,
+      completedAtMs: 2000,
+      lastError: null
+    }
+    h.setPhotoModelStatus({
+      state: 'ready',
+      modelId: 'clip',
+      modelCommit: '1',
+      modelManifestSha256: '0'.repeat(64),
+      preprocessingVersion: 'v1',
+      dimensions: 512,
+      requiredBytes: 156_000_000,
+      downloadedBytes: 156_000_000,
+      currentArtifact: null,
+      verifiedAtMs: 1000,
+      error: null,
+      lastReplacementError: null
+    })
+    h.setPhotoIndexProgress(partialPhotoProgress)
+    h.api.startSemanticIndexing = vi.fn(async () => {
+      h.setPhotoIndexProgress(partialPhotoProgress)
+      return partialPhotoProgress
+    })
+    h.setLibraryItems([makePhoto(1, 'ok.jpg'), makePhoto(77, 'corrupt-raw.xyz')], [])
+    window.api = h.api
+    await mountApp()
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /select source folders/i }))
+    })
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /scan and set up smart search/i }))
+    })
+    await act(async () => {
+      h.emitScanProgress({
+        jobId: 1,
+        status: 'completed',
+        phase: 'completed',
+        roots: ['D:/Photos'],
+        discoveredCount: 2,
+        hashedCount: 2,
+        totalFilesToHash: 2,
+        totalBytes: 2000,
+        hashedBytes: 2000,
+        skippedCount: 0,
+        errorCount: 0,
+        errors: [],
+        startedAtMs: 1000,
+        updatedAtMs: 2000,
+        completedAtMs: 2000
+      })
+    })
+
+    const card = await screen.findByTestId('scan-completion-card')
+
+    const helpBtn = await within(card).findByTestId('scan-photo-exceptions-help-btn')
+    await act(async () => {
+      fireEvent.click(helpBtn)
+    })
+    const helpPanel = await within(card).findByTestId('scan-photo-exceptions-help-panel')
+    expect(helpPanel).toHaveTextContent('corrupt-raw.xyz')
+    expect(helpPanel).not.toHaveTextContent(/No specific file details were reported/i)
+  })
+
   it('supports adding more folders to an existing library and preserves Review duplicates route', async () => {
     const h = createHarness()
     h.setLibraryItems([makePhoto(1, 'existing.jpg')], [makeDoc(2, 'existing.txt')])

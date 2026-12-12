@@ -337,14 +337,25 @@ async function main() {
 
     // Verify Show all default (4 docs visible, personal note visible, Other vs Unknown distinct)
     const defaultCheck = await cdp1.evaluate(`(() => {
-      const text = document.body.innerText;
+      const details = document.querySelector('details.documents-filters');
+      if (details && !details.open) {
+        details.open = true;
+      }
+      const listText = document.querySelector('.documents-list')?.textContent ?? '';
       const clutterSelect = document.querySelector('[data-testid="documents-clutter-filter"]');
+      const purposeSelect = document.querySelector('[data-testid="documents-purpose-filter"]');
+      const purposeText = purposeSelect?.textContent ?? '';
+      const otherOpt = purposeSelect?.querySelector('option[value="other"]')?.textContent ?? '';
+      const unknownOpt = purposeSelect?.querySelector('option[value="unknown"]')?.textContent ?? '';
       return {
         clutterVal: clutterSelect?.value,
-        hasNote: text.includes('summer_note.txt'),
-        hasLicense: text.includes('LICENSE.txt'),
-        hasOther: text.includes('Other / No structured match'),
-        hasUnknown: text.includes('Unclassified / Needs text extraction or OCR')
+        hasNote: listText.includes('summer_note.txt'),
+        hasLicense: listText.includes('LICENSE.txt'),
+        hasOther:
+          purposeText.includes('Other / No structured match') && !otherOpt.includes('(0)'),
+        hasUnknown:
+          purposeText.includes('Unclassified / Needs text extraction or OCR') &&
+          !unknownOpt.includes('(0)')
       };
     })()`)
     if (

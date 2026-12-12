@@ -1,12 +1,15 @@
 import { posix } from 'node:path'
 import { XMLParser } from 'fast-xml-parser'
-import { unzipSync } from 'fflate'
+import { Unzip, UnzipInflate } from 'fflate'
 import { decodeTextBuffer } from './extractor'
 import { resolveOcrRuntimeAssets } from './ocr/assets'
 
 const MAX_WIDTH = 240
 const MAX_HEIGHT = 312
+const MAX_DOCX_ENTRIES = 2048
+const MAX_DOCX_XML_BYTES = 2 * 1024 * 1024
 const MAX_EMBEDDED_IMAGE_BYTES = 8 * 1024 * 1024
+const MAX_TOTAL_DOCX_PREVIEW_DECOMPRESSED_BYTES = 16 * 1024 * 1024
 const PNG_SIGNATURE = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])
 const DOCX_BODY = 'word/document.xml'
 const DOCX_RELATIONSHIPS = 'word/_rels/document.xml.rels'
@@ -81,21 +84,82 @@ function resolveDocxPicture(xml: Uint8Array, id: string): string | undefined {
   return DOCX_RASTER_MEDIA.test(path) ? path : undefined
 }
 
+class DocxPreviewLimitError extends Error {}
+
+function extractBoundedDocxEntries(
+  bytes: Buffer,
+  selectLimit: (entryName: string, state: { thumbnailName: string | undefined }) => number
+): Record<string, Uint8Array> {
+  const entries: Record<string, Uint8Array> = {}
+  const state = { thumbnailName: undefined as string | undefined }
+  let entryCount = 0
+  let totalDecompressed = 0
+
+  const unzip = new Unzip((file) => {
+    entryCount += 1
+    if (entryCount > MAX_DOCX_ENTRIES) {
+      throw new DocxPreviewLimitError('Too many DOCX entries')
+    }
+    const maxEntryBytes = selectLimit(file.name, state)
+    if (maxEntryBytes <= 0) {
+      return
+    }
+    const chunks: Uint8Array[] = []
+    let entryBytes = 0
+    file.ondata = (err, chunk, final) => {
+      if (err) throw err
+      if (chunk) {
+        entryBytes += chunk.length
+        totalDecompressed += chunk.length
+        if (entryBytes > maxEntryBytes) {
+          throw new DocxPreviewLimitError(`DOCX preview entry "${file.name}" exceeded byte cap`)
+        }
+        if (totalDecompressed > MAX_TOTAL_DOCX_PREVIEW_DECOMPRESSED_BYTES) {
+          throw new DocxPreviewLimitError('DOCX preview decompressed total exceeded byte cap')
+        }
+        chunks.push(chunk)
+      }
+      if (final) {
+        const merged = new Uint8Array(entryBytes)
+        let offset = 0
+        for (const c of chunks) {
+          merged.set(c, offset)
+          offset += c.length
+        }
+        entries[file.name] = merged
+      }
+    }
+    file.start()
+  })
+  unzip.register(UnzipInflate)
+  const PUSH_CHUNK_BYTES = 32 * 1024
+  const view = new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  for (let offset = 0; offset < view.length; offset += PUSH_CHUNK_BYTES) {
+    const end = Math.min(offset + PUSH_CHUNK_BYTES, view.length)
+    unzip.push(view.subarray(offset, end), end === view.length)
+  }
+  return entries
+}
+
 /** Prefers a saved cover, then a picture referenced near the start of the Word document. */
 export async function renderDocxPicture(bytes: Buffer): Promise<string | null> {
   let thumbnailName: string | undefined
-  let entryCount = 0
-  const pictures = unzipSync(bytes, {
-    filter: ({ name, originalSize }) => {
-      if (++entryCount > 2048) throw new Error('Too many DOCX entries')
-      if (originalSize <= 0 || originalSize > MAX_EMBEDDED_IMAGE_BYTES) return false
-      if (!thumbnailName && DOCX_THUMBNAIL.test(name)) {
+  let pictures: Record<string, Uint8Array>
+  try {
+    pictures = extractBoundedDocxEntries(bytes, (name, state) => {
+      if (!state.thumbnailName && DOCX_THUMBNAIL.test(name)) {
+        state.thumbnailName = name
         thumbnailName = name
-        return true
+        return MAX_EMBEDDED_IMAGE_BYTES
       }
-      return name === DOCX_BODY || name === DOCX_RELATIONSHIPS
-    }
-  })
+      if (name === DOCX_BODY || name === DOCX_RELATIONSHIPS) {
+        return MAX_DOCX_XML_BYTES
+      }
+      return 0
+    })
+  } catch {
+    return null
+  }
 
   const render = async (picture: Uint8Array): Promise<string | null> => {
     const input = Buffer.from(picture.buffer, picture.byteOffset, picture.byteLength)
@@ -115,15 +179,20 @@ export async function renderDocxPicture(bytes: Buffer): Promise<string | null> {
     }
   }
 
-  const cover = thumbnailName ? await render(pictures[thumbnailName]!) : null
+  const cover =
+    thumbnailName && pictures[thumbnailName] ? await render(pictures[thumbnailName]!) : null
   if (cover || !pictures[DOCX_BODY] || !pictures[DOCX_RELATIONSHIPS]) return cover
   const id = readDocxCoverReference(pictures[DOCX_BODY])
   const mediaName = id && resolveDocxPicture(pictures[DOCX_RELATIONSHIPS], id)
   if (!mediaName) return null
-  const media = unzipSync(bytes, {
-    filter: ({ name, originalSize }) =>
-      name === mediaName && originalSize > 0 && originalSize <= MAX_EMBEDDED_IMAGE_BYTES
-  })[mediaName]
+  let media: Uint8Array | undefined
+  try {
+    media = extractBoundedDocxEntries(bytes, (name) =>
+      name === mediaName ? MAX_EMBEDDED_IMAGE_BYTES : 0
+    )[mediaName]
+  } catch {
+    return null
+  }
   return media ? render(media) : null
 }
 
@@ -139,9 +208,10 @@ export async function renderPdfCover(bytes: Buffer): Promise<string> {
     disableStream: true,
     disableAutoFetch: true,
     useWorkerFetch: false,
+    isEvalSupported: false,
     maxImageSize: 8_000_000,
     verbosity: 0
-  })
+  } as Parameters<typeof getDocument>[0])
   try {
     const pdf = await task.promise
     const page = await pdf.getPage(1)

@@ -425,6 +425,9 @@ if (!app.requestSingleInstanceLock()) {
           ) {
             return true
           }
+          if ((await documentGalleryPreviewCoordinator?.releaseIdleWorker()) ?? false) {
+            return true
+          }
           return false
         } finally {
           releasingExternalIdle = false

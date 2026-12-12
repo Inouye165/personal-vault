@@ -18,7 +18,11 @@ import { strToU8, zipSync } from 'fflate'
 import sharp from 'sharp'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { CatalogDatabase } from '../../src/main/services/catalog/database'
-import { readTextCover, renderPdfCover } from '../../src/main/services/documents/gallery-preview'
+import {
+  readTextCover,
+  renderDocxPicture,
+  renderPdfCover
+} from '../../src/main/services/documents/gallery-preview'
 import { DocumentGalleryPreviewCoordinator } from '../../src/main/services/documents/gallery-preview-coordinator'
 import { openCatalogedDocument } from '../../src/main/services/documents/open-document'
 import { normalizePathForComparison } from '../../src/main/services/hashing/path-security'
@@ -978,4 +982,86 @@ describe('DocumentGalleryPreviewCoordinator', () => {
       }
     }
   )
+
+  it('R2-HIGH-1 & R2-HIGH-2. Rejects DOCX zip entries whose actual inflated bytes exceed cap despite spoofed originalSize, and aborts/awaits active text jobs during shutdown', async () => {
+    // Craft a ZIP containing an oversized PNG-prefixed thumbnail (9 MiB > 8 MiB cap) whose header originalSize is spoofed to 128 bytes
+    const oversizedPayload = Buffer.alloc(9 * 1024 * 1024, 0)
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]).copy(oversizedPayload, 0)
+    const realZip = Buffer.from(
+      zipSync({
+        'docProps/thumbnail.png': [oversizedPayload, { level: 9 }]
+      })
+    )
+    // Patch local file header (PK\x03\x04 + 22) and central directory header (PK\x01\x02 + 24) uncompressed sizes from 9 MiB to 128
+    const lfh = realZip.indexOf(Buffer.from([0x50, 0x4b, 0x03, 0x04]))
+    const cdh = realZip.indexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02]))
+    expect(lfh).toBeGreaterThanOrEqual(0)
+    expect(cdh).toBeGreaterThan(lfh)
+    realZip.writeUInt32LE(128, lfh + 22)
+    realZip.writeUInt32LE(128, cdh + 24)
+
+    // With unzipSync trusting originalSize, it inflates 9 MiB and hits sharp/passes invalid PNG or wastes memory;
+    // with streaming metered Unzip, it must abort/reject cleanly without calling sharp and return null.
+    const spySharp = vi.fn()
+    vi.doMock('sharp', () => ({ default: spySharp }))
+    await expect(renderDocxPicture(realZip)).resolves.toBeNull()
+    expect(spySharp).not.toHaveBeenCalled()
+    vi.doUnmock('sharp')
+
+    // Verify DocumentGalleryPreviewCoordinator.shutdown() aborts/awaits activeTextJobs before resolving
+    const dir = makeTempDir('pv-coord-shutdown-text-')
+    const rootDir = join(dir, 'root')
+    mkdirSync(rootDir)
+    const db = CatalogDatabase.open({ catalogPath: join(dir, 'catalog.db') })
+    dbsToClose.push(db)
+    db.registerSource(rootDir)
+
+    const txtPath = join(rootDir, 'stalled.txt')
+    const txtId = addDocumentFixture(
+      db,
+      rootDir,
+      txtPath,
+      'stalled.txt',
+      '.txt',
+      Buffer.from('Hello shutdown text')
+    )
+    let releaseOpen!: () => void
+    const openEntered = new Promise<void>((resolve) => {
+      releaseOpen = resolve
+    })
+    let finishRead!: () => void
+    const fsDeps = {
+      ...DEFAULT_SOURCE_READER_FS_DEPS,
+      open: (async (
+        targetPath: Parameters<typeof DEFAULT_SOURCE_READER_FS_DEPS.open>[0],
+        flags: string
+      ) => {
+        releaseOpen()
+        await new Promise<void>((resolve) => {
+          finishRead = resolve
+        })
+        return DEFAULT_SOURCE_READER_FS_DEPS.open(targetPath, flags)
+      }) as typeof DEFAULT_SOURCE_READER_FS_DEPS.open
+    }
+    const coord = new DocumentGalleryPreviewCoordinator({
+      catalog: db,
+      textReadTimeoutMs: 5_000,
+      fsDeps
+    })
+    const tilePromise = coord.getDocumentTile({ fileLocationId: txtId, requestId: 'text-shutdown' })
+    await openEntered
+    expect(coord.getDiagnostics().activeTextJobs).toBe(1)
+
+    let shutdownResolved = false
+    const shutdownPromise = coord.shutdown().then(() => {
+      shutdownResolved = true
+    })
+    await Promise.resolve()
+    // shutdown() must wait until in-flight activeTextJobs exit cleanly before resolving
+    expect(shutdownResolved).toBe(false)
+    finishRead()
+    await shutdownPromise
+    expect(coord.getDiagnostics().activeTextJobs).toBe(0)
+    await expect(tilePromise).resolves.toEqual({ image: null, text: null })
+  })
 })

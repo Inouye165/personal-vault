@@ -111,6 +111,8 @@ export class DocumentGalleryPreviewCoordinator {
   private activePdfReadAbort: AbortController | null = null
   private activeWorkerRender: ActiveWorkerRender | null = null
   private activeTextJobs = 0
+  private readonly activeTextPromises = new Set<Promise<void>>()
+  private readonly activeTextAborts = new Set<AbortController>()
   private orphanedReads = 0
 
   private worker: Worker | null = null
@@ -291,6 +293,9 @@ export class DocumentGalleryPreviewCoordinator {
     this.clearIdleTimer()
     this.activePdfReadAbort?.abort()
     this.activePdfReadAbort = null
+    for (const ctrl of this.activeTextAborts) {
+      ctrl.abort()
+    }
 
     if (this.activeWorkerRender) {
       clearTimeout(this.activeWorkerRender.timer)
@@ -319,7 +324,29 @@ export class DocumentGalleryPreviewCoordinator {
       void term.finally(() => this.terminatingWorkers.delete(term))
     }
 
-    await Promise.all([...this.terminatingWorkers])
+    await Promise.all([...this.terminatingWorkers, ...this.activeTextPromises])
+  }
+
+  public async releaseIdleWorker(): Promise<boolean> {
+    if (this.isShutdown || this.activePdfJob !== null || this.pdfQueue.length > 0) {
+      return false
+    }
+    if (!this.worker) {
+      return false
+    }
+    this.clearIdleTimer()
+    const w = this.worker
+    this.worker = null
+    this.detachWorkerListeners(w)
+    const term = w.terminate().catch(() => 0)
+    this.terminatingWorkers.add(term)
+    try {
+      await term
+    } finally {
+      this.terminatingWorkers.delete(term)
+      this.pumpPdfQueue()
+    }
+    return true
   }
 
   private getCached(key: string): GetDocumentTileResponse | null {
@@ -486,14 +513,18 @@ export class DocumentGalleryPreviewCoordinator {
       }
       next.state = 'running'
       this.activeTextJobs += 1
-      void this.runTextJob(next).finally(() => {
+      const p = this.runTextJob(next).finally(() => {
         this.activeTextJobs -= 1
+        this.activeTextPromises.delete(p)
         this.pumpTextQueue()
       })
+      this.activeTextPromises.add(p)
     }
   }
 
   private async runTextJob(job: SharedTileJob): Promise<void> {
+    const readAbort = new AbortController()
+    this.activeTextAborts.add(readAbort)
     try {
       if (this.isShutdown || job.abandoned || job.callers.size === 0) {
         this.settleJob(job, EMPTY_TILE, false)
@@ -501,7 +532,8 @@ export class DocumentGalleryPreviewCoordinator {
       }
       const fileRead = await this.readVerifiedDocumentBufferWithDeadline(
         job,
-        this.textReadTimeoutMs
+        this.textReadTimeoutMs,
+        readAbort
       )
       if (!fileRead.ok || this.isShutdown || job.abandoned || job.callers.size === 0) {
         this.settleJob(job, EMPTY_TILE, false)
@@ -518,11 +550,13 @@ export class DocumentGalleryPreviewCoordinator {
       this.settleJob(job, parsed.data, true)
     } catch {
       this.settleJob(job, EMPTY_TILE, false)
+    } finally {
+      this.activeTextAborts.delete(readAbort)
     }
   }
 
   private pumpPdfQueue(): void {
-    if (this.isShutdown || this.activePdfJob !== null) return
+    if (this.isShutdown || this.activePdfJob !== null || this.terminatingWorkers.size > 0) return
 
     while (this.pdfQueue.length > 0) {
       const next = this.pdfQueue.shift()!
@@ -718,7 +752,10 @@ export class DocumentGalleryPreviewCoordinator {
     if (shouldTerminate) {
       const term = worker.terminate().catch(() => 0)
       this.terminatingWorkers.add(term)
-      void term.finally(() => this.terminatingWorkers.delete(term))
+      void term.finally(() => {
+        this.terminatingWorkers.delete(term)
+        this.pumpPdfQueue()
+      })
     }
 
     this.settleJob(job, EMPTY_TILE, false)

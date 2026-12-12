@@ -52,20 +52,32 @@ export function SearchExceptionsHelp({
     const api = window.api
     setLoaded((prev) => ({ ...prev, loading: true, loadError: null }))
     try {
-      const [docRes, photoRes] = await Promise.all([
+      const [docRes, photoFailedRes, photoUnsupportedRes] = await Promise.all([
         includeDocuments && typeof api?.getDocumentSearchExceptions === 'function'
           ? api.getDocumentSearchExceptions({ limit: 100 })
           : Promise.resolve(null),
         includePhotos && typeof api?.getSemanticIndexJobItems === 'function'
           ? api.getSemanticIndexJobItems({ status: 'failed', page: 1, pageSize: 100 })
+          : Promise.resolve(null),
+        includePhotos && typeof api?.getSemanticIndexJobItems === 'function'
+          ? api.getSemanticIndexJobItems({ status: 'unsupported', page: 1, pageSize: 100 })
           : Promise.resolve(null)
       ])
+      const photoById = new Map<number, SemanticIndexJobItem>()
+      for (const item of photoFailedRes?.items ?? []) {
+        photoById.set(item.fileLocationId, item)
+      }
+      for (const item of photoUnsupportedRes?.items ?? []) {
+        if (!photoById.has(item.fileLocationId)) {
+          photoById.set(item.fileLocationId, item)
+        }
+      }
       setLoaded({
         loading: false,
         docItems: docRes?.items ?? [],
         docTotalCount: docRes?.totalCount ?? 0,
         docTruncated: docRes?.truncated ?? false,
-        photoItems: photoRes?.items ?? [],
+        photoItems: Array.from(photoById.values()),
         loadError: null
       })
     } catch (err) {
@@ -205,16 +217,23 @@ export function SearchExceptionsHelp({
                       <li key={item.fileLocationId} className="search-exceptions-item">
                         <div className="search-exceptions-item-head">
                           <strong className="search-exceptions-filename">{name}</strong>
-                          <span className="search-exceptions-tag">Photo couldn’t be indexed</span>
+                          <span className="search-exceptions-tag">
+                            {item.status === 'unsupported'
+                              ? 'Unsupported photo format'
+                              : 'Photo couldn’t be indexed'}
+                          </span>
                         </div>
                         <p className="search-exceptions-reason">
-                          {item.errorMessage
-                            ? 'Personal Vault couldn’t finish preparing this photo for Smart Search.'
-                            : 'The exact reason this photo couldn’t be prepared isn’t known.'}
+                          {item.status === 'unsupported'
+                            ? 'This file format isn’t supported for Smart Search yet.'
+                            : item.errorMessage
+                              ? 'Personal Vault couldn’t finish preparing this photo for Smart Search.'
+                              : 'The exact reason this photo couldn’t be prepared isn’t known.'}
                         </p>
                         <p className="search-exceptions-guidance">
-                          You can try Retry or continue to your library and filter photos by date or
-                          filename.
+                          {item.status === 'unsupported'
+                            ? 'You can still find this file by filename or open it in its regular app.'
+                            : 'You can try Retry or continue to your library and filter photos by date or filename.'}
                         </p>
                         {item.errorMessage && (
                           <details className="search-exceptions-details">

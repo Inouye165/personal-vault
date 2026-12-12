@@ -667,4 +667,133 @@ parentPort.on('message', (msg) => {
   it('keeps shared photo semantic model download size synchronized with the pinned manifest', () => {
     expect(PHOTO_SEMANTIC_MODEL_TOTAL_BYTES).toBe(SEMANTIC_MODEL_TOTAL_BYTES)
   })
+
+  it('R2-HIGH-4. Classifies unindexed extracted/OCR documents and truncated null-text documents accurately instead of returning unknown', () => {
+    const tempDir = mkdtempSync(join(tmpdir(), 'pv-doc-exceptions-'))
+    const docsDir = join(tempDir, 'docs')
+    mkdirSync(docsDir, { recursive: true })
+    const catalog = CatalogDatabase.open({ catalogPath: join(tempDir, 'catalog.db') })
+
+    try {
+      catalog.registerSource(docsDir)
+      const now = Date.now()
+      const rawDb = catalog.getRawDb()
+      const seedExt = (
+        fileName: string,
+        ext: string,
+        extStatus: string,
+        extText: string | null,
+        statusDetail: string | null
+      ) => {
+        const fp = join(docsDir, fileName)
+        const buf = Buffer.from(`placeholder-${fileName}`)
+        writeFileSync(fp, buf)
+        const st = statSync(fp)
+        const sha = sha256Hex(buf)
+        catalog.persistDiscoveryBatch(docsDir, [
+          {
+            originalPath: fp,
+            fileName,
+            extension: ext,
+            category: 'document',
+            byteSize: st.size,
+            birthtimeMs: st.birthtimeMs,
+            mtimeMs: st.mtimeMs,
+            discoveredAtMs: now
+          }
+        ])
+        const loc = catalog.getFileLocationByPath(fp)!
+        rawDb
+          .prepare(
+            `INSERT INTO hash_observations (file_location_id, discovery_observation_id, sha256, observed_byte_size, observed_mtime_ms, hashed_at_ms, is_active) VALUES (?, ?, ?, ?, ?, ?, 1)`
+          )
+          .run(loc.id, loc.discoveryObservationId, sha, st.size, st.mtimeMs ?? 0, now)
+        const rev = buildDocumentContentRevision({
+          discoveryObservationId: loc.discoveryObservationId,
+          byteSize: st.size,
+          filesystemMtimeMs: st.mtimeMs,
+          activeHash: sha
+        })
+        rawDb
+          .prepare(
+            `INSERT INTO document_extractions (
+               file_location_id, discovery_observation_id, content_sha256, observed_byte_size, observed_mtime_ms,
+               content_revision, recipe_version, extraction_status, status_detail, extracted_text, extracted_char_count,
+               ocr_candidate_page_count, is_current, extracted_at_ms
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 1, ?);`
+          )
+          .run(
+            loc.id,
+            loc.discoveryObservationId,
+            sha,
+            st.size,
+            st.mtimeMs,
+            rev,
+            DOCUMENT_EXTRACTION_RECIPE_VERSION,
+            extStatus,
+            statusDetail,
+            extText,
+            extText ? extText.length : 0,
+            now
+          )
+        return { loc, sha, st, rev }
+      }
+
+      seedExt(
+        'unindexed_native.txt',
+        '.txt',
+        'extracted',
+        'Extracted words waiting for semantic indexing',
+        null
+      )
+      const ocrSeed = seedExt('unindexed_ocr.pdf', '.pdf', 'no_text_ocr_required', null, null)
+      rawDb
+        .prepare(
+          `INSERT INTO document_ocr_extractions (
+             file_location_id, discovery_observation_id, content_sha256, observed_byte_size, observed_mtime_ms,
+             content_revision, recipe_version, ocr_model_id, ocr_model_manifest_sha256, ocr_language,
+             extraction_method, ocr_status, status_detail, extracted_text, extracted_char_count,
+             page_count, ocr_page_count, native_only_page_count, skipped_blank_page_count, mean_confidence,
+             truncated, truncation_reason, extracted_at_ms, is_current
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ocr_image_tesseract', 'extracted', NULL, ?, ?, 1, 1, 0, 0, 95, 0, NULL, ?, 1);`
+        )
+        .run(
+          ocrSeed.loc.id,
+          ocrSeed.loc.discoveryObservationId,
+          ocrSeed.sha,
+          ocrSeed.st.size,
+          ocrSeed.st.mtimeMs,
+          ocrSeed.rev,
+          DOCUMENT_OCR_RECIPE_VERSION,
+          OCR_MODEL_ID,
+          PINNED_OCR_MANIFEST_SHA256,
+          OCR_MODEL_LANGUAGE,
+          'OCR words waiting for semantic indexing',
+          39,
+          now
+        )
+      seedExt(
+        'zip_truncated.docx',
+        '.docx',
+        'truncated',
+        null,
+        'DOCX decompressed size exceeded limit'
+      )
+
+      const docSemRepo = catalog.getDocumentSemanticRepository()
+      const res = docSemRepo.getUnsearchableDocuments(undefined, 50)
+      const byName = new Map(res.items.map((item) => [item.fileName, item]))
+
+      expect(byName.get('unindexed_native.txt')?.reasonCode).toBe('not_prepared')
+      expect(byName.get('unindexed_ocr.pdf')?.reasonCode).toBe('not_prepared')
+      expect(byName.get('zip_truncated.docx')?.reasonCode).not.toBe('unknown')
+    } finally {
+      try {
+        catalog.close()
+      } catch {
+        // ignore
+      }
+      rmSync(tempDir, { recursive: true, force: true })
+    }
+  })
 })

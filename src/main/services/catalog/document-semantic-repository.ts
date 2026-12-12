@@ -1998,6 +1998,23 @@ export class DocumentSemanticRepository {
           plainReason = 'No readable words were found in this file or its images.'
           guidance = 'You can still find this file by its filename.'
           technicalDetail = ocrDetail ?? extDetail
+        } else if (
+          (ocrStatus === 'extracted' || ocrStatus === 'truncated') &&
+          row.ocr_text !== null
+        ) {
+          reasonCode = 'not_prepared'
+          recoverable = true
+          plainReason =
+            'Personal Vault read scanned text in this file, but hasn’t finished preparing it for Smart Search yet.'
+          guidance = 'Try Retry to prepare remaining files.'
+          technicalDetail = ocrDetail
+        } else if (ocrStatus === 'truncated') {
+          reasonCode = 'ocr_failed'
+          recoverable = true
+          plainReason =
+            'Reading scanned pages or embedded images in this file reached the safety limit before any text could be saved.'
+          guidance = 'You can still find this file by filename and open it in its regular app.'
+          technicalDetail = ocrDetail
         } else {
           reasonCode = 'unknown'
           recoverable = true
@@ -2011,6 +2028,23 @@ export class DocumentSemanticRepository {
         plainReason = 'This file hasn’t been prepared for content search yet.'
         guidance = 'Try Retry to prepare remaining files.'
         technicalDetail = null
+      } else if (
+        (extStatus === 'extracted' || extStatus === 'truncated') &&
+        row.ext_text !== null
+      ) {
+        reasonCode = 'not_prepared'
+        recoverable = true
+        plainReason =
+          'Personal Vault read text from this file, but hasn’t finished preparing it for Smart Search yet.'
+        guidance = 'Try Retry to prepare remaining files.'
+        technicalDetail = extDetail
+      } else if (extStatus === 'truncated') {
+        reasonCode = 'extraction_failed'
+        recoverable = false
+        plainReason =
+          'This document exceeded the content reading limit before searchable text could be extracted.'
+        guidance = 'You can still find this file by filename and open it in its regular app.'
+        technicalDetail = extDetail
       } else {
         reasonCode = 'unknown'
         recoverable = true

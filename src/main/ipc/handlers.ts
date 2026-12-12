@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
-import { existsSync, statSync } from 'node:fs'
+import { existsSync } from 'node:fs'
+import { lstat } from 'node:fs/promises'
 import { basename } from 'node:path'
 import { app, dialog, ipcMain, type BrowserWindow } from 'electron'
 import sharp from 'sharp'
@@ -1904,14 +1905,21 @@ export function registerIpcHandlers({
       return empty.data
     }
 
-    const st = statSync(selectedPath)
-    if (!st.isFile()) {
+    const MAX_QUERY_PHOTO_BYTES = 50 * 1024 * 1024
+    const st = await lstat(selectedPath).catch(() => null)
+    if (!st || st.isSymbolicLink() || !st.isFile()) {
       throw new Error('Please choose a valid image file.')
+    }
+    if (st.size <= 0 || st.size > MAX_QUERY_PHOTO_BYTES) {
+      throw new Error('Please choose an image file smaller than 50 MB.')
     }
 
     let previewDataUrl: string | null = null
     try {
-      const previewBuf = await sharp(selectedPath)
+      const previewBuf = await sharp(selectedPath, {
+        limitInputPixels: 16_000_000,
+        sequentialRead: true
+      })
         .rotate()
         .resize(200, 200, { fit: 'inside', withoutEnlargement: true })
         .jpeg({ quality: 80 })
