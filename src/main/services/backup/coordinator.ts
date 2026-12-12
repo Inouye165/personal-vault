@@ -305,65 +305,76 @@ export class BackupCoordinator {
     const refusedStagingDirs: string[] = []
     const stagingRoot = this.getStagingRoot()
 
-    if (!findSymlinkOrJunctionInChain(this.userDataDir)) {
-      const rootStat = lstatSync(stagingRoot, { throwIfNoEntry: false })
-      if (rootStat && !rootStat.isSymbolicLink() && rootStat.isDirectory()) {
-        const canonicalRoot = realpathSync(stagingRoot)
-        const preservedJobIds = new Set(
-          repo
-            .getResumableJobs()
-            .filter((j) => j.status === 'paused' || j.status === 'interrupted')
-            .map((j) => j.id)
-        )
+    try {
+      if (!findSymlinkOrJunctionInChain(this.userDataDir)) {
+        const rootStat = lstatSync(stagingRoot, { throwIfNoEntry: false })
+        if (rootStat && !rootStat.isSymbolicLink() && rootStat.isDirectory()) {
+          const canonicalRoot = realpathSync(stagingRoot)
+          const preservedJobIds = new Set(
+            repo
+              .getResumableJobs()
+              .filter((j) => j.status === 'paused' || j.status === 'interrupted')
+              .map((j) => j.id)
+          )
 
-        for (const entry of readdirSync(canonicalRoot, { withFileTypes: true })) {
-          if (entry.name === BACKUP_STAGING_ROOT_OWNER_FILE) continue
-          const entryPath = join(canonicalRoot, entry.name)
-          const entryStat = lstatSync(entryPath, { throwIfNoEntry: false })
-          if (!entryStat) continue
+          for (const entry of readdirSync(canonicalRoot, { withFileTypes: true })) {
+            if (entry.name === BACKUP_STAGING_ROOT_OWNER_FILE) continue
+            const entryPath = join(canonicalRoot, entry.name)
+            const entryStat = lstatSync(entryPath, { throwIfNoEntry: false })
+            if (!entryStat) continue
 
-          if (entryStat.isSymbolicLink()) {
-            const refused: StagingCleanupResult = {
-              status: 'refused',
-              jobId: entry.name,
-              expectedPath: entryPath,
-              recordedPath: null,
-              reason: 'symlink_or_junction_rejected',
-              diagnostic: `Refused orphan staging cleanup: "${entryPath}" is a symbolic link or directory junction`
+            if (entryStat.isSymbolicLink()) {
+              const refused: StagingCleanupResult = {
+                status: 'refused',
+                jobId: entry.name,
+                expectedPath: entryPath,
+                recordedPath: null,
+                reason: 'symlink_or_junction_rejected',
+                diagnostic: `Refused orphan staging cleanup: "${entryPath}" is a symbolic link or directory junction`
+              }
+              this.recordCleanupDiagnostic(refused)
+              refusedStagingDirs.push(entry.name)
+              continue
             }
-            this.recordCleanupDiagnostic(refused)
-            refusedStagingDirs.push(entry.name)
-            continue
-          }
 
-          if (!entryStat.isDirectory()) continue
+            if (!entryStat.isDirectory()) continue
 
-          const job = repo.getJob(entry.name)
-          if (
-            job &&
-            (job.status === 'paused' ||
-              job.status === 'interrupted' ||
-              job.status === 'capturing' ||
-              job.status === 'running')
-          ) {
-            preservedJobIds.add(job.id)
-            continue
-          }
+            const job = repo.getJob(entry.name)
+            if (
+              job &&
+              (job.status === 'paused' ||
+                job.status === 'interrupted' ||
+                job.status === 'capturing' ||
+                job.status === 'running')
+            ) {
+              preservedJobIds.add(job.id)
+              continue
+            }
 
-          const res = this.cleanupStagingDirSafe({
-            jobId: entry.name,
-            snapshotId: job?.snapshotId ?? null,
-            recordedStagingDir: job?.stagingDir ?? null,
-            activeOrPreservedJobIds: preservedJobIds,
-            allowOrphanManifestWithoutJobIdMatch: job === null
-          })
-          if (res.status === 'cleaned') {
-            cleanedStagingDirs.push(entry.name)
-          } else if (res.status === 'refused' || res.status === 'failed') {
-            refusedStagingDirs.push(entry.name)
+            const res = this.cleanupStagingDirSafe({
+              jobId: entry.name,
+              snapshotId: job?.snapshotId ?? null,
+              recordedStagingDir: job?.stagingDir ?? null,
+              activeOrPreservedJobIds: preservedJobIds,
+              allowOrphanManifestWithoutJobIdMatch: job === null
+            })
+            if (res.status === 'cleaned') {
+              cleanedStagingDirs.push(entry.name)
+            } else if (res.status === 'refused' || res.status === 'failed') {
+              refusedStagingDirs.push(entry.name)
+            }
           }
         }
       }
+    } catch (err) {
+      this.recordCleanupDiagnostic({
+        status: 'failed',
+        jobId: 'initialize',
+        expectedPath: stagingRoot,
+        recordedPath: null,
+        reason: 'io_error',
+        diagnostic: `Failed to scan staging root "${stagingRoot}" during initialize(): ${err instanceof Error ? err.message : String(err)}`
+      })
     }
 
     return { interruptedCount, cleanedStagingDirs, refusedStagingDirs }
@@ -756,6 +767,21 @@ export class BackupCoordinator {
     })
   }
 
+  private interruptActivePreparationJobIfNeeded(jobId: string | null): void {
+    if (!jobId) return
+    const repo = this.catalog.getBackupRepository()
+    const current = repo.getJob(jobId)
+    if (!current || (current.status !== 'capturing' && current.status !== 'running')) {
+      return
+    }
+    const interrupted = repo.transitionJobStateIfStatus(current.id, ['capturing', 'running'], {
+      status: 'interrupted'
+    })
+    if (interrupted) {
+      this.emitProgress(interrupted)
+    }
+  }
+
   private finalizePreparationAbort(
     op: ActiveOperation,
     job: BackupJobRecord
@@ -803,9 +829,13 @@ export class BackupCoordinator {
     }
 
     if (op.abortIntent === 'pause') {
-      if (current.status === 'capturing' || current.status === 'running') {
+      if (
+        current.status === 'capturing' ||
+        current.status === 'running' ||
+        current.status === 'interrupted'
+      ) {
         const paused =
-          repo.transitionJobStateIfStatus(current.id, ['capturing', 'running'], {
+          repo.transitionJobStateIfStatus(current.id, ['capturing', 'running', 'interrupted'], {
             status: 'paused',
             pauseReason: 'user_paused'
           }) ??
@@ -818,6 +848,7 @@ export class BackupCoordinator {
     }
 
     if (this.updateInstallPending) {
+      this.interruptActivePreparationJobIfNeeded(current.id)
       throw new Error(
         op.kind === 'start'
           ? 'Cannot start backup while an application update is installing'
@@ -889,6 +920,9 @@ export class BackupCoordinator {
       this.launchBackgroundJob(op, job, dest, null, options)
       return job
     } catch (err) {
+      if (!handedOff) {
+        this.interruptActivePreparationJobIfNeeded(op.jobId)
+      }
       caughtError = err
       throw err
     } finally {
@@ -973,6 +1007,7 @@ export class BackupCoordinator {
           (err.code === 'recovery_secret_required' ||
             err.code === 'wrong_recovery_secret' ||
             err.code === 'destination_unavailable' ||
+            err.code === 'destination_access_denied' ||
             err.code === 'restore_cancelled' ||
             err.code === 'backup_cancelled')
         ) {
@@ -1032,6 +1067,7 @@ export class BackupCoordinator {
           (err.code === 'recovery_secret_required' ||
             err.code === 'wrong_recovery_secret' ||
             err.code === 'destination_unavailable' ||
+            err.code === 'destination_access_denied' ||
             err.code === 'restore_cancelled' ||
             err.code === 'backup_cancelled')
         ) {
@@ -1097,7 +1133,24 @@ export class BackupCoordinator {
     if (pendingInProgressClear) {
       try {
         await pendingInProgressClear()
-      } catch {
+      } catch (err) {
+        if (
+          (err instanceof BackupSnapshotError || err instanceof BackupRestoreError) &&
+          (err.code === 'recovery_secret_required' ||
+            err.code === 'wrong_recovery_secret' ||
+            err.code === 'destination_unavailable' ||
+            err.code === 'destination_access_denied' ||
+            err.code === 'restore_cancelled' ||
+            err.code === 'backup_cancelled')
+        ) {
+          throw err
+        }
+        if (classifyBackupDestinationFsError(err) === 'destination_unavailable') {
+          throw new BackupSnapshotError(
+            'destination_unavailable',
+            err instanceof Error ? err.message : String(err)
+          )
+        }
         return null
       }
     }
@@ -1208,12 +1261,12 @@ export class BackupCoordinator {
           }
           if (
             (err instanceof BackupSnapshotError || err instanceof BackupRestoreError) &&
-            err.code === 'destination_unavailable'
+            (err.code === 'destination_unavailable' || err.code === 'destination_access_denied')
           ) {
             const paused = repo.updateJobState(job.id, {
               status: 'paused',
               pauseReason: 'destination_unavailable',
-              errorCode: 'destination_unavailable',
+              errorCode: err.code,
               errorMessage: err.message
             })
             this.emitProgress(paused)
@@ -1282,8 +1335,9 @@ export class BackupCoordinator {
 
       const stagingDir = job.stagingDir ?? this.getJobStagingDir(job.id)
       const { sourceRoots, vaultRoots } = this.getSourceAndVaultRoots()
+      let verifiedStaging: Awaited<ReturnType<typeof verifyCapturedStagingIntegrity>>
       try {
-        const verifiedStaging = await verifyCapturedStagingIntegrity({
+        verifiedStaging = await verifyCapturedStagingIntegrity({
           jobId: job.id,
           snapshotId: job.snapshotId,
           stagingDir,
@@ -1292,35 +1346,6 @@ export class BackupCoordinator {
           vaultRoots,
           signal: op.abortController.signal
         })
-
-        const abortedAfterVerify = this.finalizePreparationAbort(op, job)
-        if (abortedAfterVerify) {
-          this.releaseOperation(op, { type: 'resolve', value: abortedAfterVerify })
-          return abortedAfterVerify
-        }
-
-        const runningJob = repo.transitionJobStateIfStatus(job.id, ['paused', 'interrupted'], {
-          status: 'running',
-          pauseReason: null,
-          errorCode: null,
-          errorMessage: null
-        })
-        if (!runningJob) {
-          const current = repo.getJob(job.id) ?? job
-          this.releaseOperation(op, { type: 'resolve', value: current })
-          return current
-        }
-
-        await options?.coordinatorHooks?.onBeforeLaunchTransfer?.(runningJob)
-        const abortedAtLaunch = this.finalizePreparationAbort(op, runningJob)
-        if (abortedAtLaunch) {
-          this.releaseOperation(op, { type: 'resolve', value: abortedAtLaunch })
-          return abortedAtLaunch
-        }
-
-        handedOff = true
-        this.launchBackgroundJob(op, runningJob, dest, verifiedStaging, options)
-        return runningJob
       } catch (err) {
         const abortedInVerifyCatch = this.finalizePreparationAbort(op, job)
         if (abortedInVerifyCatch) {
@@ -1381,7 +1406,39 @@ export class BackupCoordinator {
         this.launchBackgroundJob(op, replacement, dest, null, options)
         return replacement
       }
+
+      const abortedAfterVerify = this.finalizePreparationAbort(op, job)
+      if (abortedAfterVerify) {
+        this.releaseOperation(op, { type: 'resolve', value: abortedAfterVerify })
+        return abortedAfterVerify
+      }
+
+      const runningJob = repo.transitionJobStateIfStatus(job.id, ['paused', 'interrupted'], {
+        status: 'running',
+        pauseReason: null,
+        errorCode: null,
+        errorMessage: null
+      })
+      if (!runningJob) {
+        const current = repo.getJob(job.id) ?? job
+        this.releaseOperation(op, { type: 'resolve', value: current })
+        return current
+      }
+
+      await options?.coordinatorHooks?.onBeforeLaunchTransfer?.(runningJob)
+      const abortedAtLaunch = this.finalizePreparationAbort(op, runningJob)
+      if (abortedAtLaunch) {
+        this.releaseOperation(op, { type: 'resolve', value: abortedAtLaunch })
+        return abortedAtLaunch
+      }
+
+      handedOff = true
+      this.launchBackgroundJob(op, runningJob, dest, verifiedStaging, options)
+      return runningJob
     } catch (err) {
+      if (!handedOff) {
+        this.interruptActivePreparationJobIfNeeded(op.jobId)
+      }
       caughtError = err
       throw err
     } finally {
@@ -1511,6 +1568,9 @@ export class BackupCoordinator {
             transferredBytes
           })
           this.emitProgress(progress)
+        },
+        onCleanupDiagnostic: (cleanupResult: StagingCleanupResult) => {
+          this.recordCleanupDiagnostic(cleanupResult)
         }
       }
 
@@ -1563,6 +1623,7 @@ export class BackupCoordinator {
         })
         const cancelled = repo.updateJobState(initialJob.id, {
           status: 'cancelled',
+          pauseReason: null,
           errorCode: 'backup_cancelled',
           errorMessage: 'Backup cancelled by user',
           completedAtMs: Date.now()
@@ -1731,5 +1792,6 @@ export class BackupCoordinator {
         // ignore shutdown errors from interrupted backup
       }
     }
+    this.secretCache.clear()
   }
 }

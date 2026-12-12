@@ -2847,4 +2847,266 @@ describe('Stage 8B Slice 3: Google Drive Transport (Mocked Drive API v3)', () =>
     expect(sha256Hex(readFileSync(restoredFile))).toBe(fx.payloadSha256)
     await coordinator2.shutdown()
   })
+
+  it('pauses retryably on 401 destination_access_denied during crash reconciliation after staging removal and reconciles on reconnect', async () => {
+    const fx = await createDriveFixture()
+    cleanups.push(() => {
+      try {
+        fx.catalog.close()
+      } catch {
+        // ignore
+      }
+      rmSync(fx.rootDir, { recursive: true, force: true })
+    })
+
+    const mockDrive = new MockGoogleDriveServer()
+    const baseFetch = mockDrive.createFetch()
+    const coordinator1 = new BackupCoordinator({
+      catalog: fx.catalog,
+      userDataDir: fx.userDataDir,
+      appVersion: '0.1.0-test',
+      recoverySecret: TEST_SECRET,
+      kdfParams: TEST_KDF_PARAMS,
+      googleDrive: {
+        rootFolderId: mockDrive.rootFolderId,
+        getAccessToken: () => 'mock-access-token',
+        fetchFn: baseFetch,
+        apiBaseUrl: 'https://mock-drive.local/drive/v3',
+        uploadBaseUrl: 'https://mock-drive.local/upload/drive/v3',
+        uploadChunkSizeBytes: DRIVE_RESUMABLE_CHUNK_ALIGN_BYTES,
+        resumableThresholdBytes: 16 * 1024,
+        retryDelaysMs: [5, 10]
+      }
+    })
+    await coordinator1.initialize()
+
+    const dest = coordinator1.configureDestination({
+      name: 'Drive Auth Reconcile Dest',
+      kind: 'google_drive',
+      targetPath: mockDrive.rootFolderId,
+      encryptionMode: 'aes-256-gcm-v1'
+    })
+
+    const snapId = 'snap-drive-401-reconcile'
+    const started = await coordinator1.startBackup(dest.id, { snapshotId: snapId })
+    const finished = await coordinator1.waitForCompletion()
+    expect(finished?.status).toBe('completed')
+    // Staging was already removed upon completion
+    expect(existsSync(started.stagingDir!)).toBe(false)
+    await coordinator1.shutdown()
+
+    // Simulate crash BEFORE SQLite committed completion, while Drive token subsequently expires (401)
+    fx.catalog
+      .getRawDb()
+      .prepare(
+        `UPDATE backup_jobs
+         SET status = 'interrupted',
+             verification_scope = NULL,
+             manifest_sha256 = NULL,
+             completed_at_ms = NULL
+         WHERE id = ?`
+      )
+      .run(started.id)
+    fx.catalog
+      .getRawDb()
+      .prepare(
+        `UPDATE backup_destinations
+         SET last_verified_snapshot_id = NULL,
+             last_verified_at_ms = NULL
+         WHERE id = ?`
+      )
+      .run(dest.id)
+
+    let authExpired = true
+    const authRevokedFetch: typeof fetch = async (input, init) => {
+      if (authExpired) {
+        return new Response(
+          JSON.stringify({ error: { code: 401, message: 'Invalid Credentials' } }),
+          {
+            status: 401,
+            headers: { 'Content-Type': 'application/json' }
+          }
+        )
+      }
+      return baseFetch(input, init)
+    }
+
+    const coordinator2 = new BackupCoordinator({
+      catalog: fx.catalog,
+      userDataDir: fx.userDataDir,
+      appVersion: '0.1.0-test',
+      recoverySecret: TEST_SECRET,
+      kdfParams: TEST_KDF_PARAMS,
+      googleDrive: {
+        rootFolderId: mockDrive.rootFolderId,
+        getAccessToken: () => 'expired-token',
+        fetchFn: authRevokedFetch,
+        apiBaseUrl: 'https://mock-drive.local/drive/v3',
+        uploadBaseUrl: 'https://mock-drive.local/upload/drive/v3',
+        uploadChunkSizeBytes: DRIVE_RESUMABLE_CHUNK_ALIGN_BYTES,
+        resumableThresholdBytes: 16 * 1024,
+        retryDelaysMs: [5, 10]
+      }
+    })
+    await coordinator2.initialize()
+
+    const pausedOn401 = await coordinator2.resumeBackup(started.id)
+    expect(pausedOn401.id).toBe(started.id)
+    expect(pausedOn401.status).toBe('paused')
+    expect(pausedOn401.errorCode).toBe('destination_access_denied')
+    expect(fx.catalog.getBackupRepository().listJobs({ destinationId: dest.id }).total).toBe(1)
+
+    // Reconnect and resume again -> reconciles the SAME job and snapshot without creating duplicates
+    authExpired = false
+    const reconciled = await coordinator2.resumeBackup(started.id)
+    expect(reconciled.id).toBe(started.id)
+    expect(reconciled.status).toBe('completed')
+    expect(reconciled.snapshotId).toBe(snapId)
+    expect(fx.catalog.getBackupRepository().listJobs({ destinationId: dest.id }).total).toBe(1)
+    await coordinator2.shutdown()
+  })
+
+  it('refuses plaintext downgrade during Google Drive reconciliation for an encrypted destination', async () => {
+    const fx = await createDriveFixture()
+    cleanups.push(() => {
+      try {
+        fx.catalog.close()
+      } catch {
+        // ignore
+      }
+      rmSync(fx.rootDir, { recursive: true, force: true })
+    })
+
+    const mockDrive = new MockGoogleDriveServer()
+    const baseFetch = mockDrive.createFetch()
+    const coordinator = new BackupCoordinator({
+      catalog: fx.catalog,
+      userDataDir: fx.userDataDir,
+      appVersion: '0.1.0-test',
+      recoverySecret: TEST_SECRET,
+      kdfParams: TEST_KDF_PARAMS,
+      googleDrive: {
+        rootFolderId: mockDrive.rootFolderId,
+        getAccessToken: () => 'mock-access-token',
+        fetchFn: baseFetch,
+        apiBaseUrl: 'https://mock-drive.local/drive/v3',
+        uploadBaseUrl: 'https://mock-drive.local/upload/drive/v3',
+        uploadChunkSizeBytes: DRIVE_RESUMABLE_CHUNK_ALIGN_BYTES,
+        resumableThresholdBytes: 16 * 1024,
+        retryDelaysMs: [5, 10]
+      }
+    })
+    await coordinator.initialize()
+
+    // Create an encrypted destination while uploading a synthetic plaintext (encryptionMode: 'none')
+    // snapshot tree onto Drive to simulate a malicious or misconfigured plaintext downgrade attempt.
+    const encDest = coordinator.configureDestination({
+      name: 'Drive Anti-Downgrade Dest',
+      kind: 'google_drive',
+      targetPath: mockDrive.rootFolderId,
+      encryptionMode: 'aes-256-gcm-v1'
+    })
+    const snapId = 'snap-drive-downgrade-check'
+    const repoId = randomUUID()
+    const snapshotsFolderId = 'drive-snapshots-folder'
+    const snapFolderId = 'drive-snap-downgrade-folder'
+    mockDrive.files.set('drive-repo-plain', {
+      id: 'drive-repo-plain',
+      name: 'repository.json',
+      mimeType: 'application/json',
+      parents: [mockDrive.rootFolderId],
+      bytes: Buffer.from(
+        JSON.stringify({
+          formatVersion: 1,
+          schema: 'pv_backup_repo_v1',
+          repositoryId: repoId,
+          createdAtMs: Date.now(),
+          encryptionMode: 'none',
+          kdfParams: null
+        }),
+        'utf8'
+      ),
+      trashed: false
+    })
+    mockDrive.files.set(snapshotsFolderId, {
+      id: snapshotsFolderId,
+      name: 'snapshots',
+      mimeType: DRIVE_FOLDER_MIME,
+      parents: [mockDrive.rootFolderId],
+      bytes: Buffer.alloc(0),
+      trashed: false
+    })
+    mockDrive.files.set(snapFolderId, {
+      id: snapFolderId,
+      name: snapId,
+      mimeType: DRIVE_FOLDER_MIME,
+      parents: [snapshotsFolderId],
+      bytes: Buffer.alloc(0),
+      trashed: false
+    })
+    const plainSnapshotJson = JSON.stringify({
+      formatVersion: 1,
+      schema: 'pv_backup_snapshot_v1',
+      repositoryId: repoId,
+      snapshotId: snapId,
+      parentSnapshotId: null,
+      createdAtMs: Date.now(),
+      completedAtMs: Date.now(),
+      appVersion: '0.1.0-test',
+      vault: null,
+      catalogFile: { logicalBytes: 0, sha256: sha256Hex(''), chunks: [] },
+      annotationState: null,
+      vaultFiles: [],
+      stats: { totalObjectCount: 0, totalLogicalBytes: 0, totalStoredBytes: 0 }
+    })
+    mockDrive.files.set('drive-plain-manifest', {
+      id: 'drive-plain-manifest',
+      name: 'snapshot.json',
+      mimeType: 'application/json',
+      parents: [snapFolderId],
+      bytes: Buffer.from(plainSnapshotJson, 'utf8'),
+      trashed: false
+    })
+    mockDrive.files.set('drive-plain-complete', {
+      id: 'drive-plain-complete',
+      name: 'complete.json',
+      mimeType: 'application/json',
+      parents: [snapFolderId],
+      bytes: Buffer.from(
+        JSON.stringify({
+          formatVersion: 1,
+          schema: 'pv_backup_complete_v1',
+          repositoryId: repoId,
+          snapshotId: snapId,
+          completedAtMs: Date.now(),
+          verificationScope: 'full_readback',
+          encryptionMode: 'none',
+          manifestObjectId: null,
+          manifestSha256: sha256Hex(plainSnapshotJson),
+          totalObjectCount: 0,
+          totalLogicalBytes: 0,
+          totalStoredBytes: 0
+        }),
+        'utf8'
+      ),
+      trashed: false
+    })
+
+    const repo = fx.catalog.getBackupRepository()
+    const createdJob = repo.createJob({
+      id: randomUUID(),
+      destinationId: encDest.id,
+      snapshotId: snapId,
+      repositoryId: repoId,
+      status: 'interrupted',
+      stagingDir: null,
+      startedAtMs: Date.now()
+    })
+
+    await coordinator.resumeBackup(createdJob.id)
+    const afterResume = (await coordinator.waitForCompletion()) ?? coordinator.getJob(createdJob.id)
+    // Must refuse to adopt plaintext remote snapshot as encrypted completion
+    expect(afterResume?.status).not.toBe('completed')
+    await coordinator.shutdown()
+  })
 })

@@ -30,6 +30,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { AnnotationJournal } from '../../src/main/services/annotations/journal'
 import { BackupCoordinator } from '../../src/main/services/backup/coordinator'
+import { BackupSnapshotError } from '../../src/main/services/backup/errors'
 import { inspectRecoveryPointStatus } from '../../src/main/services/backup/engine'
 import { restoreRecoveryPointToIsolatedProfile } from '../../src/main/services/backup/restore'
 import {
@@ -38,7 +39,8 @@ import {
   BACKUP_SNAPSHOT_ENCRYPTED_MANIFEST_FILE,
   BACKUP_SNAPSHOT_IN_PROGRESS_FILE,
   BACKUP_SNAPSHOT_MANIFEST_FILE,
-  BACKUP_SNAPSHOTS_DIR
+  BACKUP_SNAPSHOTS_DIR,
+  LocalFsTransport
 } from '../../src/main/services/backup/transport'
 import type { BackupEncryptionKdfParams } from '../../src/shared/validation/backup-schemas'
 import { CatalogDatabase } from '../../src/main/services/catalog/database'
@@ -834,5 +836,41 @@ describe('AUD-03 — Interrupted Encrypted & Unencrypted Backup Reconciliation',
     expect(reconciled2.status).toBe('completed')
     expect(existsSync(inProg2)).toBe(false)
     await c2.shutdown()
+  })
+
+  it('rethrows destination_unavailable in LocalFsTransport.readSnapshotInProgressMarker on transport I/O disconnect', async () => {
+    const rootDir = mkdtempSync(join(tmpdir(), 'pv-aud03-transport-'))
+    cleanups.push(() => rmSync(rootDir, { recursive: true, force: true }))
+    const snapId = 'snap-disconnect-marker'
+    const snapDir = join(rootDir, BACKUP_SNAPSHOTS_DIR, snapId)
+    mkdirSync(snapDir, { recursive: true })
+    writeFileSync(
+      join(snapDir, BACKUP_SNAPSHOT_IN_PROGRESS_FILE),
+      JSON.stringify({
+        formatVersion: 1,
+        schema: 'pv_backup_in_progress_v1',
+        jobId: randomUUID(),
+        snapshotId: snapId,
+        repositoryId: randomUUID(),
+        startedAtMs: Date.now()
+      }),
+      'utf8'
+    )
+
+    const transport = new LocalFsTransport({ repositoryDir: rootDir })
+    // Simulate volume disconnect / I/O error during readPacedFile
+    ;(
+      transport as unknown as {
+        readPacedFile: () => Promise<Buffer>
+      }
+    ).readPacedFile = async () => {
+      const ioErr = Object.assign(new Error('ENODEV: no such device'), { code: 'ENODEV' })
+      throw new BackupSnapshotError('destination_unavailable', ioErr.message)
+    }
+
+    await expect(transport.readSnapshotInProgressMarker(snapId)).rejects.toMatchObject({
+      name: 'BackupSnapshotError',
+      code: 'destination_unavailable'
+    })
   })
 })

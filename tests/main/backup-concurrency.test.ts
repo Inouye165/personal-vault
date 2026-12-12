@@ -891,4 +891,216 @@ describe('AUD-02 — Backup Coordinator Concurrency, Ownership & Cancellation Ra
 
     await coord.shutdown()
   })
+
+  it('13. Update-install pending or throw in onBeforeLaunchTransfer never strands a job in capturing/running', async () => {
+    const fx = await createConcurrencyFixture()
+    const coord = new BackupCoordinator({
+      catalog: fx.catalog,
+      userDataDir: fx.userDataDir,
+      appVersion: '0.1.0-test'
+    })
+    cleanups.push(async () => {
+      await coord.shutdown().catch(() => {})
+      try {
+        fx.catalog.close()
+      } catch {
+        // ignore
+      }
+      rmSync(fx.rootDir, { recursive: true, force: true })
+    })
+    coord.initialize()
+
+    const dest = coord.configureDestination({
+      name: 'Launch Boundary Dest',
+      kind: 'local_fs',
+      targetPath: fx.backupDirA,
+      encryptionMode: 'none'
+    })
+
+    // 13a. setUpdateInstallPending(true) during startBackup's onBeforeLaunchTransfer
+    await expect(
+      coord.startBackup(dest.id, {
+        snapshotId: 'snap-update-start-race',
+        coordinatorHooks: {
+          onBeforeLaunchTransfer: () => {
+            coord.setUpdateInstallPending(true)
+          }
+        }
+      })
+    ).rejects.toThrow(/update is installing/i)
+
+    const jobsAfterStart = fx.catalog.getBackupRepository().listJobs({ destinationId: dest.id })
+    expect(jobsAfterStart.items).toHaveLength(1)
+    expect(jobsAfterStart.items[0]!.status).toBe('interrupted')
+    coord.setUpdateInstallPending(false)
+
+    // 13b. setUpdateInstallPending(true) during replacement job onBeforeLaunchTransfer -> replacement must become interrupted (never stranded in capturing)
+    await expect(
+      coord.resumeBackup(jobsAfterStart.items[0]!.id, {
+        coordinatorHooks: {
+          onBeforeLaunchTransfer: () => {
+            coord.setUpdateInstallPending(true)
+          }
+        }
+      })
+    ).rejects.toThrow(/update is installing/i)
+
+    const jobsAfter13b = fx.catalog.getBackupRepository().listJobs({ destinationId: dest.id })
+    expect(jobsAfter13b.items).toHaveLength(2)
+    expect(coord.getJob(jobsAfterStart.items[0]!.id)?.status).toBe('abandoned')
+    const replacementJob = jobsAfter13b.items.find((j) => j.id !== jobsAfterStart.items[0]!.id)!
+    expect(replacementJob.status).toBe('interrupted')
+    coord.setUpdateInstallPending(false)
+
+    // Seed repository.json before creating a paused job so pausing before transfer leaves a valid repository dir
+    await coord.startBackup(dest.id, { snapshotId: 'snap-launch-seed' })
+    const seeded13 = await coord.waitForCompletion()
+    expect(seeded13?.status).toBe('completed')
+
+    // Create a paused job WITH verified staging so resumeBackup hits the 'running' transition before onBeforeLaunchTransfer
+    const pauseDeferred = createDeferred()
+    const stagedJob = await coord.startBackup(dest.id, {
+      snapshotId: 'snap-staged-launch-race',
+      hooks: {
+        onAfterSnapshotCapture: async () => {
+          coord.pauseBackup(stagedJob.id)
+          await pauseDeferred.promise
+        }
+      }
+    })
+    pauseDeferred.resolve()
+    const pausedStaged = await coord.waitForCompletion()
+    expect(pausedStaged?.status).toBe('paused')
+
+    // 13c. setUpdateInstallPending(true) after 'running' transition -> reverts to interrupted, 0 launches
+    let launchCount13c = 0
+    await expect(
+      coord.resumeBackup(stagedJob.id, {
+        coordinatorHooks: {
+          onBeforeLaunchTransfer: () => {
+            coord.setUpdateInstallPending(true)
+          }
+        },
+        hooks: {
+          onAfterSnapshotCapture: () => {
+            launchCount13c += 1
+          }
+        }
+      })
+    ).rejects.toThrow(/update is installing/i)
+
+    expect(launchCount13c).toBe(0)
+    expect(coord.getJob(stagedJob.id)?.status).toBe('interrupted')
+    coord.setUpdateInstallPending(false)
+
+    // 13d. Unexpected throw inside onBeforeLaunchTransfer after 'running' transition -> reverts to interrupted, not abandoned
+    let launchCount13d = 0
+    await expect(
+      coord.resumeBackup(stagedJob.id, {
+        coordinatorHooks: {
+          onBeforeLaunchTransfer: () => {
+            throw new Error('Synthetic preparation crash before worker launch')
+          }
+        },
+        hooks: {
+          onAfterSnapshotCapture: () => {
+            launchCount13d += 1
+          }
+        }
+      })
+    ).rejects.toThrow(/Synthetic preparation crash/i)
+
+    expect(launchCount13d).toBe(0)
+    expect(coord.getJob(stagedJob.id)?.status).toBe('interrupted')
+
+    // Ownership released & staged job still completes cleanly on retry
+    const completed = await coord.resumeBackup(stagedJob.id)
+    const finalJob = (await coord.waitForCompletion()) ?? coord.getJob(completed.id)
+    expect(finalJob?.errorMessage).toBeNull()
+    expect(finalJob?.id).toBe(stagedJob.id)
+    expect(finalJob?.status).toBe('completed')
+
+    await coord.shutdown()
+  })
+
+  it('14. pauseBackup during preparation of an interrupted job transitions cleanly to paused', async () => {
+    const fx = await createConcurrencyFixture()
+    const coord = new BackupCoordinator({
+      catalog: fx.catalog,
+      userDataDir: fx.userDataDir,
+      appVersion: '0.1.0-test'
+    })
+    cleanups.push(async () => {
+      await coord.shutdown().catch(() => {})
+      try {
+        fx.catalog.close()
+      } catch {
+        // ignore
+      }
+      rmSync(fx.rootDir, { recursive: true, force: true })
+    })
+    coord.initialize()
+
+    const dest = coord.configureDestination({
+      name: 'Interrupted Pause Dest',
+      kind: 'local_fs',
+      targetPath: fx.backupDirA,
+      encryptionMode: 'none'
+    })
+
+    // Seed repository.json first so pausing before transfer does not leave a non-empty repo without repository.json
+    await coord.startBackup(dest.id, { snapshotId: 'snap-int-pause-seed' })
+    const seeded = await coord.waitForCompletion()
+    expect(seeded?.status).toBe('completed')
+
+    const pauseCapture = createDeferred()
+    const first = await coord.startBackup(dest.id, {
+      snapshotId: 'snap-int-pause',
+      hooks: {
+        onAfterSnapshotCapture: async () => {
+          coord.pauseBackup(first.id)
+          await pauseCapture.promise
+        }
+      }
+    })
+    pauseCapture.resolve()
+    const paused = await coord.waitForCompletion()
+    expect(paused?.status).toBe('paused')
+
+    // Force status to interrupted (simulating crash recovery)
+    fx.catalog
+      .getRawDb()
+      .prepare("UPDATE backup_jobs SET status = 'interrupted' WHERE id = ?")
+      .run(first.id)
+
+    const reconcileStarted = createDeferred()
+    const releaseReconcile = createDeferred()
+    let relaunches = 0
+
+    const resumePromise = coord.resumeBackup(first.id, {
+      coordinatorHooks: {
+        onBeforeReconcile: async () => {
+          reconcileStarted.resolve()
+          await releaseReconcile.promise
+        }
+      },
+      hooks: {
+        onAfterSnapshotCapture: () => {
+          relaunches += 1
+        }
+      }
+    })
+
+    await reconcileStarted.promise
+    expect(coord.pauseBackup(first.id)).toBe(true)
+    releaseReconcile.resolve()
+
+    const outcome = await resumePromise
+    expect(outcome.status).toBe('paused')
+    expect(outcome.pauseReason).toBe('user_paused')
+    expect(coord.getJob(first.id)?.status).toBe('paused')
+    expect(relaunches).toBe(0)
+
+    await coord.shutdown()
+  })
 })

@@ -430,4 +430,95 @@ describe('AUD-06 — BackupRestorePanel pause & cancel action acknowledgements',
     expect(screen.queryByTestId('backup-action-feedback')).not.toBeInTheDocument()
     expect(screen.getByText('Backup completed successfully')).toBeInTheDocument()
   })
+
+  it('9b. Syncs activeJob from getBackupJob fallback and clears transient requested banner on onBackupProgress completion', async () => {
+    const runningJob = makeJob({ id: 'job-fallback-1', status: 'running' })
+    const completedJob = makeJob({
+      id: 'job-fallback-1',
+      status: 'completed',
+      completedObjectCount: 10,
+      completedAtMs: 5000
+    })
+
+    // Simulate listBackupJobs / getActiveBackupJob lagging behind getBackupJob on fallback
+    const listBackupJobs = vi
+      .fn()
+      .mockResolvedValue({ items: [runningJob], total: 1, limit: 25, offset: 0 })
+    const getActiveBackupJob = vi.fn().mockResolvedValue(runningJob)
+    const cancelBackup = vi.fn().mockResolvedValue({ accepted: false, jobId: 'job-fallback-1' })
+
+    Object.defineProperty(window, 'api', {
+      configurable: true,
+      value: {
+        listBackupDestinations: vi.fn().mockResolvedValue([destA]),
+        listBackupJobs,
+        getActiveBackupJob,
+        getBackupJob: vi.fn().mockResolvedValue(completedJob),
+        onBackupProgress: vi.fn().mockReturnValue(() => {}),
+        listRecoveryPoints: vi.fn().mockResolvedValue({
+          backupRepoDir: 'E:\\BackupA',
+          repositoryId: 'repo-a',
+          recoveryPoints: []
+        }),
+        cancelBackup
+      }
+    })
+
+    render(<BackupRestorePanel />)
+    const cancelBtn = (await screen.findAllByRole('button', { name: /Cancel/i }))[0]!
+    fireEvent.click(cancelBtn)
+
+    await screen.findByText(/Could not cancel because the backup already finished\./i)
+    // Summary card must reflect completed (not stuck on activeJob = running!)
+    expect(screen.getByText('Backup completed successfully')).toBeInTheDocument()
+
+    // Now test clearing transient "Pause requested..." notice when onBackupProgress transitions job to paused
+    cleanup()
+    const runningJob2 = makeJob({ id: 'job-transient-1', status: 'running' })
+    const pausedJob2 = makeJob({
+      id: 'job-transient-1',
+      status: 'paused',
+      pauseReason: 'user_paused'
+    })
+    let progressCb: ((event: BackupProgressEvent) => void) | null = null
+    const listJobs2 = vi
+      .fn()
+      .mockResolvedValue({ items: [runningJob2], total: 1, limit: 25, offset: 0 })
+    const getActive2 = vi.fn().mockResolvedValue(runningJob2)
+
+    Object.defineProperty(window, 'api', {
+      configurable: true,
+      value: {
+        listBackupDestinations: vi.fn().mockResolvedValue([destA]),
+        listBackupJobs: listJobs2,
+        getActiveBackupJob: getActive2,
+        getBackupJob: vi.fn().mockResolvedValue(runningJob2),
+        onBackupProgress: vi.fn((cb: (event: BackupProgressEvent) => void) => {
+          progressCb = cb
+          return () => {}
+        }),
+        listRecoveryPoints: vi.fn().mockResolvedValue({
+          backupRepoDir: 'E:\\BackupA',
+          repositoryId: 'repo-a',
+          recoveryPoints: []
+        }),
+        pauseBackup: vi.fn().mockResolvedValue({ accepted: true, jobId: 'job-transient-1' })
+      }
+    })
+
+    render(<BackupRestorePanel />)
+    const pauseBtn2 = (await screen.findAllByRole('button', { name: /Pause/i }))[0]!
+    fireEvent.click(pauseBtn2)
+
+    await screen.findByText(/Pause requested\. Waiting for the current step/i)
+
+    listJobs2.mockResolvedValue({ items: [pausedJob2], total: 1, limit: 25, offset: 0 })
+    getActive2.mockResolvedValue(null)
+    await act(async () => {
+      progressCb?.({ job: pausedJob2 })
+    })
+
+    await screen.findByText('Backup paused')
+    expect(screen.queryByTestId('backup-action-feedback')).not.toBeInTheDocument()
+  })
 })

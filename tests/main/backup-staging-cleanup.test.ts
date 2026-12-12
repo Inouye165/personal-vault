@@ -34,6 +34,10 @@ import {
 import { BackupCoordinator } from '../../src/main/services/backup/coordinator'
 import { BackupRestoreError, CatalogRecoveryError } from '../../src/main/services/backup/errors'
 import {
+  isValidBackupJobId,
+  safeCleanupJobStagingDir
+} from '../../src/main/services/backup/staging-cleanup'
+import {
   cleanupInterruptedRestoreTarget,
   RESTORE_IN_PROGRESS_FILE,
   RESTORE_TEMP_DIR
@@ -683,5 +687,88 @@ describe('AUD-01 — Safe backup staging & subsystem recursive cleanup', () => {
       })
     ).rejects.toThrow(CatalogRecoveryError)
     expect(readFileSync(join(outsideTarget, 'precious.txt'), 'utf8')).toBe('do-not-delete')
+  })
+
+  it('refuses mismatched targetVaultDir on catalog-only restore marker, missing targetProfileDir, reserved job IDs, and fs errors cleanly', () => {
+    const rootDir = mkdtempSync(join(tmpdir(), 'pv-aud01-review-'))
+    cleanups.push(() => rmSync(rootDir, { recursive: true, force: true }))
+
+    // 1. Catalog-only restore marker (targetVaultDir: null) + caller passing a populated targetVaultDir
+    const restoreProfile = join(rootDir, 'restore-profile')
+    const unrelatedVault = join(rootDir, 'unrelated-vault')
+    mkdirSync(restoreProfile, { recursive: true })
+    mkdirSync(unrelatedVault, { recursive: true })
+    writeFileSync(join(unrelatedVault, 'vault.json'), '{"keep":true}', 'utf8')
+    const rJobId = randomUUID()
+    writeFileSync(
+      join(restoreProfile, RESTORE_IN_PROGRESS_FILE),
+      JSON.stringify({
+        formatVersion: BACKUP_FORMAT_VERSION,
+        schema: 'pv_restore_in_progress_v1',
+        restoreJobId: rJobId,
+        repositoryId: randomUUID(),
+        snapshotId: 'snap-cat-only',
+        targetProfileDir: restoreProfile,
+        targetVaultDir: null,
+        startedAtMs: Date.now()
+      }),
+      'utf8'
+    )
+
+    expect(() =>
+      cleanupInterruptedRestoreTarget({
+        targetProfileDir: restoreProfile,
+        targetVaultDir: unrelatedVault,
+        expectedRestoreJobId: rJobId
+      })
+    ).toThrow(BackupRestoreError)
+    expect(readFileSync(join(unrelatedVault, 'vault.json'), 'utf8')).toBe('{"keep":true}')
+
+    // 2. Missing targetProfileDir when vault holds marker -> must throw BackupRestoreError('restore_cleanup_refused'), not raw ENOENT
+    const missingProfile = join(rootDir, 'missing-profile')
+    const vaultWithMarker = join(rootDir, 'vault-with-marker')
+    mkdirSync(vaultWithMarker, { recursive: true })
+    const rJobId2 = randomUUID()
+    writeFileSync(
+      join(vaultWithMarker, RESTORE_IN_PROGRESS_FILE),
+      JSON.stringify({
+        formatVersion: BACKUP_FORMAT_VERSION,
+        schema: 'pv_restore_in_progress_v1',
+        restoreJobId: rJobId2,
+        repositoryId: randomUUID(),
+        snapshotId: 'snap-missing-prof',
+        targetProfileDir: missingProfile,
+        targetVaultDir: vaultWithMarker,
+        startedAtMs: Date.now()
+      }),
+      'utf8'
+    )
+    let missingErr: unknown = null
+    try {
+      cleanupInterruptedRestoreTarget({
+        targetProfileDir: missingProfile,
+        targetVaultDir: vaultWithMarker,
+        expectedRestoreJobId: rJobId2
+      })
+    } catch (err) {
+      missingErr = err
+    }
+    expect(missingErr).toBeInstanceOf(BackupRestoreError)
+    expect((missingErr as BackupRestoreError).code).toBe('restore_cleanup_refused')
+
+    // 3. Windows reserved device names rejected as invalid job IDs
+    expect(isValidBackupJobId('CON')).toBe(false)
+    expect(isValidBackupJobId('nul')).toBe(false)
+    expect(isValidBackupJobId('com1')).toBe(false)
+
+    const userDataDir = join(rootDir, 'userdata')
+    mkdirSync(userDataDir, { recursive: true })
+    const reservedRes = safeCleanupJobStagingDir({
+      userDataDir,
+      jobId: 'CON',
+      recordedStagingDir: null
+    })
+    expect(reservedRes.status).toBe('refused')
+    expect(reservedRes.reason).toBe('invalid_job_id')
   })
 })

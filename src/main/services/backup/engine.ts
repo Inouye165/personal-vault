@@ -74,6 +74,7 @@ export interface RunLocalBackupOptions {
   readonly isPackaged?: boolean
   readonly onRepositoryResolved?: (repositoryId: string) => void
   readonly onChunkVerified?: (chunk: BackupChunkRef, action: 'written' | 'reused') => void
+  readonly onCleanupDiagnostic?: (result: import('./staging-cleanup').StagingCleanupResult) => void
 }
 
 export interface RunBackupWithTransportOptions extends Omit<
@@ -1029,7 +1030,7 @@ async function executeTransferFromStaging(
   await transport.cleanupTempDir()
 
   // Clean up local staging only after terminal completion via centralized safe cleanup
-  safeCleanupJobStagingDir({
+  const cleanupResult = safeCleanupJobStagingDir({
     userDataDir: options.userDataDir,
     jobId: options.jobId,
     expectedSnapshotId: options.snapshotId,
@@ -1037,6 +1038,7 @@ async function executeTransferFromStaging(
     sourceRoots: options.sourceRoots,
     vaultRoots: options.vaultRoots
   })
+  options.onCleanupDiagnostic?.(cleanupResult)
 
   return {
     repositoryId: repoIdentity.repositoryId,

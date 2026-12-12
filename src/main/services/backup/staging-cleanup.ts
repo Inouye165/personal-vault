@@ -232,6 +232,26 @@ function sameFileIdentity(
  * Pass 2 unlinks files and removes directories bottom-up while re-verifying `(dev, ino)` identity
  * to detect mid-cleanup filesystem redirects.
  */
+function guardCleanupIo(
+  jobId: string,
+  expectedPath: string | null,
+  recordedPath: string | null,
+  fn: () => StagingCleanupResult
+): StagingCleanupResult {
+  try {
+    return fn()
+  } catch (err) {
+    return {
+      status: 'failed',
+      jobId,
+      expectedPath,
+      recordedPath,
+      reason: 'io_error',
+      diagnostic: `Cleanup I/O error: ${err instanceof Error ? err.message : String(err)}`
+    }
+  }
+}
+
 export function safeRemoveDirectoryTreeBottomUp(params: {
   readonly targetDir: string
   readonly expectedCanonicalParent: string
@@ -240,6 +260,23 @@ export function safeRemoveDirectoryTreeBottomUp(params: {
 }): StagingCleanupResult {
   const { targetDir, expectedCanonicalParent, jobId } = params
   const recordedPath = params.recordedPath ?? null
+  return guardCleanupIo(jobId, targetDir, recordedPath, () =>
+    safeRemoveDirectoryTreeBottomUpInner({
+      targetDir,
+      expectedCanonicalParent,
+      jobId,
+      recordedPath
+    })
+  )
+}
+
+function safeRemoveDirectoryTreeBottomUpInner(params: {
+  readonly targetDir: string
+  readonly expectedCanonicalParent: string
+  readonly jobId: string
+  readonly recordedPath: string | null
+}): StagingCleanupResult {
+  const { targetDir, expectedCanonicalParent, jobId, recordedPath } = params
 
   const rootStat = lstatSync(targetDir, { bigint: true, throwIfNoEntry: false })
   if (!rootStat) {
@@ -475,6 +512,17 @@ export function safeRemoveContainedEntry(params: {
   readonly jobId?: string
 }): StagingCleanupResult {
   const jobId = params.jobId ?? 'contained-entry'
+  const expectedPath =
+    params.parentDir && params.entryName ? join(params.parentDir, params.entryName) : null
+  return guardCleanupIo(jobId, expectedPath, null, () => safeRemoveContainedEntryInner(params))
+}
+
+function safeRemoveContainedEntryInner(params: {
+  readonly parentDir: string
+  readonly entryName: string
+  readonly jobId?: string
+}): StagingCleanupResult {
+  const jobId = params.jobId ?? 'contained-entry'
   if (!params.parentDir || typeof params.parentDir !== 'string') {
     return {
       status: 'refused',
@@ -623,6 +671,12 @@ export function safeRemoveContainedEntry(params: {
 export function safeCleanupJobStagingDir(
   params: SafeCleanupJobStagingParams
 ): StagingCleanupResult {
+  return guardCleanupIo(params.jobId, null, params.recordedStagingDir ?? null, () =>
+    safeCleanupJobStagingDirInner(params)
+  )
+}
+
+function safeCleanupJobStagingDirInner(params: SafeCleanupJobStagingParams): StagingCleanupResult {
   const {
     userDataDir,
     jobId,

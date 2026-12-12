@@ -391,6 +391,14 @@ function evaluateBackupActionFeedback(
         jobId
       }
     }
+    if (status === 'interrupted') {
+      return {
+        tone: 'warning',
+        message: 'This backup was interrupted before it could pause cleanly.',
+        nextAction: 'Use Resume to continue or Cancel to stop.',
+        jobId
+      }
+    }
     if (status === 'failed' || status === 'abandoned') {
       return {
         tone: 'warning',
@@ -660,11 +668,11 @@ export function BackupRestorePanel() {
         return folders[0]?.id ?? ''
       })
     } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : 'Failed to list Google Drive folders')
+      applyFormattedError(err, 'Could not list Google Drive folders right now. Please try again.')
     } finally {
       setIsLoadingDriveFolders(false)
     }
-  }, [])
+  }, [applyFormattedError])
 
   const refreshState = useCallback(
     async (
@@ -704,6 +712,17 @@ export function BackupRestorePanel() {
         setRequestedJob((previous) => {
           if (!previous) return null
           return nextItems.find((j) => j.id === previous.id) ?? previous
+        })
+        setActionFeedback((previous) => {
+          if (!previous || previous.nextAction !== null) return previous
+          const updatedJob =
+            (nextActive?.id === previous.jobId ? nextActive : null) ??
+            nextItems.find((j) => j.id === previous.jobId) ??
+            null
+          if (updatedJob && updatedJob.status !== 'capturing' && updatedJob.status !== 'running') {
+            return null
+          }
+          return previous
         })
         setBackupSummary(summary ?? null)
         if (authStatus) {
@@ -789,6 +808,15 @@ export function BackupRestorePanel() {
     const unsubscribe = window.api?.onBackupProgress?.(({ job }) => {
       setActiveJob(job.status === 'capturing' || job.status === 'running' ? job : null)
       setRequestedJob((previous) => (previous?.id === job.id ? job : previous))
+      setActionFeedback((previous) => {
+        if (!previous || previous.nextAction !== null || previous.jobId !== job.id) {
+          return previous
+        }
+        if (job.status !== 'capturing' && job.status !== 'running') {
+          return null
+        }
+        return previous
+      })
       void refreshState(controller.signal)
     })
     return () => {
@@ -949,7 +977,7 @@ export function BackupRestorePanel() {
       }
       await refreshState()
     } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : 'Failed to connect Google Drive')
+      applyFormattedError(err, 'Could not connect Google Drive right now. Please try again.')
     } finally {
       setIsBusy(false)
     }
@@ -958,6 +986,7 @@ export function BackupRestorePanel() {
   const handleDisconnectGoogleDrive = async (): Promise<void> => {
     if (typeof window.api?.disconnectGoogleDrive !== 'function') return
     setErrorMessage(null)
+    setErrorDetail(null)
     setIsBusy(true)
     try {
       const status = await window.api.disconnectGoogleDrive()
@@ -965,7 +994,7 @@ export function BackupRestorePanel() {
       setGdriveFolders([])
       setSelectedDriveFolderId('')
     } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : 'Failed to disconnect Google Drive')
+      applyFormattedError(err, 'Could not disconnect Google Drive right now. Please try again.')
     } finally {
       setIsBusy(false)
     }
@@ -979,6 +1008,7 @@ export function BackupRestorePanel() {
       return
     }
     setErrorMessage(null)
+    setErrorDetail(null)
     setIsBusy(true)
     try {
       const created = await window.api.createGoogleDriveFolder({ name: trimmed })
@@ -986,7 +1016,10 @@ export function BackupRestorePanel() {
       setSelectedDriveFolderId(created.id)
       setNewDriveFolderName('')
     } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : 'Failed to create Google Drive folder')
+      applyFormattedError(
+        err,
+        'Could not create the Google Drive folder right now. Please try again.'
+      )
     } finally {
       setIsBusy(false)
     }
@@ -1054,8 +1087,9 @@ export function BackupRestorePanel() {
           })
         }
       } catch (err) {
-        setErrorMessage(
-          err instanceof Error ? err.message : 'Failed to save Google Drive destination'
+        applyFormattedError(
+          err,
+          'Could not save the Google Drive destination right now. Please try again.'
         )
       } finally {
         setIsBusy(false)
@@ -1299,6 +1333,12 @@ export function BackupRestorePanel() {
 
       if (latestJob) {
         const authoritativeJob = latestJob
+        setActiveJob((previous) => {
+          if (authoritativeJob.status === 'capturing' || authoritativeJob.status === 'running') {
+            return authoritativeJob
+          }
+          return previous?.id === authoritativeJob.id ? null : previous
+        })
         setRequestedJob((previous) =>
           previous?.id === authoritativeJob.id ? authoritativeJob : previous
         )
@@ -1427,7 +1467,10 @@ export function BackupRestorePanel() {
         delete next[key]
         return next
       })
-      setErrorMessage(err instanceof Error ? err.message : 'Backup verification failed')
+      applyFormattedError(
+        err,
+        'Backup verification failed. Check the recovery secret and try again.'
+      )
     } finally {
       setIsBusy(false)
     }

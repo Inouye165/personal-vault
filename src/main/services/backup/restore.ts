@@ -1434,6 +1434,13 @@ export function cleanupInterruptedRestoreTarget(options: CleanupInterruptedResto
     )
   }
 
+  if (!existsSync(options.targetProfileDir)) {
+    throw new BackupRestoreError(
+      'restore_cleanup_refused',
+      `Refusing restore cleanup: profile target directory "${options.targetProfileDir}" does not exist`
+    )
+  }
+
   const canonicalProfileDir = realpathSync(options.targetProfileDir)
   const canonicalVaultDir =
     options.targetVaultDir !== null && existsSync(options.targetVaultDir)
@@ -1446,9 +1453,9 @@ export function cleanupInterruptedRestoreTarget(options: CleanupInterruptedResto
     normalizePathForLookup(activeMarker.targetProfileDir) !==
       normalizePathForLookup(canonicalProfileDir) ||
     (canonicalVaultDir !== null &&
-      activeMarker.targetVaultDir !== null &&
-      normalizePathForLookup(activeMarker.targetVaultDir) !==
-        normalizePathForLookup(canonicalVaultDir))
+      (activeMarker.targetVaultDir === null ||
+        normalizePathForLookup(activeMarker.targetVaultDir) !==
+          normalizePathForLookup(canonicalVaultDir)))
   ) {
     throw new BackupRestoreError(
       'restore_cleanup_refused',

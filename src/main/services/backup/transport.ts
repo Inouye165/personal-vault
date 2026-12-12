@@ -312,14 +312,31 @@ export class LocalFsTransport implements BackupTransport {
     marker: BackupSnapshotInProgressMarkerV1,
     signal?: AbortSignal
   ): Promise<void> {
+    if (signal?.aborted) {
+      throw new BackupSnapshotError('backup_cancelled', 'Backup operation was cancelled')
+    }
     const snapDir = this.getSnapshotDir(snapshotId)
     const markerPath = join(snapDir, BACKUP_SNAPSHOT_IN_PROGRESS_FILE)
+    let createdDir = false
     try {
       // Claim the new snapshot directory exclusively (fails with EEXIST -> destination_collision)
       mkdirSync(snapDir)
+      createdDir = true
       const bytes = Buffer.from(JSON.stringify(marker, null, 2), 'utf8')
       await this.writePacedFileFsync(markerPath, bytes, 'wx', signal)
     } catch (err) {
+      if (createdDir) {
+        try {
+          if (existsSync(markerPath)) unlinkSync(markerPath)
+        } catch {
+          // ignore cleanup
+        }
+        try {
+          if (existsSync(snapDir)) rmdirSync(snapDir)
+        } catch {
+          // ignore cleanup
+        }
+      }
       this.wrapFsError(err)
     }
   }
@@ -440,7 +457,19 @@ export class LocalFsTransport implements BackupTransport {
     try {
       const bytes = await this.readPacedFile(markerPath, signal)
       return BackupSnapshotInProgressMarkerV1Schema.parse(JSON.parse(bytes.toString('utf8')))
-    } catch {
+    } catch (err) {
+      if (
+        err instanceof BackupSnapshotError &&
+        (err.code === 'backup_cancelled' || err.code === 'destination_unavailable')
+      ) {
+        throw err
+      }
+      if (classifyBackupDestinationFsError(err) === 'destination_unavailable') {
+        throw new BackupSnapshotError(
+          'destination_unavailable',
+          err instanceof Error ? err.message : String(err)
+        )
+      }
       return null
     }
   }
