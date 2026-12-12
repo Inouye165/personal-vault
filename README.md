@@ -117,8 +117,8 @@ npm run verify:doc-classify-ui # real Electron Stage 7E Slice 3 classification I
 npm run verify:doc-classify-ui:unpacked # real Electron classification UI verification in isolated unpacked binary
 npm run verify:unified-search # real Electron Stage 7F Slice 3 unified photo + document search verification
 npm run verify:unified-search:unpacked # real Electron unified search verification in isolated unpacked binary
-npm run verify:backup # real Electron Stage 8B Slice 1 local backup/restore verification
-npm run verify:backup:unpacked # real Electron local backup/restore verification in unpacked binary
+npm run verify:backup # real Electron Stage 8B backup/restore, encrypted roundtrip & action acknowledgement verification
+npm run verify:backup:unpacked # real Electron backup/restore, encrypted roundtrip & action acknowledgement verification in unpacked binary
 npm run verify:recovery # real Electron Stage 8B Slice 2 vault catalog recovery verification
 npm run verify:recovery:unpacked # real Electron vault catalog recovery verification in unpacked binary
 npm run verify:windows-candidate # isolated Windows candidate installer payload, workflows, non-default export & NSIS lifecycle verification
