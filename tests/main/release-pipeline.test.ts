@@ -4,6 +4,8 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { resolveModeConfig } from '../../scripts/build-release.mjs'
+import { computeNextReleaseVersion } from '../../scripts/compute-release-version.mjs'
 import { verifyReleaseBundle } from '../../scripts/verify-release-bundle.mjs'
 
 const tempDirs: string[] = []
@@ -87,5 +89,158 @@ describe('Windows update bundle verification', () => {
     const { dir, exeName } = makeBundleDir('0.1.1')
     writeFileSync(join(dir, exeName), Buffer.from('tampered-binary-bytes-with-same-len'))
     await expect(verifyReleaseBundle(dir)).rejects.toThrow(/size|SHA-512|SHA-256/i)
+  })
+})
+
+describe('Release feed configuration (resolveModeConfig)', () => {
+  it('defaults --feed-provider=github to public GitHub Releases without requiring a token', () => {
+    const cfg = resolveModeConfig(
+      { mode: 'rc', version: '0.1.1', 'feed-provider': 'github' },
+      '0.1.0'
+    )
+    expect(cfg.publish).toEqual([
+      {
+        provider: 'github',
+        owner: 'Inouye165',
+        repo: 'personal-vault',
+        private: false
+      }
+    ])
+    expect(cfg.feedSummary).toEqual({
+      provider: 'github',
+      owner: 'Inouye165',
+      repo: 'personal-vault',
+      private: false,
+      url: 'https://github.com/Inouye165/personal-vault'
+    })
+  })
+
+  it('supports opting into private GitHub Releases with --github-private=true', () => {
+    const cfg = resolveModeConfig(
+      {
+        mode: 'rc',
+        version: '0.1.1',
+        'feed-provider': 'github',
+        'github-private': 'true'
+      },
+      '0.1.0'
+    )
+    expect(cfg.publish).toEqual([
+      {
+        provider: 'github',
+        owner: 'Inouye165',
+        repo: 'personal-vault',
+        private: true
+      }
+    ])
+    expect(cfg.feedSummary.private).toBe(true)
+  })
+
+  it('keeps updates.invalid sentinel for --feed-provider=none and isolates preview builds', () => {
+    const rcNone = resolveModeConfig(
+      { mode: 'rc', version: '0.1.1', 'feed-provider': 'none' },
+      '0.1.0'
+    )
+    expect(rcNone.appId).toBe('com.personalvault.app')
+    expect(rcNone.publish).toEqual([
+      {
+        provider: 'generic',
+        url: 'https://updates.invalid/personal-vault/win-x64'
+      }
+    ])
+
+    const preview = resolveModeConfig({ mode: 'preview', pr: '23', 'run-number': '7' }, '0.1.0')
+    expect(preview.appId).toBe('com.personalvault.preview')
+    expect(preview.publish).toEqual([
+      {
+        provider: 'generic',
+        url: 'https://updates.invalid/personal-vault/preview-disabled'
+      }
+    ])
+  })
+})
+
+describe('Automated SemVer progression (computeNextReleaseVersion)', () => {
+  it('starts at 0.1.1 when package.json is 0.1.0 and no prior release tags exist', () => {
+    expect(computeNextReleaseVersion({ baseVersion: '0.1.0', existingTags: [] })).toEqual({
+      version: '0.1.1',
+      tag: 'v0.1.1'
+    })
+  })
+
+  it('increments patch version sequentially above existing release tags', () => {
+    expect(computeNextReleaseVersion({ baseVersion: '0.1.0', existingTags: ['v0.1.1'] })).toEqual({
+      version: '0.1.2',
+      tag: 'v0.1.2'
+    })
+
+    expect(
+      computeNextReleaseVersion({
+        baseVersion: '0.1.0',
+        existingTags: ['v0.1.1', 'backup-2026', 'v0.1.4', 'notes-tag']
+      })
+    ).toEqual({
+      version: '0.1.5',
+      tag: 'v0.1.5'
+    })
+  })
+
+  it('respects a higher package.json baseVersion and advances past matching tags', () => {
+    expect(
+      computeNextReleaseVersion({
+        baseVersion: '0.2.0',
+        existingTags: ['v0.1.1', 'v0.1.5']
+      })
+    ).toEqual({
+      version: '0.2.0',
+      tag: 'v0.2.0'
+    })
+
+    expect(
+      computeNextReleaseVersion({
+        baseVersion: '0.2.0',
+        existingTags: ['v0.1.5', 'v0.2.0']
+      })
+    ).toEqual({
+      version: '0.2.1',
+      tag: 'v0.2.1'
+    })
+  })
+
+  it('validates explicit override versions and rejects invalid, duplicate, or older versions', () => {
+    expect(
+      computeNextReleaseVersion({
+        baseVersion: '0.1.0',
+        existingTags: ['v0.1.1', 'v0.1.2'],
+        overrideVersion: '0.2.0'
+      })
+    ).toEqual({
+      version: '0.2.0',
+      tag: 'v0.2.0'
+    })
+
+    expect(() =>
+      computeNextReleaseVersion({
+        baseVersion: '0.1.0',
+        existingTags: ['v0.1.2'],
+        overrideVersion: 'bad-ver'
+      })
+    ).toThrow(/semver/i)
+
+    expect(() =>
+      computeNextReleaseVersion({
+        baseVersion: '0.1.0',
+        existingTags: ['v0.1.2'],
+        overrideVersion: '0.1.2'
+      })
+    ).toThrow(/greater/i)
+
+    expect(() =>
+      computeNextReleaseVersion({
+        baseVersion: '0.1.0',
+        existingTags: ['v0.1.3'],
+        overrideVersion: '0.1.1'
+      })
+    ).toThrow(/greater/i)
   })
 })

@@ -1,23 +1,38 @@
 # Windows app updates
 
-Personal Vault checks its configured private update feed at startup. **Check for updates** is also available next to the version in the sidebar. If a newer build is available, **Update now** downloads it and restarts Personal Vault after active vault writes and backups finish. **Later** leaves the running version in use. A failed check or download can be retried.
+Personal Vault checks its configured update feed at startup. **Check for updates** is also available next to the version in the sidebar. If a newer build is available, **Update now** downloads it and restarts Personal Vault after active vault writes and backups finish. **Later** leaves the running version in use. A failed check or download can be retried.
+
+## Automated GitHub Releases on merge to `main`
+
+Every merge (push) to `main` triggers [`.github/workflows/release-windows.yml`](../.github/workflows/release-windows.yml) on `windows-latest`:
+
+1. Installs dependencies (`npm ci`), verifies the pinned Microsoft-signed `vc_redist.x64.exe` (`npm run fetch:vcredist`), and runs `npm run build`, `npm run typecheck`, `npm run lint`, and the offline Vitest suite (excluding the two tests that depend on gitignored local CLIP `.model-cache` weights).
+2. Computes the next strictly increasing SemVer tag (`v0.1.1`, `v0.1.2`, ...) via `scripts/compute-release-version.mjs` from existing tags/releases and `package.json`. Manual `workflow_dispatch` also accepts an optional explicit `version` override.
+3. Builds an RC bundle configured for public GitHub Releases (`--feed-provider=github`, `private: false` by default so installed apps do not need a `GH_TOKEN`) via `scripts/build-release.mjs` and fails closed if `app-update.yml` contains any embedded credentials.
+4. Verifies `latest.yml`, `.exe`, `.exe.blockmap`, `SHA256SUMS.txt`, and `build-manifest.json` via `npm run verify:release-bundle`.
+5. Uploads the installer, blockmap, checksums, manifest, and `latest.yml` (last) to a **draft** GitHub Release before flipping `--draft=false --latest` atomically.
 
 ## Move an existing installation onto the update feed
 
-Install the first updater-enabled Windows build manually. The original 0.1.0 installer predates the updater. Close Personal Vault before running the new installer and use the same installation location. The regular catalog and vault stay in their existing locations.
+Install the first feed-enabled Windows release manually (for example `Personal-Vault-Setup-0.1.1.exe` from the first automated GitHub Release). Original `0.1.0` builds use `updates.invalid` so local/unpacked builds never contact a live feed. Close Personal Vault before running that one-time bootstrap installer and keep the same installation location; your existing catalog and vault remain intact. Once installed, subsequent merges to `main` become available inside the app automatically via startup check or **Check for updates**.
 
-## Prepare a private release
+## Manual release builds (GitHub or private HTTPS feed)
 
-Build from the approved source with a version greater than the installed version. For a private HTTPS feed, substitute the version and base URL below.
+For a public GitHub Releases build (the CI default), or to opt into a private GitHub feed (`--github-private=true`) or a private HTTPS feed (`--feed-provider=generic`), run:
 
 ```powershell
+# Public GitHub Releases feed
+npm run build:release -- --mode=rc --version=0.1.1 --feed-provider=github --output-dir=dist/rc
+npm run verify:release-bundle -- --bundle-dir=dist/rc --expected-tag=v0.1.1
+
+# Private HTTPS feed
 npm run build:release -- --mode=rc --version=0.1.1 --feed-provider=generic --feed-url=https://your-private-host/personal-vault/win-x64 --output-dir=dist/rc
 npm run verify:release-bundle -- --bundle-dir=dist/rc --expected-tag=v0.1.1
 ```
 
-Verify the installer using the SHA-256 in `SHA256SUMS.txt`. Publish the tested installer and blockmap to the approved private host, then publish its matching `latest.yml` last. The manifest points the updater at the installer and supplies its SHA-512. Keep the same feed URL for later versions. A machine that can reach the feed may check for updates even when the catalog is empty.
+Verify the installer using the SHA-256 in `SHA256SUMS.txt`. For a generic HTTPS feed, publish the installer and blockmap first and publish `latest.yml` last so clients never fetch a manifest before its assets exist.
 
-A build with no configured feed makes no update requests. For a private feed that uses bearer authentication, supply `PV_UPDATE_FEED_TOKEN` at runtime. Keep credentials out of the build and the feed URL. Preview/test builds use separate app identities. Run `npm run verify:updater` for the isolated three-step Windows installer test (`0.1.0` -> manual `0.1.1` -> in-app `0.1.2`) before distributing an updater-enabled build.
+A build with `--feed-provider=none` (including default local `npm run build:installer`) uses the `updates.invalid` sentinel and makes no update requests. Preview/test builds use separate app identities. Run `npm run verify:updater` for the isolated three-step Windows installer test (`0.1.0` -> manual `0.1.1` -> in-app `0.1.2`) before modifying updater behavior.
 
 ## Operational safeguards
 

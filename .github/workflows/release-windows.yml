@@ -1,0 +1,111 @@
+name: Release Windows
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Optional explicit SemVer (e.g. 0.2.0)'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-windows-main
+  cancel-in-progress: false
+
+jobs:
+  release-windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Fetch and verify VC++ redistributable
+        run: npm run fetch:vcredist
+
+      - name: Build application bundles
+        run: npm run build
+
+      - name: Run TypeScript typecheck
+        run: npm run typecheck
+
+      - name: Run ESLint
+        run: npm run lint
+
+      - name: Run unit and integration test suite
+        # Exclude the two tests that require gitignored local CLIP .model-cache weights
+        run: npx vitest run --exclude tests/main/semantic-search-coordinator.test.ts --exclude tests/main/semantic-text-embedding.test.ts
+
+      - name: Compute next release version
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OVERRIDE_VERSION: ${{ github.event.inputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tagsFile = Join-Path $env:RUNNER_TEMP 'existing-tags.txt'
+          $allTags = @()
+          $gitTags = git tag -l 'v*'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($gitTags) { $allTags += $gitTags }
+          $releaseTags = gh release list --limit 200 --json tagName --jq '.[].tagName'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($releaseTags) { $allTags += $releaseTags }
+          $allTags | Where-Object { $_ -and $_.Trim().Length -gt 0 } | Sort-Object -Unique | Set-Content -Path $tagsFile -Encoding utf8
+          node scripts/compute-release-version.mjs --existing-tags-file="$tagsFile" --override-version="$env:OVERRIDE_VERSION" --github-output="$env:GITHUB_OUTPUT"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build Windows GitHub-feed release bundle
+        run: |
+          npm run build:release -- --mode=rc --version="${{ steps.version.outputs.version }}" --feed-provider=github --output-dir=dist/rc
+
+      - name: Verify release bundle integrity and tag match
+        run: |
+          npm run verify:release-bundle -- --bundle-dir=dist/rc --expected-tag="${{ steps.version.outputs.tag }}"
+
+      - name: Publish GitHub Release atomically
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $manifest = Get-Content -Raw 'dist/rc/build-manifest.json' | ConvertFrom-Json
+          $exe = ($manifest.artifacts | Where-Object { $_.fileName -like '*.exe' } | Select-Object -First 1).fileName
+          $blockmap = ($manifest.artifacts | Where-Object { $_.fileName -like '*.exe.blockmap' } | Select-Object -First 1).fileName
+          if (-not $exe -or -not $blockmap) {
+            throw 'Missing installer .exe or .exe.blockmap in dist/rc/build-manifest.json'
+          }
+          $tag = '${{ steps.version.outputs.tag }}'
+          gh release create $tag `
+            "dist/rc/$exe" `
+            "dist/rc/$blockmap" `
+            'dist/rc/SHA256SUMS.txt' `
+            'dist/rc/build-manifest.json' `
+            'dist/rc/latest.yml' `
+            --draft `
+            --target $env:GITHUB_SHA `
+            --title "Personal Vault $tag" `
+            --generate-notes
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          gh release edit $tag --draft=false --latest
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
