@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { DuplicateReviewPanel } from '../../src/renderer/src/components/DuplicateReviewPanel'
 import { SimilarityReviewPanel } from '../../src/renderer/src/components/SimilarityReviewPanel'
 import type { VaultApi } from '../../src/preload/index.d'
@@ -510,5 +510,48 @@ describe('Visual Similarity Review UI (Stage 5C)', () => {
     await waitFor(() => {
       expect(mockReconcile).toHaveBeenCalled()
     })
+  })
+
+  it('R4-HIGH-8. Serializes/guards applyClusterPlan against double-clicks while mutations are in flight', async () => {
+    let resolveAnn!: (val: {
+      success: boolean
+      annotation: null
+      persistencePending: boolean
+    }) => void
+    ;(window.api.setPhotoAnnotation as ReturnType<typeof vi.fn>).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveAnn = resolve
+        })
+    )
+    mockSetDecision.mockResolvedValue({
+      success: true,
+      decision: 'similar_scene',
+      version: 1,
+      persistencePending: false
+    })
+
+    render(<SimilarityReviewPanel />)
+    const keepBtn = await screen.findByTestId('burst-keep-102')
+
+    fireEvent.click(keepBtn)
+    fireEvent.click(screen.getByTestId('burst-not-same-cluster-101-102'))
+
+    await waitFor(() => {
+      expect(typeof resolveAnn).toBe('function')
+    })
+
+    await act(async () => {
+      resolveAnn({ success: true, annotation: null, persistencePending: false })
+      await Promise.resolve()
+    })
+
+    await waitFor(() => {
+      expect(mockSetDecision).toHaveBeenCalledTimes(1)
+    })
+    expect(window.api.setPhotoAnnotation).toHaveBeenCalledTimes(2)
+    expect(mockSetDecision).toHaveBeenCalledWith(
+      expect.objectContaining({ decision: 'similar_scene' })
+    )
   })
 })

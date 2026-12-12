@@ -61,8 +61,18 @@ export function useSimilarityReview(options: UseSimilarityReviewOptions = {}) {
 
   // Monotonic request tokens guarding against out-of-order responses
   const requestTokenRef = useRef(0)
+  const filterPageEpochRef = useRef(0)
+  const isApplyingRef = useRef(false)
+  const isMountedRef = useRef(true)
   const pollTimerRef = useRef<NodeJS.Timeout | null>(null)
   const lastAutoRefreshedScanIdRef = useRef<number | null>(completedScanJobId)
+
+  useEffect(() => {
+    isMountedRef.current = true
+    return () => {
+      isMountedRef.current = false
+    }
+  }, [])
 
   // Load progress on mount
   const refreshProgress = useCallback(async () => {
@@ -81,6 +91,7 @@ export function useSimilarityReview(options: UseSimilarityReviewOptions = {}) {
   const loadPairs = useCallback(
     async (targetPage = page, targetFilter = filter) => {
       if (!window.api?.getSimilarityPairs) return
+      filterPageEpochRef.current += 1
       const token = ++requestTokenRef.current
       setIsLoadingPairs(true)
       try {
@@ -319,6 +330,9 @@ export function useSimilarityReview(options: UseSimilarityReviewOptions = {}) {
 
   const applyClusterPlan = useCallback(
     async (plan: ClusterReviewPlan) => {
+      if (isApplyingRef.current) return
+      isApplyingRef.current = true
+      const applyEpoch = filterPageEpochRef.current
       setActionError(null)
 
       const desiredFlagByPhotoId = new Map<number, SimilarityCandidatePhoto['flag']>()
@@ -404,6 +418,8 @@ export function useSimilarityReview(options: UseSimilarityReviewOptions = {}) {
           }
         }
 
+        if (!isMountedRef.current || applyEpoch !== filterPageEpochRef.current) return
+
         if (anyPending) {
           setPersistencePending(true)
           setPersistenceError(lastPendingMessage ?? 'Journal persistence pending')
@@ -430,8 +446,11 @@ export function useSimilarityReview(options: UseSimilarityReviewOptions = {}) {
           onFlagsUpdated?.()
         }
       } catch (err: unknown) {
+        if (!isMountedRef.current || applyEpoch !== filterPageEpochRef.current) return
         setActionError(err instanceof Error ? err.message : String(err))
         void loadPairs(page, filter)
+      } finally {
+        isApplyingRef.current = false
       }
     },
     [page, filter, loadPairs, onFlagsUpdated]

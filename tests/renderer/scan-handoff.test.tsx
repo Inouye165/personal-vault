@@ -1068,6 +1068,80 @@ describe('Post-scan handoff redesign', () => {
     expect(helpPanel).not.toHaveTextContent(/No specific file details were reported/i)
   })
 
+  it('R4-HIGH-3. Never emits Photo search Ready when photo model is unready and index is idle at 0 of N photos', async () => {
+    const h = createHarness()
+    h.setLibraryItems([makePhoto(1, 'p1.jpg'), makePhoto(2, 'p2.jpg')], [])
+    // Resolve downloadSemanticModel with missing/unready state and leave index idle with 0/2 indexed
+    h.setPhotoIndexProgress({
+      jobId: null,
+      status: 'idle',
+      modelId: 'clip',
+      modelCommit: '1',
+      preprocessingVersion: 'v1',
+      totalPhotos: 0,
+      processedPhotos: 0,
+      reusedPhotos: 0,
+      unsupportedPhotos: 0,
+      failedPhotos: 0,
+      pendingPhotos: 0,
+      totalCatalogPhotos: 2,
+      currentIndexedPhotos: 0,
+      startedAtMs: null,
+      updatedAtMs: null,
+      completedAtMs: null,
+      lastError: null
+    })
+    h.api.downloadSemanticModel = vi.fn(async () => ({
+      state: 'missing' as const,
+      modelId: 'clip',
+      modelCommit: '1',
+      modelManifestSha256: '0'.repeat(64),
+      preprocessingVersion: 'v1',
+      dimensions: 512,
+      requiredBytes: 156_000_000,
+      downloadedBytes: 0,
+      currentArtifact: null,
+      verifiedAtMs: null,
+      error: null,
+      lastReplacementError: null
+    }))
+    window.api = h.api
+    await mountApp()
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /select source folders/i }))
+    })
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /scan and set up smart search/i }))
+    })
+    await act(async () => {
+      h.emitScanProgress({
+        jobId: 1,
+        status: 'completed',
+        phase: 'completed',
+        roots: ['D:/Photos'],
+        discoveredCount: 2,
+        hashedCount: 2,
+        totalFilesToHash: 2,
+        totalBytes: 2000,
+        hashedBytes: 2000,
+        skippedCount: 0,
+        errorCount: 0,
+        errors: [],
+        startedAtMs: 1000,
+        updatedAtMs: 2000,
+        completedAtMs: 2000
+      })
+    })
+
+    const photoRow = await screen.findByTestId('scan-readiness-photos')
+    // Must not falsely display "Ready" while model is missing / 0 of 2 indexed
+    await waitFor(() => {
+      expect(h.api.downloadSemanticModel).toHaveBeenCalled()
+    })
+    expect(photoRow.querySelector('.backup-status-pill-success')?.textContent).not.toBe('Ready')
+  })
+
   it('supports adding more folders to an existing library and preserves Review duplicates route', async () => {
     const h = createHarness()
     h.setLibraryItems([makePhoto(1, 'existing.jpg')], [makeDoc(2, 'existing.txt')])

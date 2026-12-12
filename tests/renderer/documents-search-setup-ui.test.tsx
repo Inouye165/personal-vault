@@ -1233,4 +1233,69 @@ describe('Documents simplified search setup and primary search box', () => {
     })
     expect(callOrder).toEqual(['extract', 'download_search', 'download_ocr', 'ocr', 'index'])
   })
+
+  it('R4-HIGH-4. Stops setup even if getDocSemanticModelStatus returns ready while stopping, and lets users dismiss interrupted resumePending card', async () => {
+    window.localStorage.setItem('personal-vault:pending-document-search-setup', 'text')
+    const h = createApiHarness({
+      totalCount: 5,
+      extractionProgress: makeExtractionProgress({
+        status: 'completed',
+        coverage: {
+          totalDocuments: 5,
+          notExtractedDocuments: 0,
+          extractedDocuments: 5,
+          noTextDocuments: 0,
+          passwordProtectedDocuments: 0,
+          unsupportedDocuments: 0,
+          failedDocuments: 0,
+          truncatedDocuments: 0,
+          staleDocuments: 0
+        }
+      }),
+      docSemProgress: makeDocSemProgress({
+        status: 'idle',
+        totalItems: 5,
+        processedItems: 0,
+        indexedItems: 0
+      })
+    })
+    let resolveModelStatus!: (val: ReturnType<typeof makeDocSemModel>) => void
+    h.api.getDocSemanticModelStatus = vi.fn(
+      () =>
+        new Promise((resolve) => {
+          resolveModelStatus = resolve
+        })
+    )
+    window.api = h.api as unknown as typeof window.api
+
+    render(<DocumentsPanel />)
+
+    // Interrupted card must offer a Dismiss button alongside Resume setup
+    await screen.findByTestId('documents-setup-interrupted')
+    expect(screen.getByTestId('documents-setup-dismiss-btn')).toBeInTheDocument()
+
+    // Start/Resume setup, request Stop while awaiting modelStatus -> resolve with 'ready' -> indexing must NOT start
+    fireEvent.click(screen.getByTestId('documents-setup-resume-btn'))
+    await waitFor(() => {
+      expect(h.api.getDocSemanticModelStatus).toHaveBeenCalled()
+    })
+    fireEvent.click(screen.getByTestId('documents-setup-stop-btn'))
+
+    await act(async () => {
+      resolveModelStatus(makeDocSemModel({ state: 'ready', downloadedBytes: 35_000_000 }))
+      await Promise.resolve()
+    })
+
+    await waitFor(() => {
+      expect(screen.getByTestId('documents-setup-interrupted')).toBeInTheDocument()
+    })
+    expect(h.api.startDocumentSemanticIndexing).not.toHaveBeenCalled()
+
+    // Dismissing clears pendingSetupKey and hides the interrupted card
+    fireEvent.click(screen.getByTestId('documents-setup-dismiss-btn'))
+    await waitFor(() => {
+      expect(screen.queryByTestId('documents-setup-interrupted')).not.toBeInTheDocument()
+    })
+    expect(window.localStorage.getItem('personal-vault:pending-document-search-setup')).toBeNull()
+  })
 })

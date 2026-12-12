@@ -745,14 +745,24 @@ export function DocumentsPanel({ scanJobs }: { readonly scanJobs?: ScanJobsPanel
             >
               <div className="documents-setup-status-row">
                 <p className="documents-setup-summary-line">{interruptedSummary}</p>
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  data-testid="documents-setup-resume-btn"
-                  onClick={() => void docs.startOrResumeSetup()}
-                >
-                  Resume setup
-                </button>
+                <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    data-testid="documents-setup-resume-btn"
+                    onClick={() => void docs.startOrResumeSetup()}
+                  >
+                    Resume setup
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    data-testid="documents-setup-dismiss-btn"
+                    onClick={() => docs.dismissSetup()}
+                  >
+                    Dismiss
+                  </button>
+                </div>
               </div>
             </div>
           ) : isSetupComplete ? (

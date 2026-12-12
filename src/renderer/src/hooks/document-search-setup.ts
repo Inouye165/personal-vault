@@ -252,6 +252,16 @@ export class DocumentSearchSetupController {
     }
   }
 
+  public dismissInterruptedSetup(): void {
+    try {
+      window.localStorage.removeItem(pendingSetupKey)
+    } catch {
+      // Ignore storage failures when dismissing interrupted state.
+    }
+    this.setState({ resumePending: false, failure: null })
+    this.notifyRefresh()
+  }
+
   public async pauseOrCancelActive(): Promise<void> {
     if (!this.state.isRunning) return
     this.stopRequested = true
@@ -373,6 +383,11 @@ export class DocumentSearchSetupController {
         currentStep = 'downloading_search'
         if (typeof api.getDocSemanticModelStatus === 'function') {
           let modelStatus = await api.getDocSemanticModelStatus()
+          if (this.stopRequested) {
+            this.setState({ isRunning: false, activeStep: 'idle' })
+            this.notifyRefresh()
+            return
+          }
           if (modelStatus.state !== 'ready') {
             this.setState({ activeStep: 'downloading_search' })
             if (
@@ -417,6 +432,11 @@ export class DocumentSearchSetupController {
           currentStep = 'downloading_ocr'
           if (typeof api.getOcrModelStatus === 'function') {
             let ocrModel = await api.getOcrModelStatus()
+            if (this.stopRequested) {
+              this.setState({ isRunning: false, activeStep: 'idle' })
+              this.notifyRefresh()
+              return
+            }
             if (ocrModel.state !== 'ready') {
               this.setState({ activeStep: 'downloading_ocr' })
               if (ocrModel.state === 'installing') {

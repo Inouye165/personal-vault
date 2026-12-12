@@ -15,10 +15,10 @@ export interface SimilarPhotosResultsViewProps {
   readonly target: PhotoSimilarityTarget
   readonly modelStatusState: SemanticModelProvisionState
   readonly indexStatus: SemanticIndexJobStatus
-  readonly indexCompletedCount: number
+  readonly indexCompletedCount?: number
   readonly onBackToAllPhotos: () => void
   readonly onFindSimilarPhoto: (photo: PhotoItem) => void
-  readonly onSelectDetails: (photoId: number) => void
+  readonly onSelectDetails: (photoId: number, fallbackPhoto?: PhotoItem) => void
   readonly selectedDetailsId: number | null
   readonly onEnablePhotoSearch: () => void
 }
@@ -35,7 +35,6 @@ export function SimilarPhotosResultsView({
   target,
   modelStatusState,
   indexStatus,
-  indexCompletedCount,
   onBackToAllPhotos,
   onFindSimilarPhoto,
   onSelectDetails,
@@ -187,7 +186,7 @@ export function SimilarPhotosResultsView({
     return () => {
       cancelled = true
     }
-  }, [targetKey, modelStatusState, indexStatus, indexCompletedCount, fetchPage])
+  }, [targetKey, modelStatusState, indexStatus, fetchPage])
 
   const photoItems = items.map((entry) => entry.photo)
 
@@ -334,7 +333,7 @@ export function SimilarPhotosResultsView({
                       isVideo={photo.mediaKind === 'video'}
                       isDetailsSelected={isSelected}
                       onFindSimilar={() => onFindSimilarPhoto(photo)}
-                      onOpenDetails={() => onSelectDetails(photo.id)}
+                      onOpenDetails={() => onSelectDetails(photo.id, photo)}
                       detailsTestId={`photo-details-btn-${photo.id}`}
                       menuTestId={`photo-card-menu-btn-${photo.id}`}
                       findSimilarTestId={`photo-find-similar-btn-${photo.id}`}
@@ -371,7 +370,7 @@ export function SimilarPhotosResultsView({
         onClose={() => setViewerIndex(null)}
         onOpenDetails={(photo) => {
           setViewerIndex(null)
-          onSelectDetails(photo.id)
+          onSelectDetails(photo.id, photo)
         }}
         onFindSimilar={(photo) => {
           setViewerIndex(null)

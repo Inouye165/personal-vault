@@ -700,6 +700,22 @@ export function useScanSearchPreparation(
       }
     }
 
+    if (
+      modelStatus.state !== 'ready' ||
+      (indexProgress.status === 'idle' &&
+        indexProgress.totalCatalogPhotos > 0 &&
+        indexProgress.currentIndexedPhotos === 0)
+    ) {
+      return {
+        kind: 'preparing',
+        statusPill: 'Preparing',
+        message: 'Preparing photos for search…',
+        ...baseCounts,
+        detailError: null,
+        canRetry: false
+      }
+    }
+
     return {
       kind: 'ready',
       statusPill: 'Ready',

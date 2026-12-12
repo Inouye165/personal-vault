@@ -69,7 +69,7 @@ function createMockApi(overrides: Record<string, unknown> = {}) {
       sourceKind: 'original'
     }),
     getCollections: vi.fn().mockResolvedValue({ collections: [] }),
-    getPhotoMemberships: vi.fn().mockResolvedValue({ collectionIds: [] }),
+    getPhotoMemberships: vi.fn().mockResolvedValue({ items: [], totalCount: 0, hasMore: false }),
     getPhotoMetadataDetail: vi.fn().mockResolvedValue({ detail: null }),
     getPhotoMetadataFacets: vi.fn().mockResolvedValue({ cameras: [], lenses: [], fileTypes: [] }),
     getPhotoMetadataProgress: vi.fn().mockResolvedValue({
@@ -280,5 +280,107 @@ describe('Find similar & Search with a photo UX flows', () => {
     expect(await screen.findByTestId('similar-model-setup-notice')).toBeInTheDocument()
     expect(screen.getByTestId('similar-setup-photo-search-btn')).toBeInTheDocument()
     expect(downloadSpy).not.toHaveBeenCalled()
+  })
+
+  it('R4-HIGH-1 & R4-HIGH-2. Opens Details for off-page similar matches and does not re-run searchByPhoto on every indexCompletedCount tick', async () => {
+    const offPageMatch = makePhoto(999, 'IMG_OFFPAGE_999.jpg')
+    let indexListener: ((p: Record<string, unknown>) => void) | null = null
+    const searchByPhoto = vi.fn().mockResolvedValue({
+      items: [{ photo: offPageMatch, score: 0.91 }],
+      totalMatched: 1,
+      eligibleCount: 5,
+      unindexedCount: 0,
+      staleCount: 0,
+      corruptCount: 0,
+      offset: 0,
+      limit: 24,
+      hasMore: false,
+      queryLatencyMs: 3,
+      modelStatus: 'ready',
+      reference: { kind: 'external', fileName: 'query.jpg', previewDataUrl: null }
+    })
+    const api = createMockApi({
+      searchByPhoto,
+      onSemanticIndexProgress: vi.fn((cb: (p: Record<string, unknown>) => void) => {
+        indexListener = cb
+        return () => {
+          indexListener = null
+        }
+      })
+    })
+    ;(window as unknown as { api: unknown }).api = api
+
+    await act(async () => {
+      render(<App />)
+    })
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('search-with-photo-btn'))
+    })
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('search-with-photo-computer-btn'))
+    })
+
+    await screen.findByText('IMG_OFFPAGE_999.jpg')
+
+    // Transition to running indexing once, then emit repeated count increments (1 -> 2 -> 3 -> 4):
+    // must NOT re-query searchByPhoto on every indexCompletedCount increment
+    await act(async () => {
+      indexListener?.({
+        jobId: 'idx-1',
+        status: 'running',
+        modelId: 'Xenova/clip-vit-base-patch32',
+        modelCommit: '1',
+        preprocessingVersion: 'v1',
+        totalPhotos: 5,
+        processedPhotos: 1,
+        reusedPhotos: 0,
+        unsupportedPhotos: 0,
+        failedPhotos: 0,
+        pendingPhotos: 4,
+        totalCatalogPhotos: 5,
+        currentIndexedPhotos: 1,
+        startedAtMs: 1000,
+        updatedAtMs: 1001,
+        completedAtMs: null,
+        lastError: null
+      })
+    })
+    const callsWhileRunning = searchByPhoto.mock.calls.length
+
+    await act(async () => {
+      for (const completed of [2, 3, 4]) {
+        indexListener?.({
+          jobId: 'idx-1',
+          status: 'running',
+          modelId: 'Xenova/clip-vit-base-patch32',
+          modelCommit: '1',
+          preprocessingVersion: 'v1',
+          totalPhotos: 5,
+          processedPhotos: completed,
+          reusedPhotos: 0,
+          unsupportedPhotos: 0,
+          failedPhotos: 0,
+          pendingPhotos: 5 - completed,
+          totalCatalogPhotos: 5,
+          currentIndexedPhotos: completed,
+          startedAtMs: 1000,
+          updatedAtMs: 1000 + completed,
+          completedAtMs: null,
+          lastError: null
+        })
+      }
+    })
+    expect(searchByPhoto).toHaveBeenCalledTimes(callsWhileRunning)
+
+    // Clicking Details on off-page match #999 must open Photograph Details for IMG_OFFPAGE_999.jpg
+    await act(async () => {
+      fireEvent.click(screen.getByTestId(`photo-card-menu-btn-${offPageMatch.id}`))
+    })
+    await act(async () => {
+      fireEvent.click(screen.getByTestId(`photo-details-btn-${offPageMatch.id}`))
+    })
+    expect(
+      await screen.findByRole('complementary', { name: /Photograph Details/i })
+    ).toHaveTextContent('IMG_OFFPAGE_999.jpg')
   })
 })

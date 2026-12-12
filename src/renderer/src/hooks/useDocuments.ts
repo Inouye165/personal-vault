@@ -165,6 +165,7 @@ export interface UseDocumentsState {
     readonly ocrOnly?: boolean
   }) => Promise<void>
   readonly pauseOrCancelSetup: () => Promise<void>
+  readonly dismissSetup: () => void
 }
 
 export function useDocuments(): UseDocumentsState {
@@ -1518,6 +1519,10 @@ export function useDocuments(): UseDocumentsState {
     await setupController.pauseOrCancelActive()
   }, [setupController])
 
+  const dismissSetup = useCallback(() => {
+    setupController.dismissInterruptedSetup()
+  }, [setupController])
+
   const libraryDocumentCount =
     (extractionProgress && extractionProgress.coverage.totalDocuments > 0
       ? extractionProgress.coverage.totalDocuments
@@ -1620,6 +1625,7 @@ export function useDocuments(): UseDocumentsState {
     setupState,
     setIncludeScannedPages,
     startOrResumeSetup,
-    pauseOrCancelSetup
+    pauseOrCancelSetup,
+    dismissSetup
   }
 }
