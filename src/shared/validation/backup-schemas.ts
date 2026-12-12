@@ -13,6 +13,52 @@ export const BackupSha256HexSchema = z
   .string()
   .regex(/^[0-9a-f]{64}$/i, 'Must be a 64-character hexadecimal SHA-256 digest')
 
+export const BACKUP_SNAPSHOT_ID_PATTERN = /^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,126}[A-Za-z0-9_-])?$/
+
+const WINDOWS_RESERVED_BACKUP_NAMES = new Set([
+  'con',
+  'prn',
+  'aux',
+  'nul',
+  'com1',
+  'com2',
+  'com3',
+  'com4',
+  'com5',
+  'com6',
+  'com7',
+  'com8',
+  'com9',
+  'lpt1',
+  'lpt2',
+  'lpt3',
+  'lpt4',
+  'lpt5',
+  'lpt6',
+  'lpt7',
+  'lpt8',
+  'lpt9'
+])
+
+export function isValidBackupSnapshotId(snapshotId: string): boolean {
+  if (!snapshotId || typeof snapshotId !== 'string') return false
+  if (snapshotId === '.' || snapshotId === '..' || snapshotId.includes('..')) return false
+  if (!BACKUP_SNAPSHOT_ID_PATTERN.test(snapshotId)) return false
+  const baseName = snapshotId.split('.')[0]?.toLowerCase() ?? ''
+  if (WINDOWS_RESERVED_BACKUP_NAMES.has(snapshotId.toLowerCase())) return false
+  if (WINDOWS_RESERVED_BACKUP_NAMES.has(baseName)) return false
+  return true
+}
+
+export const BackupSnapshotIdSchema = z
+  .string()
+  .min(1)
+  .max(128)
+  .refine(
+    isValidBackupSnapshotId,
+    'Snapshot ID must use safe filename characters without path traversal or reserved device names'
+  )
+
 export const BackupRelativePathSchema = z
   .string()
   .min(1)
@@ -112,7 +158,7 @@ export type BackupVaultCopyEntry = z.infer<typeof BackupVaultCopyEntrySchema>
 export const BackupSnapshotManifestV1Schema = z
   .object({
     formatVersion: z.literal(BACKUP_FORMAT_VERSION),
-    snapshotId: z.string().min(1),
+    snapshotId: BackupSnapshotIdSchema,
     repositoryId: z.string().uuid(),
     createdAtMs: z.number().int().positive(),
     appVersion: z.string().min(1),
@@ -155,7 +201,7 @@ export const BackupSnapshotCompleteMarkerV1Schema = z
   .object({
     formatVersion: z.literal(BACKUP_FORMAT_VERSION),
     schema: z.literal('pv_backup_complete_v1'),
-    snapshotId: z.string().min(1),
+    snapshotId: BackupSnapshotIdSchema,
     repositoryId: z.string().uuid(),
     encryptionMode: BackupEncryptionModeSchema,
     manifestObjectId: BackupSha256HexSchema.nullable(),
@@ -174,7 +220,7 @@ export const BackupSnapshotInProgressMarkerV1Schema = z
     formatVersion: z.literal(BACKUP_FORMAT_VERSION),
     schema: z.literal('pv_backup_in_progress_v1'),
     jobId: z.string().min(1),
-    snapshotId: z.string().min(1),
+    snapshotId: BackupSnapshotIdSchema,
     repositoryId: z.string().uuid(),
     startedAtMs: z.number().int().positive()
   })
@@ -201,7 +247,7 @@ export const BackupStagingManifestV1Schema = z
     formatVersion: z.literal(BACKUP_FORMAT_VERSION),
     schema: z.literal('pv_backup_staging_v1'),
     jobId: z.string().min(1),
-    snapshotId: z.string().min(1),
+    snapshotId: BackupSnapshotIdSchema,
     capturedAtMs: z.number().int().positive(),
     schemaVersion: z.number().int().positive(),
     excludesUnimportedOriginals: z.literal(true),
@@ -247,7 +293,7 @@ export const BackupRestoreInProgressMarkerV1Schema = z
     schema: z.literal('pv_restore_in_progress_v1'),
     restoreJobId: z.string().min(1),
     repositoryId: z.string().uuid(),
-    snapshotId: z.string().min(1),
+    snapshotId: BackupSnapshotIdSchema,
     targetProfileDir: z.string().min(1),
     targetVaultDir: z.string().min(1).nullable(),
     startedAtMs: z.number().int().positive()
@@ -261,7 +307,7 @@ export const BackupRestoreCompleteMarkerV1Schema = z
     schema: z.literal('pv_restore_complete_v1'),
     restoreJobId: z.string().min(1),
     repositoryId: z.string().uuid(),
-    snapshotId: z.string().min(1),
+    snapshotId: BackupSnapshotIdSchema,
     restoredProfilePath: z.string().min(1),
     restoredVaultPath: z.string().min(1).nullable(),
     catalogSha256: BackupSha256HexSchema,

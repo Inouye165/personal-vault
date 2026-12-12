@@ -35,6 +35,7 @@ import {
   BackupSnapshotCompleteMarkerV1Schema,
   BackupSnapshotManifestV1Schema,
   EMPTY_SHA256_HEX,
+  isValidBackupSnapshotId,
   type BackupFileEntry,
   type BackupRepositoryIdentityV1,
   type BackupRestoreCompleteMarkerV1,
@@ -57,14 +58,18 @@ import { normalizePathForLookup } from '../catalog/path-normalization'
 import { assertPathContainedInVault } from '../vault/containment'
 import { VaultManifestSchema } from '../vault/manifest-schema'
 import { Aes256GcmObjectCodec, PlaintextObjectCodec, type BackupObjectCodec } from './codec'
-import { validateRestoreTargetPaths } from './containment'
+import {
+  assertContainedBackupReadPath,
+  resolveValidatedLocalBackupRepoDir,
+  validateRestoreTargetPaths
+} from './containment'
 import {
   inspectRecoveryPointStatus,
   type RecoveryPointIncompleteReason,
   type RecoveryPointInspectionResult,
   type RecoveryPointIntegrityStatus
 } from './engine'
-import { BackupRestoreError, BackupSnapshotError } from './errors'
+import { BackupContainmentError, BackupRestoreError, BackupSnapshotError } from './errors'
 import { findSymlinkOrJunctionInChain, safeRemoveContainedEntry } from './staging-cleanup'
 import {
   BACKUP_OBJECTS_DIR,
@@ -105,6 +110,7 @@ export interface LocalRestoreTestHooks {
 export interface VerifyRecoveryPointOptions {
   readonly backupRepoDir: string
   readonly snapshotId: string
+  readonly expectedRepositoryId?: string
   readonly codec?: BackupObjectCodec
   readonly recoverySecret?: string
   readonly allowInProgressMarker?: boolean
@@ -114,6 +120,7 @@ export interface VerifyRecoveryPointOptions {
 export interface VerifyRemoteRecoveryPointOptions {
   readonly transport: BackupTransport
   readonly snapshotId: string
+  readonly expectedRepositoryId?: string
   readonly codec?: BackupObjectCodec
   readonly recoverySecret?: string
   readonly allowInProgressMarker?: boolean
@@ -140,6 +147,7 @@ export interface VerifiedRecoveryPointWithManifest {
 export interface RestoreRecoveryPointOptions {
   readonly backupRepoDir: string
   readonly snapshotId: string
+  readonly expectedRepositoryId?: string
   readonly targetProfileDir: string
   readonly targetVaultDir: string | null
   readonly activeUserDataDir?: string
@@ -232,26 +240,48 @@ async function loadAndValidateRecoveryPointMetadata(
   backupRepoDir: string,
   snapshotId: string,
   options?: {
+    readonly expectedRepositoryId?: string
     readonly codec?: BackupObjectCodec
     readonly recoverySecret?: string
     readonly allowInProgressMarker?: boolean
   }
 ): Promise<LoadedRecoveryPoint> {
-  const repoPath = join(backupRepoDir, BACKUP_REPO_IDENTITY_FILE)
-  if (!existsSync(repoPath)) {
+  if (!isValidBackupSnapshotId(snapshotId)) {
+    throw new BackupRestoreError(
+      'snapshot_id_invalid',
+      'Snapshot identifier is invalid and cannot be accessed safely'
+    )
+  }
+
+  const validatedRepo = resolveValidatedLocalBackupRepoDir(backupRepoDir)
+  if (!validatedRepo.exists) {
     throw new BackupRestoreError(
       'repository_missing',
-      `Backup repository identity missing at "${repoPath}"`
+      `Backup repository missing at "${validatedRepo.canonicalDir}"`
+    )
+  }
+  const canonicalRepoDir = validatedRepo.canonicalDir
+
+  const repoPath = assertContainedBackupReadPath(
+    canonicalRepoDir,
+    [BACKUP_REPO_IDENTITY_FILE],
+    'file',
+    { allowMissing: true }
+  )
+  if (!repoPath) {
+    throw new BackupRestoreError(
+      'repository_missing',
+      `Backup repository identity missing at "${canonicalRepoDir}"`
     )
   }
 
   let rawRepo: unknown
   try {
     rawRepo = JSON.parse(readFileSync(repoPath, 'utf8'))
-  } catch (err) {
+  } catch {
     throw new BackupRestoreError(
       'repository_invalid',
-      `Backup repository identity unreadable: ${(err as Error).message}`
+      'Backup repository metadata (repository.json) is damaged or unreadable. Existing backup files were left untouched.'
     )
   }
 
@@ -271,10 +301,16 @@ async function loadAndValidateRecoveryPointMetadata(
   if (!repoParsed.success) {
     throw new BackupRestoreError(
       'repository_invalid',
-      `Invalid repository.json: ${repoParsed.error.message}`
+      'Backup repository metadata (repository.json) is damaged or unreadable. Existing backup files were left untouched.'
     )
   }
   const repository = repoParsed.data
+  if (options?.expectedRepositoryId && repository.repositoryId !== options.expectedRepositoryId) {
+    throw new BackupRestoreError(
+      'repository_mismatch',
+      'This backup folder belongs to a different Personal Vault backup repository.'
+    )
+  }
   if (repository.encryptionMode !== 'none' && repository.encryptionMode !== 'aes-256-gcm-v1') {
     throw new BackupRestoreError(
       'unsupported_format_version',
@@ -313,25 +349,38 @@ async function loadAndValidateRecoveryPointMetadata(
     }
   }
 
-  const snapDir = join(backupRepoDir, BACKUP_SNAPSHOTS_DIR, snapshotId)
-  if (!existsSync(snapDir)) {
+  const snapDir = assertContainedBackupReadPath(
+    canonicalRepoDir,
+    [BACKUP_SNAPSHOTS_DIR, snapshotId],
+    'dir',
+    { allowMissing: true }
+  )
+  if (!snapDir) {
     throw new BackupRestoreError(
       'recovery_point_incomplete',
       `Recovery point directory "${snapshotId}" does not exist`
     )
   }
-  if (
-    !options?.allowInProgressMarker &&
-    existsSync(join(snapDir, BACKUP_SNAPSHOT_IN_PROGRESS_FILE))
-  ) {
+  const inProgressPath = assertContainedBackupReadPath(
+    canonicalRepoDir,
+    [BACKUP_SNAPSHOTS_DIR, snapshotId, BACKUP_SNAPSHOT_IN_PROGRESS_FILE],
+    'file',
+    { allowMissing: true }
+  )
+  if (!options?.allowInProgressMarker && inProgressPath) {
     throw new BackupRestoreError(
       'recovery_point_incomplete',
       `Recovery point "${snapshotId}" is incomplete (.pv-snapshot-in-progress.json present)`
     )
   }
 
-  const completePath = join(snapDir, BACKUP_SNAPSHOT_COMPLETE_FILE)
-  if (!existsSync(completePath)) {
+  const completePath = assertContainedBackupReadPath(
+    canonicalRepoDir,
+    [BACKUP_SNAPSHOTS_DIR, snapshotId, BACKUP_SNAPSHOT_COMPLETE_FILE],
+    'file',
+    { allowMissing: true }
+  )
+  if (!completePath) {
     throw new BackupRestoreError(
       'recovery_point_incomplete',
       `Recovery point "${snapshotId}" is incomplete (complete.json missing)`
@@ -343,15 +392,20 @@ async function loadAndValidateRecoveryPointMetadata(
     completeMarker = BackupSnapshotCompleteMarkerV1Schema.parse(
       JSON.parse(readFileSync(completePath, 'utf8'))
     )
-  } catch (err) {
+  } catch {
     throw new BackupRestoreError(
       'recovery_point_incomplete',
-      `Invalid complete.json for "${snapshotId}": ${(err as Error).message}`
+      `Recovery point "${snapshotId}" has damaged completion metadata.`
+    )
+  }
+  if (completeMarker.repositoryId !== repository.repositoryId) {
+    throw new BackupRestoreError(
+      'repository_mismatch',
+      `Recovery point "${snapshotId}" does not belong to backup repository "${repository.repositoryId}".`
     )
   }
   if (
     completeMarker.snapshotId !== snapshotId ||
-    completeMarker.repositoryId !== repository.repositoryId ||
     completeMarker.encryptionMode !== repository.encryptionMode
   ) {
     throw new BackupRestoreError(
@@ -364,8 +418,13 @@ async function loadAndValidateRecoveryPointMetadata(
     repository.encryptionMode === 'aes-256-gcm-v1'
       ? BACKUP_SNAPSHOT_ENCRYPTED_MANIFEST_FILE
       : BACKUP_SNAPSHOT_MANIFEST_FILE
-  const manifestPath = join(snapDir, manifestFileName)
-  if (!existsSync(manifestPath)) {
+  const manifestPath = assertContainedBackupReadPath(
+    canonicalRepoDir,
+    [BACKUP_SNAPSHOTS_DIR, snapshotId, manifestFileName],
+    'file',
+    { allowMissing: true }
+  )
+  if (!manifestPath) {
     throw new BackupRestoreError(
       'manifest_missing',
       `${manifestFileName} missing for recovery point "${snapshotId}"`
@@ -396,13 +455,19 @@ async function loadAndValidateRecoveryPointMetadata(
     manifest = BackupSnapshotManifestV1Schema.parse(
       JSON.parse(plaintextManifestBytes.toString('utf8'))
     )
-  } catch (err) {
+  } catch {
     throw new BackupRestoreError(
       'manifest_invalid',
-      `Invalid ${manifestFileName} for "${snapshotId}": ${(err as Error).message}`
+      `Recovery point manifest ${manifestFileName} for "${snapshotId}" is damaged or unreadable.`
     )
   }
-  if (manifest.snapshotId !== snapshotId || manifest.repositoryId !== repository.repositoryId) {
+  if (manifest.repositoryId !== repository.repositoryId) {
+    throw new BackupRestoreError(
+      'repository_mismatch',
+      `${manifestFileName} does not belong to backup repository "${repository.repositoryId}".`
+    )
+  }
+  if (manifest.snapshotId !== snapshotId) {
     throw new BackupRestoreError(
       'manifest_invalid',
       `${manifestFileName} identity mismatch for "${snapshotId}"`
@@ -415,9 +480,10 @@ async function loadAndValidateRecoveryPointMetadata(
     )
   }
 
-  const status = inspectRecoveryPointStatus(backupRepoDir, snapshotId, {
+  const status = inspectRecoveryPointStatus(canonicalRepoDir, snapshotId, {
     manifest,
-    allowInProgressMarker: options?.allowInProgressMarker
+    allowInProgressMarker: options?.allowInProgressMarker,
+    expectedRepositoryId: options?.expectedRepositoryId
   })
   if (
     !status.isComplete ||
@@ -444,11 +510,21 @@ interface BackupReadSource {
 }
 
 function createLocalReadSource(backupRepoDir: string): BackupReadSource {
+  const validatedRepo = resolveValidatedLocalBackupRepoDir(backupRepoDir)
+  if (!validatedRepo.exists) {
+    throw new BackupRestoreError('repository_missing', 'Backup repository directory does not exist')
+  }
+  const canonicalRepoDir = validatedRepo.canonicalDir
   return {
     async readObjectBytes(objectId: string, expectedStoredByteSize: number): Promise<Buffer> {
       const lower = objectId.toLowerCase()
-      const objPath = join(backupRepoDir, BACKUP_OBJECTS_DIR, lower.slice(0, 2), `${lower}.pvchunk`)
-      if (!existsSync(objPath)) {
+      const objPath = assertContainedBackupReadPath(
+        canonicalRepoDir,
+        [BACKUP_OBJECTS_DIR, lower.slice(0, 2), `${lower}.pvchunk`],
+        'file',
+        { allowMissing: true }
+      )
+      if (!objPath) {
         throw new BackupRestoreError('chunk_missing', `Missing backup chunk object ${lower}`)
       }
       const storedBytes = readFileSync(objPath)
@@ -872,6 +948,7 @@ export async function verifyLocalRecoveryPointWithManifest(
     options.backupRepoDir,
     options.snapshotId,
     {
+      expectedRepositoryId: options.expectedRepositoryId,
       codec: options.codec,
       recoverySecret: options.recoverySecret,
       allowInProgressMarker: options.allowInProgressMarker
@@ -991,6 +1068,13 @@ export async function restoreRecoveryPointToIsolatedProfile(
 ): Promise<RestoreRecoveryPointResult> {
   checkCancelled(options.signal)
 
+  if (!isValidBackupSnapshotId(options.snapshotId)) {
+    throw new BackupRestoreError(
+      'snapshot_id_invalid',
+      'Snapshot identifier is invalid and cannot be accessed safely'
+    )
+  }
+
   // 1. Validate target paths (isolated, empty, symlink-free, disjoint)
   const validatedPaths = validateRestoreTargetPaths({
     targetProfileDir: options.targetProfileDir,
@@ -1006,7 +1090,11 @@ export async function restoreRecoveryPointToIsolatedProfile(
   const loaded = await loadAndValidateRecoveryPointMetadata(
     validatedPaths.backupRepoDir,
     options.snapshotId,
-    { codec: options.codec, recoverySecret: options.recoverySecret }
+    {
+      expectedRepositoryId: options.expectedRepositoryId,
+      codec: options.codec,
+      recoverySecret: options.recoverySecret
+    }
   )
 
   return restoreRecoveryPointFromLoaded(
@@ -1406,10 +1494,10 @@ function tryReadInProgressMarker(dir: string): BackupRestoreInProgressMarkerV1 |
   }
   try {
     return BackupRestoreInProgressMarkerV1Schema.parse(JSON.parse(readFileSync(markerPath, 'utf8')))
-  } catch (err) {
+  } catch {
     throw new BackupRestoreError(
       'restore_cleanup_refused',
-      `Invalid .pv-restore-in-progress.json in "${dir}": ${(err as Error).message}`
+      'Cannot safely clean up the restore folder because its status metadata is damaged or unreadable. Existing files were left untouched.'
     )
   }
 }
@@ -1483,9 +1571,17 @@ export function cleanupInterruptedRestoreTarget(options: CleanupInterruptedResto
           `Refusing restore cleanup: "${completePath}" is not a regular file`
         )
       }
-      const parsed = BackupRestoreCompleteMarkerV1Schema.safeParse(
-        JSON.parse(readFileSync(completePath, 'utf8'))
-      )
+      let parsed: ReturnType<typeof BackupRestoreCompleteMarkerV1Schema.safeParse>
+      try {
+        parsed = BackupRestoreCompleteMarkerV1Schema.safeParse(
+          JSON.parse(readFileSync(completePath, 'utf8'))
+        )
+      } catch {
+        throw new BackupRestoreError(
+          'restore_cleanup_refused',
+          'Cannot safely clean up the restore folder because its completion metadata is damaged or unreadable. Existing files were left untouched.'
+        )
+      }
       if (!parsed.success || parsed.data.restoreJobId !== activeMarker.restoreJobId) {
         throw new BackupRestoreError(
           'restore_cleanup_refused',
@@ -1537,12 +1633,25 @@ export function cleanupInterruptedRestoreTarget(options: CleanupInterruptedResto
   }
 }
 
-export function listRecoveryPoints(backupRepoDir: string): BackupListRecoveryPointsResponse {
-  const canonicalRepoDir = resolve(backupRepoDir)
+export function listRecoveryPoints(
+  backupRepoDir: string,
+  options?: { readonly expectedRepositoryId?: string }
+): BackupListRecoveryPointsResponse {
+  const validatedRepo = resolveValidatedLocalBackupRepoDir(backupRepoDir)
+  const canonicalRepoDir = validatedRepo.canonicalDir
+  if (!validatedRepo.exists) {
+    return { backupRepoDir: canonicalRepoDir, repositoryId: null, recoveryPoints: [] }
+  }
+
   let repositoryId: string | null = null
   let repoEncryptionMode: 'none' | 'aes-256-gcm-v1' = 'none'
-  const repoPath = join(canonicalRepoDir, BACKUP_REPO_IDENTITY_FILE)
-  if (existsSync(repoPath)) {
+  const repoPath = assertContainedBackupReadPath(
+    canonicalRepoDir,
+    [BACKUP_REPO_IDENTITY_FILE],
+    'file',
+    { allowMissing: true }
+  )
+  if (repoPath) {
     try {
       const parsedRepo = BackupRepositoryIdentityV1Schema.parse(
         JSON.parse(readFileSync(repoPath, 'utf8'))
@@ -1550,27 +1659,100 @@ export function listRecoveryPoints(backupRepoDir: string): BackupListRecoveryPoi
       repositoryId = parsedRepo.repositoryId
       repoEncryptionMode = parsedRepo.encryptionMode
     } catch {
-      repositoryId = null
+      throw new BackupRestoreError(
+        'repository_invalid',
+        'Backup repository metadata (repository.json) is damaged or unreadable. Existing backup files were left untouched.'
+      )
     }
   }
 
-  const snapshotsDir = join(canonicalRepoDir, BACKUP_SNAPSHOTS_DIR)
-  if (!existsSync(snapshotsDir)) {
+  if (
+    options?.expectedRepositoryId &&
+    repositoryId &&
+    repositoryId !== options.expectedRepositoryId
+  ) {
+    throw new BackupRestoreError(
+      'repository_mismatch',
+      'This backup folder belongs to a different Personal Vault backup repository.'
+    )
+  }
+
+  const snapshotsDir = assertContainedBackupReadPath(
+    canonicalRepoDir,
+    [BACKUP_SNAPSHOTS_DIR],
+    'dir',
+    { allowMissing: true }
+  )
+  if (!snapshotsDir) {
+    if (options?.expectedRepositoryId && repositoryId === null) {
+      throw new BackupRestoreError(
+        'repository_mismatch',
+        'This folder does not match the selected Personal Vault backup repository.'
+      )
+    }
     return { backupRepoDir: canonicalRepoDir, repositoryId, recoveryPoints: [] }
   }
 
-  const entries = readdirSync(snapshotsDir, { withFileTypes: true }).filter((d) => d.isDirectory())
+  const entries = readdirSync(snapshotsDir, { withFileTypes: true }).filter(
+    (d) => !d.isSymbolicLink() && d.isDirectory()
+  )
+  if (
+    options?.expectedRepositoryId &&
+    repositoryId === null &&
+    entries.some((entry) => isValidBackupSnapshotId(entry.name))
+  ) {
+    throw new BackupRestoreError(
+      'repository_mismatch',
+      'This backup folder is missing repository identity matching the selected destination.'
+    )
+  }
+
   const summaries: BackupRecoveryPointSummary[] = []
 
   for (const entry of entries) {
     const snapshotId = entry.name
-    const inspection = inspectRecoveryPointStatus(canonicalRepoDir, snapshotId)
-    const manifestPath = join(snapshotsDir, snapshotId, BACKUP_SNAPSHOT_MANIFEST_FILE)
+    if (!isValidBackupSnapshotId(snapshotId)) {
+      continue
+    }
+    let containedSnapDir: string | null
+    try {
+      containedSnapDir = assertContainedBackupReadPath(
+        canonicalRepoDir,
+        [BACKUP_SNAPSHOTS_DIR, snapshotId],
+        'dir',
+        { allowMissing: true }
+      )
+    } catch (err) {
+      if (err instanceof BackupContainmentError) {
+        continue
+      }
+      throw err
+    }
+    if (!containedSnapDir) {
+      continue
+    }
+
+    const inspection = inspectRecoveryPointStatus(canonicalRepoDir, snapshotId, {
+      expectedRepositoryId: options?.expectedRepositoryId
+    })
     let createdAtMs: number | null = null
     let vaultName: string | null = null
     let vaultCopyCount: number | null = null
     const snapshotEncryptionMode = inspection.completeMarker?.encryptionMode ?? repoEncryptionMode
-    if (snapshotEncryptionMode === 'none' && existsSync(manifestPath)) {
+    let manifestPath: string | null = null
+    if (snapshotEncryptionMode === 'none') {
+      try {
+        manifestPath = assertContainedBackupReadPath(
+          canonicalRepoDir,
+          [BACKUP_SNAPSHOTS_DIR, snapshotId, BACKUP_SNAPSHOT_MANIFEST_FILE],
+          'file',
+          { allowMissing: true }
+        )
+      } catch {
+        manifestPath = null
+      }
+    }
+    if (snapshotEncryptionMode === 'none' && manifestPath) {
       try {
         const manifest = BackupSnapshotManifestV1Schema.parse(
           JSON.parse(readFileSync(manifestPath, 'utf8'))
@@ -1620,15 +1802,35 @@ export async function inspectRemoteRecoveryPointStatus(
   options?: {
     readonly manifest?: BackupSnapshotManifestV1
     readonly allowInProgressMarker?: boolean
+    readonly expectedRepositoryId?: string
     readonly signal?: AbortSignal
   }
 ): Promise<RecoveryPointInspectionResult> {
+  if (!isValidBackupSnapshotId(snapshotId)) {
+    return {
+      isComplete: false,
+      integrityStatus: 'incomplete',
+      checked: {
+        completionMarker: false,
+        manifestChecksum: false,
+        objectPresenceAndSizes: false
+      },
+      reasons: ['snapshot_id_invalid'],
+      completeMarker: null
+    }
+  }
+
   const reasons: RecoveryPointIncompleteReason[] = []
   let repoIdentity: BackupRepositoryIdentityV1 | null = null
   try {
     repoIdentity = await transport.readRepositoryIdentity()
     if (!repoIdentity) {
       reasons.push('repository_missing')
+    } else if (
+      options?.expectedRepositoryId &&
+      repoIdentity.repositoryId !== options.expectedRepositoryId
+    ) {
+      reasons.push('repository_mismatch')
     }
   } catch {
     reasons.push('repository_invalid')
@@ -1762,20 +1964,47 @@ export async function inspectRemoteRecoveryPointStatus(
 
 export async function listRemoteRecoveryPoints(
   transport: BackupTransport,
-  repoLabel = 'google-drive://backup'
+  repoLabel = 'google-drive://backup',
+  options?: { readonly expectedRepositoryId?: string }
 ): Promise<BackupListRecoveryPointsResponse> {
   let repositoryId: string | null
   try {
     const repo = await transport.readRepositoryIdentity()
     repositoryId = repo?.repositoryId ?? null
-  } catch {
-    repositoryId = null
+  } catch (err) {
+    if (err instanceof BackupContainmentError) {
+      throw err
+    }
+    throw new BackupRestoreError(
+      'repository_invalid',
+      'Backup repository metadata (repository.json) is damaged or unreadable. Existing backup files were left untouched.'
+    )
+  }
+
+  if (
+    options?.expectedRepositoryId &&
+    repositoryId &&
+    repositoryId !== options.expectedRepositoryId
+  ) {
+    throw new BackupRestoreError(
+      'repository_mismatch',
+      'This backup location belongs to a different Personal Vault backup repository.'
+    )
   }
 
   const snapshotIds = await transport.listSnapshotIds()
+  if (options?.expectedRepositoryId && repositoryId === null && snapshotIds.length > 0) {
+    throw new BackupRestoreError(
+      'repository_mismatch',
+      'This backup location does not match the selected Personal Vault backup repository.'
+    )
+  }
   const summaries: BackupRecoveryPointSummary[] = []
   for (const snapshotId of snapshotIds) {
-    const inspection = await inspectRemoteRecoveryPointStatus(transport, snapshotId)
+    if (!isValidBackupSnapshotId(snapshotId)) continue
+    const inspection = await inspectRemoteRecoveryPointStatus(transport, snapshotId, {
+      expectedRepositoryId: options?.expectedRepositoryId
+    })
     summaries.push({
       snapshotId,
       isComplete: inspection.isComplete,
@@ -1811,15 +2040,29 @@ async function loadAndValidateRemoteRecoveryPointMetadata(
   transport: BackupTransport,
   snapshotId: string,
   options?: {
+    readonly expectedRepositoryId?: string
     readonly codec?: BackupObjectCodec
     readonly recoverySecret?: string
     readonly allowInProgressMarker?: boolean
     readonly signal?: AbortSignal
   }
 ): Promise<LoadedRecoveryPoint> {
+  if (!isValidBackupSnapshotId(snapshotId)) {
+    throw new BackupRestoreError(
+      'snapshot_id_invalid',
+      'Snapshot identifier is invalid and cannot be accessed safely'
+    )
+  }
+
   const repository = await transport.readRepositoryIdentity()
   if (!repository) {
     throw new BackupRestoreError('repository_missing', 'Remote repository.json missing')
+  }
+  if (options?.expectedRepositoryId && repository.repositoryId !== options.expectedRepositoryId) {
+    throw new BackupRestoreError(
+      'repository_mismatch',
+      'This backup location belongs to a different Personal Vault backup repository.'
+    )
   }
 
   let codec: BackupObjectCodec
@@ -1963,6 +2206,7 @@ export async function verifyRemoteRecoveryPointWithManifest(
     options.transport,
     options.snapshotId,
     {
+      expectedRepositoryId: options.expectedRepositoryId,
       codec: options.codec,
       recoverySecret: options.recoverySecret,
       allowInProgressMarker: options.allowInProgressMarker,
@@ -1994,6 +2238,13 @@ export async function restoreRemoteRecoveryPointToIsolatedProfile(
 ): Promise<RestoreRecoveryPointResult> {
   checkCancelled(options.signal)
 
+  if (!isValidBackupSnapshotId(options.snapshotId)) {
+    throw new BackupRestoreError(
+      'snapshot_id_invalid',
+      'Snapshot identifier is invalid and cannot be accessed safely'
+    )
+  }
+
   const validatedPaths = validateRestoreTargetPaths({
     targetProfileDir: options.targetProfileDir,
     targetVaultDir: options.targetVaultDir,
@@ -2006,7 +2257,12 @@ export async function restoreRemoteRecoveryPointToIsolatedProfile(
   const loaded = await loadAndValidateRemoteRecoveryPointMetadata(
     options.transport,
     options.snapshotId,
-    { codec: options.codec, recoverySecret: options.recoverySecret, signal: options.signal }
+    {
+      expectedRepositoryId: options.expectedRepositoryId,
+      codec: options.codec,
+      recoverySecret: options.recoverySecret,
+      signal: options.signal
+    }
   )
 
   return restoreRecoveryPointFromLoaded(

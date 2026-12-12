@@ -242,6 +242,16 @@ function getPlainPauseOrFailureDetail(job: BackupJobRecordDto): string | null {
   return null
 }
 
+const BACKUP_REPOSITORY_UUID_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+function getTrustedExpectedRepositoryId(
+  dest: { readonly repositoryId?: string | null } | null | undefined
+): string | undefined {
+  const repoId = dest?.repositoryId?.trim()
+  return repoId && BACKUP_REPOSITORY_UUID_REGEX.test(repoId) ? repoId : undefined
+}
+
 function formatBackupError(
   err: unknown,
   fallback: string
@@ -317,6 +327,41 @@ function formatBackupError(
   ) {
     return {
       message: 'Enter your recovery key and try again.',
+      rawDetail: raw
+    }
+  }
+  if (
+    lower.includes('repository_mismatch') ||
+    lower.includes('belongs to a different personal vault backup') ||
+    lower.includes('missing repository identity matching')
+  ) {
+    return {
+      message:
+        'This backup folder belongs to a different Personal Vault backup. Choose the matching backup destination and try again.',
+      rawDetail: raw
+    }
+  }
+  if (
+    lower.includes('repository_invalid') ||
+    lower.includes('repository.json is damaged or unreadable') ||
+    lower.includes('backup repository metadata (repository.json) is damaged')
+  ) {
+    return {
+      message:
+        'This folder contains damaged or unreadable backup repository information. Existing backup files were left untouched. Choose another folder or inspect the drive before retrying.',
+      rawDetail: raw
+    }
+  }
+  if (lower.includes('snapshot_id_invalid') || lower.includes('snapshot identifier is invalid')) {
+    return {
+      message: 'That backup snapshot identifier is invalid and cannot be opened safely.',
+      rawDetail: raw
+    }
+  }
+  if (lower.includes('restore_cleanup_refused') || lower.includes('restore folder because its')) {
+    return {
+      message:
+        'Personal Vault could not safely clean up the previous restore folder because its status information is unreadable. Choose a new empty restore folder so existing files stay protected.',
       rawDetail: raw
     }
   }
@@ -609,6 +654,13 @@ export function BackupRestorePanel() {
   const jobActionSeqRef = useRef<Map<string, number>>(new Map())
   const contextSeqRef = useRef(0)
   const mountedRef = useRef(true)
+  const destinationsRef = useRef(destinations)
+  const repoDirRef = useRef(repoDir)
+
+  useEffect(() => {
+    destinationsRef.current = destinations
+    repoDirRef.current = repoDir
+  }, [destinations, repoDir])
 
   const applyFormattedError = useCallback((err: unknown, fallback: string): void => {
     const formatted = formatBackupError(err, fallback)
@@ -657,11 +709,19 @@ export function BackupRestorePanel() {
         setRepoLoadError(null)
       }
       try {
-        const res = await window.api.listRecoveryPoints(
-          isDrive
+        const expectedRepoId = !forRestoreOnly
+          ? getTrustedExpectedRepositoryId(
+              destinationsRef.current.find(
+                (d) => getDestinationTargetKey(d, repoDirRef.current) === targetKey
+              )
+            )
+          : undefined
+        const res = await window.api.listRecoveryPoints({
+          ...(isDrive
             ? { destinationKind: 'google_drive', driveFolderId }
-            : { backupRepoDir: trimmedDir }
-        )
+            : { backupRepoDir: trimmedDir }),
+          ...(expectedRepoId ? { expectedRepositoryId: expectedRepoId } : {})
+        })
         if (repoSeq !== null && repoSeq === repoLoadSeqRef.current) {
           setRecoveryPoints(res.recoveryPoints)
           setRepoLoadState('loaded')
@@ -1646,11 +1706,13 @@ export function BackupRestorePanel() {
     setIsBusy(true)
     const contextSeq = contextSeqRef.current
     try {
+      const expectedRepoId = getTrustedExpectedRepositoryId(selectedDestination)
       const res = await window.api.verifyRecoveryPoint({
         ...(isDrive && selectedDestination?.targetPath
           ? { destinationKind: 'google_drive', driveFolderId: selectedDestination.targetPath }
           : { backupRepoDir: trimmedRepo }),
         snapshotId,
+        ...(expectedRepoId ? { expectedRepositoryId: expectedRepoId } : {}),
         ...(secret.trim() ? { recoverySecret: secret } : {})
       })
       if (!mountedRef.current || contextSeq !== contextSeqRef.current) return
@@ -1720,11 +1782,15 @@ export function BackupRestorePanel() {
     setCopiedCommand(false)
     setIsBusy(true)
     try {
+      const expectedRepoId = !useCustomRestoreSource
+        ? getTrustedExpectedRepositoryId(selectedDestination)
+        : undefined
       const res = await window.api.restoreRecoveryPoint({
         ...(isDriveTarget
           ? { destinationKind: 'google_drive', driveFolderId: restoreDriveFolderId }
           : { backupRepoDir: restoreBackupRepoDir }),
         snapshotId: selectedRestoreSnapshotId,
+        ...(expectedRepoId ? { expectedRepositoryId: expectedRepoId } : {}),
         targetProfileDir,
         targetVaultDir,
         ...(secret.trim() ? { recoverySecret: secret } : {})

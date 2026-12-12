@@ -53,6 +53,46 @@ import {
 import { recoverCatalogFromVaultManifests } from '../services/backup/catalog-recovery'
 import { inspectLocalBackupDestination } from '../services/backup/containment'
 import type { CatalogDatabase } from '../services/catalog'
+import { normalizePathForLookup } from '../services/catalog/path-normalization'
+
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+function resolveExpectedRepositoryId(
+  req: {
+    readonly expectedRepositoryId?: string
+    readonly destinationKind: 'local_fs' | 'google_drive'
+    readonly backupRepoDir?: string
+    readonly driveFolderId?: string
+  },
+  backupCoordinator?: BackupCoordinator
+): string | undefined {
+  if (req.expectedRepositoryId) {
+    return req.expectedRepositoryId
+  }
+  if (!backupCoordinator) {
+    return undefined
+  }
+  for (const dest of backupCoordinator.listDestinations()) {
+    if (!dest.repositoryId || !UUID_REGEX.test(dest.repositoryId)) {
+      continue
+    }
+    if (req.destinationKind === 'google_drive' && dest.kind === 'google_drive') {
+      if (req.driveFolderId && dest.targetPath === req.driveFolderId) {
+        return dest.repositoryId
+      }
+    } else if (
+      req.destinationKind === 'local_fs' &&
+      (dest.kind === 'local_fs' || dest.kind === 'drive_for_desktop') &&
+      req.backupRepoDir &&
+      dest.targetPath
+    ) {
+      if (normalizePathForLookup(dest.targetPath) === normalizePathForLookup(req.backupRepoDir)) {
+        return dest.repositoryId
+      }
+    }
+  }
+  return undefined
+}
 
 type RegisterHandleFn = (
   channel: string,
@@ -255,6 +295,7 @@ export function registerBackupIpcHandlers(deps: BackupIpcHandlerDeps): void {
 
   handle(IPC_CHANNELS.BACKUP_LIST_RECOVERY_POINTS, async (rawPayload) => {
     const req = BackupListRecoveryPointsRequestSchema.parse(rawPayload)
+    const expectedRepositoryId = resolveExpectedRepositoryId(req, backupCoordinator)
     if (req.destinationKind === 'google_drive') {
       if (!req.driveFolderId) {
         throw new Error('driveFolderId is required when listing Google Drive recovery points')
@@ -262,19 +303,21 @@ export function registerBackupIpcHandlers(deps: BackupIpcHandlerDeps): void {
       const transport = resolveDriveTransport(req.driveFolderId)
       const result = await listRemoteRecoveryPoints(
         transport,
-        `google-drive://${req.driveFolderId}`
+        `google-drive://${req.driveFolderId}`,
+        { expectedRepositoryId }
       )
       return BackupListRecoveryPointsResponseSchema.parse(result)
     }
     if (!req.backupRepoDir) {
       throw new Error('backupRepoDir is required for local recovery points')
     }
-    const result = listRecoveryPoints(req.backupRepoDir)
+    const result = listRecoveryPoints(req.backupRepoDir, { expectedRepositoryId })
     return BackupListRecoveryPointsResponseSchema.parse(result)
   })
 
   handle(IPC_CHANNELS.BACKUP_VERIFY_RECOVERY_POINT, async (rawPayload) => {
     const req = BackupVerifyRecoveryPointRequestSchema.parse(rawPayload)
+    const expectedRepositoryId = resolveExpectedRepositoryId(req, backupCoordinator)
     if (req.destinationKind === 'google_drive') {
       if (!req.driveFolderId) {
         throw new Error('driveFolderId is required when verifying Google Drive recovery point')
@@ -283,6 +326,7 @@ export function registerBackupIpcHandlers(deps: BackupIpcHandlerDeps): void {
       const result = await verifyRemoteRecoveryPoint({
         transport,
         snapshotId: req.snapshotId,
+        expectedRepositoryId,
         recoverySecret: req.recoverySecret
       })
       return BackupVerifyRecoveryPointResponseSchema.parse(result)
@@ -293,6 +337,7 @@ export function registerBackupIpcHandlers(deps: BackupIpcHandlerDeps): void {
     const result = await verifyRecoveryPoint({
       backupRepoDir: req.backupRepoDir,
       snapshotId: req.snapshotId,
+      expectedRepositoryId,
       recoverySecret: req.recoverySecret
     })
     return BackupVerifyRecoveryPointResponseSchema.parse(result)
@@ -300,6 +345,7 @@ export function registerBackupIpcHandlers(deps: BackupIpcHandlerDeps): void {
 
   handle(IPC_CHANNELS.BACKUP_RESTORE_RECOVERY_POINT, async (rawPayload) => {
     const req = BackupRestoreRequestSchema.parse(rawPayload)
+    const expectedRepositoryId = resolveExpectedRepositoryId(req, backupCoordinator)
     if (req.destinationKind === 'google_drive') {
       if (!req.driveFolderId) {
         throw new Error('driveFolderId is required when restoring Google Drive recovery point')
@@ -308,6 +354,7 @@ export function registerBackupIpcHandlers(deps: BackupIpcHandlerDeps): void {
       const result = await restoreRemoteRecoveryPointToIsolatedProfile({
         transport,
         snapshotId: req.snapshotId,
+        expectedRepositoryId,
         targetProfileDir: req.targetProfileDir,
         targetVaultDir: req.targetVaultDir ?? null,
         activeUserDataDir: userDataDir,
@@ -323,6 +370,7 @@ export function registerBackupIpcHandlers(deps: BackupIpcHandlerDeps): void {
     const result = await restoreRecoveryPointToIsolatedProfile({
       backupRepoDir: req.backupRepoDir,
       snapshotId: req.snapshotId,
+      expectedRepositoryId,
       targetProfileDir: req.targetProfileDir,
       targetVaultDir: req.targetVaultDir ?? null,
       activeUserDataDir: userDataDir,

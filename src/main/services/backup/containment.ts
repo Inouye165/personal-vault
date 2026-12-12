@@ -198,11 +198,20 @@ export function validateBackupDestinationPath(params: ValidateBackupDestinationP
       )
     }
     try {
+      const repoSt = lstatSync(repoJsonPath)
+      if (repoSt.isSymbolicLink() || !repoSt.isFile()) {
+        throw new BackupContainmentError(
+          'Existing backup destination repository.json is not a regular file. Existing backup files were left untouched.'
+        )
+      }
       const raw = readFileSync(repoJsonPath, 'utf8')
       BackupRepositoryIdentityV1Schema.parse(JSON.parse(raw))
     } catch (err) {
+      if (err instanceof BackupContainmentError) {
+        throw err
+      }
       throw new BackupContainmentError(
-        `Existing backup destination repository.json is invalid: ${(err as Error).message}`
+        'Existing backup destination repository.json is damaged or unreadable. Existing backup files were left untouched.'
       )
     }
   }
@@ -405,7 +414,17 @@ function tryReadBackupRepositoryInfo(dirPath: string):
   | { readonly valid: false; readonly error: string }
   | null {
   const repoJsonPath = join(dirPath, 'repository.json')
-  if (!existsSync(repoJsonPath)) return null
+  try {
+    const st = lstatSync(repoJsonPath)
+    if (st.isSymbolicLink() || !st.isFile()) {
+      return { valid: false, error: 'repository.json must be a regular file' }
+    }
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') {
+      return null
+    }
+    return { valid: false, error: err instanceof Error ? err.message : String(err) }
+  }
   try {
     const parsed = BackupRepositoryIdentityV1Schema.parse(
       JSON.parse(readFileSync(repoJsonPath, 'utf8'))
@@ -810,7 +829,7 @@ export function inspectLocalBackupDestination(
       rawError: null
     }
   }
-  if (repoCheck && !repoCheck.valid && !isDriveRoot) {
+  if (repoCheck && !repoCheck.valid) {
     return {
       status: 'invalid_repository',
       resolvedPath: canonicalDest,
@@ -826,4 +845,123 @@ export function inspectLocalBackupDestination(
   }
 
   return suggestDedicatedSubfolder(canonicalDest, isDriveRoot, params)
+}
+
+export interface ValidatedLocalBackupRepoDir {
+  readonly exists: boolean
+  readonly canonicalDir: string
+}
+
+export function resolveValidatedLocalBackupRepoDir(
+  backupRepoDir: string
+): ValidatedLocalBackupRepoDir {
+  if (!backupRepoDir || typeof backupRepoDir !== 'string' || !backupRepoDir.trim()) {
+    throw new BackupContainmentError('Backup repository directory must be a non-empty path')
+  }
+  const resolvedRepo = resolve(backupRepoDir)
+  assertNoSymlinkOrJunctionInChain(resolvedRepo, 'backup repository directory')
+
+  let st: ReturnType<typeof lstatSync> | null = null
+  try {
+    st = lstatSync(resolvedRepo)
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException | undefined)?.code
+    if (code !== 'ENOENT' && code !== 'ENOTDIR') {
+      throw new BackupContainmentError(
+        `Cannot access backup repository directory: ${(err as Error).message}`
+      )
+    }
+  }
+
+  if (!st) {
+    const canonicalMissing = isUncPath(resolvedRepo)
+      ? resolvedRepo
+      : canonicalizeWithAncestorPolicySync(resolvedRepo)
+    return { exists: false, canonicalDir: canonicalMissing }
+  }
+
+  if (st.isSymbolicLink() || !st.isDirectory()) {
+    throw new BackupContainmentError(
+      `backup repository directory must be a regular directory (symlinks and junctions are not permitted): ${resolvedRepo}`
+    )
+  }
+
+  const canonicalDir = isUncPath(resolvedRepo) ? resolvedRepo : realpathSync(resolvedRepo)
+  return { exists: true, canonicalDir }
+}
+
+export function assertContainedBackupReadPath(
+  canonicalRepoDir: string,
+  relativeSegments: readonly string[],
+  expectedKind: 'file' | 'dir',
+  options?: { readonly allowMissing?: boolean }
+): string | null {
+  if (!canonicalRepoDir || typeof canonicalRepoDir !== 'string') {
+    throw new BackupContainmentError('Backup repository root must be non-empty')
+  }
+  const validatedRoot = resolveValidatedLocalBackupRepoDir(canonicalRepoDir)
+  if (!validatedRoot.exists) {
+    if (options?.allowMissing) return null
+    throw new BackupContainmentError('Backup repository directory does not exist')
+  }
+  const rootCanonical = validatedRoot.canonicalDir
+  let curr = rootCanonical
+
+  for (let i = 0; i < relativeSegments.length; i++) {
+    const seg = relativeSegments[i]
+    if (
+      !seg ||
+      seg === '.' ||
+      seg === '..' ||
+      seg.includes('/') ||
+      seg.includes('\\') ||
+      seg.includes(':') ||
+      seg.includes('\0')
+    ) {
+      throw new BackupContainmentError(`Invalid backup relative path segment: "${String(seg)}"`)
+    }
+
+    curr = join(curr, seg)
+    let st: ReturnType<typeof lstatSync>
+    try {
+      st = lstatSync(curr)
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException | undefined)?.code
+      if (code === 'ENOENT' && options?.allowMissing) {
+        return null
+      }
+      throw new BackupContainmentError(
+        `Backup path cannot be read safely: ${relativeSegments.slice(0, i + 1).join('/')}`
+      )
+    }
+
+    if (st.isSymbolicLink()) {
+      throw new BackupContainmentError(
+        `Symlinks and junctions are not permitted inside a backup repository: ${relativeSegments.slice(0, i + 1).join('/')}`
+      )
+    }
+
+    const isLast = i === relativeSegments.length - 1
+    if (!isLast || expectedKind === 'dir') {
+      if (!st.isDirectory()) {
+        throw new BackupContainmentError(
+          `Expected backup directory at ${relativeSegments.slice(0, i + 1).join('/')}`
+        )
+      }
+    } else if (!st.isFile()) {
+      throw new BackupContainmentError(
+        `Expected regular backup file at ${relativeSegments.slice(0, i + 1).join('/')}`
+      )
+    }
+
+    const canonicalCurr = isUncPath(curr) ? resolve(curr) : realpathSync(curr)
+    if (!isSameOrDescendantPath(rootCanonical, canonicalCurr)) {
+      throw new BackupContainmentError(
+        `Backup path escaped repository boundary: ${relativeSegments.slice(0, i + 1).join('/')}`
+      )
+    }
+    curr = canonicalCurr
+  }
+
+  return curr
 }

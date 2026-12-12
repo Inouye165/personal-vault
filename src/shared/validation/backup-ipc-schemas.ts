@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { BackupSnapshotIdSchema } from './backup-schemas'
 
 const BackupSha256HexSchema = z
   .string()
@@ -42,7 +43,7 @@ export const BackupDestinationRecordSchema = z
     encryptionMode: BackupEncryptionModeSchema,
     repositoryId: z.string().nullable(),
     isEnabled: z.boolean(),
-    lastVerifiedSnapshotId: z.string().nullable(),
+    lastVerifiedSnapshotId: BackupSnapshotIdSchema.nullable(),
     lastVerifiedAtMs: z.number().int().nonnegative().nullable(),
     createdAtMs: z.number().int().nonnegative(),
     updatedAtMs: z.number().int().nonnegative()
@@ -54,7 +55,7 @@ export const BackupJobRecordSchema = z
   .object({
     id: z.string().min(1),
     destinationId: z.string().min(1),
-    snapshotId: z.string().min(1),
+    snapshotId: BackupSnapshotIdSchema,
     repositoryId: z.string().nullable(),
     status: BackupJobStatusSchema,
     pauseReason: BackupPauseReasonSchema.nullable(),
@@ -232,7 +233,7 @@ export type BackupListJobsResponse = z.infer<typeof BackupListJobsResponseSchema
 
 export const BackupRecoveryPointSummarySchema = z
   .object({
-    snapshotId: z.string().min(1),
+    snapshotId: BackupSnapshotIdSchema,
     isComplete: z.boolean(),
     integrityStatus: z
       .enum(['structurally_complete', 'sealed_unverified', 'incomplete'])
@@ -255,7 +256,8 @@ export const BackupListRecoveryPointsRequestSchema = z
   .object({
     backupRepoDir: z.string().trim().min(1).optional(),
     destinationKind: z.enum(['local_fs', 'google_drive']).default('local_fs'),
-    driveFolderId: z.string().trim().min(1).optional()
+    driveFolderId: z.string().trim().min(1).optional(),
+    expectedRepositoryId: z.string().uuid().optional()
   })
   .strict()
 export type BackupListRecoveryPointsRequest = z.input<typeof BackupListRecoveryPointsRequestSchema>
@@ -274,9 +276,10 @@ export type BackupListRecoveryPointsResponse = z.infer<
 export const BackupVerifyRecoveryPointRequestSchema = z
   .object({
     backupRepoDir: z.string().trim().min(1).optional(),
-    snapshotId: z.string().trim().min(1),
+    snapshotId: z.string().trim().pipe(BackupSnapshotIdSchema),
     destinationKind: z.enum(['local_fs', 'google_drive']).default('local_fs'),
     driveFolderId: z.string().trim().min(1).optional(),
+    expectedRepositoryId: z.string().uuid().optional(),
     recoverySecret: z.string().min(1).optional()
   })
   .strict()
@@ -287,7 +290,7 @@ export type BackupVerifyRecoveryPointRequest = z.input<
 export const BackupVerifyRecoveryPointResponseSchema = z
   .object({
     repositoryId: z.string().min(1),
-    snapshotId: z.string().min(1),
+    snapshotId: BackupSnapshotIdSchema,
     schemaVersion: z.number().int().positive(),
     verifiedObjectCount: z.number().int().nonnegative(),
     verifiedFileCount: z.number().int().nonnegative(),
@@ -302,11 +305,12 @@ export type BackupVerifyRecoveryPointResponse = z.infer<
 export const BackupRestoreRequestSchema = z
   .object({
     backupRepoDir: z.string().trim().min(1).optional(),
-    snapshotId: z.string().trim().min(1),
+    snapshotId: z.string().trim().pipe(BackupSnapshotIdSchema),
     targetProfileDir: z.string().trim().min(1),
     targetVaultDir: z.string().trim().min(1).nullable().optional(),
     destinationKind: z.enum(['local_fs', 'google_drive']).default('local_fs'),
     driveFolderId: z.string().trim().min(1).optional(),
+    expectedRepositoryId: z.string().uuid().optional(),
     recoverySecret: z.string().min(1).optional()
   })
   .strict()
@@ -316,7 +320,7 @@ export const BackupRestoreResponseSchema = z
   .object({
     restoreJobId: z.string().min(1),
     repositoryId: z.string().min(1),
-    snapshotId: z.string().min(1),
+    snapshotId: BackupSnapshotIdSchema,
     restoredProfilePath: z.string().min(1),
     restoredVaultPath: z.string().nullable(),
     catalogSha256: BackupSha256HexSchema,

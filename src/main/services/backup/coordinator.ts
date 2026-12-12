@@ -31,6 +31,7 @@ import {
 import { dirname, join } from 'node:path'
 import {
   BackupRepositoryIdentityV1Schema,
+  isValidBackupSnapshotId,
   type BackupChunkRef,
   type BackupEncryptionKdfParams,
   type BackupEncryptionMode,
@@ -49,7 +50,7 @@ import {
 import type { CatalogDatabase } from '../catalog/database'
 import type { VaultImportCoordinator } from '../vault/coordinator'
 import { AsyncCaptureGuard, type BackupCaptureGuard } from './capture-guard'
-import { validateBackupDestinationPath } from './containment'
+import { assertContainedBackupReadPath, validateBackupDestinationPath } from './containment'
 import {
   resumeBackupWithTransport,
   resumeLocalBackupFromStaging,
@@ -531,22 +532,36 @@ export class BackupCoordinator {
         if (input.createDirectory && !existsSync(canonicalDest)) {
           mkdirSync(canonicalDest, { recursive: true })
         }
-        const repoIdentityPath = join(canonicalDest, 'repository.json')
-        if (existsSync(canonicalDest) && existsSync(repoIdentityPath)) {
-          const parsedIdentity = BackupRepositoryIdentityV1Schema.parse(
-            JSON.parse(readFileSync(repoIdentityPath, 'utf8'))
+        if (existsSync(canonicalDest)) {
+          const repoIdentityPath = assertContainedBackupReadPath(
+            canonicalDest,
+            ['repository.json'],
+            'file',
+            { allowMissing: true }
           )
-          if (
-            input.encryptionMode !== undefined &&
-            input.encryptionMode !== parsedIdentity.encryptionMode
-          ) {
-            throw new BackupContainmentError(
-              parsedIdentity.encryptionMode === 'aes-256-gcm-v1'
-                ? 'This folder already contains an encrypted backup protected with a recovery key. Keep recovery-key protection enabled or choose a new empty folder.'
-                : 'This folder already contains an unencrypted backup. Encryption cannot be changed on an existing backup—keep its current setting or choose a new empty folder.'
-            )
+          if (repoIdentityPath) {
+            let parsedIdentity
+            try {
+              parsedIdentity = BackupRepositoryIdentityV1Schema.parse(
+                JSON.parse(readFileSync(repoIdentityPath, 'utf8'))
+              )
+            } catch {
+              throw new BackupContainmentError(
+                'Existing backup destination repository.json is damaged or unreadable. Existing backup files were left untouched.'
+              )
+            }
+            if (
+              input.encryptionMode !== undefined &&
+              input.encryptionMode !== parsedIdentity.encryptionMode
+            ) {
+              throw new BackupContainmentError(
+                parsedIdentity.encryptionMode === 'aes-256-gcm-v1'
+                  ? 'This folder already contains an encrypted backup protected with a recovery key. Keep recovery-key protection enabled or choose a new empty folder.'
+                  : 'This folder already contains an unencrypted backup. Encryption cannot be changed on an existing backup—keep its current setting or choose a new empty folder.'
+              )
+            }
+            resolvedEncryptionMode = parsedIdentity.encryptionMode
           }
-          resolvedEncryptionMode = parsedIdentity.encryptionMode
         }
       } catch (err) {
         if (err instanceof BackupContainmentError) {
@@ -898,6 +913,13 @@ export class BackupCoordinator {
       throw new Error(`Backup destination "${dest.name}" is disabled`)
     }
 
+    if (options?.snapshotId !== undefined && !isValidBackupSnapshotId(options.snapshotId)) {
+      throw new BackupSnapshotError(
+        'snapshot_id_invalid',
+        'Snapshot identifier is invalid and cannot be used safely'
+      )
+    }
+
     const op = this.beginOperation('start', dest.id, null)
     let handedOff = false
     let caughtError: unknown = null
@@ -1016,6 +1038,7 @@ export class BackupCoordinator {
         verifiedWithManifest = await verifyRemoteRecoveryPointWithManifest({
           transport,
           snapshotId: job.snapshotId,
+          expectedRepositoryId: job.repositoryId ?? undefined,
           recoverySecret,
           allowInProgressMarker: hasInProgress,
           signal: op.abortController.signal
@@ -1026,6 +1049,7 @@ export class BackupCoordinator {
             await verifyRemoteRecoveryPoint({
               transport,
               snapshotId: job.snapshotId,
+              expectedRepositoryId: job.repositoryId ?? undefined,
               recoverySecret,
               signal: op.abortController.signal
             })
@@ -1075,6 +1099,7 @@ export class BackupCoordinator {
         verifiedWithManifest = await verifyLocalRecoveryPointWithManifest({
           backupRepoDir: dest.targetPath,
           snapshotId: job.snapshotId,
+          expectedRepositoryId: job.repositoryId ?? undefined,
           recoverySecret,
           allowInProgressMarker: hasInProgress,
           signal: op.abortController.signal
@@ -1086,6 +1111,7 @@ export class BackupCoordinator {
             await verifyRecoveryPoint({
               backupRepoDir: targetDir,
               snapshotId: job.snapshotId,
+              expectedRepositoryId: job.repositoryId ?? undefined,
               recoverySecret,
               signal: op.abortController.signal
             })
@@ -1223,6 +1249,12 @@ export class BackupCoordinator {
     }
     if (this.activeOp !== null) {
       throw new Error('A backup job is already active or starting')
+    }
+    if (options?.snapshotId !== undefined && !isValidBackupSnapshotId(options.snapshotId)) {
+      throw new BackupSnapshotError(
+        'snapshot_id_invalid',
+        'Snapshot identifier is invalid and cannot be used safely'
+      )
     }
 
     const repo = this.catalog.getBackupRepository()

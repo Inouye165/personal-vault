@@ -19,6 +19,7 @@ import {
   BackupSnapshotManifestV1Schema,
   BackupStagingManifestV1Schema,
   EMPTY_SHA256_HEX,
+  isValidBackupSnapshotId,
   type BackupChunkRef,
   type BackupEncryptionKdfParams,
   type BackupEncryptionMode,
@@ -31,8 +32,13 @@ import {
   type BackupVerificationScope
 } from '../../../shared/validation/backup-schemas'
 import { Aes256GcmObjectCodec, PlaintextObjectCodec, type BackupObjectCodec } from './codec'
-import { validateBackupDestinationPath, validateBackupStagingDir } from './containment'
-import { BackupSnapshotError } from './errors'
+import {
+  assertContainedBackupReadPath,
+  resolveValidatedLocalBackupRepoDir,
+  validateBackupDestinationPath,
+  validateBackupStagingDir
+} from './containment'
+import { BackupContainmentError, BackupSnapshotError } from './errors'
 import { safeCleanupJobStagingDir } from './staging-cleanup'
 import { TransferRateLimiter } from './rate-limiter'
 import {
@@ -97,8 +103,11 @@ export interface RunLocalBackupResult {
 }
 
 export type RecoveryPointIncompleteReason =
+  | 'snapshot_id_invalid'
+  | 'containment_violation'
   | 'repository_missing'
   | 'repository_invalid'
+  | 'repository_mismatch'
   | 'snapshot_dir_missing'
   | 'in_progress_marker_present'
   | 'completion_marker_missing'
@@ -152,14 +161,60 @@ export function inspectRecoveryPointStatus(
   options?: {
     readonly manifest?: BackupSnapshotManifestV1
     readonly allowInProgressMarker?: boolean
+    readonly expectedRepositoryId?: string
   }
 ): RecoveryPointInspectionResult {
+  const emptyResult = (
+    reasons: readonly RecoveryPointIncompleteReason[],
+    completeMarker: BackupSnapshotCompleteMarkerV1 | null = null,
+    completionMarker = false
+  ): RecoveryPointInspectionResult => ({
+    isComplete: false,
+    integrityStatus: 'incomplete',
+    checked: {
+      completionMarker,
+      manifestChecksum: false,
+      objectPresenceAndSizes: false
+    },
+    reasons,
+    completeMarker
+  })
+
+  if (!isValidBackupSnapshotId(snapshotId)) {
+    return emptyResult(['snapshot_id_invalid'])
+  }
+
+  let canonicalRepoDir: string
+  try {
+    const validatedRepo = resolveValidatedLocalBackupRepoDir(backupRepoDir)
+    if (!validatedRepo.exists) {
+      return emptyResult(['repository_missing'])
+    }
+    canonicalRepoDir = validatedRepo.canonicalDir
+  } catch {
+    return emptyResult(['containment_violation'])
+  }
+
   const reasons: RecoveryPointIncompleteReason[] = []
 
-  const repoPath = join(backupRepoDir, BACKUP_REPO_IDENTITY_FILE)
   let repoIdentity: BackupRepositoryIdentityV1 | null = null
-  if (!existsSync(repoPath)) {
-    reasons.push('repository_missing')
+  let repoPath: string | null = null
+  try {
+    repoPath = assertContainedBackupReadPath(
+      canonicalRepoDir,
+      [BACKUP_REPO_IDENTITY_FILE],
+      'file',
+      {
+        allowMissing: true
+      }
+    )
+  } catch {
+    reasons.push('containment_violation')
+  }
+  if (!repoPath) {
+    if (!reasons.includes('containment_violation')) {
+      reasons.push('repository_missing')
+    }
   } else {
     try {
       repoIdentity = BackupRepositoryIdentityV1Schema.parse(
@@ -170,32 +225,65 @@ export function inspectRecoveryPointStatus(
     }
   }
 
-  const snapDir = join(backupRepoDir, BACKUP_SNAPSHOTS_DIR, snapshotId)
-  if (!existsSync(snapDir)) {
-    reasons.push('snapshot_dir_missing')
-    return {
-      isComplete: false,
-      integrityStatus: 'incomplete',
-      checked: {
-        completionMarker: false,
-        manifestChecksum: false,
-        objectPresenceAndSizes: false
-      },
-      reasons,
-      completeMarker: null
-    }
+  if (
+    options?.expectedRepositoryId &&
+    repoIdentity &&
+    repoIdentity.repositoryId !== options.expectedRepositoryId
+  ) {
+    reasons.push('repository_mismatch')
   }
 
-  if (
-    !options?.allowInProgressMarker &&
-    existsSync(join(snapDir, BACKUP_SNAPSHOT_IN_PROGRESS_FILE))
-  ) {
+  let snapDir: string | null
+  try {
+    snapDir = assertContainedBackupReadPath(
+      canonicalRepoDir,
+      [BACKUP_SNAPSHOTS_DIR, snapshotId],
+      'dir',
+      { allowMissing: true }
+    )
+  } catch {
+    if (!reasons.includes('containment_violation')) {
+      reasons.push('containment_violation')
+    }
+    return emptyResult(reasons)
+  }
+  if (!snapDir) {
+    reasons.push('snapshot_dir_missing')
+    return emptyResult(reasons)
+  }
+
+  let inProgressPath: string | null = null
+  try {
+    inProgressPath = assertContainedBackupReadPath(
+      canonicalRepoDir,
+      [BACKUP_SNAPSHOTS_DIR, snapshotId, BACKUP_SNAPSHOT_IN_PROGRESS_FILE],
+      'file',
+      { allowMissing: true }
+    )
+  } catch {
+    if (!reasons.includes('containment_violation')) {
+      reasons.push('containment_violation')
+    }
+  }
+  if (!options?.allowInProgressMarker && inProgressPath) {
     reasons.push('in_progress_marker_present')
   }
 
-  const completePath = join(snapDir, BACKUP_SNAPSHOT_COMPLETE_FILE)
+  let completePath: string | null = null
+  try {
+    completePath = assertContainedBackupReadPath(
+      canonicalRepoDir,
+      [BACKUP_SNAPSHOTS_DIR, snapshotId, BACKUP_SNAPSHOT_COMPLETE_FILE],
+      'file',
+      { allowMissing: true }
+    )
+  } catch {
+    if (!reasons.includes('containment_violation')) {
+      reasons.push('containment_violation')
+    }
+  }
   let completeMarker: BackupSnapshotCompleteMarkerV1 | null = null
-  if (!existsSync(completePath)) {
+  if (!completePath) {
     reasons.push('completion_marker_missing')
   } else {
     try {
@@ -206,10 +294,23 @@ export function inspectRecoveryPointStatus(
         reasons.push('completion_marker_invalid')
       }
       if (
+        options?.expectedRepositoryId &&
+        completeMarker.repositoryId !== options.expectedRepositoryId &&
+        !reasons.includes('repository_mismatch')
+      ) {
+        reasons.push('repository_mismatch')
+      }
+      if (
         repoIdentity &&
         (completeMarker.repositoryId !== repoIdentity.repositoryId ||
           completeMarker.encryptionMode !== repoIdentity.encryptionMode)
       ) {
+        if (
+          completeMarker.repositoryId !== repoIdentity.repositoryId &&
+          !reasons.includes('repository_mismatch')
+        ) {
+          reasons.push('repository_mismatch')
+        }
         reasons.push('completion_marker_invalid')
       }
     } catch {
@@ -223,9 +324,21 @@ export function inspectRecoveryPointStatus(
     encryptionMode === 'aes-256-gcm-v1'
       ? BACKUP_SNAPSHOT_ENCRYPTED_MANIFEST_FILE
       : BACKUP_SNAPSHOT_MANIFEST_FILE
-  const manifestPath = join(snapDir, manifestFileName)
+  let manifestPath: string | null = null
+  try {
+    manifestPath = assertContainedBackupReadPath(
+      canonicalRepoDir,
+      [BACKUP_SNAPSHOTS_DIR, snapshotId, manifestFileName],
+      'file',
+      { allowMissing: true }
+    )
+  } catch {
+    if (!reasons.includes('containment_violation')) {
+      reasons.push('containment_violation')
+    }
+  }
   let manifest: BackupSnapshotManifestV1 | null = options?.manifest ?? null
-  if (!existsSync(manifestPath)) {
+  if (!manifestPath) {
     reasons.push('manifest_missing')
   } else {
     try {
@@ -242,6 +355,19 @@ export function inspectRecoveryPointStatus(
         if (manifest.snapshotId !== snapshotId) {
           reasons.push('manifest_invalid')
         }
+        if (
+          options?.expectedRepositoryId &&
+          manifest.repositoryId !== options.expectedRepositoryId &&
+          !reasons.includes('repository_mismatch')
+        ) {
+          reasons.push('repository_mismatch')
+        }
+        if (repoIdentity && manifest.repositoryId !== repoIdentity.repositoryId) {
+          if (!reasons.includes('repository_mismatch')) {
+            reasons.push('repository_mismatch')
+          }
+          reasons.push('manifest_invalid')
+        }
       } else {
         if (rawBytes.length < 28) {
           reasons.push('manifest_invalid')
@@ -253,13 +379,21 @@ export function inspectRecoveryPointStatus(
         ) {
           reasons.push('manifest_invalid')
         }
+        if (
+          manifest &&
+          options?.expectedRepositoryId &&
+          manifest.repositoryId !== options.expectedRepositoryId &&
+          !reasons.includes('repository_mismatch')
+        ) {
+          reasons.push('repository_mismatch')
+        }
       }
     } catch {
       reasons.push('manifest_invalid')
     }
   }
 
-  const manifestChecksumChecked = completeMarker !== null && existsSync(manifestPath)
+  const manifestChecksumChecked = completeMarker !== null && manifestPath !== null
   let objectsChecked = false
   if (manifest) {
     objectsChecked = true
@@ -268,8 +402,24 @@ export function inspectRecoveryPointStatus(
       const lower = chunk.objectId.toLowerCase()
       if (seenObjectIds.has(lower)) continue
       seenObjectIds.add(lower)
-      const objPath = join(backupRepoDir, BACKUP_OBJECTS_DIR, lower.slice(0, 2), `${lower}.pvchunk`)
-      if (!existsSync(objPath)) {
+      let objPath: string | null
+      try {
+        objPath = assertContainedBackupReadPath(
+          canonicalRepoDir,
+          [BACKUP_OBJECTS_DIR, lower.slice(0, 2), `${lower}.pvchunk`],
+          'file',
+          { allowMissing: true }
+        )
+      } catch (err) {
+        if (err instanceof BackupContainmentError) {
+          if (!reasons.includes('containment_violation')) {
+            reasons.push('containment_violation')
+          }
+          continue
+        }
+        throw err
+      }
+      if (!objPath) {
         if (!reasons.includes('missing_object')) {
           reasons.push('missing_object')
         }
@@ -292,7 +442,7 @@ export function inspectRecoveryPointStatus(
     isComplete,
     integrityStatus,
     checked: {
-      completionMarker: existsSync(completePath),
+      completionMarker: completePath !== null,
       manifestChecksum: manifestChecksumChecked,
       objectPresenceAndSizes: objectsChecked
     },

@@ -774,4 +774,104 @@ describe('Local Backup Encryption UX in BackupRestorePanel', () => {
       expect(document.activeElement).toBe(keepBtn)
     })
   })
+
+  it('AUD-22 UX. Shows plain-language guidance and hides raw technical details for repository_mismatch and repository_invalid', async () => {
+    const repoUuid = '11111111-1111-4111-8111-111111111111'
+    const dest = makeDest({
+      id: 'dest-aud22-ui',
+      name: 'AUD22 Enc Dest',
+      targetPath: 'E:\\AUD22Repo',
+      repositoryId: repoUuid,
+      encryptionMode: 'aes-256-gcm-v1'
+    })
+    const completedJob = makeJob({
+      id: 'job-aud22-1',
+      destinationId: dest.id,
+      status: 'completed',
+      snapshotId: 'snap-aud22-1',
+      repositoryId: repoUuid
+    })
+    const verifyRecoveryPoint = vi
+      .fn()
+      .mockRejectedValueOnce(
+        new Error(
+          "Error invoking remote method 'backup:verify-recovery-point': BackupRestoreError: repository_mismatch: expected 11111111, got 22222222"
+        )
+      )
+      .mockRejectedValueOnce(
+        new Error(
+          "Error invoking remote method 'backup:verify-recovery-point': BackupRestoreError: repository_invalid: Unexpected token } in JSON"
+        )
+      )
+
+    Object.defineProperty(window, 'api', {
+      configurable: true,
+      writable: true,
+      value: {
+        listBackupDestinations: vi.fn().mockResolvedValue([dest]),
+        listBackupJobs: vi
+          .fn()
+          .mockResolvedValue({ items: [completedJob], total: 1, limit: 25, offset: 0 }),
+        getActiveBackupJob: vi.fn().mockResolvedValue(null),
+        getBackupSummary: vi.fn().mockResolvedValue(null),
+        getGoogleDriveAuthStatus: vi.fn().mockResolvedValue({
+          status: 'disconnected',
+          accountEmail: null,
+          accountDisplayName: null,
+          lastError: null
+        }),
+        onBackupProgress: vi.fn().mockReturnValue(() => {}),
+        selectBackupDirectory: vi.fn().mockResolvedValue({ canceled: true, directoryPath: null }),
+        verifyRecoveryPoint,
+        listRecoveryPoints: vi.fn().mockResolvedValue({
+          backupRepoDir: dest.targetPath,
+          repositoryId: repoUuid,
+          recoveryPoints: [
+            {
+              snapshotId: 'snap-aud22-1',
+              isComplete: true,
+              integrityStatus: 'sealed_unverified' as const,
+              reasons: [],
+              repositoryId: repoUuid,
+              createdAtMs: null,
+              completedAtMs: 2000,
+              verificationScope: 'full_readback' as const,
+              totalObjectCount: 2,
+              totalLogicalBytes: 100,
+              totalStoredBytes: 100,
+              vaultName: null,
+              vaultCopyCount: null
+            }
+          ]
+        })
+      }
+    })
+
+    render(<BackupRestorePanel />)
+
+    const keyInput = (await screen.findByTestId('backup-recovery-secret-input')) as HTMLInputElement
+    fireEvent.change(keyInput, { target: { value: 'valid-key-123' } })
+    fireEvent.click(await screen.findByRole('button', { name: /Verify backup/i }))
+
+    const mismatchAlert = await screen.findByRole('alert')
+    expect(mismatchAlert).toHaveTextContent(/belongs to a different Personal Vault backup/i)
+    const primaryError = mismatchAlert.querySelector('[data-testid="backup-error-primary"]')
+    expect(primaryError?.textContent).not.toContain('Error invoking remote method')
+    expect(mismatchAlert.querySelector('code')?.textContent).toContain('repository_mismatch')
+
+    // Retry verify receiving repository_invalid -> clear damaged-metadata guidance
+    fireEvent.change(screen.getByTestId('backup-recovery-secret-input'), {
+      target: { value: 'valid-key-123' }
+    })
+    fireEvent.click(screen.getByRole('button', { name: /Verify backup/i }))
+    const invalidAlert = await screen.findByRole('alert')
+    expect(invalidAlert).toHaveTextContent(/damaged or unreadable backup repository/i)
+    expect(verifyRecoveryPoint).toHaveBeenCalledWith(
+      expect.objectContaining({
+        backupRepoDir: 'E:\\AUD22Repo',
+        snapshotId: 'snap-aud22-1',
+        expectedRepositoryId: repoUuid
+      })
+    )
+  })
 })
