@@ -940,24 +940,47 @@ async function main() {
     })
     cdp = currentApp.cdp
 
-    // Navigate to Photos tab
-    await evaluate(
-      cdp,
-      `(() => {
-        const btn = Array.from(document.querySelectorAll('.nav-item')).find((b) =>
-          b.textContent && b.textContent.includes('Photos')
-        )
-        if (btn) btn.click()
-      })()`
-    )
-    await sleep(300)
+    // Navigate to Photos tab and wait for cards to mount
+    let barrierNavClicked = false
+    for (let n = 0; n < 50; n++) {
+      barrierNavClicked = await evaluate(
+        cdp,
+        `(() => {
+          const btn = Array.from(document.querySelectorAll('.nav-item')).find((b) =>
+            b.textContent && b.textContent.includes('Photos')
+          );
+          if (!btn) return false;
+          btn.click();
+          return true;
+        })()`
+      )
+      if (barrierNavClicked) break
+      await sleep(100)
+    }
+    if (!barrierNavClicked) {
+      throw new Error('Photos navigation button did not mount before persistence barrier test')
+    }
+    let barrierCellsReady = false
+    for (let i = 0; i < 60; i++) {
+      barrierCellsReady = await evaluate(
+        cdp,
+        `document.querySelectorAll('.photo-cell:not(.photo-skeleton)').length >= 5`
+      )
+      if (barrierCellsReady) break
+      await sleep(100)
+    }
+    if (!barrierCellsReady) {
+      throw new Error('Expected at least 5 photo cards in DOM grid before persistence barrier test')
+    }
 
     // Select Photo 4 (unreviewed photo) and click 5 Stars to trigger write
     await evaluate(
       cdp,
       `(() => {
       const cells = document.querySelectorAll('.photo-cell:not(.photo-skeleton)');
-      cells[4].querySelector('.photo-card-details-btn')?.click();
+      const detailsBtn = cells[4]?.querySelector('.photo-card-details-btn');
+      if (!detailsBtn) throw new Error('Photo 4 details button missing before persistence barrier test');
+      detailsBtn.click();
     })()`
     )
     await sleep(200)
