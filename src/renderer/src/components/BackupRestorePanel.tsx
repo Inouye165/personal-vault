@@ -297,9 +297,172 @@ function formatBackupError(
       rawDetail: raw
     }
   }
+  const looksTechnical =
+    raw !== stripped ||
+    /\b(sqlite_[a-z0-9_]+|database is locked|typeerror|referenceerror|syntaxerror|rangeerror|errno|ebusy|enospc|econn[a-z]*|ipc)\b/i.test(
+      stripped
+    ) ||
+    /\n\s*at\s+/.test(stripped)
+  if (looksTechnical) {
+    return {
+      message: fallback,
+      rawDetail: raw
+    }
+  }
   return {
     message: stripped || fallback,
-    rawDetail: raw !== stripped ? raw : null
+    rawDetail: null
+  }
+}
+
+type BackupJobActionKind = 'pause' | 'cancel'
+
+interface BackupActionFeedback {
+  readonly tone: 'info' | 'warning'
+  readonly message: string
+  readonly nextAction: string | null
+  readonly jobId: string
+}
+
+function evaluateBackupActionFeedback(
+  action: BackupJobActionKind,
+  accepted: boolean,
+  latestJob: BackupJobRecordDto | null,
+  jobId: string
+): BackupActionFeedback | null {
+  const status = latestJob?.status ?? null
+  if (action === 'pause') {
+    if (accepted) {
+      if (status === 'completed') {
+        return {
+          tone: 'info',
+          message: 'The backup finished before it could be paused.',
+          nextAction: 'Your files are safely backed up.',
+          jobId
+        }
+      }
+      if (status === 'cancelled') {
+        return {
+          tone: 'warning',
+          message: 'The backup was cancelled before pausing took effect.',
+          nextAction: 'Start a new backup when you are ready.',
+          jobId
+        }
+      }
+      if (status === 'failed' || status === 'abandoned') {
+        return {
+          tone: 'warning',
+          message: 'The backup stopped due to an error before it could pause.',
+          nextAction: 'Review the latest status below and try again.',
+          jobId
+        }
+      }
+      if (status === 'paused') {
+        return null
+      }
+      return {
+        tone: 'info',
+        message: 'Pause requested. Waiting for the current step to finish safely.',
+        nextAction: null,
+        jobId
+      }
+    }
+    if (status === 'completed') {
+      return {
+        tone: 'warning',
+        message: 'Could not pause because the backup already finished.',
+        nextAction: 'Your files are safely backed up.',
+        jobId
+      }
+    }
+    if (status === 'cancelled') {
+      return {
+        tone: 'warning',
+        message: 'Could not pause because this backup was already cancelled.',
+        nextAction: 'Start a new backup when you are ready.',
+        jobId
+      }
+    }
+    if (status === 'paused') {
+      return {
+        tone: 'info',
+        message: 'This backup is already paused.',
+        nextAction: 'Use Resume when you are ready to continue.',
+        jobId
+      }
+    }
+    if (status === 'failed' || status === 'abandoned') {
+      return {
+        tone: 'warning',
+        message: 'Could not pause because this backup has already stopped.',
+        nextAction: 'Review the latest status below and try again.',
+        jobId
+      }
+    }
+    return {
+      tone: 'warning',
+      message: 'Could not pause this backup right now.',
+      nextAction: 'Check the latest status below and try again.',
+      jobId
+    }
+  }
+
+  if (accepted) {
+    if (status === 'completed') {
+      return {
+        tone: 'info',
+        message: 'The backup finished before it could be cancelled.',
+        nextAction: 'Your files are safely backed up.',
+        jobId
+      }
+    }
+    if (status === 'cancelled') {
+      return null
+    }
+    if (status === 'failed' || status === 'abandoned') {
+      return {
+        tone: 'warning',
+        message: 'The backup stopped due to an error before cancelling completed.',
+        nextAction: 'Review the latest status below and try again.',
+        jobId
+      }
+    }
+    return {
+      tone: 'info',
+      message: 'Cancellation requested. Stopping safely and cleaning up temporary files.',
+      nextAction: null,
+      jobId
+    }
+  }
+  if (status === 'completed') {
+    return {
+      tone: 'warning',
+      message: 'Could not cancel because the backup already finished.',
+      nextAction: 'Your files are safely backed up.',
+      jobId
+    }
+  }
+  if (status === 'cancelled') {
+    return {
+      tone: 'info',
+      message: 'This backup was already cancelled.',
+      nextAction: 'Start a new backup when you are ready.',
+      jobId
+    }
+  }
+  if (status === 'failed' || status === 'abandoned') {
+    return {
+      tone: 'warning',
+      message: 'Could not cancel because this backup has already stopped.',
+      nextAction: 'Review the latest status below and try again.',
+      jobId
+    }
+  }
+  return {
+    tone: 'warning',
+    message: 'Could not cancel this backup right now.',
+    nextAction: 'Check the latest status below and try again.',
+    jobId
   }
 }
 
@@ -373,6 +536,10 @@ export function BackupRestorePanel() {
 
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
   const [errorDetail, setErrorDetail] = useState<string | null>(null)
+  const [actionFeedback, setActionFeedback] = useState<BackupActionFeedback | null>(null)
+  const [pendingJobActions, setPendingJobActions] = useState<
+    Readonly<Record<string, BackupJobActionKind>>
+  >({})
   const [localInspection, setLocalInspection] =
     useState<BackupInspectLocalDestinationResponse | null>(null)
   const [isAddingFilesToBackup, setIsAddingFilesToBackup] = useState<boolean>(false)
@@ -383,6 +550,16 @@ export function BackupRestorePanel() {
   const lastCompletedJobIdRef = useRef<string | null>(null)
   const repoLoadSeqRef = useRef(0)
   const restoreLoadSeqRef = useRef(0)
+  const pendingJobActionsRef = useRef<Map<string, BackupJobActionKind>>(new Map())
+  const jobActionSeqRef = useRef<Map<string, number>>(new Map())
+  const contextSeqRef = useRef(0)
+  const mountedRef = useRef(true)
+
+  const applyFormattedError = useCallback((err: unknown, fallback: string): void => {
+    const formatted = formatBackupError(err, fallback)
+    setErrorMessage(formatted.message)
+    setErrorDetail(formatted.rawDetail)
+  }, [])
 
   const loadRecoveryPointsForTarget = useCallback(
     async (
@@ -490,13 +667,18 @@ export function BackupRestorePanel() {
   }, [])
 
   const refreshState = useCallback(
-    async (signal?: AbortSignal) => {
+    async (
+      signal?: AbortSignal
+    ): Promise<{
+      readonly items: readonly BackupJobRecordDto[]
+      readonly activeJob: BackupJobRecordDto | null
+    } | null> => {
       if (
         signal?.aborted ||
         typeof window.api?.listBackupDestinations !== 'function' ||
         typeof window.api?.listBackupJobs !== 'function'
       ) {
-        return
+        return null
       }
       const version = ++refreshVersion.current
       try {
@@ -513,10 +695,16 @@ export function BackupRestorePanel() {
             ? window.api.getBackupSummary()
             : Promise.resolve(null)
         ])
-        if (signal?.aborted || version !== refreshVersion.current) return
+        if (signal?.aborted || version !== refreshVersion.current) return null
+        const nextItems = jobPage?.items ?? []
+        const nextActive = currentActive ?? null
         setDestinations(Array.isArray(destList) ? destList : [])
-        setJobs(jobPage?.items ?? [])
-        setActiveJob(currentActive ?? null)
+        setJobs(nextItems)
+        setActiveJob(nextActive)
+        setRequestedJob((previous) => {
+          if (!previous) return null
+          return nextItems.find((j) => j.id === previous.id) ?? previous
+        })
         setBackupSummary(summary ?? null)
         if (authStatus) {
           setGdriveAuth(authStatus)
@@ -554,7 +742,7 @@ export function BackupRestorePanel() {
           }
         }
 
-        const newestCompleted = jobPage.items.find((j) => j.status === 'completed')
+        const newestCompleted = nextItems.find((j) => j.status === 'completed')
         if (newestCompleted && newestCompleted.id !== lastCompletedJobIdRef.current && activeDest) {
           lastCompletedJobIdRef.current = newestCompleted.id
           if (
@@ -572,13 +760,28 @@ export function BackupRestorePanel() {
         } else if (newestCompleted) {
           lastCompletedJobIdRef.current = newestCompleted.id
         }
+        return { items: nextItems, activeJob: nextActive }
       } catch (err) {
-        if (signal?.aborted || version !== refreshVersion.current) return
-        setErrorMessage(err instanceof Error ? err.message : 'Failed to load backup state')
+        if (signal?.aborted || version !== refreshVersion.current) return null
+        applyFormattedError(err, 'Could not refresh backup status. Please try again.')
+        return null
       }
     },
-    [loadRecoveryPointsForTarget, repoDir, selectedDestId, useCustomRestoreSource]
+    [
+      applyFormattedError,
+      loadRecoveryPointsForTarget,
+      repoDir,
+      selectedDestId,
+      useCustomRestoreSource
+    ]
   )
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -966,6 +1169,10 @@ export function BackupRestorePanel() {
   }
 
   const handleSelectDestination = (dest: BackupDestinationRecordDto): void => {
+    contextSeqRef.current += 1
+    setActionFeedback(null)
+    setErrorMessage(null)
+    setErrorDetail(null)
     setRequestedJob(null)
     setSelectedDestId(dest.id)
     writeStoredDestinationSelection(dest.id)
@@ -1005,6 +1212,8 @@ export function BackupRestorePanel() {
       return
     }
     setErrorMessage(null)
+    setErrorDetail(null)
+    setActionFeedback(null)
     setIsBusy(true)
     try {
       const job = await window.api.startBackup({
@@ -1024,21 +1233,115 @@ export function BackupRestorePanel() {
         }
       }
     } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : 'Failed to start backup')
+      applyFormattedError(err, 'Could not start this backup right now. Please try again.')
     } finally {
       setIsBusy(false)
     }
   }
 
-  const handlePauseJob = async (jobId: string): Promise<void> => {
-    if (typeof window.api?.pauseBackup !== 'function') return
+  const runJobAction = async (jobId: string, action: BackupJobActionKind): Promise<void> => {
+    const invoke = action === 'pause' ? window.api?.pauseBackup : window.api?.cancelBackup
+    if (typeof invoke !== 'function') return
+    if (pendingJobActionsRef.current.has(jobId)) return
+
+    const seq = (jobActionSeqRef.current.get(jobId) ?? 0) + 1
+    jobActionSeqRef.current.set(jobId, seq)
+    const contextSeq = contextSeqRef.current
+    pendingJobActionsRef.current.set(jobId, action)
+    setPendingJobActions((prev) => ({ ...prev, [jobId]: action }))
     setErrorMessage(null)
+    setErrorDetail(null)
+    setActionFeedback(null)
+
+    const fallback =
+      action === 'pause'
+        ? 'Could not pause this backup right now. Check the latest status below and try again.'
+        : 'Could not cancel this backup right now. Check the latest status below and try again.'
+
     try {
-      await window.api.pauseBackup(jobId)
-      await refreshState()
+      const ack = await invoke(jobId)
+      if (
+        !mountedRef.current ||
+        contextSeq !== contextSeqRef.current ||
+        seq !== jobActionSeqRef.current.get(jobId)
+      ) {
+        return
+      }
+
+      const refreshed = await refreshState()
+      let latestJob =
+        (refreshed?.activeJob?.id === jobId ? refreshed.activeJob : null) ??
+        refreshed?.items.find((j) => j.id === jobId) ??
+        null
+      const accepted = Boolean(ack?.accepted)
+      if (
+        (!latestJob ||
+          (!accepted && (latestJob.status === 'running' || latestJob.status === 'capturing'))) &&
+        typeof window.api?.getBackupJob === 'function'
+      ) {
+        try {
+          const singleJob = await window.api.getBackupJob(jobId)
+          if (singleJob) {
+            latestJob = singleJob
+          }
+        } catch {
+          // Best-effort fallback only; refreshed list remains authoritative
+        }
+      }
+
+      if (
+        !mountedRef.current ||
+        contextSeq !== contextSeqRef.current ||
+        seq !== jobActionSeqRef.current.get(jobId)
+      ) {
+        return
+      }
+
+      if (latestJob) {
+        const authoritativeJob = latestJob
+        setRequestedJob((previous) =>
+          previous?.id === authoritativeJob.id ? authoritativeJob : previous
+        )
+        setJobs((prev) => {
+          const idx = prev.findIndex((j) => j.id === authoritativeJob.id)
+          if (idx === -1) return prev
+          if (
+            prev[idx]!.status === authoritativeJob.status &&
+            prev[idx]!.updatedAtMs === authoritativeJob.updatedAtMs
+          ) {
+            return prev
+          }
+          const copy = [...prev]
+          copy[idx] = authoritativeJob
+          return copy
+        })
+      }
+
+      setActionFeedback(evaluateBackupActionFeedback(action, accepted, latestJob, jobId))
     } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : 'Failed to pause backup')
+      if (
+        mountedRef.current &&
+        contextSeq === contextSeqRef.current &&
+        seq === jobActionSeqRef.current.get(jobId)
+      ) {
+        applyFormattedError(err, fallback)
+        await refreshState()
+      }
+    } finally {
+      pendingJobActionsRef.current.delete(jobId)
+      if (mountedRef.current) {
+        setPendingJobActions((prev) => {
+          if (!(jobId in prev)) return prev
+          const next = { ...prev }
+          delete next[jobId]
+          return next
+        })
+      }
     }
+  }
+
+  const handlePauseJob = async (jobId: string): Promise<void> => {
+    await runJobAction(jobId, 'pause')
   }
 
   const handleResumeJob = async (jobId: string): Promise<void> => {
@@ -1047,6 +1350,8 @@ export function BackupRestorePanel() {
     const secret = backupRecoverySecret
     setBackupRecoverySecret('')
     setErrorMessage(null)
+    setErrorDetail(null)
+    setActionFeedback(null)
     setIsBusy(true)
     try {
       const job = secret.trim()
@@ -1065,21 +1370,14 @@ export function BackupRestorePanel() {
         }
       }
     } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : 'Failed to resume backup')
+      applyFormattedError(err, 'Could not resume this backup right now. Please try again.')
     } finally {
       setIsBusy(false)
     }
   }
 
   const handleCancelJob = async (jobId: string): Promise<void> => {
-    if (typeof window.api?.cancelBackup !== 'function') return
-    setErrorMessage(null)
-    try {
-      await window.api.cancelBackup(jobId)
-      await refreshState()
-    } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : 'Failed to cancel backup')
-    }
+    await runJobAction(jobId, 'cancel')
   }
 
   const selectedDestination = useMemo(
@@ -1352,7 +1650,7 @@ export function BackupRestorePanel() {
           <div className="notice notice-error backup-callout backup-callout-error" role="alert">
             <XCircle size={18} aria-hidden="true" />
             <div style={{ flex: 1 }}>
-              <div>{errorMessage}</div>
+              <div data-testid="backup-error-primary">{errorMessage}</div>
               {errorDetail && (
                 <details style={{ marginTop: '6px' }}>
                   <summary style={{ cursor: 'pointer', fontSize: '12px' }}>Details</summary>
@@ -1360,6 +1658,32 @@ export function BackupRestorePanel() {
                     {errorDetail}
                   </code>
                 </details>
+              )}
+            </div>
+          </div>
+        )}
+
+        {actionFeedback && (
+          <div
+            className={
+              actionFeedback.tone === 'warning'
+                ? 'notice backup-callout backup-callout-warning'
+                : 'notice backup-callout'
+            }
+            role="status"
+            data-testid="backup-action-feedback"
+          >
+            {actionFeedback.tone === 'warning' ? (
+              <AlertTriangle size={18} aria-hidden="true" />
+            ) : (
+              <CheckCircle2 size={18} aria-hidden="true" />
+            )}
+            <div style={{ flex: 1 }}>
+              <div>{actionFeedback.message}</div>
+              {actionFeedback.nextAction && (
+                <div style={{ fontSize: '12px', marginTop: '4px', color: 'var(--text-secondary)' }}>
+                  {actionFeedback.nextAction}
+                </div>
               )}
             </div>
           </div>
@@ -1462,16 +1786,31 @@ export function BackupRestorePanel() {
                       <button
                         type="button"
                         className="btn btn-secondary"
+                        disabled={Boolean(pendingJobActions[latestJob.id])}
+                        aria-busy={pendingJobActions[latestJob.id] === 'pause'}
+                        aria-label={
+                          pendingJobActions[latestJob.id] === 'pause'
+                            ? 'Pause in progress'
+                            : undefined
+                        }
                         onClick={() => void handlePauseJob(latestJob.id)}
                       >
-                        <Pause size={14} aria-hidden="true" /> Pause
+                        <Pause size={14} aria-hidden="true" />{' '}
+                        {pendingJobActions[latestJob.id] === 'pause' ? 'Pausing…' : 'Pause'}
                       </button>
                       <button
                         type="button"
                         className="btn btn-secondary"
+                        disabled={Boolean(pendingJobActions[latestJob.id])}
+                        aria-busy={pendingJobActions[latestJob.id] === 'cancel'}
+                        aria-label={
+                          pendingJobActions[latestJob.id] === 'cancel'
+                            ? 'Cancel in progress'
+                            : undefined
+                        }
                         onClick={() => void handleCancelJob(latestJob.id)}
                       >
-                        Cancel
+                        {pendingJobActions[latestJob.id] === 'cancel' ? 'Cancelling…' : 'Cancel'}
                       </button>
                     </>
                   )}
@@ -1481,7 +1820,9 @@ export function BackupRestorePanel() {
                       <button
                         type="button"
                         className="btn btn-primary"
-                        disabled={isBusy || Boolean(activeJob)}
+                        disabled={
+                          isBusy || Boolean(activeJob) || Boolean(pendingJobActions[latestJob.id])
+                        }
                         onClick={() => void handleResumeJob(latestJob.id)}
                       >
                         <Play size={14} aria-hidden="true" /> Resume
@@ -1489,9 +1830,16 @@ export function BackupRestorePanel() {
                       <button
                         type="button"
                         className="btn btn-secondary"
+                        disabled={Boolean(pendingJobActions[latestJob.id])}
+                        aria-busy={pendingJobActions[latestJob.id] === 'cancel'}
+                        aria-label={
+                          pendingJobActions[latestJob.id] === 'cancel'
+                            ? 'Cancel in progress'
+                            : undefined
+                        }
                         onClick={() => void handleCancelJob(latestJob.id)}
                       >
-                        Cancel
+                        {pendingJobActions[latestJob.id] === 'cancel' ? 'Cancelling…' : 'Cancel'}
                       </button>
                     </>
                   )}
@@ -2389,16 +2737,26 @@ export function BackupRestorePanel() {
                               <button
                                 type="button"
                                 className="btn btn-secondary"
+                                disabled={Boolean(pendingJobActions[job.id])}
+                                aria-busy={pendingJobActions[job.id] === 'pause'}
+                                aria-label={
+                                  pendingJobActions[job.id] === 'pause'
+                                    ? 'Pause in progress'
+                                    : undefined
+                                }
                                 onClick={() => void handlePauseJob(job.id)}
                               >
-                                <Pause size={14} aria-hidden="true" /> Pause
+                                <Pause size={14} aria-hidden="true" />{' '}
+                                {pendingJobActions[job.id] === 'pause' ? 'Pausing…' : 'Pause'}
                               </button>
                             )}
                             {isResumable && job && (
                               <button
                                 type="button"
                                 className="btn btn-secondary"
-                                disabled={isBusy || Boolean(activeJob)}
+                                disabled={
+                                  isBusy || Boolean(activeJob) || Boolean(pendingJobActions[job.id])
+                                }
                                 onClick={() => void handleResumeJob(job.id)}
                               >
                                 <Play size={14} aria-hidden="true" /> Resume
@@ -2408,9 +2766,16 @@ export function BackupRestorePanel() {
                               <button
                                 type="button"
                                 className="btn btn-secondary"
+                                disabled={Boolean(pendingJobActions[job.id])}
+                                aria-busy={pendingJobActions[job.id] === 'cancel'}
+                                aria-label={
+                                  pendingJobActions[job.id] === 'cancel'
+                                    ? 'Cancel in progress'
+                                    : undefined
+                                }
                                 onClick={() => void handleCancelJob(job.id)}
                               >
-                                Cancel
+                                {pendingJobActions[job.id] === 'cancel' ? 'Cancelling…' : 'Cancel'}
                               </button>
                             )}
                             {canVerify && (

@@ -179,16 +179,22 @@ function createMinimalPng() {
 async function main() {
   const workRoot = mkdtempSync(join(tmpdir(), 'pv-8b-1c-e2e-'))
   const sourceDir = join(workRoot, 'sources')
+  const sourceDir2 = join(workRoot, 'sources-incremental')
   const vaultDir = join(workRoot, 'vault')
   const profileDir = join(workRoot, 'profile')
   const backupRepoDir = join(workRoot, 'backup-usb')
+  const encryptedBackupRepoDir = join(workRoot, 'backup-encrypted')
   const restoreProfileDir = join(workRoot, 'restored-profile')
   const restoreVaultDir = join(workRoot, 'restored-vault')
+  const encRestoreProfileDir = join(workRoot, 'enc-restored-profile')
+  const encRestoreVaultDir = join(workRoot, 'enc-restored-vault')
   const incompleteProfileDir = join(workRoot, 'incomplete-profile')
 
   mkdirSync(sourceDir, { recursive: true })
+  mkdirSync(sourceDir2, { recursive: true })
   mkdirSync(profileDir, { recursive: true })
   mkdirSync(backupRepoDir, { recursive: true })
+  mkdirSync(encryptedBackupRepoDir, { recursive: true })
   mkdirSync(incompleteProfileDir, { recursive: true })
 
   const photoPath = join(sourceDir, 'family-photo.png')
@@ -198,16 +204,20 @@ async function main() {
   const largeBuf = Buffer.alloc(12 * 1024 * 1024, 0x41)
   largeBuf.write('Personal Vault Stage 8B 1C Verification Document\n', 0, 'utf8')
   writeFileSync(largeDocPath, largeBuf)
+  const extraDocPath = join(sourceDir2, 'encrypted-extra.txt')
+  writeFileSync(extraDocPath, 'Encrypted incremental synthetic sample for Batch A.\n', 'utf8')
 
   const origPhotoSha = sha256File(photoPath)
   const origDocSha = sha256File(largeDocPath)
+  const origExtraSha = sha256File(extraDocPath)
   const origPhotoStat = statSync(photoPath)
   const origDocStat = statSync(largeDocPath)
+  const origExtraStat = statSync(extraDocPath)
 
   let activeChild = null
   try {
     // 1. Launch app with isolated profile, import files, annotate, verify UI, start & pause backup
-    console.log(`[1/5] Launching ${mode} Electron against isolated profile...`)
+    console.log(`[1/6] Launching ${mode} Electron against isolated profile...`)
     const session1 = await launchAndConnect(profileDir)
     activeChild = session1.child
 
@@ -232,8 +242,8 @@ async function main() {
     })()`)
     if (!uiCheck) throw new Error('UI check failed')
 
-    // Initialize vault & import source files via IPC bridge, set annotation & collection
-    console.log('[2/5] Initializing vault, importing files, setting annotations...')
+    // Initialize vault & import initial 2 source files via IPC bridge, set annotation & collection
+    console.log('[2/6] Initializing vault, importing files, setting annotations...')
     const { importJobId, vaultId } = await session1.cdp.eval(`(async () => {
       const vaultInit = await window.api.initializeVault({
         vaultPath: ${JSON.stringify(vaultDir)},
@@ -288,7 +298,7 @@ async function main() {
     console.log(`   Imported into vault ${vaultId} (job ${importJobId})`)
 
     // Configure destination (with 1 MiB/s rate cap so pause catches mid-transfer deterministically)
-    console.log('[3/5] Starting backup, pausing mid-transfer, restarting Electron, and resuming...')
+    console.log('[3/6] Starting backup, pausing mid-transfer, restarting Electron, and resuming...')
     const pausedJobId = await session1.cdp.eval(`(async () => {
       const dest = await window.api.configureBackupDestination({
         name: 'E2E USB Drive',
@@ -372,6 +382,15 @@ async function main() {
         targetProfileDir: ${JSON.stringify(restoreProfileDir)},
         targetVaultDir: ${JSON.stringify(restoreVaultDir)}
       });
+      // AUD-06 bridge contract check: pause/cancel on terminal completed job must return accepted: false
+      const completedPauseAck = await window.api.pauseBackup(jobBefore.id);
+      if (completedPauseAck.accepted !== false || completedPauseAck.jobId !== jobBefore.id) {
+        throw new Error('Expected rejected pause ack on completed job, got ' + JSON.stringify(completedPauseAck));
+      }
+      const completedCancelAck = await window.api.cancelBackup(jobBefore.id);
+      if (completedCancelAck.accepted !== false || completedCancelAck.jobId !== jobBefore.id) {
+        throw new Error('Expected rejected cancel ack on completed job, got ' + JSON.stringify(completedCancelAck));
+      }
       return { completedSnapshotId, verified, restored };
     })()`)
     console.log(
@@ -384,7 +403,7 @@ async function main() {
     await sleep(400)
 
     // 3. Verify restored file hashes & untouched originals
-    console.log('[4/5] Verifying restored file hashes and launching restored profile...')
+    console.log('[4/6] Verifying restored file hashes and launching restored profile...')
     const restoredPhotoPath = join(
       restoreVaultDir,
       'files',
@@ -439,8 +458,168 @@ async function main() {
     activeChild = null
     await sleep(300)
 
-    // 4. Verify rejection of incomplete restored profile
-    console.log('[5/5] Verifying startup rejection of incomplete restored profile...')
+    // 4. Verify encrypted backup creation, incremental backup, wrong/right key verify, and restore
+    console.log(
+      '[5/6] Verifying encrypted backup, incremental, verify, and restore via Electron IPC...'
+    )
+    const encSecret = 'batch-a-e2e-recovery-secret-2026'
+    const session4 = await launchAndConnect(profileDir)
+    activeChild = session4.child
+    const encSummary = await session4.cdp.eval(`(async () => {
+      const waitJob = async (jobId) => {
+        const deadline = Date.now() + 30000;
+        while (Date.now() < deadline) {
+          const cur = await window.api.getBackupJob(jobId);
+          if (cur && cur.status === 'completed') return cur;
+          if (cur && (cur.status === 'failed' || cur.status === 'abandoned' || cur.status === 'cancelled')) {
+            throw new Error('Encrypted backup job ended in ' + cur.status + ': ' + (cur.errorMessage || cur.errorCode));
+          }
+          await new Promise((r) => setTimeout(r, 100));
+        }
+        throw new Error('Timed out waiting for encrypted backup job ' + jobId);
+      };
+
+      const encDest = await window.api.configureBackupDestination({
+        name: 'E2E Encrypted Drive',
+        kind: 'local_fs',
+        targetPath: ${JSON.stringify(encryptedBackupRepoDir)},
+        encryptionMode: 'aes-256-gcm-v1'
+      });
+
+      const job1Start = await window.api.startBackup({
+        destinationId: encDest.id,
+        recoverySecret: ${JSON.stringify(encSecret)}
+      });
+      const job1Done = await waitJob(job1Start.id);
+
+      // Add a 3rd file via scan + import for incremental encrypted backup verification
+      await window.api.startScan({ roots: [${JSON.stringify(sourceDir2)}] });
+      const scanDeadline = Date.now() + 20000;
+      while (Date.now() < scanDeadline) {
+        const latest = await window.api.getLatestScanJob();
+        if (latest && latest.status === 'completed') break;
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      const activeVault = await window.api.getActiveVault();
+      const candidates = await window.api.getImportCandidates({
+        vaultId: activeVault.vault.vaultId,
+        limit: 20,
+        offset: 0
+      });
+      const extraIds = candidates.items.map((i) => i.fileLocationId);
+      if (extraIds.length < 1) {
+        throw new Error('Expected at least 1 incremental import candidate, got ' + extraIds.length);
+      }
+      await window.api.startImport({ vaultId: activeVault.vault.vaultId, fileLocationIds: extraIds });
+      const impDeadline = Date.now() + 20000;
+      while (Date.now() < impDeadline) {
+        const latest = await window.api.getLatestImportJob();
+        if (latest && latest.status === 'completed') break;
+        await new Promise((r) => setTimeout(r, 100));
+      }
+
+      const job2Start = await window.api.startBackup({
+        destinationId: encDest.id,
+        recoverySecret: ${JSON.stringify(encSecret)}
+      });
+      const job2Done = await waitJob(job2Start.id);
+      if (job2Done.snapshotId === job1Done.snapshotId) {
+        throw new Error('Expected a new encrypted incremental snapshotId');
+      }
+      if (job2Done.reusedChunkCount <= 0) {
+        throw new Error('Expected incremental encrypted backup to reuse chunks, got ' + job2Done.reusedChunkCount);
+      }
+
+      let wrongSecretRejected = false;
+      try {
+        await window.api.verifyRecoveryPoint({
+          backupRepoDir: ${JSON.stringify(encryptedBackupRepoDir)},
+          snapshotId: job2Done.snapshotId,
+          recoverySecret: 'incorrect-recovery-secret'
+        });
+      } catch {
+        wrongSecretRejected = true;
+      }
+      if (!wrongSecretRejected) {
+        throw new Error('Expected encrypted verification with wrong secret to fail');
+      }
+
+      const verified = await window.api.verifyRecoveryPoint({
+        backupRepoDir: ${JSON.stringify(encryptedBackupRepoDir)},
+        snapshotId: job2Done.snapshotId,
+        recoverySecret: ${JSON.stringify(encSecret)}
+      });
+      const restored = await window.api.restoreRecoveryPoint({
+        backupRepoDir: ${JSON.stringify(encryptedBackupRepoDir)},
+        snapshotId: job2Done.snapshotId,
+        targetProfileDir: ${JSON.stringify(encRestoreProfileDir)},
+        targetVaultDir: ${JSON.stringify(encRestoreVaultDir)},
+        recoverySecret: ${JSON.stringify(encSecret)}
+      });
+
+      return {
+        snap1: job1Done.snapshotId,
+        snap2: job2Done.snapshotId,
+        reusedChunkCount: job2Done.reusedChunkCount,
+        verifiedFileCount: verified.verifiedFileCount,
+        restoredFileCount: restored.verifiedFileCount
+      };
+    })()`)
+    session4.cdp.close()
+    killTree(session4.child)
+    activeChild = null
+    await sleep(300)
+
+    if (existsSync(join(encryptedBackupRepoDir, 'snapshots', encSummary.snap2, 'snapshot.json'))) {
+      throw new Error('Encrypted backup leaked plaintext snapshot.json!')
+    }
+    if (
+      !existsSync(join(encryptedBackupRepoDir, 'snapshots', encSummary.snap2, 'snapshot.pvenc'))
+    ) {
+      throw new Error('Encrypted backup missing snapshot.pvenc!')
+    }
+    const encRestoredPhoto = join(
+      encRestoreVaultDir,
+      'files',
+      origPhotoSha.slice(0, 2),
+      origPhotoSha,
+      'family-photo.png'
+    )
+    const encRestoredDoc = join(
+      encRestoreVaultDir,
+      'files',
+      origDocSha.slice(0, 2),
+      origDocSha,
+      'archive-doc.txt'
+    )
+    const encRestoredExtra = join(
+      encRestoreVaultDir,
+      'files',
+      origExtraSha.slice(0, 2),
+      origExtraSha,
+      'encrypted-extra.txt'
+    )
+    if (
+      sha256File(encRestoredPhoto) !== origPhotoSha ||
+      sha256File(encRestoredDoc) !== origDocSha ||
+      sha256File(encRestoredExtra) !== origExtraSha
+    ) {
+      throw new Error('Encrypted restored file SHA-256 mismatch')
+    }
+    if (
+      sha256File(photoPath) !== origPhotoSha ||
+      statSync(photoPath).mtimeMs !== origPhotoStat.mtimeMs ||
+      sha256File(largeDocPath) !== origDocSha ||
+      statSync(largeDocPath).mtimeMs !== origDocStat.mtimeMs ||
+      sha256File(extraDocPath) !== origExtraSha ||
+      statSync(extraDocPath).mtimeMs !== origExtraStat.mtimeMs
+    ) {
+      throw new Error('Original source files were modified after encrypted backup/restore!')
+    }
+    console.log(`   Encrypted roundtrip verified: ${JSON.stringify(encSummary)}`)
+
+    // 5. Verify rejection of incomplete restored profile
+    console.log('[6/6] Verifying startup rejection of incomplete restored profile...')
     writeFileSync(
       join(incompleteProfileDir, '.pv-restore-in-progress.json'),
       JSON.stringify({
