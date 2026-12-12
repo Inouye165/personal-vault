@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { BackupSnapshotIdSchema } from './backup-schemas'
+import { BackupSnapshotIdSchema } from './backup-snapshot-id'
 
 const BackupSha256HexSchema = z
   .string()
