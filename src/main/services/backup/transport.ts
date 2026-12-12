@@ -50,6 +50,7 @@ export interface LocalBackupTestHooks {
 export interface BackupTransport {
   readonly requiresEncryption?: boolean
   ensureRepositoryLayout(): Promise<void>
+  rollbackEmptyRepositoryLayout?(): Promise<void>
   readRepositoryIdentity(): Promise<BackupRepositoryIdentityV1 | null>
   writeRepositoryIdentity(identity: BackupRepositoryIdentityV1, signal?: AbortSignal): Promise<void>
   statObject(objectId: string): Promise<{ exists: boolean; byteSize: number }>
@@ -217,6 +218,22 @@ export class LocalFsTransport implements BackupTransport {
       mkdirSync(join(this.repositoryDir, BACKUP_SNAPSHOTS_DIR), { recursive: true })
     } catch (err) {
       this.wrapFsError(err)
+    }
+  }
+
+  public async rollbackEmptyRepositoryLayout(): Promise<void> {
+    if (existsSync(join(this.repositoryDir, BACKUP_REPO_IDENTITY_FILE))) {
+      return
+    }
+    for (const subdir of [BACKUP_TEMP_DIR, BACKUP_OBJECTS_DIR, BACKUP_SNAPSHOTS_DIR]) {
+      const target = join(this.repositoryDir, subdir)
+      try {
+        if (existsSync(target) && readdirSync(target).length === 0) {
+          rmdirSync(target)
+        }
+      } catch {
+        // Best-effort cleanup of empty layout directories only
+      }
     }
   }
 

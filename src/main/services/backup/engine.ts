@@ -708,6 +708,9 @@ export async function runBackupWithTransport(
   options: RunBackupWithTransportOptions,
   hooks?: LocalBackupTestHooks
 ): Promise<RunLocalBackupResult> {
+  if (options.signal?.aborted) {
+    throw new BackupSnapshotError('backup_cancelled', 'Backup cancelled')
+  }
   const stagingDir = join(options.userDataDir, '.backup-staging', options.jobId)
   const captured = await captureConsistentBackupSnapshot({
     jobId: options.jobId,
@@ -724,6 +727,9 @@ export async function runBackupWithTransport(
   })
 
   await hooks?.onAfterSnapshotCapture?.(options.snapshotId)
+  if (options.signal?.aborted) {
+    throw new BackupSnapshotError('backup_cancelled', 'Backup cancelled')
+  }
 
   return executeTransferFromStaging(options, options.transport, captured, false)
 }
@@ -858,9 +864,20 @@ async function executeTransferFromStaging(
     }
   }
 
-  await transport.ensureRepositoryLayout()
+  if (options.signal?.aborted) {
+    throw new BackupSnapshotError('backup_cancelled', 'Backup cancelled')
+  }
+
   if (needsIdentityWrite) {
-    await transport.writeRepositoryIdentity(repoIdentity, options.signal)
+    try {
+      await transport.ensureRepositoryLayout()
+      await transport.writeRepositoryIdentity(repoIdentity, options.signal)
+    } catch (err) {
+      await transport.rollbackEmptyRepositoryLayout?.()
+      throw err
+    }
+  } else {
+    await transport.ensureRepositoryLayout()
   }
 
   options.onRepositoryResolved?.(repoIdentity.repositoryId)

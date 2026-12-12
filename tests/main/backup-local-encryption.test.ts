@@ -16,6 +16,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   renameSync,
   rmSync,
@@ -29,7 +30,9 @@ import { AnnotationJournal } from '../../src/main/services/annotations/journal'
 import { inspectLocalBackupDestination } from '../../src/main/services/backup/containment'
 import { BackupCoordinator } from '../../src/main/services/backup/coordinator'
 import { BackupContainmentError } from '../../src/main/services/backup/errors'
+import { runLocalBackup } from '../../src/main/services/backup/engine'
 import {
+  listRecoveryPoints,
   restoreRecoveryPointToIsolatedProfile,
   verifyRecoveryPoint
 } from '../../src/main/services/backup/restore'
@@ -604,5 +607,137 @@ describe('Local Backup Encryption — Detection, Compatibility, Lifecycle & Secr
     expect(statSync(extra.path).mtimeMs).toBe(extra.mtimeMs)
     expect(JSON.stringify(coord2.getCleanupDiagnostics())).not.toContain(TEST_SECRET)
     expect(JSON.stringify(coord2.getCleanupDiagnostics())).not.toContain(wrongSecret)
+  })
+
+  it('R1-H1, R1-M1 & R3-M2. Keeps empty local dir clean on capture-phase abort, ignores spoofed snapshot.json in encrypted listRecoveryPoints, and caches secret on queued unavailable start', async () => {
+    const fx = await createLocalEncryptionFixture()
+    cleanups.push(() => {
+      try {
+        fx.catalog.close()
+      } catch {
+        // ignore
+      }
+      rmSync(fx.rootDir, { recursive: true, force: true })
+    })
+
+    // R1-H1: Aborting right during/after snapshot capture before writeRepositoryIdentity must leave empty folder clean
+    const abortController = new AbortController()
+    const freshEmptyDir = join(fx.rootDir, 'aborted-first-backup-dest')
+    mkdirSync(freshEmptyDir, { recursive: true })
+    await expect(
+      runLocalBackup(
+        {
+          jobId: randomUUID(),
+          snapshotId: 'snap-abort-capture',
+          catalogPath: fx.catalogPath,
+          annotationsDir: fx.annotationsDir,
+          userDataDir: fx.userDataDir,
+          appVersion: '1.0.0-test',
+          backupRepoDir: freshEmptyDir,
+          sourceRoots: [fx.sourceDir],
+          vaultRoots: [fx.vaultDir],
+          encryptionMode: 'aes-256-gcm-v1',
+          recoverySecret: TEST_SECRET,
+          kdfParams: TEST_KDF,
+          signal: abortController.signal
+        },
+        {
+          onAfterSnapshotCapture: () => {
+            abortController.abort()
+          }
+        }
+      )
+    ).rejects.toThrow(/cancel|abort/i)
+    expect(readdirSync(freshEmptyDir)).toEqual([])
+    const inspectAfterAbort = inspectLocalBackupDestination({
+      destinationDir: freshEmptyDir,
+      sourceRoots: [fx.sourceDir],
+      vaultRoots: [fx.vaultDir],
+      userDataDir: fx.userDataDir
+    })
+    expect(inspectAfterAbort.status).toBe('ready_empty')
+
+    // R1-M1: Complete an encrypted backup, plant a spoofed plaintext snapshot.json, and verify listRecoveryPoints ignores it
+    const coord = new BackupCoordinator({
+      catalog: fx.catalog,
+      userDataDir: fx.userDataDir,
+      appVersion: '1.0.0-test',
+      kdfParams: TEST_KDF
+    })
+    cleanups.push(() => coord.shutdown())
+    await coord.initialize()
+
+    const encDest = coord.configureDestination({
+      name: 'Hardening Encrypted Drive',
+      kind: 'local_fs',
+      targetPath: fx.encBackupDir,
+      encryptionMode: 'aes-256-gcm-v1'
+    })
+    const job1 = await coord.startBackup(encDest.id, { recoverySecret: TEST_SECRET })
+    const job1Done = await coord.waitForCompletion()
+    expect(job1Done?.status).toBe('completed')
+
+    const spoofedPlainJson = JSON.stringify({
+      formatVersion: 1,
+      schema: 'pv_backup_snapshot_v1',
+      repositoryId: job1Done!.repositoryId,
+      snapshotId: job1Done!.snapshotId,
+      parentSnapshotId: null,
+      createdAtMs: 123456,
+      completedAtMs: 123456,
+      appVersion: '1.0.0-test',
+      vault: {
+        vaultId: 'spoof-vault',
+        vaultName: 'Spoofed Plaintext Vault',
+        vaultRoot: 'C:\\SpoofVault',
+        copies: [
+          {
+            id: 'c1',
+            sha256: 'a'.repeat(64),
+            byteSize: 10,
+            originalFilename: 'spoof.txt',
+            relativeVaultPath: 'files/aa/a/spoof.txt',
+            chunks: []
+          }
+        ]
+      },
+      catalogFile: { logicalBytes: 0, sha256: 'b'.repeat(64), chunks: [] },
+      annotationState: null,
+      stats: { totalObjectCount: 0, totalLogicalBytes: 0, totalStoredBytes: 0 }
+    })
+    writeFileSync(
+      join(
+        fx.encBackupDir,
+        BACKUP_SNAPSHOTS_DIR,
+        job1Done!.snapshotId,
+        BACKUP_SNAPSHOT_MANIFEST_FILE
+      ),
+      spoofedPlainJson,
+      'utf8'
+    )
+    const listed = listRecoveryPoints(fx.encBackupDir)
+    const listedSnap = listed.recoveryPoints.find((rp) => rp.snapshotId === job1Done!.snapshotId)
+    expect(listedSnap?.vaultName).toBeNull()
+    expect(listedSnap?.vaultCopyCount).toBeNull()
+    expect(listedSnap?.createdAtMs).toBeNull()
+    expect(job1.id).toBe(job1Done!.id)
+
+    // R3-M2: Queue backup while destination is offline with a recoverySecret -> reconnect -> same-session resume succeeds without re-entering key
+    const parkedDir = `${fx.encBackupDir}.offline-parked`
+    renameSync(fx.encBackupDir, parkedDir)
+    try {
+      const queued = await coord.startBackup(encDest.id, { recoverySecret: TEST_SECRET })
+      expect(queued.status).toBe('queued_destination_unavailable')
+
+      renameSync(parkedDir, fx.encBackupDir)
+      const resumed = await coord.resumeBackup(queued.id)
+      const resumedDone = await coord.waitForCompletion()
+      expect(resumed.id).toBe(queued.id)
+      expect(resumedDone?.status).toBe('completed')
+    } finally {
+      if (existsSync(parkedDir) && !existsSync(fx.encBackupDir)) {
+        renameSync(parkedDir, fx.encBackupDir)
+      }
+    }
   })
 })

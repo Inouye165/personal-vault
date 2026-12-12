@@ -546,6 +546,14 @@ export function BackupRestorePanel() {
   const recoveryKeyInputRef = useRef<HTMLInputElement | null>(null)
   const recoveryKeyConfirmInputRef = useRef<HTMLInputElement | null>(null)
   const recoveryKeyAckCheckboxRef = useRef<HTMLInputElement | null>(null)
+  const mismatchKeepButtonRef = useRef<HTMLButtonElement | null>(null)
+  const pendingMismatchFocusRef = useRef(false)
+  const restoreKeyInputRef = useRef<HTMLInputElement | null>(null)
+  const inspectionSeqRef = useRef(0)
+  const destPathRef = useRef(destPath)
+  useEffect(() => {
+    destPathRef.current = destPath
+  }, [destPath])
 
   const [destinations, setDestinations] = useState<readonly BackupDestinationRecordDto[]>([])
   const [selectedDestId, setSelectedDestId] = useState<string>('')
@@ -843,6 +851,9 @@ export function BackupRestorePanel() {
     mountedRef.current = true
     return () => {
       mountedRef.current = false
+      setBackupRecoverySecret('')
+      setBackupRecoverySecretConfirm('')
+      setRestoreRecoverySecret('')
     }
   }, [])
 
@@ -977,8 +988,11 @@ export function BackupRestorePanel() {
   const handleInspectTypedDestinationPath = async (): Promise<void> => {
     const trimmed = destPath.trim()
     if (!trimmed || typeof window.api?.inspectLocalBackupDestination !== 'function') return
+    const seq = ++inspectionSeqRef.current
     try {
       const inspection = await window.api.inspectLocalBackupDestination({ targetPath: trimmed })
+      if (!mountedRef.current || seq !== inspectionSeqRef.current) return
+      if (destPathRef.current.trim() !== trimmed) return
       applyInspectionResult(inspection, false, true)
     } catch {
       // Final save-time validation surfaces errors explicitly
@@ -1012,12 +1026,18 @@ export function BackupRestorePanel() {
       })
       if (res.canceled || !res.directoryPath) return
 
-      if (typeof window.api?.inspectLocalBackupDestination === 'function') {
+      if (
+        typeof window.api?.selectBackupDirectory === 'function' &&
+        typeof window.api?.inspectLocalBackupDestination === 'function'
+      ) {
+        const seq = ++inspectionSeqRef.current
         const inspection = await window.api.inspectLocalBackupDestination({
           targetPath: res.directoryPath
         })
+        if (!mountedRef.current || seq !== inspectionSeqRef.current) return
         applyInspectionResult(inspection, true)
       } else {
+        inspectionSeqRef.current += 1
         setLocalInspection(null)
         setDestPath(res.directoryPath)
       }
@@ -1191,10 +1211,12 @@ export function BackupRestorePanel() {
     let targetPathToSave = destPath.trim()
     let shouldCreateDirectory = false
     if (typeof window.api?.inspectLocalBackupDestination === 'function') {
+      const seq = ++inspectionSeqRef.current
       try {
         const inspection = await window.api.inspectLocalBackupDestination({
           targetPath: targetPathToSave
         })
+        if (!mountedRef.current || seq !== inspectionSeqRef.current) return
         if (
           inspection.existingRepository &&
           inspection.existingRepository.encryptionMode !== desiredLocalEncryptionMode &&
@@ -1204,6 +1226,7 @@ export function BackupRestorePanel() {
           setDestPath(inspection.resolvedPath)
           setLocalInspection(inspection)
           clearErrors()
+          pendingMismatchFocusRef.current = true
           return
         }
         const canProceed = applyInspectionResult(inspection, false, false)
@@ -1312,6 +1335,7 @@ export function BackupRestorePanel() {
     setBackupRecoverySecret('')
     setBackupRecoverySecretConfirm('')
     setRecoveryKeySavedAck(false)
+    setRestoreRecoverySecret('')
     setRequestedJob(null)
     setSelectedDestId(dest.id)
     writeStoredDestinationSelection(dest.id)
@@ -1386,27 +1410,33 @@ export function BackupRestorePanel() {
     setErrorDetail(null)
     setActionFeedback(null)
     setIsBusy(true)
+    const contextSeq = contextSeqRef.current
     try {
       const job = await window.api.startBackup({
         destinationId: selectedDestId,
         ...(secret.trim() ? { recoverySecret: secret } : {})
       })
+      if (!mountedRef.current || contextSeq !== contextSeqRef.current) return
       setRequestedJob(job)
       await refreshState()
+      if (!mountedRef.current || contextSeq !== contextSeqRef.current) return
       if (job.status === 'completed') {
         if (selectedDest?.kind === 'google_drive' && selectedDest.targetPath) {
           await loadRecoveryPointsForTarget({
             destinationKind: 'google_drive',
             driveFolderId: selectedDest.targetPath
           })
-        } else if (repoDir.trim()) {
-          await loadRecoveryPointsForDir(repoDir)
+        } else if (selectedDest?.targetPath) {
+          await loadRecoveryPointsForDir(selectedDest.targetPath)
         }
       }
     } catch (err) {
+      if (!mountedRef.current || contextSeq !== contextSeqRef.current) return
       applyFormattedError(err, 'Could not start this backup right now. Please try again.')
     } finally {
-      setIsBusy(false)
+      if (mountedRef.current) {
+        setIsBusy(false)
+      }
     }
   }
 
@@ -1544,26 +1574,32 @@ export function BackupRestorePanel() {
     setErrorDetail(null)
     setActionFeedback(null)
     setIsBusy(true)
+    const contextSeq = contextSeqRef.current
     try {
       const job = secret.trim()
         ? await window.api.resumeBackup(jobId, secret)
         : await window.api.resumeBackup(jobId)
+      if (!mountedRef.current || contextSeq !== contextSeqRef.current) return
       setRequestedJob(job)
       await refreshState()
+      if (!mountedRef.current || contextSeq !== contextSeqRef.current) return
       if (job.status === 'completed') {
         if (selectedDest?.kind === 'google_drive' && selectedDest.targetPath) {
           await loadRecoveryPointsForTarget({
             destinationKind: 'google_drive',
             driveFolderId: selectedDest.targetPath
           })
-        } else if (repoDir.trim()) {
-          await loadRecoveryPointsForDir(repoDir)
+        } else if (selectedDest?.targetPath) {
+          await loadRecoveryPointsForDir(selectedDest.targetPath)
         }
       }
     } catch (err) {
+      if (!mountedRef.current || contextSeq !== contextSeqRef.current) return
       applyFormattedError(err, 'Could not resume this backup right now. Please try again.')
     } finally {
-      setIsBusy(false)
+      if (mountedRef.current) {
+        setIsBusy(false)
+      }
     }
   }
 
@@ -1608,6 +1644,7 @@ export function BackupRestorePanel() {
     setErrorMessage(null)
     setErrorDetail(null)
     setIsBusy(true)
+    const contextSeq = contextSeqRef.current
     try {
       const res = await window.api.verifyRecoveryPoint({
         ...(isDrive && selectedDestination?.targetPath
@@ -1616,11 +1653,13 @@ export function BackupRestorePanel() {
         snapshotId,
         ...(secret.trim() ? { recoverySecret: secret } : {})
       })
+      if (!mountedRef.current || contextSeq !== contextSeqRef.current) return
       setVerifiedByKey((prev) => ({
         ...prev,
         [key]: { verifiedAtMs: Date.now(), result: res }
       }))
     } catch (err) {
+      if (!mountedRef.current || contextSeq !== contextSeqRef.current) return
       setVerifiedByKey((prev) => {
         if (!(key in prev)) return prev
         const next = { ...prev }
@@ -1629,7 +1668,9 @@ export function BackupRestorePanel() {
       })
       applyFormattedError(err, 'Backup verification failed. Check the recovery key and try again.')
     } finally {
-      setIsBusy(false)
+      if (mountedRef.current) {
+        setIsBusy(false)
+      }
     }
   }
 
@@ -1655,7 +1696,17 @@ export function BackupRestorePanel() {
     const targetProfileDir = joinChildPath(restoreLocationDir, 'profile')
     const targetVaultDir =
       chosenVaultState === 'catalog_only' ? null : joinChildPath(restoreLocationDir, 'vault')
+    const isEncryptedRestore =
+      activeRestoreTarget.startsWith('gdrive:') ||
+      chosenRp?.integrityStatus === 'sealed_unverified' ||
+      (!useCustomRestoreSource && selectedDestination?.encryptionMode === 'aes-256-gcm-v1')
     const secret = restoreRecoverySecret
+    if (isEncryptedRestore && !secret.trim()) {
+      setErrorMessage('Enter your recovery key before restoring this encrypted backup.')
+      setErrorDetail(null)
+      restoreKeyInputRef.current?.focus()
+      return
+    }
     setRestoreRecoverySecret('')
     const isDriveTarget = activeRestoreTarget.startsWith('gdrive:')
     const restoreDriveFolderId = isDriveTarget ? activeRestoreTarget.slice('gdrive:'.length) : ''
@@ -1764,6 +1815,15 @@ export function BackupRestorePanel() {
   const hasEncryptionMismatch = Boolean(
     detectedExistingRepo && detectedExistingRepo.encryptionMode !== desiredLocalEncryptionMode
   )
+
+  useEffect(() => {
+    if (hasEncryptionMismatch && pendingMismatchFocusRef.current) {
+      pendingMismatchFocusRef.current = false
+      mismatchKeepButtonRef.current?.focus()
+    } else if (!hasEncryptionMismatch) {
+      pendingMismatchFocusRef.current = false
+    }
+  }, [hasEncryptionMismatch])
 
   const effectiveRestoreTargetKey = useCustomRestoreSource
     ? restoreRepoDir.trim()
@@ -2848,6 +2908,7 @@ export function BackupRestorePanel() {
                             </div>
                             <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
                               <button
+                                ref={mismatchKeepButtonRef}
                                 type="button"
                                 className="btn btn-primary"
                                 onClick={() =>
@@ -3288,6 +3349,7 @@ export function BackupRestorePanel() {
                   type="button"
                   className="btn btn-secondary"
                   onClick={() => {
+                    setRestoreRecoverySecret('')
                     setUseCustomRestoreSource((prev) => {
                       const next = !prev
                       restoreLoadSeqRef.current += 1
@@ -3515,6 +3577,7 @@ export function BackupRestorePanel() {
                           backup restore)
                         </span>
                         <input
+                          ref={restoreKeyInputRef}
                           type="password"
                           autoComplete="new-password"
                           data-testid="restore-recovery-secret-input"

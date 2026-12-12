@@ -1293,7 +1293,7 @@ select:focus-visible {
   color: var(--success-text);
 }
 
-.backup-restore-panel input:is([type='text'], [type='number']) {
+.backup-restore-panel input:is([type='text'], [type='number'], [type='password']) {
   display: block;
   margin-top: 4px;
   padding: 8px 10px;

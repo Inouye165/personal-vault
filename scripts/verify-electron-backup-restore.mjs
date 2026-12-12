@@ -765,6 +765,42 @@ async function main() {
     }
     console.log(`   Encrypted roundtrip verified: ${JSON.stringify(encSummary)}`)
 
+    // Launch Electron against encrypted restored profile and verify catalog, vault binding & incremental file
+    const session5 = await launchAndConnect(encRestoreProfileDir)
+    activeChild = session5.child
+    const encRestoredUiCheck = await session5.cdp.eval(`(async () => {
+      const activeVault = await window.api.getActiveVault();
+      if (!activeVault?.vault || activeVault.vault.vaultPath !== ${JSON.stringify(encRestoreVaultDir)}) {
+        throw new Error('Encrypted restored active vault path mismatch: ' + JSON.stringify(activeVault));
+      }
+      const photos = await window.api.getPhotosPage({ limit: 10, offset: 0 });
+      const photo = photos.items[0];
+      if (!photo || photo.rating !== 5 || photo.flag !== 'pick') {
+        throw new Error('Encrypted restored photo annotation mismatch: ' + JSON.stringify(photo));
+      }
+      const cols = await window.api.listCollections();
+      if (!cols.items.some((c) => c.name === 'E2E Backup Collection')) {
+        throw new Error('Encrypted restored collection missing');
+      }
+      const docs = await window.api.getDocumentsPage({ limit: 20, offset: 0 });
+      if (!docs.items.some((d) => d.fileName === 'encrypted-extra.txt')) {
+        throw new Error('Encrypted restored incremental doc missing: ' + JSON.stringify(docs.items));
+      }
+      return {
+        vaultPath: activeVault.vault.vaultPath,
+        rating: photo.rating,
+        flag: photo.flag,
+        docCount: docs.items.length
+      };
+    })()`)
+    console.log(
+      `   Encrypted restored profile verified in Electron: ${JSON.stringify(encRestoredUiCheck)}`
+    )
+    session5.cdp.close()
+    killTree(session5.child)
+    activeChild = null
+    await sleep(300)
+
     // 5. Verify rejection of incomplete restored profile
     console.log('[6/6] Verifying startup rejection of incomplete restored profile...')
     writeFileSync(

@@ -3109,4 +3109,113 @@ describe('Stage 8B Slice 3: Google Drive Transport (Mocked Drive API v3)', () =>
     expect(afterResume?.status).not.toBe('completed')
     await coordinator.shutdown()
   })
+
+  it('R1-H2. Preserves 401 destination_access_denied during chunk readback in Drive crash reconciliation instead of collapsing to chunk_corrupt', async () => {
+    const fx = await createDriveFixture()
+    cleanups.push(() => {
+      try {
+        fx.catalog.close()
+      } catch {
+        // ignore
+      }
+      rmSync(fx.rootDir, { recursive: true, force: true })
+    })
+
+    const mockDrive = new MockGoogleDriveServer()
+    const baseFetch = mockDrive.createFetch()
+    const coord1 = new BackupCoordinator({
+      catalog: fx.catalog,
+      userDataDir: fx.userDataDir,
+      appVersion: '0.1.0-test',
+      recoverySecret: TEST_SECRET,
+      kdfParams: TEST_KDF_PARAMS,
+      googleDrive: {
+        rootFolderId: mockDrive.rootFolderId,
+        getAccessToken: () => 'mock-access-token',
+        fetchFn: baseFetch,
+        apiBaseUrl: 'https://mock-drive.local/drive/v3',
+        uploadBaseUrl: 'https://mock-drive.local/upload/drive/v3',
+        uploadChunkSizeBytes: DRIVE_RESUMABLE_CHUNK_ALIGN_BYTES,
+        resumableThresholdBytes: 16 * 1024,
+        retryDelaysMs: [5, 10]
+      }
+    })
+    await coord1.initialize()
+
+    const dest = coord1.configureDestination({
+      name: 'Drive Chunk 401 Dest',
+      kind: 'google_drive',
+      targetPath: mockDrive.rootFolderId,
+      encryptionMode: 'aes-256-gcm-v1'
+    })
+    const snapId = 'snap-drive-chunk-401'
+    const started = await coord1.startBackup(dest.id, { snapshotId: snapId })
+    const done = await coord1.waitForCompletion()
+    expect(done?.status).toBe('completed')
+    await coord1.shutdown()
+
+    fx.catalog
+      .getRawDb()
+      .prepare(
+        `UPDATE backup_jobs
+         SET status = 'interrupted',
+             verification_scope = NULL,
+             manifest_sha256 = NULL,
+             completed_at_ms = NULL
+         WHERE id = ?`
+      )
+      .run(started.id)
+
+    let expireChunks = true
+    const chunkAuthFailFetch: typeof fetch = async (input, init) => {
+      const url =
+        typeof input === 'string' ? input : input instanceof Request ? input.url : String(input)
+      if (expireChunks && url.includes('alt=media')) {
+        // Identify file id in /files/<id>?alt=media; allow JSON/pvenc manifests, fail .pvchunk object downloads with 401
+        const match = /\/files\/([^/?]+)\?alt=media/.exec(url)
+        const fileEntry = match ? mockDrive.files.get(decodeURIComponent(match[1]!)) : null
+        if (fileEntry && fileEntry.name.endsWith('.pvchunk')) {
+          return new Response(
+            JSON.stringify({ error: { code: 401, message: 'Token expired during chunk verify' } }),
+            {
+              status: 401,
+              headers: { 'Content-Type': 'application/json' }
+            }
+          )
+        }
+      }
+      return baseFetch(input, init)
+    }
+
+    const coord2 = new BackupCoordinator({
+      catalog: fx.catalog,
+      userDataDir: fx.userDataDir,
+      appVersion: '0.1.0-test',
+      recoverySecret: TEST_SECRET,
+      kdfParams: TEST_KDF_PARAMS,
+      googleDrive: {
+        rootFolderId: mockDrive.rootFolderId,
+        getAccessToken: () => 'expired-chunk-token',
+        fetchFn: chunkAuthFailFetch,
+        apiBaseUrl: 'https://mock-drive.local/drive/v3',
+        uploadBaseUrl: 'https://mock-drive.local/upload/drive/v3',
+        uploadChunkSizeBytes: DRIVE_RESUMABLE_CHUNK_ALIGN_BYTES,
+        resumableThresholdBytes: 16 * 1024,
+        retryDelaysMs: [5, 10]
+      }
+    })
+    await coord2.initialize()
+
+    const paused = await coord2.resumeBackup(started.id)
+    expect(paused.id).toBe(started.id)
+    expect(paused.status).toBe('paused')
+    expect(paused.errorCode).toBe('destination_access_denied')
+    expect(fx.catalog.getBackupRepository().listJobs({ destinationId: dest.id }).total).toBe(1)
+
+    expireChunks = false
+    const reconciled = await coord2.resumeBackup(started.id)
+    expect(reconciled.status).toBe('completed')
+    expect(reconciled.snapshotId).toBe(snapId)
+    await coord2.shutdown()
+  })
 })

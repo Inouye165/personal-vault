@@ -600,4 +600,178 @@ describe('Local Backup Encryption UX in BackupRestorePanel', () => {
     })
     expect(document.querySelector('.backup-verified-pill')).toBeNull()
   })
+
+  it('R4-H6 & R4-H7. Ignores stale onBlur path inspection, moves focus on save-time mismatch, blocks empty encrypted restore key, and clears restore key on destination switch', async () => {
+    const encDest = makeDest({
+      id: 'dest-enc-1',
+      name: 'Encrypted Vault',
+      targetPath: 'E:\\EncVault',
+      repositoryId: 'repo-enc-1',
+      encryptionMode: 'aes-256-gcm-v1'
+    })
+    const plainDest = makeDest({
+      id: 'dest-plain-2',
+      name: 'Plain Vault',
+      targetPath: 'F:\\PlainVault',
+      repositoryId: 'repo-plain-2',
+      encryptionMode: 'none'
+    })
+
+    let resolveLateBlur!: (res: {
+      status: 'existing_backup'
+      resolvedPath: string
+      isDriveRoot: boolean
+      message: string
+      nextSteps: null
+      suggestedPath: null
+      suggestedKind: null
+      conflictPath: null
+      existingRepository: {
+        repositoryId: string
+        formatVersion: number
+        createdAtMs: number
+        encryptionMode: 'none'
+      }
+      rawError: null
+    }) => void
+    const lateBlurPromise = new Promise<{
+      status: 'existing_backup'
+      resolvedPath: string
+      isDriveRoot: boolean
+      message: string
+      nextSteps: null
+      suggestedPath: null
+      suggestedKind: null
+      conflictPath: null
+      existingRepository: {
+        repositoryId: string
+        formatVersion: number
+        createdAtMs: number
+        encryptionMode: 'none'
+      }
+      rawError: null
+    }>((resolve) => {
+      resolveLateBlur = resolve
+    })
+
+    const inspectLocalBackupDestination = vi
+      .fn()
+      .mockReturnValueOnce(lateBlurPromise)
+      .mockResolvedValueOnce({
+        status: 'existing_backup',
+        resolvedPath: 'G:\\ExistingPlainConflict',
+        isDriveRoot: false,
+        message: 'Existing unencrypted backup.',
+        nextSteps: null,
+        suggestedPath: null,
+        suggestedKind: null,
+        conflictPath: null,
+        existingRepository: {
+          repositoryId: 'repo-conflict',
+          formatVersion: 1,
+          createdAtMs: 1000,
+          encryptionMode: 'none'
+        },
+        rawError: null
+      })
+    const restoreRecoveryPoint = vi.fn()
+
+    Object.defineProperty(window, 'api', {
+      configurable: true,
+      value: {
+        listBackupDestinations: vi.fn().mockResolvedValue([encDest, plainDest]),
+        listBackupJobs: vi.fn().mockResolvedValue({ items: [], total: 0, limit: 25, offset: 0 }),
+        getActiveBackupJob: vi.fn().mockResolvedValue(null),
+        onBackupProgress: vi.fn().mockReturnValue(() => {}),
+        inspectLocalBackupDestination,
+        configureBackupDestination: vi.fn(),
+        restoreRecoveryPoint,
+        listRecoveryPoints: vi.fn().mockResolvedValue({
+          backupRepoDir: encDest.targetPath,
+          repositoryId: 'repo-enc-1',
+          recoveryPoints: [
+            {
+              snapshotId: 'snap-enc-restore',
+              isComplete: true,
+              integrityStatus: 'sealed_unverified',
+              reasons: [],
+              repositoryId: 'repo-enc-1',
+              createdAtMs: 1000,
+              completedAtMs: 2000,
+              verificationScope: 'full_readback',
+              totalObjectCount: 2,
+              totalLogicalBytes: 100,
+              totalStoredBytes: 100,
+              vaultName: null,
+              vaultCopyCount: null
+            }
+          ]
+        })
+      }
+    })
+
+    render(<BackupRestorePanel />)
+
+    // Fill restore location & encrypted restore key, verify destination switch clears restoreRecoverySecret
+    const restoreKeyInput = (await screen.findByTestId(
+      'restore-recovery-secret-input'
+    )) as HTMLInputElement
+    fireEvent.change(restoreKeyInput, { target: { value: 'temp-restore-key' } })
+    fireEvent.change(screen.getByPlaceholderText(/e\.g\. D:\\RestoredVault/i), {
+      target: { value: 'H:\\RestoreTarget' }
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: /Change backup location/i }))
+    fireEvent.click(screen.getByRole('radio', { name: /Plain Vault/i }))
+    fireEvent.click(screen.getByRole('radio', { name: /Encrypted Vault/i }))
+    expect(
+      ((await screen.findByTestId('restore-recovery-secret-input')) as HTMLInputElement).value
+    ).toBe('')
+
+    // Clicking Restore files without a recovery key for an encrypted restore must alert & focus restore key input
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /^Restore files$/i })).not.toBeDisabled()
+    })
+    fireEvent.click(screen.getByRole('button', { name: /^Restore files$/i }))
+    expect(restoreRecoveryPoint).not.toHaveBeenCalled()
+    expect(await screen.findByRole('alert')).toHaveTextContent(/recovery key/i)
+    expect(document.activeElement).toBe(screen.getByTestId('restore-recovery-secret-input'))
+
+    // Late onBlur inspection after user edits destPath must not overwrite checkbox state
+    const destPathInput = screen.getByPlaceholderText(/PersonalVaultBackup/i) as HTMLInputElement
+    fireEvent.change(destPathInput, { target: { value: 'G:\\OldTypedPath' } })
+    fireEvent.blur(destPathInput)
+    fireEvent.change(destPathInput, { target: { value: 'G:\\ExistingPlainConflict' } })
+
+    await act(async () => {
+      resolveLateBlur({
+        status: 'existing_backup',
+        resolvedPath: 'G:\\OldTypedPath',
+        isDriveRoot: false,
+        message: 'Old path',
+        nextSteps: null,
+        suggestedPath: null,
+        suggestedKind: null,
+        conflictPath: null,
+        existingRepository: {
+          repositoryId: 'repo-stale',
+          formatVersion: 1,
+          createdAtMs: 1000,
+          encryptionMode: 'none'
+        },
+        rawError: null
+      })
+      await Promise.resolve()
+    })
+    expect(
+      (screen.getByTestId('local-protect-with-key-checkbox') as HTMLInputElement).checked
+    ).toBe(true)
+
+    // Save destination on un-inspected conflicting existing plain folder -> mismatch callout appears and Keep existing protection receives focus
+    fireEvent.click(screen.getByRole('button', { name: /^Save destination$/i }))
+    const keepBtn = await screen.findByRole('button', { name: /Keep existing protection/i })
+    await waitFor(() => {
+      expect(document.activeElement).toBe(keepBtn)
+    })
+  })
 })

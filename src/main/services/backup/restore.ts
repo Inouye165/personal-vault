@@ -480,6 +480,14 @@ function createTransportReadSource(transport: BackupTransport): BackupReadSource
         storedBytes = await transport.readObject(lower, signal)
       } catch (err) {
         if (err instanceof BackupRestoreError) throw err
+        if (
+          err instanceof BackupSnapshotError &&
+          (err.code === 'destination_access_denied' ||
+            err.code === 'destination_unavailable' ||
+            err.code === 'backup_cancelled')
+        ) {
+          throw err
+        }
         throw new BackupRestoreError(
           'chunk_corrupt',
           `Failed to read remote chunk ${lower}: ${(err as Error).message}`
@@ -1532,6 +1540,7 @@ export function cleanupInterruptedRestoreTarget(options: CleanupInterruptedResto
 export function listRecoveryPoints(backupRepoDir: string): BackupListRecoveryPointsResponse {
   const canonicalRepoDir = resolve(backupRepoDir)
   let repositoryId: string | null = null
+  let repoEncryptionMode: 'none' | 'aes-256-gcm-v1' = 'none'
   const repoPath = join(canonicalRepoDir, BACKUP_REPO_IDENTITY_FILE)
   if (existsSync(repoPath)) {
     try {
@@ -1539,6 +1548,7 @@ export function listRecoveryPoints(backupRepoDir: string): BackupListRecoveryPoi
         JSON.parse(readFileSync(repoPath, 'utf8'))
       )
       repositoryId = parsedRepo.repositoryId
+      repoEncryptionMode = parsedRepo.encryptionMode
     } catch {
       repositoryId = null
     }
@@ -1559,7 +1569,8 @@ export function listRecoveryPoints(backupRepoDir: string): BackupListRecoveryPoi
     let createdAtMs: number | null = null
     let vaultName: string | null = null
     let vaultCopyCount: number | null = null
-    if (existsSync(manifestPath)) {
+    const snapshotEncryptionMode = inspection.completeMarker?.encryptionMode ?? repoEncryptionMode
+    if (snapshotEncryptionMode === 'none' && existsSync(manifestPath)) {
       try {
         const manifest = BackupSnapshotManifestV1Schema.parse(
           JSON.parse(readFileSync(manifestPath, 'utf8'))

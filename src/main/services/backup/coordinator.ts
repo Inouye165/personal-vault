@@ -906,6 +906,12 @@ export class BackupCoordinator {
       const snapshotId = options?.snapshotId ?? generateSnapshotId()
       const available = this.checkDestinationAvailable(dest)
       if (!available) {
+        if (
+          options?.recoverySecret?.trim() &&
+          (dest.kind === 'google_drive' || dest.encryptionMode === 'aes-256-gcm-v1')
+        ) {
+          this.resolveRecoverySecret(dest, options.recoverySecret)
+        }
         const queued = repo.createJob({
           destinationId: dest.id,
           snapshotId,
@@ -1169,7 +1175,10 @@ export class BackupCoordinator {
         ) {
           throw err
         }
-        if (classifyBackupDestinationFsError(err) === 'destination_unavailable') {
+        if (
+          classifyBackupDestinationFsError(err) === 'destination_unavailable' ||
+          !this.checkDestinationAvailable(dest)
+        ) {
           throw new BackupSnapshotError(
             'destination_unavailable',
             err instanceof Error ? err.message : String(err)
