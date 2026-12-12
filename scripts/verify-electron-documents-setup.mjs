@@ -417,22 +417,27 @@ async function main() {
       (() => {
         const badges = document.querySelectorAll('.backup-step-badge').length;
         const card = document.querySelector('[data-testid="documents-search-setup-card"]')?.textContent ?? '';
-        const checkbox = document.querySelector('[data-testid="documents-option-read-scans"]');
         const optionsSummary = document.querySelector('[data-testid="documents-prepare-options"] > summary');
         optionsSummary?.click();
+        const checkbox = document.querySelector('[data-testid="documents-option-read-scans"]');
+        const defaultOcrChecked = Boolean(checkbox?.checked);
+        // Toggle ON to inspect OCR size disclosure, then toggle back OFF for BGE-only loopback phase
         checkbox?.click();
         const ocrDisclosure = document.querySelector('[data-testid="documents-ocr-download-disclosure"]')?.textContent ?? '';
+        const cardWhenOcrChecked = document.querySelector('[data-testid="documents-search-setup-card"]')?.textContent ?? '';
         checkbox?.click();
-        return { badges, card, ocrDisclosure };
+        return { badges, card, defaultOcrChecked, ocrDisclosure, cardWhenOcrChecked };
       })()
     `)
     if (
       beforeSetupChecks.badges !== 0 ||
+      beforeSetupChecks.defaultOcrChecked !== false ||
       !beforeSetupChecks.card.includes(
         'Your documents stay on this computer. One-time download: about 35 MB.'
       ) ||
-      !beforeSetupChecks.card.includes('Pictures and charts') ||
-      !beforeSetupChecks.ocrDisclosure.includes('about 4 MB for reading scanned pages')
+      !beforeSetupChecks.card.includes('Picture-only matches are unavailable') ||
+      !beforeSetupChecks.ocrDisclosure.includes('about 4 MB for reading scanned pages') ||
+      !beforeSetupChecks.cardWhenOcrChecked.includes('One-time download: about 39 MB.')
     ) {
       throw new Error(`Unexpected before-setup UI state: ${JSON.stringify(beforeSetupChecks)}`)
     }

@@ -361,12 +361,72 @@ async function main() {
     }
     pass('Initial 5 photographs mounted in DOM grid with zero review defaults')
 
-    // Click first photo card in DOM to open details panel
+    // Open full-resolution viewer via .photo-card-open-btn, verify full image loads, press Escape, and verify focus restoration
     await evaluate(
       cdp,
       `(() => {
-      const cells = document.querySelectorAll('.photo-cell:not(.photo-skeleton)');
-      cells[0].click();
+      const openBtn = document.querySelector('.photo-cell:not(.photo-skeleton) .photo-card-open-btn');
+      if (!openBtn) throw new Error('.photo-card-open-btn not found on card 0');
+      openBtn.focus();
+      openBtn.click();
+    })()`
+    )
+    let viewerLoaded = false
+    for (let v = 0; v < 40; v++) {
+      viewerLoaded = await evaluate(
+        cdp,
+        `(() => {
+        const img = document.querySelector('[data-testid="photos-original-img"]');
+        return Boolean(img && img.complete && img.naturalWidth > 0);
+      })()`
+      )
+      if (viewerLoaded) break
+      await sleep(100)
+    }
+    if (!viewerLoaded) {
+      throw new Error('Full-image viewer failed to open or load image via .photo-card-open-btn')
+    }
+    await cdp.send('Input.dispatchKeyEvent', {
+      type: 'rawKeyDown',
+      key: 'Escape',
+      code: 'Escape',
+      windowsVirtualKeyCode: 27,
+      nativeVirtualKeyCode: 27
+    })
+    await cdp.send('Input.dispatchKeyEvent', {
+      type: 'keyUp',
+      key: 'Escape',
+      code: 'Escape',
+      windowsVirtualKeyCode: 27,
+      nativeVirtualKeyCode: 27
+    })
+    let viewerClosedAndRestored = false
+    for (let v = 0; v < 30; v++) {
+      viewerClosedAndRestored = await evaluate(
+        cdp,
+        `(() => {
+        const img = document.querySelector('[data-testid="photos-original-img"]');
+        const openBtn = document.querySelector('.photo-cell:not(.photo-skeleton) .photo-card-open-btn');
+        return !img && document.activeElement === openBtn;
+      })()`
+      )
+      if (viewerClosedAndRestored) break
+      await sleep(100)
+    }
+    if (!viewerClosedAndRestored) {
+      throw new Error('Escape did not close viewer or restore focus to .photo-card-open-btn')
+    }
+    pass(
+      'Full-image viewer opened via .photo-card-open-btn, dismissed on Escape, and restored focus'
+    )
+
+    // Click first photo card details button in DOM to open details panel
+    await evaluate(
+      cdp,
+      `(() => {
+      const btn = document.querySelector('.photo-cell:not(.photo-skeleton) .photo-card-details-btn');
+      if (!btn) throw new Error('.photo-card-details-btn not found on card 0');
+      btn.click();
     })()`
     )
 
@@ -485,7 +545,7 @@ async function main() {
       cdp,
       `(() => {
       const cells = document.querySelectorAll('.photo-cell:not(.photo-skeleton)');
-      cells[1].click();
+      cells[1].querySelector('.photo-card-details-btn')?.click();
     })()`
     )
     await sleep(200)
@@ -529,7 +589,7 @@ async function main() {
       `(() => {
       const cells = document.querySelectorAll('.photo-cell:not(.photo-skeleton)');
       // Select Photo 2, initiate rating change, and immediately switch to Photo 3
-      cells[2].click();
+      cells[2].querySelector('.photo-card-details-btn')?.click();
     })()`
     )
     await sleep(50)
@@ -539,7 +599,7 @@ async function main() {
       const star5 = document.querySelector('button[aria-label="5 Stars"]');
       if (star5) star5.click();
       const cells = document.querySelectorAll('.photo-cell:not(.photo-skeleton)');
-      cells[3].click();
+      cells[3].querySelector('.photo-card-details-btn')?.click();
     })()`
     )
     await sleep(500)
@@ -569,7 +629,7 @@ async function main() {
       cdp,
       `(() => {
       const cells = document.querySelectorAll('.photo-cell:not(.photo-skeleton)');
-      cells[0].click();
+      cells[0].querySelector('.photo-card-details-btn')?.click();
     })()`
     )
     await sleep(200)
@@ -813,7 +873,7 @@ async function main() {
       cdp,
       `(() => {
       const cells = document.querySelectorAll('.photo-cell:not(.photo-skeleton)');
-      cells[0].click();
+      cells[0].querySelector('.photo-card-details-btn')?.click();
     })()`
     )
     await sleep(200)
@@ -897,7 +957,7 @@ async function main() {
       cdp,
       `(() => {
       const cells = document.querySelectorAll('.photo-cell:not(.photo-skeleton)');
-      cells[4].click();
+      cells[4].querySelector('.photo-card-details-btn')?.click();
     })()`
     )
     await sleep(200)
@@ -980,29 +1040,45 @@ async function main() {
     }
 
     // Verify subsequent review operations on Photo 4 succeed cleanly without sequence or state conflicts
-    await evaluate(
-      cdp,
-      `(() => {
-        const btn = Array.from(document.querySelectorAll('.nav-item')).find((b) =>
-          b.textContent && b.textContent.includes('Photos')
-        )
-        if (btn) btn.click()
-      })()`
-    )
-    for (let i = 0; i < 30; i++) {
-      const ready = await evaluate(
+    let photosNavClicked = false
+    for (let n = 0; n < 50; n++) {
+      photosNavClicked = await evaluate(
+        cdp,
+        `(() => {
+          const btn = Array.from(document.querySelectorAll('.nav-item')).find((b) =>
+            b.textContent && b.textContent.includes('Photos')
+          );
+          if (!btn) return false;
+          btn.click();
+          return true;
+        })()`
+      )
+      if (photosNavClicked) break
+      await sleep(100)
+    }
+    if (!photosNavClicked) {
+      throw new Error('Photos navigation button did not mount after restart')
+    }
+    let postRestartCellsReady = false
+    for (let i = 0; i < 60; i++) {
+      postRestartCellsReady = await evaluate(
         cdp,
         `document.querySelectorAll('.photo-cell:not(.photo-skeleton)').length >= 5`
       )
-      if (ready) break
+      if (postRestartCellsReady) break
       await sleep(100)
+    }
+    if (!postRestartCellsReady) {
+      throw new Error('Expected at least 5 photo cards in DOM grid after restart')
     }
 
     await evaluate(
       cdp,
       `(() => {
       const cells = document.querySelectorAll('.photo-cell:not(.photo-skeleton)');
-      cells[4].click();
+      const detailsBtn = cells[4]?.querySelector('.photo-card-details-btn');
+      if (!detailsBtn) throw new Error('Photo 4 details button missing after restart');
+      detailsBtn.click();
     })()`
     )
     await sleep(200)

@@ -552,6 +552,15 @@ select:focus-visible {
   margin: 4px 6px;
 }
 
+.origin-view-preserve--fill {
+  flex: 1;
+  min-height: 0;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
 .origin-view-preserve[hidden] {
   display: none;
 }

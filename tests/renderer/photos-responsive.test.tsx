@@ -543,4 +543,37 @@ describe('useFocusTrap visibility and resize-to-modal transitions', () => {
     expect(screen.queryByTestId('trap-panel')).not.toBeInTheDocument()
     expect(document.activeElement).toBe(trigger)
   })
+
+  it('preserves scrollable viewport containment inside origin-view-preserve--fill wrapper without breaking hidden toggle', async () => {
+    const photos = Array.from({ length: 12 }, (_, idx) => makePhoto(idx + 1))
+    installMockApi(photos)
+
+    const { rerender } = render(
+      <div className="content-area" style={{ height: '600px' }}>
+        <div className="origin-view-preserve origin-view-preserve--fill" hidden={false}>
+          <PhotosPanel similarityTarget={null} />
+        </div>
+      </div>
+    )
+
+    const wrapper = document.querySelector('.origin-view-preserve--fill') as HTMLElement
+    expect(wrapper).not.toBeNull()
+    expect(wrapper).toBeVisible()
+
+    const scrollGrid = await waitFor(() => {
+      const el = document.querySelector('.photos-grid-container') as HTMLDivElement | null
+      expect(el).not.toBeNull()
+      return el!
+    })
+    expect(wrapper.contains(scrollGrid)).toBe(true)
+
+    rerender(
+      <div className="content-area" style={{ height: '600px' }}>
+        <div className="origin-view-preserve origin-view-preserve--fill" hidden={true}>
+          <PhotosPanel similarityTarget={null} />
+        </div>
+      </div>
+    )
+    expect(wrapper).toHaveAttribute('hidden')
+  })
 })

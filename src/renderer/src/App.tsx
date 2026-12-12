@@ -277,7 +277,10 @@ export function App() {
           {state.phase === 'ready' &&
             state.vaultStatus.sourceCount > 0 &&
             currentTab === 'photos' && (
-              <div className="origin-view-preserve" hidden={isDuplicateReviewOpen}>
+              <div
+                className="origin-view-preserve origin-view-preserve--fill"
+                hidden={isDuplicateReviewOpen}
+              >
                 <PhotosPanel
                   scanJobs={scanPanelProps}
                   similarityTarget={photoSimilarityTarget}

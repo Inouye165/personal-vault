@@ -768,6 +768,7 @@ async function main() {
     console.log('[Phase 1] Launching without semantic model and verifying unprocessed honesty...')
     const port1 = await getFreePort()
     currentApp = await launchApp(userDataDir, port1, {
+      PV_DISABLE_AUTO_METADATA: '1',
       PV_METADATA_ITEM_DELAY_MS: '35'
     })
     let cdp = currentApp.cdp
@@ -792,7 +793,10 @@ async function main() {
     }
 
     // Select first visible photo before extraction -> must show Unknown (not extracted yet)
-    await evaluate(cdp, `document.querySelector('.photo-cell:not(.photo-skeleton)')?.click()`)
+    await evaluate(
+      cdp,
+      `document.querySelector('.photo-cell:not(.photo-skeleton) .photo-card-details-btn')?.click()`
+    )
     await sleep(250)
     const preExtractCaptureText = await evaluate(
       cdp,
@@ -919,11 +923,9 @@ async function main() {
     await evaluate(
       cdp,
       `(() => {
-        const cell = Array.from(document.querySelectorAll('.photo-cell')).find((el) =>
-          el.getAttribute('aria-label')?.startsWith('canon_001.jpg,')
-        )
-        if (!cell) throw new Error('canon_001.jpg cell not mounted')
-        cell.click()
+        const btn = document.querySelector('button.photo-card-details-btn[aria-label="Details for canon_001.jpg"]')
+        if (!btn) throw new Error('canon_001.jpg details button not mounted')
+        btn.click()
       })()`
     )
     await sleep(300)
@@ -977,11 +979,9 @@ async function main() {
     await evaluate(
       cdp,
       `(() => {
-        const cell = Array.from(document.querySelectorAll('.photo-cell')).find((el) =>
-          el.getAttribute('aria-label')?.startsWith('canon_003_fallback.jpg,')
-        )
-        if (!cell) throw new Error('canon_003_fallback.jpg cell not mounted')
-        cell.click()
+        const btn = document.querySelector('button.photo-card-details-btn[aria-label="Details for canon_003_fallback.jpg"]')
+        if (!btn) throw new Error('canon_003_fallback.jpg details button not mounted')
+        btn.click()
       })()`
     )
     await sleep(250)
@@ -1009,11 +1009,9 @@ async function main() {
     await evaluate(
       cdp,
       `(() => {
-        const cell = Array.from(document.querySelectorAll('.photo-cell')).find((el) =>
-          el.getAttribute('aria-label')?.startsWith('disguised_png_as_jpeg.jpg,')
-        )
-        if (!cell) throw new Error('disguised_png_as_jpeg.jpg not found in detected_format=png results')
-        cell.click()
+        const btn = document.querySelector('button.photo-card-details-btn[aria-label="Details for disguised_png_as_jpeg.jpg"]')
+        if (!btn) throw new Error('disguised_png_as_jpeg.jpg details button not found in detected_format=png results')
+        btn.click()
       })()`
     )
     await sleep(250)
@@ -1043,7 +1041,10 @@ async function main() {
     await setReactSelect(cdp, '[data-testid="filter-camera-select"]', 'nikon z 8')
     await waitForCountBadge(cdp, 1, 'Camera search + select nikon z 8')
 
-    await evaluate(cdp, `document.querySelector('.photo-cell:not(.photo-skeleton)')?.click()`)
+    await evaluate(
+      cdp,
+      `document.querySelector('.photo-cell:not(.photo-skeleton) .photo-card-details-btn')?.click()`
+    )
     await sleep(250)
     const modOnlyCap = await evaluate(
       cdp,
@@ -1079,9 +1080,7 @@ async function main() {
     for (let i = 0; i < 40; i++) {
       page2Loaded = await evaluate(
         cdp,
-        `Array.from(document.querySelectorAll('.photo-cell')).some((el) =>
-          el.getAttribute('aria-label')?.startsWith('canon_052.jpg,')
-        )`
+        `Boolean(document.querySelector('button.photo-card-details-btn[aria-label="Details for canon_052.jpg"]'))`
       )
       if (page2Loaded) break
       await sleep(120)
@@ -1228,11 +1227,9 @@ async function main() {
             grid.scrollTop = grid.scrollHeight
             grid.dispatchEvent(new Event('scroll'))
           }
-          const cell = Array.from(document.querySelectorAll('.photo-cell')).find((el) =>
-            el.getAttribute('aria-label')?.startsWith('mutable_source.jpg,')
-          )
-          if (!cell) return false
-          cell.click()
+          const btn = document.querySelector('button.photo-card-details-btn[aria-label="Details for mutable_source.jpg"]')
+          if (!btn) return false
+          btn.click()
           return true
         })()`
       )
@@ -1306,6 +1303,7 @@ async function main() {
 
     const port2 = await getFreePort()
     currentApp = await launchApp(userDataDir, port2, {
+      PV_DISABLE_AUTO_METADATA: '1',
       PV_METADATA_CRASH_AFTER_PROCESSED: '2',
       PV_METADATA_ITEM_DELAY_MS: '45'
     })
@@ -1347,6 +1345,7 @@ async function main() {
     // Relaunch cleanly with offline model import path configured for Phase 6
     const port3 = await getFreePort()
     currentApp = await launchApp(userDataDir, port3, {
+      PV_DISABLE_AUTO_METADATA: '1',
       PV_TEST_MODEL_IMPORT_DIR: offlineModelFixtureDir,
       PV_TEST_WORKER_METADATA_DELAY_MS: '45',
       PV_TEST_WORKER_SEMANTIC_DELAY_MS: '45'
