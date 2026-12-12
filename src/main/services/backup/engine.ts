@@ -148,7 +148,10 @@ function collectManifestChunks(manifest: BackupSnapshotManifestV1): BackupChunkR
 export function inspectRecoveryPointStatus(
   backupRepoDir: string,
   snapshotId: string,
-  options?: { readonly manifest?: BackupSnapshotManifestV1 }
+  options?: {
+    readonly manifest?: BackupSnapshotManifestV1
+    readonly allowInProgressMarker?: boolean
+  }
 ): RecoveryPointInspectionResult {
   const reasons: RecoveryPointIncompleteReason[] = []
 
@@ -182,7 +185,10 @@ export function inspectRecoveryPointStatus(
     }
   }
 
-  if (existsSync(join(snapDir, BACKUP_SNAPSHOT_IN_PROGRESS_FILE))) {
+  if (
+    !options?.allowInProgressMarker &&
+    existsSync(join(snapDir, BACKUP_SNAPSHOT_IN_PROGRESS_FILE))
+  ) {
     reasons.push('in_progress_marker_present')
   }
 

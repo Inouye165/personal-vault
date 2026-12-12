@@ -429,6 +429,22 @@ export class LocalFsTransport implements BackupTransport {
     return existsSync(markerPath)
   }
 
+  public async readSnapshotInProgressMarker(
+    snapshotId: string,
+    signal?: AbortSignal
+  ): Promise<BackupSnapshotInProgressMarkerV1 | null> {
+    const markerPath = join(this.getSnapshotDir(snapshotId), BACKUP_SNAPSHOT_IN_PROGRESS_FILE)
+    if (!existsSync(markerPath)) {
+      return null
+    }
+    try {
+      const bytes = await this.readPacedFile(markerPath, signal)
+      return BackupSnapshotInProgressMarkerV1Schema.parse(JSON.parse(bytes.toString('utf8')))
+    } catch {
+      return null
+    }
+  }
+
   public async readSnapshotCompleteMarker(
     snapshotId: string,
     signal?: AbortSignal

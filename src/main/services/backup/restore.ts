@@ -107,6 +107,7 @@ export interface VerifyRecoveryPointOptions {
   readonly snapshotId: string
   readonly codec?: BackupObjectCodec
   readonly recoverySecret?: string
+  readonly allowInProgressMarker?: boolean
   readonly signal?: AbortSignal
 }
 
@@ -127,6 +128,13 @@ export interface VerifyRecoveryPointResult {
   readonly verifiedFileCount: number
   readonly hasVault: boolean
   readonly hasAnnotations: boolean
+}
+
+export interface VerifiedRecoveryPointWithManifest {
+  readonly verification: VerifyRecoveryPointResult
+  readonly repository: BackupRepositoryIdentityV1
+  readonly completeMarker: BackupSnapshotCompleteMarkerV1
+  readonly manifest: BackupSnapshotManifestV1
 }
 
 export interface RestoreRecoveryPointOptions {
@@ -226,6 +234,7 @@ async function loadAndValidateRecoveryPointMetadata(
   options?: {
     readonly codec?: BackupObjectCodec
     readonly recoverySecret?: string
+    readonly allowInProgressMarker?: boolean
   }
 ): Promise<LoadedRecoveryPoint> {
   const repoPath = join(backupRepoDir, BACKUP_REPO_IDENTITY_FILE)
@@ -311,7 +320,10 @@ async function loadAndValidateRecoveryPointMetadata(
       `Recovery point directory "${snapshotId}" does not exist`
     )
   }
-  if (existsSync(join(snapDir, BACKUP_SNAPSHOT_IN_PROGRESS_FILE))) {
+  if (
+    !options?.allowInProgressMarker &&
+    existsSync(join(snapDir, BACKUP_SNAPSHOT_IN_PROGRESS_FILE))
+  ) {
     throw new BackupRestoreError(
       'recovery_point_incomplete',
       `Recovery point "${snapshotId}" is incomplete (.pv-snapshot-in-progress.json present)`
@@ -403,7 +415,10 @@ async function loadAndValidateRecoveryPointMetadata(
     )
   }
 
-  const status = inspectRecoveryPointStatus(backupRepoDir, snapshotId, { manifest })
+  const status = inspectRecoveryPointStatus(backupRepoDir, snapshotId, {
+    manifest,
+    allowInProgressMarker: options?.allowInProgressMarker
+  })
   if (
     !status.isComplete ||
     status.integrityStatus !== 'structurally_complete' ||
@@ -842,19 +857,36 @@ function rebindRestoredCatalogSqlite(
   fsyncExistingFile(stagedDbPath)
 }
 
-export async function verifyRecoveryPoint(
+export async function verifyLocalRecoveryPointWithManifest(
   options: VerifyRecoveryPointOptions
-): Promise<VerifyRecoveryPointResult> {
+): Promise<VerifiedRecoveryPointWithManifest> {
   const loaded = await loadAndValidateRecoveryPointMetadata(
     options.backupRepoDir,
     options.snapshotId,
-    { codec: options.codec, recoverySecret: options.recoverySecret }
+    {
+      codec: options.codec,
+      recoverySecret: options.recoverySecret,
+      allowInProgressMarker: options.allowInProgressMarker
+    }
   )
-  return verifyRecoveryPointFromLoaded(
+  const verification = await verifyRecoveryPointFromLoaded(
     createLocalReadSource(options.backupRepoDir),
     loaded,
     options.signal
   )
+  return {
+    verification,
+    repository: loaded.repository,
+    completeMarker: loaded.completeMarker,
+    manifest: loaded.manifest
+  }
+}
+
+export async function verifyRecoveryPoint(
+  options: VerifyRecoveryPointOptions
+): Promise<VerifyRecoveryPointResult> {
+  const verified = await verifyLocalRecoveryPointWithManifest(options)
+  return verified.verification
 }
 
 async function verifyRecoveryPointFromLoaded(
@@ -1906,9 +1938,9 @@ async function loadAndValidateRemoteRecoveryPointMetadata(
   return { repository, completeMarker, manifest, codec }
 }
 
-export async function verifyRemoteRecoveryPoint(
+export async function verifyRemoteRecoveryPointWithManifest(
   options: VerifyRemoteRecoveryPointOptions
-): Promise<VerifyRecoveryPointResult> {
+): Promise<VerifiedRecoveryPointWithManifest> {
   const loaded = await loadAndValidateRemoteRecoveryPointMetadata(
     options.transport,
     options.snapshotId,
@@ -1919,11 +1951,24 @@ export async function verifyRemoteRecoveryPoint(
       signal: options.signal
     }
   )
-  return verifyRecoveryPointFromLoaded(
+  const verification = await verifyRecoveryPointFromLoaded(
     createTransportReadSource(options.transport),
     loaded,
     options.signal
   )
+  return {
+    verification,
+    repository: loaded.repository,
+    completeMarker: loaded.completeMarker,
+    manifest: loaded.manifest
+  }
+}
+
+export async function verifyRemoteRecoveryPoint(
+  options: VerifyRemoteRecoveryPointOptions
+): Promise<VerifyRecoveryPointResult> {
+  const verified = await verifyRemoteRecoveryPointWithManifest(options)
+  return verified.verification
 }
 
 export async function restoreRemoteRecoveryPointToIsolatedProfile(

@@ -24,18 +24,15 @@ import {
   lstatSync,
   mkdirSync,
   readdirSync,
-  readFileSync,
   realpathSync,
   statSync
 } from 'node:fs'
 import { dirname, join } from 'node:path'
-import {
-  BackupSnapshotCompleteMarkerV1Schema,
-  BackupSnapshotManifestV1Schema,
-  type BackupChunkRef,
-  type BackupEncryptionKdfParams,
-  type BackupEncryptionMode,
-  type BackupSnapshotManifestV1
+import type {
+  BackupChunkRef,
+  BackupEncryptionKdfParams,
+  BackupEncryptionMode,
+  BackupSnapshotManifestV1
 } from '../../../shared/validation/backup-schemas'
 import { JournalSecurityError } from '../annotations/journal'
 import {
@@ -50,7 +47,6 @@ import {
 import type { CatalogDatabase } from '../catalog/database'
 import type { VaultImportCoordinator } from '../vault/coordinator'
 import { AsyncCaptureGuard, type BackupCaptureGuard } from './capture-guard'
-import { Aes256GcmObjectCodec } from './codec'
 import { validateBackupDestinationPath } from './containment'
 import {
   resumeBackupWithTransport,
@@ -72,7 +68,13 @@ import {
   GoogleDriveTransport
 } from './google-drive-transport'
 import { TransferRateLimiter } from './rate-limiter'
-import { verifyRecoveryPoint, verifyRemoteRecoveryPoint } from './restore'
+import {
+  verifyLocalRecoveryPointWithManifest,
+  verifyRecoveryPoint,
+  verifyRemoteRecoveryPoint,
+  verifyRemoteRecoveryPointWithManifest,
+  type VerifiedRecoveryPointWithManifest
+} from './restore'
 import {
   BACKUP_STAGING_DIR_NAME,
   BACKUP_STAGING_ROOT_OWNER_FILE,
@@ -82,13 +84,7 @@ import {
   type StagingCleanupResult
 } from './staging-cleanup'
 import type { CaptureConsistentBackupSnapshotResult } from './snapshot-capture'
-import {
-  BACKUP_SNAPSHOT_COMPLETE_FILE,
-  BACKUP_SNAPSHOT_ENCRYPTED_MANIFEST_FILE,
-  BACKUP_SNAPSHOT_MANIFEST_FILE,
-  BACKUP_SNAPSHOTS_DIR,
-  type LocalBackupTestHooks
-} from './transport'
+import { LocalFsTransport, type LocalBackupTestHooks } from './transport'
 
 export interface BackupCoordinatorGoogleDriveOptions {
   readonly rootFolderId?: string
@@ -928,14 +924,13 @@ export class BackupCoordinator {
       return null
     }
 
-    let verified
-    let completeMarker
-    let manifest
-    let pendingRemoteInProgressClear: (() => Promise<void>) | null = null
+    const recoverySecret = this.resolveRecoverySecret(dest, options?.recoverySecret)
+    let verifiedWithManifest: VerifiedRecoveryPointWithManifest
+    let pendingInProgressClear: (() => Promise<void>) | null = null
+
     if (dest.kind === 'google_drive') {
       try {
         const transport = this.createGoogleDriveTransport(dest, job.id)
-        const recoverySecret = this.resolveRecoverySecret(dest, options?.recoverySecret)
         const hasInProgress = await transport.hasSnapshotInProgress(
           job.snapshotId,
           op.abortController.signal
@@ -954,51 +949,15 @@ export class BackupCoordinator {
             return null
           }
         }
-        verified = await verifyRemoteRecoveryPoint({
+        verifiedWithManifest = await verifyRemoteRecoveryPointWithManifest({
           transport,
           snapshotId: job.snapshotId,
           recoverySecret,
           allowInProgressMarker: hasInProgress,
           signal: op.abortController.signal
         })
-        completeMarker = await transport.readSnapshotCompleteMarker(
-          job.snapshotId,
-          op.abortController.signal
-        )
-        if (!completeMarker) {
-          return null
-        }
-        const repositoryIdentity = await transport.readRepositoryIdentity()
-        if (!repositoryIdentity) {
-          return null
-        }
-        const manifestFileName =
-          repositoryIdentity.encryptionMode === 'aes-256-gcm-v1'
-            ? BACKUP_SNAPSHOT_ENCRYPTED_MANIFEST_FILE
-            : BACKUP_SNAPSHOT_MANIFEST_FILE
-        const storedManifestBytes = await transport.readSnapshotManifest(
-          job.snapshotId,
-          op.abortController.signal,
-          manifestFileName
-        )
-        if (!storedManifestBytes) {
-          return null
-        }
-        let plaintextManifestBytes = storedManifestBytes
-        if (repositoryIdentity.encryptionMode === 'aes-256-gcm-v1') {
-          const codec = await Aes256GcmObjectCodec.unlockFromRepository({
-            repositoryId: repositoryIdentity.repositoryId,
-            encryption: repositoryIdentity.encryption,
-            recoverySecret,
-            errorDomain: 'restore'
-          })
-          plaintextManifestBytes = await codec.decodeManifest(storedManifestBytes, job.snapshotId)
-        }
-        manifest = BackupSnapshotManifestV1Schema.parse(
-          JSON.parse(plaintextManifestBytes.toString('utf8'))
-        )
         if (hasInProgress) {
-          pendingRemoteInProgressClear = async () => {
+          pendingInProgressClear = async () => {
             await transport.removeSnapshotInProgress(job.snapshotId)
             await verifyRemoteRecoveryPoint({
               transport,
@@ -1011,7 +970,11 @@ export class BackupCoordinator {
       } catch (err) {
         if (
           (err instanceof BackupSnapshotError || err instanceof BackupRestoreError) &&
-          (err.code === 'recovery_secret_required' || err.code === 'wrong_recovery_secret')
+          (err.code === 'recovery_secret_required' ||
+            err.code === 'wrong_recovery_secret' ||
+            err.code === 'destination_unavailable' ||
+            err.code === 'restore_cancelled' ||
+            err.code === 'backup_cancelled')
         ) {
           throw err
         }
@@ -1021,29 +984,80 @@ export class BackupCoordinator {
       if (!dest.targetPath) {
         return null
       }
+      if (!this.checkDestinationAvailable(dest)) {
+        throw new BackupSnapshotError(
+          'destination_unavailable',
+          `Backup destination "${dest.targetPath}" is unavailable`
+        )
+      }
       try {
-        verified = await verifyRecoveryPoint({
+        const transport = new LocalFsTransport({ repositoryDir: dest.targetPath })
+        const hasInProgress = await transport.hasSnapshotInProgress(job.snapshotId)
+        if (hasInProgress) {
+          const inProgressMarker = await transport.readSnapshotInProgressMarker(
+            job.snapshotId,
+            op.abortController.signal
+          )
+          if (
+            !inProgressMarker ||
+            inProgressMarker.jobId !== job.id ||
+            inProgressMarker.snapshotId !== job.snapshotId ||
+            inProgressMarker.repositoryId !== job.repositoryId
+          ) {
+            return null
+          }
+        }
+        verifiedWithManifest = await verifyLocalRecoveryPointWithManifest({
           backupRepoDir: dest.targetPath,
           snapshotId: job.snapshotId,
-          recoverySecret: this.resolveRecoverySecret(dest, options?.recoverySecret),
+          recoverySecret,
+          allowInProgressMarker: hasInProgress,
           signal: op.abortController.signal
         })
-        const snapDir = join(dest.targetPath, BACKUP_SNAPSHOTS_DIR, job.snapshotId)
-        completeMarker = BackupSnapshotCompleteMarkerV1Schema.parse(
-          JSON.parse(readFileSync(join(snapDir, BACKUP_SNAPSHOT_COMPLETE_FILE), 'utf8'))
-        )
-        manifest = BackupSnapshotManifestV1Schema.parse(
-          JSON.parse(readFileSync(join(snapDir, BACKUP_SNAPSHOT_MANIFEST_FILE), 'utf8'))
-        )
+        if (hasInProgress) {
+          const targetDir = dest.targetPath
+          pendingInProgressClear = async () => {
+            await transport.removeSnapshotInProgress(job.snapshotId)
+            await verifyRecoveryPoint({
+              backupRepoDir: targetDir,
+              snapshotId: job.snapshotId,
+              recoverySecret,
+              signal: op.abortController.signal
+            })
+          }
+        }
       } catch (err) {
         if (
           (err instanceof BackupSnapshotError || err instanceof BackupRestoreError) &&
-          (err.code === 'recovery_secret_required' || err.code === 'wrong_recovery_secret')
+          (err.code === 'recovery_secret_required' ||
+            err.code === 'wrong_recovery_secret' ||
+            err.code === 'destination_unavailable' ||
+            err.code === 'restore_cancelled' ||
+            err.code === 'backup_cancelled')
         ) {
           throw err
         }
+        if (
+          classifyBackupDestinationFsError(err) === 'destination_unavailable' ||
+          !this.checkDestinationAvailable(dest)
+        ) {
+          throw new BackupSnapshotError(
+            'destination_unavailable',
+            err instanceof Error ? err.message : String(err)
+          )
+        }
         return null
       }
+    }
+
+    const { verification: verified, repository, completeMarker, manifest } = verifiedWithManifest
+
+    // Never silently downgrade encryption or adopt a mismatched encryption mode
+    if (
+      repository.encryptionMode !== dest.encryptionMode ||
+      completeMarker.encryptionMode !== dest.encryptionMode
+    ) {
+      return null
     }
 
     if (
@@ -1080,9 +1094,9 @@ export class BackupCoordinator {
       return null
     }
 
-    if (pendingRemoteInProgressClear) {
+    if (pendingInProgressClear) {
       try {
-        await pendingRemoteInProgressClear()
+        await pendingInProgressClear()
       } catch {
         return null
       }
@@ -1191,6 +1205,20 @@ export class BackupCoordinator {
           if (abortedOnErr) {
             this.releaseOperation(op, { type: 'resolve', value: abortedOnErr })
             return abortedOnErr
+          }
+          if (
+            (err instanceof BackupSnapshotError || err instanceof BackupRestoreError) &&
+            err.code === 'destination_unavailable'
+          ) {
+            const paused = repo.updateJobState(job.id, {
+              status: 'paused',
+              pauseReason: 'destination_unavailable',
+              errorCode: 'destination_unavailable',
+              errorMessage: err.message
+            })
+            this.emitProgress(paused)
+            this.releaseOperation(op, { type: 'resolve', value: paused })
+            return paused
           }
           if (
             (err instanceof BackupSnapshotError || err instanceof BackupRestoreError) &&
