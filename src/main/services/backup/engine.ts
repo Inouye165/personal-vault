@@ -485,13 +485,23 @@ async function processFileInChunks(
   }
 }
 
-async function sha256StreamFile(filePath: string): Promise<{ sha256: string; byteSize: number }> {
+function checkStagingVerifyAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) {
+    throw new BackupSnapshotError('backup_cancelled', 'Backup staging verification cancelled')
+  }
+}
+
+async function sha256StreamFile(
+  filePath: string,
+  signal?: AbortSignal
+): Promise<{ sha256: string; byteSize: number }> {
   const hash = createHash('sha256')
   const handle = await open(filePath, 'r')
   let total = 0
   try {
     const buf = Buffer.allocUnsafe(64 * 1024)
     while (true) {
+      checkStagingVerifyAborted(signal)
       const { bytesRead } = await handle.read(buf, 0, buf.length, null)
       if (bytesRead <= 0) break
       hash.update(bytesRead === buf.length ? buf : buf.subarray(0, bytesRead))
@@ -507,8 +517,10 @@ async function assertStagedFileMatches(
   filePath: string,
   expectedByteSize: number,
   expectedSha256: string,
-  label: string
+  label: string,
+  signal?: AbortSignal
 ): Promise<void> {
+  checkStagingVerifyAborted(signal)
   if (!existsSync(filePath)) {
     throw new BackupSnapshotError(
       'backup_staging_error',
@@ -522,7 +534,7 @@ async function assertStagedFileMatches(
       `Staged ${label} size mismatch: expected ${expectedByteSize}, got ${st.size}`
     )
   }
-  const actual = await sha256StreamFile(filePath)
+  const actual = await sha256StreamFile(filePath, signal)
   if (actual.sha256.toLowerCase() !== expectedSha256.toLowerCase()) {
     throw new BackupSnapshotError('backup_staging_error', `Staged ${label} SHA-256 mismatch`)
   }
@@ -535,11 +547,13 @@ export interface VerifyCapturedStagingOptions {
   readonly userDataDir: string
   readonly sourceRoots: readonly string[]
   readonly vaultRoots: readonly string[]
+  readonly signal?: AbortSignal
 }
 
 export async function verifyCapturedStagingIntegrity(
   options: VerifyCapturedStagingOptions
 ): Promise<CaptureConsistentBackupSnapshotResult> {
+  checkStagingVerifyAborted(options.signal)
   const canonicalStagingDir = validateBackupStagingDir({
     stagingDir: options.stagingDir,
     userDataDir: options.userDataDir,
@@ -577,9 +591,11 @@ export async function verifyCapturedStagingIntegrity(
     stagedCatalogPath,
     sm.catalog.byteSize,
     sm.catalog.sha256,
-    'vault-catalog.sqlite'
+    'vault-catalog.sqlite',
+    options.signal
   )
 
+  checkStagingVerifyAborted(options.signal)
   let db: DatabaseSync | null = null
   try {
     db = new DatabaseSync(stagedCatalogPath, { readOnly: true, timeout: 5000 })
@@ -617,13 +633,15 @@ export async function verifyCapturedStagingIntegrity(
       join(canonicalStagingDir, sm.annotations.ownerMarkerRelativePath),
       sm.annotations.ownerMarkerByteSize,
       sm.annotations.ownerMarkerSha256,
-      '.pv_annotations_owner'
+      '.pv_annotations_owner',
+      options.signal
     )
     await assertStagedFileMatches(
       join(canonicalStagingDir, sm.annotations.journalRelativePath),
       sm.annotations.journalByteSize,
       sm.annotations.journalSha256,
-      'review-journal.jsonl'
+      'review-journal.jsonl',
+      options.signal
     )
   }
 
@@ -632,20 +650,23 @@ export async function verifyCapturedStagingIntegrity(
       join(canonicalStagingDir, sm.vault.identityRelativePath),
       sm.vault.identityByteSize,
       sm.vault.identitySha256,
-      'vault.json'
+      'vault.json',
+      options.signal
     )
     for (const copy of sm.vault.copies) {
       await assertStagedFileMatches(
         join(canonicalStagingDir, copy.stagedManifestRelativePath),
         copy.manifestByteSize,
         copy.manifestSha256,
-        `staged manifest (${copy.sourceManifestRelativePath})`
+        `staged manifest (${copy.sourceManifestRelativePath})`,
+        options.signal
       )
       await assertStagedFileMatches(
         join(sm.vault.sourceVaultPath, copy.sourcePayloadRelativePath),
         copy.byteSize,
         copy.sha256,
-        `source vault payload (${copy.sourcePayloadRelativePath})`
+        `source vault payload (${copy.sourcePayloadRelativePath})`,
+        options.signal
       )
     }
   }
