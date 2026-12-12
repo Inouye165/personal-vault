@@ -217,6 +217,7 @@ interface RawScanJobRow {
   total_bytes: number
   hashed_bytes: number
   skipped_count: number
+  skipped_reasons_json?: string | null
   error_count: number
   error_message: string | null
   is_dismissed?: number
@@ -1497,6 +1498,25 @@ export class CatalogDatabase {
    * Retrieves paginated duplicate content clusters (active SHA-256 hashes with file count > 1).
    * Group pagination and preview locations per cluster are bounded in SQL to prevent unbounded memory loading.
    */
+  public countAllDuplicateGroups(): number {
+    this.assertOpen()
+    const row = this.db
+      .prepare(
+        `
+        SELECT COUNT(*) as total FROM (
+          SELECT 1
+          FROM file_locations f
+          JOIN discovery_observations d ON d.file_location_id = f.id AND d.is_current = 1 AND d.byte_size = h.observed_byte_size
+          JOIN hash_observations h ON h.discovery_observation_id = d.id AND h.is_active = 1
+          GROUP BY h.sha256, h.observed_byte_size
+          HAVING COUNT(DISTINCT f.id) > 1
+        );
+      `
+      )
+      .get() as unknown as { total: number } | undefined
+    return row?.total ?? 0
+  }
+
   public getDuplicateGroups(options: DuplicateGroupOptions = {}): PaginatedResult<DuplicateGroup> {
     this.assertOpen()
     const { offset, limit } = validatePagination(options)
@@ -2272,6 +2292,23 @@ export class CatalogDatabase {
     } catch {
       roots = []
     }
+    let skippedReasons: Record<string, number> | undefined
+    if (row.skipped_reasons_json) {
+      try {
+        const parsed = JSON.parse(row.skipped_reasons_json) as unknown
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          const validEntries = Object.entries(parsed).filter(
+            ([k, v]) =>
+              typeof k === 'string' && typeof v === 'number' && Number.isInteger(v) && v >= 0
+          )
+          if (validEntries.length > 0) {
+            skippedReasons = Object.fromEntries(validEntries) as Record<string, number>
+          }
+        }
+      } catch {
+        skippedReasons = undefined
+      }
+    }
     return {
       id: row.id,
       status: row.status,
@@ -2283,6 +2320,7 @@ export class CatalogDatabase {
       totalBytes: row.total_bytes,
       hashedBytes: row.hashed_bytes,
       skippedCount: row.skipped_count,
+      ...(skippedReasons ? { skippedReasons } : {}),
       errorCount: row.error_count,
       errorMessage: row.error_message,
       isDismissed: row.is_dismissed === 1,
@@ -2405,6 +2443,15 @@ export class CatalogDatabase {
       validateSafeInteger(input.skippedCount, 'skippedCount', 0)
       fields.push('skipped_count = ?')
       values.push(input.skippedCount)
+    }
+    if (input.skippedReasons !== undefined) {
+      const sanitized: Record<string, number> = {}
+      for (const [reason, count] of Object.entries(input.skippedReasons)) {
+        validateSafeInteger(count, `skippedReasons.${reason}`, 0)
+        if (count > 0) sanitized[reason] = count
+      }
+      fields.push('skipped_reasons_json = ?')
+      values.push(Object.keys(sanitized).length > 0 ? JSON.stringify(sanitized) : null)
     }
     if (input.errorCount !== undefined) {
       validateSafeInteger(input.errorCount, 'errorCount', 0)

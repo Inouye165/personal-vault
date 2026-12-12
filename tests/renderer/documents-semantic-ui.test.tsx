@@ -51,8 +51,18 @@ describe('Stage 7D Slice 3 — DocumentsPanel Semantic Search & Indexing UI', ()
   beforeEach(() => {
     window.api = {
       getDocumentsPage: vi.fn().mockResolvedValue({
-        items: [],
-        totalCount: 0,
+        items: [
+          {
+            fileLocationId: 10,
+            fileName: 'scan.pdf',
+            originalPath: 'D:\\docs\\scan.pdf',
+            extension: '.pdf',
+            byteSize: 1024,
+            filesystemMtimeMs: 1000,
+            extractionStatus: 'extracted'
+          }
+        ],
+        totalCount: 1,
         offset: 0,
         limit: 50
       }),
@@ -225,7 +235,12 @@ describe('Stage 7D Slice 3 — DocumentsPanel Semantic Search & Indexing UI', ()
     await new Promise((r) => setTimeout(r, 20))
     expect(screen.queryByTestId('doc-semantic-result-999')).toBeNull()
 
-    // Check provenance, partial-index disclosure, and inert <pre> snippet
+    const rankedGallery = screen.getByRole('list', { name: 'Best matching documents' })
+    expect(rankedGallery.firstElementChild).toHaveAttribute('data-testid', 'doc-semantic-result-10')
+    expect(rankedGallery.querySelector('.document-thumbnail')).not.toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'List' }))
+
+    // The optional list retains provenance and inert excerpts.
     const ocrCard = screen.getByTestId('doc-semantic-result-10')
     expect(ocrCard.textContent).toContain('OCR text (machine-recognized)')
     expect(ocrCard.textContent).toContain('Partially indexed: first 100,000 of 200,000 chars (50%)')

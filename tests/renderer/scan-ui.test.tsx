@@ -173,12 +173,92 @@ describe('Stage 2D — Scan Job UI Integration', () => {
     expect(window.api.selectRoots).toHaveBeenCalled()
     expect(screen.getByText('D:/photos')).toBeInTheDocument()
 
-    const startBtn = screen.getByRole('button', { name: /start scan/i })
+    const startBtn = screen.getByRole('button', { name: /scan and set up smart search/i })
     await act(async () => {
       fireEvent.click(startBtn)
     })
 
     expect(window.api.startScan).toHaveBeenCalledWith({ roots: ['D:/photos'] })
+  })
+
+  it('keeps earlier folders when adding another folder or cancelling the picker', async () => {
+    vi.mocked(window.api.selectRoots)
+      .mockResolvedValueOnce({ cancelled: false, rootPaths: ['D:/photos'] })
+      .mockResolvedValueOnce({ cancelled: false, rootPaths: ['D:/photos', 'D:/documents'] })
+      .mockResolvedValueOnce({ cancelled: true, rootPaths: [] })
+    await mount()
+    for (const label of [/select source folders/i, /add more folders/i, /add more folders/i]) {
+      await act(async () => fireEvent.click(screen.getByRole('button', { name: label })))
+    }
+    expect(screen.getAllByText('D:/photos')).toHaveLength(1)
+    expect(screen.getByText('D:/documents')).toBeInTheDocument()
+    await act(async () =>
+      fireEvent.click(screen.getByRole('button', { name: /scan and set up smart search/i }))
+    )
+    expect(window.api.startScan).toHaveBeenCalledWith({ roots: ['D:/photos', 'D:/documents'] })
+  })
+
+  it('offers optional search setup before starting a scan', async () => {
+    let indexing = false
+    const startSemanticIndexing = vi.fn(async () => {
+      indexing = true
+    })
+    const downloadSemanticModel = vi.fn().mockResolvedValue({ state: 'ready' })
+    Object.assign(window.api, {
+      getPhotosPage: vi.fn().mockResolvedValue({ totalCount: 1 }),
+      getSemanticModelStatus: vi.fn().mockResolvedValue({ state: 'missing' }),
+      getSemanticIndexProgress: vi.fn(async () => ({
+        status: indexing ? 'running' : 'idle',
+        currentIndexedPhotos: 0,
+        totalCatalogPhotos: 1,
+        totalPhotos: 1,
+        processedPhotos: 0
+      })),
+      downloadSemanticModel,
+      startSemanticIndexing,
+      getDocumentsPage: vi.fn()
+    })
+    await mount()
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /select source folders/i }))
+    })
+    expect(screen.getByText(/choose how you want to search/i)).toBeInTheDocument()
+    expect(screen.getByText(/basic search/i)).toBeInTheDocument()
+    expect(screen.getAllByTestId('scan-originals-reassurance')).toHaveLength(1)
+    expect(screen.getByText(/dog on a beach/i)).toBeInTheDocument()
+    expect(screen.getByText(/phrase from a lease/i)).toBeInTheDocument()
+    expect(screen.getAllByText('Recommended')).toHaveLength(2)
+
+    const photos = screen.getByRole('checkbox', { name: /smart photo search/i })
+    const documents = screen.getByRole('checkbox', { name: /smart document search/i })
+    expect(photos).toBeChecked()
+    expect(documents).toBeChecked()
+
+    // Unchecking both switches button label to Scan
+    await act(async () => fireEvent.click(photos))
+    await act(async () => fireEvent.click(documents))
+    expect(screen.getByRole('button', { name: /^scan$/i })).toBeInTheDocument()
+    expect(
+      screen.getByText(/turn on smart search later from search without repeating folder setup/i)
+    ).toBeInTheDocument()
+
+    // Re-checking Photos switches button back to Scan and set up Smart Search
+    await act(async () => fireEvent.click(photos))
+    await act(async () =>
+      fireEvent.click(screen.getByRole('button', { name: /scan and set up smart search/i }))
+    )
+    expect(screen.getByText('Photo search setup will start after the scan.')).toBeInTheDocument()
+    expect(downloadSemanticModel).not.toHaveBeenCalled()
+    const started = await vi.mocked(window.api.startScan).mock.results[0]?.value
+    await act(async () => {
+      progressCallback?.({ ...started.job!, status: 'completed', updatedAtMs: 2000 })
+    })
+    expect(downloadSemanticModel).toHaveBeenCalledOnce()
+    expect(startSemanticIndexing).toHaveBeenCalledOnce()
+    expect(window.api.getDocumentsPage).not.toHaveBeenCalled()
+    expect(
+      screen.getByRole('progressbar', { name: /preparing photos for search/i })
+    ).toBeInTheDocument()
   })
 
   it('displays real-time progress, counters, and pause/cancel controls when a job is active', async () => {
@@ -339,8 +419,8 @@ describe('Stage 2D — Scan Job UI Integration', () => {
     expect(screen.getAllByText(/completed with errors/i).length).toBeGreaterThanOrEqual(1)
     expect(screen.getByText(/1 file\(s\) encountered errors/i)).toBeInTheDocument()
 
-    // Dismiss button is present and clickable
-    const dismissBtn = screen.getByRole('button', { name: /dismiss/i })
+    // Continue to library button is present and dismisses the terminal card
+    const dismissBtn = screen.getByRole('button', { name: /continue to library/i })
     expect(dismissBtn).toBeInTheDocument()
 
     await act(async () => {

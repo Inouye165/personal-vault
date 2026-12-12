@@ -10,6 +10,8 @@ import type {
   BackupGoogleDriveFolderDto,
   BackupGoogleDriveListFoldersRequest,
   BackupGoogleDriveListFoldersResponse,
+  BackupInspectLocalDestinationRequest,
+  BackupInspectLocalDestinationResponse,
   BackupJobActionResponse,
   BackupJobRecordDto,
   BackupListDestinationsRequest,
@@ -130,6 +132,9 @@ import type {
   SemanticSearchResponse,
   SemanticSearchCancelRequest,
   SemanticSearchCancelResponse,
+  PickQueryPhotoResponse,
+  SearchByPhotoRequest,
+  SearchByPhotoResponse,
   GetDocumentsPageRequest,
   GetDocumentsPageResponse,
   GetDocumentDetailRequest,
@@ -138,6 +143,10 @@ import type {
   GetDocumentExtensionFacetsResponse,
   GetDocumentPreviewRequest,
   GetDocumentPreviewResponse,
+  GetDocumentTileRequest,
+  GetDocumentTileResponse,
+  CancelDocumentTileRequest,
+  CancelDocumentTileResponse,
   ExtractSelectedDocumentsRequest,
   StartDocumentExtractionRequest,
   DocumentExtractionProgressDto,
@@ -147,6 +156,7 @@ import type {
   GetDocumentOcrPreviewRequest,
   GetDocumentOcrPreviewResponse,
   OcrSelectedDocumentsRequest,
+  OpenDocumentResponse,
   StartDocumentOcrRequest,
   DocumentOcrProgressDto,
   DocSemanticModelStatusDto,
@@ -156,6 +166,8 @@ import type {
   DocSemanticSearchRequest,
   DocSemanticSearchResponseDto,
   DocSemanticSearchCancelRequest,
+  DocumentSearchExceptionsRequest,
+  DocumentSearchExceptionsResponseDto,
   MetadataAwarePhotoSearchRequest,
   MetadataAwarePhotoSearchResponse,
   SavedEventsListResponse,
@@ -288,6 +300,8 @@ export interface VaultApi {
   cancelPhotosSemanticSearch: (
     request?: SemanticSearchCancelRequest
   ) => Promise<SemanticSearchCancelResponse>
+  pickQueryPhoto: () => Promise<PickQueryPhotoResponse>
+  searchByPhoto: (request: SearchByPhotoRequest) => Promise<SearchByPhotoResponse>
   searchPhotosMetadataAware: (
     request: MetadataAwarePhotoSearchRequest
   ) => Promise<MetadataAwarePhotoSearchResponse>
@@ -304,10 +318,13 @@ export interface VaultApi {
   deleteCameraLabel: (id: number) => Promise<boolean>
   getDocumentsPage: (request: GetDocumentsPageRequest) => Promise<GetDocumentsPageResponse>
   getDocumentDetail: (request: GetDocumentDetailRequest) => Promise<GetDocumentDetailResponse>
+  openDocument: (request: GetDocumentDetailRequest) => Promise<OpenDocumentResponse>
   getDocumentExtensionFacets: (
     request?: GetDocumentExtensionFacetsRequest
   ) => Promise<GetDocumentExtensionFacetsResponse>
   getDocumentPreview: (request: GetDocumentPreviewRequest) => Promise<GetDocumentPreviewResponse>
+  getDocumentTile: (request: GetDocumentTileRequest) => Promise<GetDocumentTileResponse>
+  cancelDocumentTile: (request: CancelDocumentTileRequest) => Promise<CancelDocumentTileResponse>
   extractSelectedDocuments: (
     request: ExtractSelectedDocumentsRequest
   ) => Promise<DocumentExtractionProgressDto>
@@ -341,6 +358,7 @@ export interface VaultApi {
   downloadDocSemanticModel: () => Promise<DocSemanticModelStatusDto>
   importDocSemanticModel: () => Promise<DocSemanticModelStatusDto>
   cancelDocSemanticModel: () => Promise<DocSemanticModelStatusDto>
+  onDocSemanticModelStatus: (callback: (status: DocSemanticModelStatusDto) => void) => () => void
   indexSelectedDocuments: (
     request: IndexSelectedDocumentsRequest
   ) => Promise<DocumentSemanticProgressDto>
@@ -351,12 +369,18 @@ export interface VaultApi {
   resumeDocumentSemanticIndexing: () => Promise<DocumentSemanticProgressDto>
   cancelDocumentSemanticIndexing: () => Promise<DocumentSemanticProgressDto>
   getDocumentSemanticProgress: () => Promise<DocumentSemanticProgressDto>
+  onDocumentSemanticProgress: (
+    callback: (progress: DocumentSemanticProgressDto) => void
+  ) => () => void
   searchDocumentsSemantic: (
     request: DocSemanticSearchRequest
   ) => Promise<DocSemanticSearchResponseDto>
   cancelDocumentSemanticSearch: (
     request?: DocSemanticSearchCancelRequest
   ) => Promise<{ cancelled: boolean }>
+  getDocumentSearchExceptions: (
+    request?: DocumentSearchExceptionsRequest
+  ) => Promise<DocumentSearchExceptionsResponseDto>
   classifySelectedDocuments: (
     request: ClassifySelectedDocumentsRequest
   ) => Promise<DocumentClassificationProgressDto>
@@ -396,6 +420,9 @@ export interface VaultApi {
   selectBackupDirectory: (
     request?: BackupSelectDirectoryRequest
   ) => Promise<BackupSelectDirectoryResponse>
+  inspectLocalBackupDestination: (
+    request: BackupInspectLocalDestinationRequest
+  ) => Promise<BackupInspectLocalDestinationResponse>
   configureBackupDestination: (
     request: BackupConfigureDestinationRequest
   ) => Promise<BackupDestinationRecordDto>

@@ -238,6 +238,7 @@ async function main() {
         'cancelDocumentOcr',
         'cancelDocumentSemanticIndexing',
         'cancelDocumentSemanticSearch',
+        'cancelDocumentTile',
         'cancelExport',
         'cancelImport',
         'cancelOcrModel',
@@ -285,7 +286,9 @@ async function main() {
         'getDocumentOcrProgress',
         'getDocumentOcrState',
         'getDocumentPreview',
+        'getDocumentSearchExceptions',
         'getDocumentSemanticProgress',
+        'getDocumentTile',
         'getDocumentsPage',
         'getDuplicateGroupMembers',
         'getDuplicateGroups',
@@ -319,6 +322,7 @@ async function main() {
         'importSemanticModelFromFolder',
         'indexSelectedDocuments',
         'initializeVault',
+        'inspectLocalBackupDestination',
         'installUpdateNow',
         'listBackupDestinations',
         'listBackupJobs',
@@ -331,9 +335,11 @@ async function main() {
         'listSavedPlaces',
         'ocrSelectedDocuments',
         'onBackupProgress',
+        'onDocSemanticModelStatus',
         'onDocumentClassificationProgress',
         'onDocumentExtractionProgress',
         'onDocumentOcrProgress',
+        'onDocumentSemanticProgress',
         'onExportProgress',
         'onImportProgress',
         'onMediaLibraryUpdated',
@@ -344,6 +350,7 @@ async function main() {
         'onSemanticModelStatus',
         'onThumbnailPrepProgress',
         'onUpdateState',
+        'openDocument',
         'openMediaInDefaultPlayer',
         'pauseBackup',
         'pauseDocumentClassification',
@@ -354,6 +361,7 @@ async function main() {
         'pausePhotoMetadataExtraction',
         'pauseScan',
         'pauseSemanticIndexing',
+        'pickQueryPhoto',
         'prepareVideoPlayback',
         'reconcileJournal',
         'reconcileSimilarity',
@@ -373,6 +381,7 @@ async function main() {
         'resumeSemanticIndexing',
         'resumeSimilarityAnalysis',
         'revokeVideoPlaybackToken',
+        'searchByPhoto',
         'searchDocumentsSemantic',
         'searchPhotosMetadataAware',
         'searchPhotosSemantic',
@@ -434,18 +443,11 @@ async function main() {
     if (dom.alert !== null) fail(`UI shows an error: ${dom.alert}`)
     if (dom.status !== null) fail(`UI is still loading: ${dom.status}`)
     if (dom.title !== 'Personal Vault') fail(`h1 was ${dom.title}`)
-    if (!/no sources connected/i.test(dom.emptyHeading ?? ''))
+    if (!/no sources connected|add folders to your library/i.test(dom.emptyHeading ?? ''))
       fail(`empty heading was ${dom.emptyHeading}`)
     if (
       JSON.stringify(dom.navigation) !==
-      JSON.stringify([
-        'All Items',
-        'Photos',
-        'Documents',
-        'Review',
-        'Duplicates',
-        'Backup & Restore'
-      ])
+      JSON.stringify(['All Items', 'Photos', 'Documents', 'Backup & Restore'])
     ) {
       fail(`navigation was ${JSON.stringify(dom.navigation)}`)
     }

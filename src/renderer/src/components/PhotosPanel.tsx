@@ -46,12 +46,14 @@ import { useMediaQuery } from '../hooks/useMediaQuery'
 import { usePhotoReview } from '../hooks/usePhotoReview'
 import { usePhotoMetadata } from '../hooks/usePhotoMetadata'
 import { useSemanticIndex } from '../hooks/useSemanticIndex'
-import { SimilarityReviewPanel } from './SimilarityReviewPanel'
 import { SemanticIndexPanel } from './SemanticIndexPanel'
 import { ScanJobsPanel, type ScanJobsPanelProps } from './ScanJobsPanel'
 import { PhotoMetadataFilterPanel } from './PhotoMetadataFilterPanel'
+import { PhotoCardActionsMenu } from './PhotoCardActionsMenu'
 import { PhotosSearchBar } from './PhotosSearchBar'
 import { PhotoSelectedOcrSection } from './PhotoSelectedOcrSection'
+import { SimilarPhotosResultsView } from './SimilarPhotosResultsView'
+import type { PhotoSimilarityTarget } from '../types/photo-similarity'
 import {
   MediaViewerModal,
   formatContainerLabel,
@@ -202,6 +204,7 @@ interface PhotoCardCellProps {
   cellHeight: number
   onOpenViewer: (index: number, photo: PhotoItem) => void
   onSelectDetails: (id: number) => void
+  onFindSimilar?: (photo: PhotoItem) => void
   onKeyDown: (e: KeyboardEvent<HTMLElement>, photo: PhotoItem, index: number) => void
 }
 
@@ -216,6 +219,7 @@ function PhotoCardCell({
   cellHeight,
   onOpenViewer,
   onSelectDetails,
+  onFindSimilar,
   onKeyDown
 }: PhotoCardCellProps): ReactElement {
   const isVideo = photo.mediaKind === 'video'
@@ -346,17 +350,16 @@ function PhotoCardCell({
           </span>
           <span className="photo-size">{formatBytes(photo.byteSize)}</span>
         </div>
-        <button
-          type="button"
-          id={`photo-details-btn-${photo.id}`}
-          data-testid={`photo-details-btn-${photo.id}`}
-          className="btn btn-secondary btn-xs photo-card-details-btn"
-          aria-label={`Details for ${photo.fileName}`}
-          aria-pressed={isSelected}
-          onClick={() => onSelectDetails(photo.id)}
-        >
-          Details
-        </button>
+        <PhotoCardActionsMenu
+          fileName={photo.fileName}
+          isVideo={isVideo}
+          isDetailsSelected={isSelected}
+          onFindSimilar={!isVideo && onFindSimilar ? () => onFindSimilar(photo) : undefined}
+          onOpenDetails={() => onSelectDetails(photo.id)}
+          detailsTestId={`photo-details-btn-${photo.id}`}
+          menuTestId={`photo-card-menu-btn-${photo.id}`}
+          findSimilarTestId={`photo-find-similar-btn-${photo.id}`}
+        />
       </div>
     </div>
   )
@@ -364,9 +367,25 @@ function PhotoCardCell({
 
 export interface PhotosPanelProps {
   readonly scanJobs?: ScanJobsPanelProps
+  readonly similarityTarget?: PhotoSimilarityTarget | null
+  readonly isBackgroundHidden?: boolean
+  readonly externalFlagSyncToken?: number
+  readonly onFindSimilarPhoto?: (photo: PhotoItem) => void
+  readonly onClearSimilarityTarget?: () => void
+  readonly onPickPhotoFromComputer?: () => void
+  readonly onOpenLibraryPhotoPicker?: () => void
 }
 
-export function PhotosPanel({ scanJobs }: PhotosPanelProps = {}) {
+export function PhotosPanel({
+  scanJobs,
+  similarityTarget = null,
+  isBackgroundHidden = false,
+  externalFlagSyncToken = 0,
+  onFindSimilarPhoto,
+  onClearSimilarityTarget,
+  onPickPhotoFromComputer,
+  onOpenLibraryPhotoPicker
+}: PhotosPanelProps = {}) {
   const {
     photos,
     cachedPageIndices,
@@ -475,7 +494,6 @@ export function PhotosPanel({ scanJobs }: PhotosPanelProps = {}) {
   const [userPlaceDraft, setUserPlaceDraft] = useState('')
   const [cameraLabelDraft, setCameraLabelDraft] = useState('')
   const [trackedDetailKey, setTrackedDetailKey] = useState<string>('')
-  const [viewMode, setViewMode] = useState<'grid' | 'similarity'>('grid')
   const [showSemanticPanel, setShowSemanticPanel] = useState(false)
   const [showMetadataPanel, setShowMetadataPanel] = useState(false)
   const [showAddScanPanel, setShowAddScanPanel] = useState(false)
@@ -508,6 +526,14 @@ export function PhotosPanel({ scanJobs }: PhotosPanelProps = {}) {
       void refresh()
     }
   }, [scanJobs?.job, refresh])
+
+  const lastFlagSyncTokenRef = useRef(externalFlagSyncToken)
+  useEffect(() => {
+    if (externalFlagSyncToken !== lastFlagSyncTokenRef.current) {
+      lastFlagSyncTokenRef.current = externalFlagSyncToken
+      void refresh()
+    }
+  }, [externalFlagSyncToken, refresh])
 
   const handleEnablePhotoSearch = useCallback(async () => {
     autoIndexStartedRef.current = false
@@ -801,15 +827,15 @@ export function PhotosPanel({ scanJobs }: PhotosPanelProps = {}) {
     )
   }, [viewerState.restoreTo])
 
-  const isFiltersDrawerOpen = showMetadataPanel && viewMode === 'grid'
-  const isDetailsOpen = viewMode === 'grid' && Boolean(selectedPhoto)
+  const isFiltersDrawerOpen = showMetadataPanel
+  const isDetailsOpen = Boolean(selectedPhoto)
   const isMediaViewerOpen = viewerState.open
   const hasTopmostDrawer = isFiltersDrawerOpen || showSemanticPanel || isMediaViewerOpen
 
   useFocusTrap({
     isOpen: isFiltersDrawerOpen,
     isModal: isFiltersDrawerOpen,
-    isActive: isFiltersDrawerOpen,
+    isActive: isFiltersDrawerOpen && !isBackgroundHidden,
     containerRef: filtersDrawerRef,
     onClose: closeFiltersDrawer,
     restoreFocusTo: () => filtersToggleBtnRef.current
@@ -818,7 +844,7 @@ export function PhotosPanel({ scanJobs }: PhotosPanelProps = {}) {
   useFocusTrap({
     isOpen: showSemanticPanel,
     isModal: showSemanticPanel,
-    isActive: showSemanticPanel,
+    isActive: showSemanticPanel && !isBackgroundHidden,
     containerRef: semanticDrawerRef,
     onClose: closeSemanticDrawer,
     restoreFocusTo: () => semanticToggleBtnRef.current
@@ -827,7 +853,7 @@ export function PhotosPanel({ scanJobs }: PhotosPanelProps = {}) {
   useFocusTrap({
     isOpen: isDetailsOpen,
     isModal: isNarrowDetailsViewport && isDetailsOpen,
-    isActive: isDetailsOpen && !hasTopmostDrawer,
+    isActive: isDetailsOpen && !hasTopmostDrawer && !isBackgroundHidden,
     containerRef: detailsPanelRef,
     onClose: closeDetails,
     restoreFocusTo: restorePhotoFocus
@@ -932,7 +958,7 @@ export function PhotosPanel({ scanJobs }: PhotosPanelProps = {}) {
 
   // Schedule visible tiles at high priority first, then bounded prefetch rows in the scroll direction at normal priority
   useEffect(() => {
-    if (viewMode !== 'grid' || totalCount === 0 || endIndex <= startIndex) {
+    if (similarityTarget || totalCount === 0 || endIndex <= startIndex) {
       for (const id of activeThumbIdsRef.current) {
         cancelThumbnail(id, { queuedOnly: true })
       }
@@ -994,7 +1020,7 @@ export function PhotosPanel({ scanJobs }: PhotosPanelProps = {}) {
     }
     activeThumbIdsRef.current = desiredIds
   }, [
-    viewMode,
+    similarityTarget,
     totalCount,
     startIndex,
     endIndex,
@@ -1164,7 +1190,6 @@ export function PhotosPanel({ scanJobs }: PhotosPanelProps = {}) {
                     className={`photos-status-chip ${attentionMeta > 0 ? 'photos-status-warning' : ''}`}
                     data-testid="photos-metadata-status"
                     onClick={() => {
-                      setViewMode('grid')
                       setShowMetadataPanel(true)
                       setShowSemanticPanel(false)
                     }}
@@ -1202,7 +1227,6 @@ export function PhotosPanel({ scanJobs }: PhotosPanelProps = {}) {
                       className={`photos-status-chip ${semAttention > 0 ? 'photos-status-warning' : ''}`}
                       data-testid="photos-visual-status"
                       onClick={() => {
-                        setViewMode('grid')
                         setShowSemanticPanel(true)
                         setShowMetadataPanel(false)
                       }}
@@ -1260,83 +1284,71 @@ export function PhotosPanel({ scanJobs }: PhotosPanelProps = {}) {
             </div>
           </div>
 
-          {viewMode === 'grid' &&
-            (() => {
-              const effectiveModelStatus =
-                semanticIndex.modelStatus.state === 'installing'
-                  ? 'installing'
-                  : modelStatus === 'corrupt' || modelStatus === 'unprovisioned'
-                    ? modelStatus
-                    : semanticIndex.modelStatus.state !== 'missing'
-                      ? semanticIndex.modelStatus.state
-                      : modelStatus
+          {(() => {
+            const effectiveModelStatus =
+              semanticIndex.modelStatus.state === 'installing'
+                ? 'installing'
+                : modelStatus === 'corrupt' || modelStatus === 'unprovisioned'
+                  ? modelStatus
+                  : semanticIndex.modelStatus.state !== 'missing'
+                    ? semanticIndex.modelStatus.state
+                    : modelStatus
 
-              return (
-                <div className="photos-search-row">
-                  <PhotosSearchBar
-                    query={searchQuery}
-                    isSearching={isSearching}
-                    modelStatus={effectiveModelStatus}
-                    searchMode={searchMode}
-                    searchResult={searchResultMeta}
-                    interpretedFilters={interpretedFilters}
-                    clarification={clarification}
-                    visualModelRequired={visualModelRequired}
-                    filteredCandidateCount={filteredCandidateCount}
-                    onSearch={setSearchQuery}
-                    onClear={clearSearch}
-                    onUpdateInterpretedFilters={updateInterpretedFilters}
-                    onClearInterpretedFilter={clearInterpretedFilter}
-                    onBypassVisualModel={showMetadataMatchesWithoutVisualModel}
-                    onSaveEventAndSearch={saveEventAndRetrySearch}
-                    onSelectDisambiguatedPlace={selectDisambiguatedPlace}
-                    onSaveCustomPlaceAndSearch={saveCustomPlaceAndRetrySearch}
-                    modelDownloadProgress={
-                      effectiveModelStatus === 'installing'
-                        ? {
-                            downloadedBytes: semanticIndex.modelStatus.downloadedBytes,
-                            requiredBytes: semanticIndex.modelStatus.requiredBytes,
-                            currentArtifact: semanticIndex.modelStatus.currentArtifact
-                          }
-                        : null
-                    }
-                    indexingProgress={semanticIndex.indexProgress}
-                    setupError={
-                      semanticIndex.actionError ??
-                      semanticIndex.modelStatus.error ??
-                      semanticIndex.indexProgress.lastError
-                    }
-                    searchReadyAnnouncement={searchReadyAnnouncement}
-                    onEnablePhotoSearch={handleEnablePhotoSearch}
-                    onCancelEnablePhotoSearch={handleCancelEnablePhotoSearch}
-                    onRetryIndexing={startIndexing}
-                    onDismissSearchReady={() => setDismissedReadyKey(readyAnnouncementKey)}
-                  />
-                </div>
-              )
-            })()}
+            return (
+              <div className="photos-search-row">
+                <PhotosSearchBar
+                  query={searchQuery}
+                  isSearching={isSearching}
+                  modelStatus={effectiveModelStatus}
+                  searchMode={searchMode}
+                  searchResult={searchResultMeta}
+                  interpretedFilters={interpretedFilters}
+                  clarification={clarification}
+                  visualModelRequired={visualModelRequired}
+                  filteredCandidateCount={filteredCandidateCount}
+                  onSearch={(q) => {
+                    onClearSimilarityTarget?.()
+                    setSearchQuery(q)
+                  }}
+                  onClear={() => {
+                    onClearSimilarityTarget?.()
+                    clearSearch()
+                  }}
+                  onUpdateInterpretedFilters={updateInterpretedFilters}
+                  onClearInterpretedFilter={clearInterpretedFilter}
+                  onBypassVisualModel={showMetadataMatchesWithoutVisualModel}
+                  onSaveEventAndSearch={saveEventAndRetrySearch}
+                  onSelectDisambiguatedPlace={selectDisambiguatedPlace}
+                  onSaveCustomPlaceAndSearch={saveCustomPlaceAndRetrySearch}
+                  onPickPhotoFromComputer={onPickPhotoFromComputer}
+                  onOpenLibraryPhotoPicker={onOpenLibraryPhotoPicker}
+                  modelDownloadProgress={
+                    effectiveModelStatus === 'installing'
+                      ? {
+                          downloadedBytes: semanticIndex.modelStatus.downloadedBytes,
+                          requiredBytes: semanticIndex.modelStatus.requiredBytes,
+                          currentArtifact: semanticIndex.modelStatus.currentArtifact
+                        }
+                      : null
+                  }
+                  indexingProgress={semanticIndex.indexProgress}
+                  setupError={
+                    semanticIndex.actionError ??
+                    semanticIndex.modelStatus.error ??
+                    semanticIndex.indexProgress.lastError
+                  }
+                  searchReadyAnnouncement={searchReadyAnnouncement}
+                  onEnablePhotoSearch={handleEnablePhotoSearch}
+                  onCancelEnablePhotoSearch={handleCancelEnablePhotoSearch}
+                  onRetryIndexing={startIndexing}
+                  onDismissSearchReady={() => setDismissedReadyKey(readyAnnouncementKey)}
+                />
+              </div>
+            )
+          })()}
 
-          <div className="photos-controls-row">
-            <div className="photos-mode-toggle" role="group" aria-label="Photo view mode">
-              <button
-                id="photos-mode-grid"
-                type="button"
-                className={`btn btn-sm ${viewMode === 'grid' ? 'btn-primary' : 'btn-secondary'}`}
-                onClick={() => setViewMode('grid')}
-              >
-                Photo Grid
-              </button>
-              <button
-                id="photos-mode-similarity"
-                type="button"
-                className={`btn btn-sm ${viewMode === 'similarity' ? 'btn-primary' : 'btn-secondary'}`}
-                onClick={() => setViewMode('similarity')}
-              >
-                Visual Similarity
-              </button>
-            </div>
-
-            {viewMode === 'grid' && (
+          {!similarityTarget && (
+            <div className="photos-controls-row">
               <div className="photos-filter-actions">
                 <div
                   className="media-type-filter-group"
@@ -1379,7 +1391,6 @@ export function PhotosPanel({ scanJobs }: PhotosPanelProps = {}) {
                   className={`btn btn-sm ${showMetadataPanel || totalActiveFilterCount > 0 ? 'btn-primary' : 'btn-secondary'}`}
                   aria-expanded={showMetadataPanel}
                   onClick={() => {
-                    setViewMode('grid')
                     setShowMetadataPanel((prev) => {
                       const next = !prev
                       if (next) setShowSemanticPanel(false)
@@ -1403,8 +1414,8 @@ export function PhotosPanel({ scanJobs }: PhotosPanelProps = {}) {
                   </button>
                 )}
               </div>
-            )}
-          </div>
+            </div>
+          )}
         </div>
 
         {scanJobs &&
@@ -1512,8 +1523,18 @@ export function PhotosPanel({ scanJobs }: PhotosPanelProps = {}) {
           </>
         )}
 
-        {viewMode === 'similarity' ? (
-          <SimilarityReviewPanel />
+        {similarityTarget ? (
+          <SimilarPhotosResultsView
+            target={similarityTarget}
+            modelStatusState={semanticIndex.modelStatus.state}
+            indexStatus={semanticIndex.indexProgress.status}
+            indexCompletedCount={semanticIndex.indexProgress.currentIndexedPhotos}
+            onBackToAllPhotos={() => onClearSimilarityTarget?.()}
+            onFindSimilarPhoto={(photo) => onFindSimilarPhoto?.(photo)}
+            onSelectDetails={selectPhoto}
+            selectedDetailsId={selectedId}
+            onEnablePhotoSearch={() => setShowSemanticPanel(true)}
+          />
         ) : (
           <>
             {/* Status Notices */}
@@ -1673,6 +1694,7 @@ export function PhotosPanel({ scanJobs }: PhotosPanelProps = {}) {
                         cellHeight={cellHeight}
                         onOpenViewer={openViewerFromGrid}
                         onSelectDetails={selectPhoto}
+                        onFindSimilar={onFindSimilarPhoto}
                         onKeyDown={handleKeyDown}
                       />
                     )
@@ -1685,7 +1707,7 @@ export function PhotosPanel({ scanJobs }: PhotosPanelProps = {}) {
       </div>
 
       {/* Details Side Panel / Responsive Drawer */}
-      {viewMode === 'grid' && selectedPhoto && (
+      {selectedPhoto && (
         <>
           {isNarrowDetailsViewport && (
             <div className="details-backdrop" aria-hidden="true" onClick={closeDetails} />
@@ -2772,6 +2794,7 @@ export function PhotosPanel({ scanJobs }: PhotosPanelProps = {}) {
         onNavigate={handleViewerNavigate}
         onClose={closeMediaViewer}
         onOpenDetails={handleOpenDetailsFromViewer}
+        onFindSimilar={onFindSimilarPhoto}
         ensureRangeLoaded={ensureRangeLoaded}
         restoreFocusTo={restoreViewerFocus}
       />

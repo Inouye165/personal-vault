@@ -305,8 +305,7 @@ function launchElectron(userDataDir, port) {
   }
 
   if (mode === 'unpacked') {
-    const unpackedDir =
-      process.env.PV_UNPACKED_DIR || join(rootDir, 'dist-stage-7c-ui-verify', 'win-unpacked')
+    const unpackedDir = process.env.PV_UNPACKED_DIR || join(rootDir, 'dist', 'win-unpacked')
     const exePath = explicitExecutable || join(unpackedDir, 'Personal Vault.exe')
     if (!existsSync(exePath)) {
       throw new Error(`Unpacked executable not found at: ${exePath}`)
@@ -570,10 +569,12 @@ async function main() {
       'Boolean(document.querySelector("[data-testid=\\"photo-card\\"], .photo-card"))',
       15000
     ).catch(() => {})
-    // Click photo card by filename or first photo button
+    // Open Details drawer for receipt_photo.png so single-image OCR button mounts
     await evaluate(`
       (() => {
-        const card = [...document.querySelectorAll('button, [role="button"]')].find(el => el.textContent?.includes('receipt_photo.png') || el.getAttribute('aria-label')?.includes('receipt_photo.png'));
+        const card =
+          document.querySelector('button.photo-card-details-btn[aria-label="Details for receipt_photo.png"]') ||
+          [...document.querySelectorAll('button.photo-card-details-btn')].find(el => el.getAttribute('aria-label')?.includes('receipt_photo.png'));
         card?.click();
       })()
     `)

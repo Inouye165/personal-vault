@@ -1,5 +1,9 @@
+import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
+import { lstat } from 'node:fs/promises'
+import { basename } from 'node:path'
 import { app, dialog, ipcMain, type BrowserWindow } from 'electron'
+import sharp from 'sharp'
 import { IPC_CHANNELS } from '../../shared/contracts/channels'
 import {
   AppInfoSchema,
@@ -125,6 +129,11 @@ import {
   SemanticSearchResponseSchema,
   SemanticSearchCancelRequestSchema,
   SemanticSearchCancelResponseSchema,
+  PickQueryPhotoResponseSchema,
+  SearchByPhotoRequestSchema,
+  SearchByPhotoResponseSchema,
+  type PickQueryPhotoResponse,
+  type SearchByPhotoResponse,
   type SemanticSearchResponse,
   type SemanticSearchCancelResponse,
   UnifiedSearchPhotosRequestSchema,
@@ -189,6 +198,7 @@ import type {
 import { METADATA_PARSER_RECIPE_VERSION, type PhotoMetadataCoordinator } from '../services/metadata'
 import type { DocumentExtractionCoordinator } from '../services/documents'
 import type { DocumentClassificationCoordinator } from '../services/documents/classification/coordinator'
+import type { DocumentGalleryPreviewCoordinator } from '../services/documents/gallery-preview-coordinator'
 import type { DocumentOcrCoordinator, OcrModelManager } from '../services/documents/ocr'
 import type {
   DocSemanticModelManager,
@@ -230,6 +240,7 @@ export interface IpcHandlerOptions {
   readonly unifiedSearchCoordinator?: UnifiedSearchCoordinator
   readonly photoSearchCoordinator?: PhotoSearchCoordinator
   readonly documentClassificationCoordinator?: DocumentClassificationCoordinator
+  readonly documentGalleryPreviewCoordinator?: DocumentGalleryPreviewCoordinator
   readonly exportCoordinator?: ExportCoordinator
   readonly backupCoordinator?: BackupCoordinator
   readonly videoPlaybackCoordinator?: VideoPlaybackCoordinator
@@ -273,6 +284,7 @@ export function registerIpcHandlers({
   unifiedSearchCoordinator,
   photoSearchCoordinator,
   documentClassificationCoordinator,
+  documentGalleryPreviewCoordinator,
   exportCoordinator,
   backupCoordinator,
   videoPlaybackCoordinator,
@@ -305,6 +317,12 @@ export function registerIpcHandlers({
           photoMetadataCoordinator: photoMetadataCoordinator ?? null
         })
       : null)
+
+  const queryPhotoTokens = new Map<
+    string,
+    { readonly filePath: string; readonly fileName: string; readonly previewDataUrl: string | null }
+  >()
+  const MAX_QUERY_PHOTO_TOKENS = 20
 
   const handle = <Args extends unknown[], Result>(
     channel: string,
@@ -520,12 +538,22 @@ export function registerIpcHandlers({
       return GetDuplicateGroupsResponseSchema.parse({
         items: [],
         totalCount: 0,
+        totalLibraryCount: 0,
+        unhashedFileCount: 0,
+        connectedRoots: [],
         offset: parsed.data.offset ?? 0,
         limit: parsed.data.limit ?? 20,
         hasMore: false
       })
     }
     const result = catalog.getDuplicateGroups(parsed.data)
+    const activeFilter = parsed.data.filter ?? 'all'
+    const totalLibraryCount =
+      activeFilter === 'all' ? result.totalCount : catalog.countAllDuplicateGroups()
+    const catalogStats = catalog.getCatalogStats()
+    const connectedRoots = catalog
+      .listSources({ offset: 0, limit: 100 })
+      .items.map((s) => s.rootPath)
     const formatted = {
       items: result.items.map((g) => ({
         sha256: g.sha256,
@@ -557,6 +585,9 @@ export function registerIpcHandlers({
         truncatedLocations: g.truncatedLocations
       })),
       totalCount: result.totalCount,
+      totalLibraryCount,
+      unhashedFileCount: catalogStats.unhashedFiles,
+      connectedRoots,
       offset: result.offset,
       limit: result.limit,
       hasMore: result.hasMore
@@ -650,7 +681,12 @@ export function registerIpcHandlers({
     }
     if (catalog && !catalog.isClosed()) {
       const sourceRoots = catalog.listSources().items.map((s) => s.rootPath)
-      validateVaultSeparation(parsed.data.vaultPath, sourceRoots)
+      const backupTargets = catalog
+        .getBackupRepository()
+        .listDestinations({ enabledOnly: false })
+        .filter((d) => (d.kind === 'local_fs' || d.kind === 'drive_for_desktop') && d.targetPath)
+        .map((d) => d.targetPath!)
+      validateVaultSeparation(parsed.data.vaultPath, sourceRoots, backupTargets)
     }
     const identity = initializeVault(parsed.data)
     if (catalog && !catalog.isClosed()) {
@@ -698,7 +734,12 @@ export function registerIpcHandlers({
       throw new Error('Catalog database is not available')
     }
     const sourceRoots = catalog.listSources().items.map((s) => s.rootPath)
-    validateVaultSeparation(parsed.data.vaultPath, sourceRoots)
+    const backupTargets = catalog
+      .getBackupRepository()
+      .listDestinations({ enabledOnly: false })
+      .filter((d) => (d.kind === 'local_fs' || d.kind === 'drive_for_desktop') && d.targetPath)
+      .map((d) => d.targetPath!)
+    validateVaultSeparation(parsed.data.vaultPath, sourceRoots, backupTargets)
     const record = catalog.setActiveVault(parsed.data.vaultPath)
     const validated = validatePayload(SetActiveVaultResponseSchema, {
       vault: {
@@ -870,7 +911,8 @@ export function registerIpcHandlers({
       includeUnknownDimensions: parsed.data.includeUnknownDimensions,
       fileTypeBasis: parsed.data.fileTypeBasis,
       fileTypeValue: parsed.data.fileTypeValue,
-      onlyUnknownDetectedFormat: parsed.data.onlyUnknownDetectedFormat
+      onlyUnknownDetectedFormat: parsed.data.onlyUnknownDetectedFormat,
+      filenameQuery: parsed.data.filenameQuery
     }
     const res = catalog.queryFileLocations({
       ...filterArgs,
@@ -1825,6 +1867,152 @@ export function registerIpcHandlers({
     }
   )
 
+  handle(IPC_CHANNELS.SEMANTIC_PICK_QUERY_PHOTO, async (): Promise<PickQueryPhotoResponse> => {
+    const overridePath = process.env.PV_TEST_QUERY_PHOTO_PATH?.trim() || null
+    let selectedPath: string | null = null
+    if (overridePath && existsSync(overridePath)) {
+      selectedPath = overridePath
+    } else {
+      const win = getMainWindow ? getMainWindow() : null
+      const dialogOpts: Electron.OpenDialogOptions = {
+        title: 'Choose a photo to search with',
+        properties: ['openFile'],
+        filters: [
+          {
+            name: 'Photos',
+            extensions: ['jpg', 'jpeg', 'png', 'webp', 'heic', 'heif', 'tiff', 'tif', 'gif', 'bmp']
+          }
+        ]
+      }
+      const res = win
+        ? await dialog.showOpenDialog(win, dialogOpts)
+        : await dialog.showOpenDialog(dialogOpts)
+      if (!res.canceled && res.filePaths.length > 0) {
+        selectedPath = res.filePaths[0] ?? null
+      }
+    }
+
+    if (!selectedPath) {
+      const empty = validatePayload(PickQueryPhotoResponseSchema, {
+        canceled: true,
+        queryToken: null,
+        fileName: null,
+        previewDataUrl: null
+      })
+      if (!empty.success) {
+        throw new Error(`Invalid outgoing PickQueryPhotoResponse: ${empty.error}`)
+      }
+      return empty.data
+    }
+
+    const MAX_QUERY_PHOTO_BYTES = 50 * 1024 * 1024
+    const st = await lstat(selectedPath).catch(() => null)
+    if (!st || st.isSymbolicLink() || !st.isFile()) {
+      throw new Error('Please choose a valid image file.')
+    }
+    if (st.size <= 0 || st.size > MAX_QUERY_PHOTO_BYTES) {
+      throw new Error('Please choose an image file smaller than 50 MB.')
+    }
+
+    let previewDataUrl: string | null = null
+    try {
+      const previewBuf = await sharp(selectedPath, {
+        limitInputPixels: 16_000_000,
+        sequentialRead: true
+      })
+        .rotate()
+        .resize(200, 200, { fit: 'inside', withoutEnlargement: true })
+        .jpeg({ quality: 80 })
+        .toBuffer()
+      const candidateUrl = `data:image/jpeg;base64,${previewBuf.toString('base64')}`
+      if (candidateUrl.length <= 250_000) {
+        previewDataUrl = candidateUrl
+      }
+    } catch {
+      previewDataUrl = null
+    }
+
+    const fileName = basename(selectedPath) || 'photo'
+    const queryToken = randomUUID()
+    if (queryPhotoTokens.size >= MAX_QUERY_PHOTO_TOKENS) {
+      const oldest = queryPhotoTokens.keys().next().value
+      if (oldest !== undefined) {
+        queryPhotoTokens.delete(oldest)
+      }
+    }
+    queryPhotoTokens.set(queryToken, {
+      filePath: selectedPath,
+      fileName,
+      previewDataUrl
+    })
+
+    const validated = validatePayload(PickQueryPhotoResponseSchema, {
+      canceled: false,
+      queryToken,
+      fileName,
+      previewDataUrl
+    })
+    if (!validated.success) {
+      throw new Error(`Invalid outgoing PickQueryPhotoResponse: ${validated.error}`)
+    }
+    return validated.data
+  })
+
+  handle(
+    IPC_CHANNELS.SEMANTIC_SEARCH_BY_PHOTO,
+    async (raw: unknown): Promise<SearchByPhotoResponse> => {
+      const parsed = validatePayload(SearchByPhotoRequestSchema, raw)
+      if (!parsed.success) {
+        throw new Error(`Invalid incoming SearchByPhotoRequest: ${parsed.error}`)
+      }
+      if (!semanticSearchCoordinator) {
+        const fallbackRef =
+          parsed.data.source.kind === 'library'
+            ? {
+                kind: 'library' as const,
+                fileLocationId: parsed.data.source.fileLocationId,
+                fileName:
+                  catalog?.getFileLocationById(parsed.data.source.fileLocationId)?.fileName ??
+                  'Photo'
+              }
+            : {
+                kind: 'external' as const,
+                fileName: queryPhotoTokens.get(parsed.data.source.queryToken)?.fileName ?? 'Photo',
+                previewDataUrl:
+                  queryPhotoTokens.get(parsed.data.source.queryToken)?.previewDataUrl ?? null
+              }
+        const empty = validatePayload(SearchByPhotoResponseSchema, {
+          items: [],
+          totalMatched: 0,
+          eligibleCount: 0,
+          unindexedCount: 0,
+          staleCount: 0,
+          corruptCount: 0,
+          offset: parsed.data.offset,
+          limit: parsed.data.limit,
+          hasMore: false,
+          queryLatencyMs: 0,
+          modelStatus: 'unprovisioned',
+          reference: fallbackRef
+        })
+        if (!empty.success) {
+          throw new Error(`Invalid outgoing SearchByPhotoResponse: ${empty.error}`)
+        }
+        return empty.data
+      }
+
+      const result = await semanticSearchCoordinator.searchByPhoto(
+        parsed.data,
+        (token) => queryPhotoTokens.get(token) ?? null
+      )
+      const validated = validatePayload(SearchByPhotoResponseSchema, result)
+      if (!validated.success) {
+        throw new Error(`Invalid outgoing SearchByPhotoResponse: ${validated.error}`)
+      }
+      return validated.data
+    }
+  )
+
   handle(
     IPC_CHANNELS.UNIFIED_SEARCH_PHOTOS,
     async (raw: unknown): Promise<UnifiedSearchPhotosResponse> => {
@@ -2302,6 +2490,7 @@ export function registerIpcHandlers({
     docSearchCoordinator,
     unifiedSearchCoordinator: resolvedUnifiedSearchCoordinator,
     documentClassificationCoordinator,
+    documentGalleryPreviewCoordinator,
     getMainWindow,
     selectOcrModelDirectory,
     selectDocSemanticModelDirectory

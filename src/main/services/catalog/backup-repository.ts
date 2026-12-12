@@ -29,6 +29,13 @@ export type BackupJobStatus =
   | 'failed'
   | 'abandoned'
 
+export const TERMINAL_BACKUP_JOB_STATUSES: ReadonlySet<BackupJobStatus> = new Set<BackupJobStatus>([
+  'completed',
+  'cancelled',
+  'failed',
+  'abandoned'
+])
+
 export type BackupPauseReason =
   | 'destination_unavailable'
   | 'user_paused'
@@ -527,6 +534,32 @@ export class BackupRepository {
     if (!existing) {
       throw new Error(`Backup job "${id}" not found`)
     }
+    if (TERMINAL_BACKUP_JOB_STATUSES.has(existing.status)) {
+      const mutatesStatus = patch.status !== undefined && patch.status !== existing.status
+      const mutatesFields =
+        patch.pauseReason !== undefined ||
+        patch.repositoryId !== undefined ||
+        patch.stagingDir !== undefined ||
+        patch.verificationScope !== undefined ||
+        patch.totalObjectCount !== undefined ||
+        patch.completedObjectCount !== undefined ||
+        patch.writtenChunkCount !== undefined ||
+        patch.reusedChunkCount !== undefined ||
+        patch.totalLogicalBytes !== undefined ||
+        patch.totalStoredBytes !== undefined ||
+        patch.transferredBytes !== undefined ||
+        patch.manifestSha256 !== undefined ||
+        patch.errorCode !== undefined ||
+        patch.errorMessage !== undefined ||
+        patch.startedAtMs !== undefined ||
+        patch.completedAtMs !== undefined
+      if (mutatesStatus || mutatesFields) {
+        throw new Error(
+          `Invalid backup job state transition from terminal status "${existing.status}" for job "${id}"`
+        )
+      }
+      return existing
+    }
     const now = patch.nowMs ?? Date.now()
     this.db
       .prepare(
@@ -578,6 +611,20 @@ export class BackupRepository {
     const updated = this.getJob(id)
     if (!updated) throw new Error(`Failed to reload updated backup job ${id}`)
     return updated
+  }
+
+  public transitionJobStateIfStatus(
+    id: string,
+    allowedCurrentStatuses: readonly BackupJobStatus[],
+    patch: UpdateBackupJobStateInput
+  ): BackupJobRecord | null {
+    return this.runInTransaction(() => {
+      const existing = this.getJob(id)
+      if (!existing || !allowedCurrentStatuses.includes(existing.status)) {
+        return null
+      }
+      return this.updateJobState(id, patch)
+    })
   }
 
   // ---------------------------------------------------------------------------
@@ -714,6 +761,11 @@ export class BackupRepository {
       }
       if (existing.status === 'completed') {
         return existing
+      }
+      if (TERMINAL_BACKUP_JOB_STATUSES.has(existing.status)) {
+        throw new Error(
+          `Cannot complete backup job "${input.jobId}" from terminal status "${existing.status}"`
+        )
       }
 
       const now = Date.now()

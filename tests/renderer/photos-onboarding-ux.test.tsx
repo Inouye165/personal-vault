@@ -275,7 +275,7 @@ describe('Photos Onboarding UX — Add photos & Enable photo search', () => {
     await waitFor(() => expect(harness.api.selectRoots).toHaveBeenCalledTimes(1))
     await waitFor(() => expect(screen.getByText('D:\\SamplePhotos\\NewTrip')).toBeDefined())
 
-    fireEvent.click(screen.getByRole('button', { name: /start scan/i }))
+    fireEvent.click(screen.getByRole('button', { name: /scan and set up smart search/i }))
     await waitFor(() => expect(harness.api.startScan).toHaveBeenCalledTimes(1))
 
     act(() => {

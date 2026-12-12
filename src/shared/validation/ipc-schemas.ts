@@ -9,14 +9,7 @@ export const AppInfoSchema = z.object({
 
 export type AppInfo = z.infer<typeof AppInfoSchema>
 
-export const NavigationTabSchema = z.enum([
-  'all',
-  'photos',
-  'documents',
-  'review',
-  'duplicates',
-  'backup'
-])
+export const NavigationTabSchema = z.enum(['all', 'photos', 'documents', 'backup'])
 
 export type NavigationTab = z.infer<typeof NavigationTabSchema>
 
@@ -70,6 +63,7 @@ export const ScanJobProgressSchema = z.object({
   totalBytes: z.number().int().nonnegative(),
   hashedBytes: z.number().int().nonnegative(),
   skippedCount: z.number().int().nonnegative(),
+  skippedReasons: z.record(z.string(), z.number().int().nonnegative()).optional(),
   errorCount: z.number().int().nonnegative(),
   currentPath: z.string().optional(),
   errors: z.array(ScanJobStructuredErrorSchema),
@@ -173,6 +167,9 @@ export type GetDuplicateGroupsRequest = z.infer<typeof GetDuplicateGroupsRequest
 export const GetDuplicateGroupsResponseSchema = z.object({
   items: z.array(DuplicateGroupSummarySchema),
   totalCount: z.number().int().nonnegative(),
+  totalLibraryCount: z.number().int().nonnegative().optional(),
+  unhashedFileCount: z.number().int().nonnegative().optional(),
+  connectedRoots: z.array(z.string().min(1)).optional(),
   offset: z.number().int().nonnegative(),
   limit: z.number().int().positive(),
   hasMore: z.boolean()
@@ -527,7 +524,8 @@ export const GetPhotosPageRequestSchema = z
     includeUnknownDimensions: z.boolean().default(false),
     fileTypeBasis: PhotoFileTypeBasisSchema.default('detected_format'),
     fileTypeValue: z.string().max(32).nullable().default(null),
-    onlyUnknownDetectedFormat: z.boolean().default(false)
+    onlyUnknownDetectedFormat: z.boolean().default(false),
+    filenameQuery: z.string().max(200).optional()
   })
   .strict()
 export type GetPhotosPageRequest = z.input<typeof GetPhotosPageRequestSchema>
@@ -1718,6 +1716,72 @@ export const SemanticSearchCancelResponseSchema = z.object({
   cancelled: z.boolean()
 })
 export type SemanticSearchCancelResponse = z.infer<typeof SemanticSearchCancelResponseSchema>
+
+export const PickQueryPhotoResponseSchema = z
+  .object({
+    canceled: z.boolean(),
+    queryToken: z.string().min(1).max(128).nullable(),
+    fileName: z.string().min(1).max(512).nullable(),
+    previewDataUrl: z
+      .string()
+      .max(256_000)
+      .refine((v) => v.startsWith('data:image/'), 'Preview must be an image data URL')
+      .nullable()
+  })
+  .strict()
+export type PickQueryPhotoResponse = z.infer<typeof PickQueryPhotoResponseSchema>
+
+export const SearchByPhotoSourceSchema = z.discriminatedUnion('kind', [
+  z
+    .object({
+      kind: z.literal('library'),
+      fileLocationId: z.number().int().positive()
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal('external'),
+      queryToken: z.string().min(1).max(128)
+    })
+    .strict()
+])
+export type SearchByPhotoSource = z.infer<typeof SearchByPhotoSourceSchema>
+
+export const SearchByPhotoRequestSchema = z
+  .object({
+    source: SearchByPhotoSourceSchema,
+    offset: z.number().int().nonnegative().default(0),
+    limit: z.number().int().positive().max(100).default(24),
+    minScore: z.number().min(-1.0).max(1.0).default(0.0)
+  })
+  .strict()
+export type SearchByPhotoRequest = z.input<typeof SearchByPhotoRequestSchema>
+
+export const SearchByPhotoReferenceSchema = z
+  .object({
+    kind: z.enum(['library', 'external']),
+    fileLocationId: z.number().int().positive().optional(),
+    fileName: z.string().min(1).max(512),
+    previewDataUrl: z.string().max(256_000).nullable().optional()
+  })
+  .strict()
+export type SearchByPhotoReference = z.infer<typeof SearchByPhotoReferenceSchema>
+
+export const SearchByPhotoResponseSchema = z.object({
+  items: z.array(SemanticSearchResultItemSchema),
+  totalMatched: z.number().int().nonnegative(),
+  eligibleCount: z.number().int().nonnegative(),
+  unindexedCount: z.number().int().nonnegative(),
+  staleCount: z.number().int().nonnegative(),
+  corruptCount: z.number().int().nonnegative().default(0),
+  offset: z.number().int().nonnegative(),
+  limit: z.number().int().positive(),
+  hasMore: z.boolean(),
+  queryLatencyMs: z.number().nonnegative(),
+  modelStatus: z.enum(['ready', 'unprovisioned', 'corrupt', 'error']),
+  reference: SearchByPhotoReferenceSchema
+})
+export type SearchByPhotoResponse = z.infer<typeof SearchByPhotoResponseSchema>
 
 // --- Offline Metadata-Aware Search & User-Assigned Metadata ---
 

@@ -7,6 +7,10 @@ export const DOCUMENT_OCR_RECIPE_VERSION = 'doc_ocr_v1' as const
 export const DOCUMENT_OCR_LIMITS = {
   MAX_INPUT_BYTES: 64 * 1024 * 1024, // 64 MiB (explicit Stage 7C OCR source limit)
   MAX_PDF_PAGES: 50,
+  MAX_DOCX_IMAGES: 50,
+  MAX_DOCX_IMAGE_BYTES: 16 * 1024 * 1024,
+  MAX_DOCX_DECOMPRESSED_BYTES: 64 * 1024 * 1024,
+  MAX_DOCX_ZIP_ENTRIES: 2048,
   RASTER_DPI: 200,
   MAX_RASTER_EDGE_PX: 3200,
   MAX_RASTER_PIXELS: 9_000_000,
@@ -35,6 +39,7 @@ export const SUPPORTED_OCR_IMAGE_EXTENSIONS: ReadonlySet<string> = new Set([
 
 export const SUPPORTED_OCR_EXTENSIONS: ReadonlySet<string> = new Set([
   '.pdf',
+  '.docx',
   ...SUPPORTED_OCR_IMAGE_EXTENSIONS
 ])
 
@@ -90,7 +95,7 @@ export type DocumentOcrPageSource =
 export interface DocumentOcrPageDetail {
   readonly pageNumber: number
   readonly source: DocumentOcrPageSource
-  readonly reason: PdfPageOcrReason | 'standalone_image'
+  readonly reason: PdfPageOcrReason | 'standalone_image' | 'docx_embedded_image'
   readonly selectableCharCount: number
   readonly rasterImageOpCount: number
   readonly maxSingleRasterAreaRatio: number

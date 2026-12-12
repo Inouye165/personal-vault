@@ -840,5 +840,34 @@ describe('Stage 2D — Scan Job Coordinator and Resumable Lifecycle', () => {
       // After dismissal, getLatestJob with unDismissedOnly returns null
       expect(coordinator.getLatestJob({ unDismissedOnly: true })).toBeNull()
     })
+
+    it('records skipped-file reason counts during scan and persists them across catalog reopen', async () => {
+      const skipDir = join(testDir, 'skip-reasons-source')
+      await fs.mkdir(skipDir, { recursive: true })
+      await fs.writeFile(join(skipDir, 'keep.jpg'), 'photo-bytes')
+      await fs.writeFile(join(skipDir, 'notes.xyz'), 'unsupported-extension-bytes')
+      await fs.writeFile(join(skipDir, '.DS_Store'), 'system-entry-bytes')
+
+      const job = await coordinator.startScan({ roots: [skipDir] })
+      const completed = await coordinator.waitForJob(job.jobId)
+
+      expect(completed.status).toBe('completed')
+      expect(completed.discoveredCount).toBe(1)
+      expect(completed.skippedCount).toBe(2)
+      expect(completed.skippedReasons).toEqual({
+        unsupported_extension: 1,
+        hidden_or_system_entry: 1
+      })
+
+      db.close()
+      db = CatalogDatabase.open({ catalogPath })
+      coordinator = new ScanJobCoordinator({ catalog: db })
+      const latest = coordinator.getLatestJob()
+      expect(latest?.skippedCount).toBe(2)
+      expect(latest?.skippedReasons).toEqual({
+        unsupported_extension: 1,
+        hidden_or_system_entry: 1
+      })
+    })
   })
 })

@@ -41,6 +41,8 @@
     "verify:metadata:unpacked": "node scripts/verify-electron-metadata.mjs --mode=unpacked",
     "verify:documents": "node scripts/verify-electron-documents.mjs",
     "verify:documents:unpacked": "node scripts/verify-electron-documents.mjs --mode=unpacked",
+    "verify:documents-setup": "node scripts/verify-electron-documents-setup.mjs",
+    "verify:documents-setup:unpacked": "node scripts/verify-electron-documents-setup.mjs --mode=unpacked",
     "verify:ocr-foundation": "node scripts/verify-electron-ocr-foundation.mjs",
     "verify:ocr-foundation:unpacked": "node scripts/verify-electron-ocr-foundation.mjs --mode=unpacked",
     "verify:ocr-persistence": "node scripts/verify-electron-ocr-persistence.mjs",

@@ -4,6 +4,13 @@
 
 import { isAbsolute, sep } from 'node:path'
 import { z } from 'zod'
+import {
+  BACKUP_SNAPSHOT_ID_PATTERN,
+  BackupSnapshotIdSchema,
+  isValidBackupSnapshotId
+} from './backup-snapshot-id'
+
+export { BACKUP_SNAPSHOT_ID_PATTERN, BackupSnapshotIdSchema, isValidBackupSnapshotId }
 
 export const BACKUP_FORMAT_VERSION = 1
 export const BACKUP_CHUNK_SIZE_BYTES = 4 * 1024 * 1024 // 4 MiB (16 x 256 KiB Drive upload alignment)
@@ -112,7 +119,7 @@ export type BackupVaultCopyEntry = z.infer<typeof BackupVaultCopyEntrySchema>
 export const BackupSnapshotManifestV1Schema = z
   .object({
     formatVersion: z.literal(BACKUP_FORMAT_VERSION),
-    snapshotId: z.string().min(1),
+    snapshotId: BackupSnapshotIdSchema,
     repositoryId: z.string().uuid(),
     createdAtMs: z.number().int().positive(),
     appVersion: z.string().min(1),
@@ -155,7 +162,7 @@ export const BackupSnapshotCompleteMarkerV1Schema = z
   .object({
     formatVersion: z.literal(BACKUP_FORMAT_VERSION),
     schema: z.literal('pv_backup_complete_v1'),
-    snapshotId: z.string().min(1),
+    snapshotId: BackupSnapshotIdSchema,
     repositoryId: z.string().uuid(),
     encryptionMode: BackupEncryptionModeSchema,
     manifestObjectId: BackupSha256HexSchema.nullable(),
@@ -174,7 +181,7 @@ export const BackupSnapshotInProgressMarkerV1Schema = z
     formatVersion: z.literal(BACKUP_FORMAT_VERSION),
     schema: z.literal('pv_backup_in_progress_v1'),
     jobId: z.string().min(1),
-    snapshotId: z.string().min(1),
+    snapshotId: BackupSnapshotIdSchema,
     repositoryId: z.string().uuid(),
     startedAtMs: z.number().int().positive()
   })
@@ -201,7 +208,7 @@ export const BackupStagingManifestV1Schema = z
     formatVersion: z.literal(BACKUP_FORMAT_VERSION),
     schema: z.literal('pv_backup_staging_v1'),
     jobId: z.string().min(1),
-    snapshotId: z.string().min(1),
+    snapshotId: BackupSnapshotIdSchema,
     capturedAtMs: z.number().int().positive(),
     schemaVersion: z.number().int().positive(),
     excludesUnimportedOriginals: z.literal(true),
@@ -247,7 +254,7 @@ export const BackupRestoreInProgressMarkerV1Schema = z
     schema: z.literal('pv_restore_in_progress_v1'),
     restoreJobId: z.string().min(1),
     repositoryId: z.string().uuid(),
-    snapshotId: z.string().min(1),
+    snapshotId: BackupSnapshotIdSchema,
     targetProfileDir: z.string().min(1),
     targetVaultDir: z.string().min(1).nullable(),
     startedAtMs: z.number().int().positive()
@@ -261,7 +268,7 @@ export const BackupRestoreCompleteMarkerV1Schema = z
     schema: z.literal('pv_restore_complete_v1'),
     restoreJobId: z.string().min(1),
     repositoryId: z.string().uuid(),
-    snapshotId: z.string().min(1),
+    snapshotId: BackupSnapshotIdSchema,
     restoredProfilePath: z.string().min(1),
     restoredVaultPath: z.string().min(1).nullable(),
     catalogSha256: BackupSha256HexSchema,

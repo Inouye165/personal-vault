@@ -1,32 +1,36 @@
 /**
- * Personal Vault — Visual Similarity Review Panel (Stage 5C)
+ * Personal Vault — Burst & Near-Identical Photos Review Section
  *
- * Implements accessible, side-by-side candidate pair comparison cards,
- * explicit user classification controls, truthful progress / cancellation,
- * paginated browsing, and truthful unknown values for missing facts.
+ * Groups connected near-identical photos into burst clusters (e.g., 7 shots
+ * taken together) using standard thumbnails and plain-language labels so users
+ * can mark keeper(s) and extras without touching or deleting originals.
  */
 
-import { useEffect, useState, type ReactElement } from 'react'
 import {
-  Play,
-  XCircle,
-  RotateCcw,
   AlertTriangle,
+  Ban,
+  Check,
   ChevronLeft,
   ChevronRight,
   Image as ImageIcon,
-  Check,
-  Ban,
+  Play,
+  RefreshCw,
+  RotateCcw,
   Star,
-  RefreshCw
+  XCircle
 } from 'lucide-react'
-import { useSimilarityReview, computeSimilarityPhotoRevision } from '../hooks/useSimilarityReview'
+import { useEffect, useMemo, useState, type ReactElement } from 'react'
 import type {
-  SimilarityCandidatePair,
   SimilarityCandidatePhoto,
-  SimilarityDecisionType,
   SimilarityGetPairsFilter
 } from '../../../shared/validation/ipc-schemas'
+import { useSimilarityReview } from '../hooks/useSimilarityReview'
+import {
+  buildBurstPhotoClusters,
+  buildClusterBatchPlan,
+  buildKeeperPlan,
+  type BurstPhotoCluster
+} from '../utils/similarity-clusters'
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`
@@ -88,245 +92,152 @@ function ComparisonThumbnail({ photo }: { photo: SimilarityCandidatePhoto }): Re
 
   if (loading) {
     return (
-      <div className="comparison-thumb-box loading" aria-label="Loading thumbnail">
-        <span className="loading-spinner" />
+      <div className="similarity-thumb-placeholder loading">
+        <ImageIcon size={24} className="pulse" aria-hidden="true" />
       </div>
     )
   }
 
   if (dataUrl) {
-    return (
-      <div className="comparison-thumb-box">
-        <img
-          src={dataUrl}
-          alt={`Thumbnail for ${photo.fileName}`}
-          className="comparison-thumb-img"
-        />
-      </div>
-    )
+    return <img src={dataUrl} alt={photo.fileName} className="similarity-thumb-img" />
   }
 
   return (
-    <div className="comparison-thumb-box placeholder" aria-label="Thumbnail unavailable">
-      <ImageIcon size={32} />
+    <div className="similarity-thumb-placeholder">
+      <ImageIcon size={24} aria-hidden="true" />
     </div>
   )
 }
 
-function CandidatePhotoColumn({
-  photo,
-  label
+function BurstClusterCard({
+  cluster,
+  onPickKeeper,
+  onBatchAction
 }: {
-  photo: SimilarityCandidatePhoto
-  label: string
+  cluster: BurstPhotoCluster
+  onPickKeeper: (cluster: BurstPhotoCluster, photoId: number) => void
+  onBatchAction: (cluster: BurstPhotoCluster, action: 'keep_all' | 'not_same' | 'reset') => void
 }): ReactElement {
-  const dimensionsStr = photo.width && photo.height ? `${photo.width} × ${photo.height}` : 'Unknown'
+  const keeperCount = cluster.keeperIds.size
+  const extraCount = cluster.extraIds.size
 
   return (
-    <div className="similarity-photo-column">
-      <div className="column-header">
-        <span className="column-label">{label}</span>
-        <span className="photo-filename" title={photo.originalPath}>
-          {photo.fileName}
-        </span>
-      </div>
+    <article className="burst-cluster-card" data-testid={cluster.id}>
+      <div className="burst-cluster-header">
+        <div>
+          <h3>{cluster.members.length} photos in this group</h3>
+          <p className="text-sm text-muted">
+            {keeperCount > 0 || extraCount > 0
+              ? `${keeperCount} marked to keep · ${extraCount} marked as extra`
+              : 'Pick your favorite shot to keep and mark the rest as extras.'}
+          </p>
+        </div>
 
-      <ComparisonThumbnail photo={photo} />
-
-      <div className="photo-facts">
-        <div className="fact-row">
-          <span className="fact-label">Location:</span>
-          <span className="fact-value path" title={photo.originalPath}>
-            {photo.originalPath}
+        <div className="burst-cluster-actions">
+          <span className={`decision-badge ${cluster.status}`}>
+            {cluster.status === 'reviewed'
+              ? 'Reviewed'
+              : cluster.status === 'dismissed'
+                ? 'Not the same'
+                : 'Needs review'}
           </span>
-        </div>
-        <div className="fact-row">
-          <span className="fact-label">Dimensions:</span>
-          <span className="fact-value">{dimensionsStr}</span>
-        </div>
-        <div className="fact-row">
-          <span className="fact-label">Size:</span>
-          <span className="fact-value">{formatBytes(photo.byteSize)}</span>
-        </div>
-        <div className="fact-row">
-          <span className="fact-label">Modified:</span>
-          <span className="fact-value">{formatDate(photo.filesystemMtimeMs)}</span>
-        </div>
-        <div className="fact-row">
-          <span className="fact-label">SHA-256:</span>
-          <span className="fact-value hash" title={photo.activeHash ?? 'Unhashed'}>
-            {photo.activeHash ? `${photo.activeHash.slice(0, 12)}…` : 'Unknown'}
-          </span>
-        </div>
-        {(photo.rating !== null || (photo.flag && photo.flag !== 'none')) && (
-          <div className="fact-row review-tags">
-            {photo.rating !== null && (
-              <span className="tag rating-tag">
-                <Star size={12} fill="currentColor" /> {photo.rating}
-              </span>
-            )}
-            {photo.flag === 'pick' && (
-              <span className="tag flag-pick">
-                <Check size={12} /> Pick
-              </span>
-            )}
-            {photo.flag === 'reject' && (
-              <span className="tag flag-reject">
-                <Ban size={12} /> Reject
-              </span>
-            )}
-          </div>
-        )}
-      </div>
-    </div>
-  )
-}
-
-function CandidatePairCard({
-  pair,
-  onDecision
-}: {
-  pair: SimilarityCandidatePair
-  onDecision: (
-    pairId: number,
-    locationIdA: number,
-    locationIdB: number,
-    revA: string,
-    revB: string,
-    decision: SimilarityDecisionType,
-    version?: number
-  ) => void
-}): ReactElement {
-  const revA = computeSimilarityPhotoRevision(pair.photoA)
-  const revB = computeSimilarityPhotoRevision(pair.photoB)
-
-  const similarityPercent = Math.round(pair.similarityScore * 100)
-
-  let decisionLabel = 'Unreviewed'
-  let decisionBadgeClass = 'badge-unreviewed'
-  if (pair.decision === 'edited_version') {
-    decisionLabel = 'Edited Version'
-    decisionBadgeClass = 'badge-edited'
-  } else if (pair.decision === 'similar_scene') {
-    decisionLabel = 'Similar Scene'
-    decisionBadgeClass = 'badge-similar'
-  } else if (pair.decision === 'unrelated') {
-    decisionLabel = 'Dismissed / Unrelated'
-    decisionBadgeClass = 'badge-unrelated'
-  }
-
-  return (
-    <div className="candidate-pair-card" id={`pair-card-${pair.id}`}>
-      <div className="pair-card-header">
-        <div className="similarity-score-info">
-          <span className="similarity-badge">
-            Algorithmic Similarity: <strong>{similarityPercent}%</strong>
-          </span>
-          <span className="distance-info">
-            (Hamming distance: {pair.distance}/64 bits &bull; {pair.algorithmVersion})
-          </span>
-        </div>
-        <span className={`decision-status-badge ${decisionBadgeClass}`}>
-          Decision: {decisionLabel}
-        </span>
-      </div>
-
-      <div className="pair-comparison-row">
-        <CandidatePhotoColumn photo={pair.photoA} label="Photo A" />
-        <div className="pair-vs-divider" aria-hidden="true">
-          <span>vs</span>
-        </div>
-        <CandidatePhotoColumn photo={pair.photoB} label="Photo B" />
-      </div>
-
-      <div className="pair-decision-actions" role="group" aria-label="Pair review decision">
-        <button
-          type="button"
-          data-testid={`decision-edited-${pair.id}`}
-          className={`btn-decision ${pair.decision === 'edited_version' ? 'active' : ''}`}
-          onClick={() =>
-            onDecision(
-              pair.id,
-              pair.locationIdA,
-              pair.locationIdB,
-              revA,
-              revB,
-              'edited_version',
-              pair.decisionVersion ?? undefined
-            )
-          }
-          aria-label="Mark as edited versions of the same image"
-        >
-          Edited Version
-        </button>
-
-        <button
-          type="button"
-          data-testid={`decision-similar-${pair.id}`}
-          className={`btn-decision ${pair.decision === 'similar_scene' ? 'active' : ''}`}
-          onClick={() =>
-            onDecision(
-              pair.id,
-              pair.locationIdA,
-              pair.locationIdB,
-              revA,
-              revB,
-              'similar_scene',
-              pair.decisionVersion ?? undefined
-            )
-          }
-          aria-label="Mark as different but visually similar photos"
-        >
-          Similar Scene
-        </button>
-
-        <button
-          type="button"
-          data-testid={`decision-unrelated-${pair.id}`}
-          className={`btn-decision ${pair.decision === 'unrelated' ? 'active' : ''}`}
-          onClick={() =>
-            onDecision(
-              pair.id,
-              pair.locationIdA,
-              pair.locationIdB,
-              revA,
-              revB,
-              'unrelated',
-              pair.decisionVersion ?? undefined
-            )
-          }
-          aria-label="Dismiss as unrelated"
-        >
-          Dismiss (Unrelated)
-        </button>
-
-        {pair.decision !== 'unreviewed' && (
           <button
             type="button"
-            data-testid={`decision-clear-${pair.id}`}
-            className="btn-decision btn-clear-decision"
-            onClick={() =>
-              onDecision(
-                pair.id,
-                pair.locationIdA,
-                pair.locationIdB,
-                revA,
-                revB,
-                'unreviewed',
-                pair.decisionVersion ?? undefined
-              )
-            }
-            aria-label="Clear decision and return to unreviewed"
+            className="btn btn-secondary btn-sm"
+            data-testid={`burst-keep-all-${cluster.id}`}
+            onClick={() => onBatchAction(cluster, 'keep_all')}
           >
-            Clear Decision
+            <Check size={14} aria-hidden="true" /> Keep all
           </button>
-        )}
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            data-testid={`burst-not-same-${cluster.id}`}
+            onClick={() => onBatchAction(cluster, 'not_same')}
+          >
+            <Ban size={14} aria-hidden="true" /> Not the same
+          </button>
+          {(cluster.status !== 'unreviewed' || keeperCount > 0 || extraCount > 0) && (
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              data-testid={`burst-reset-${cluster.id}`}
+              onClick={() => onBatchAction(cluster, 'reset')}
+            >
+              <RotateCcw size={14} aria-hidden="true" /> Reset
+            </button>
+          )}
+        </div>
       </div>
-    </div>
+
+      <ul className="burst-members-grid" aria-label="Photos in burst group">
+        {cluster.members.map((photo) => {
+          const isKeeper = cluster.keeperIds.has(photo.id)
+          const isExtra = cluster.extraIds.has(photo.id)
+          return (
+            <li
+              key={photo.id}
+              className={`photo-card burst-member-card${isKeeper ? ' is-keeper' : isExtra ? ' is-extra' : ''}`}
+              data-testid={`burst-member-${photo.id}`}
+            >
+              <div className="similarity-thumb-box">
+                <ComparisonThumbnail photo={photo} />
+                {(isKeeper || isExtra) && (
+                  <span
+                    className={`burst-role-pill ${isKeeper ? 'keeper' : 'extra'}`}
+                    data-testid={`burst-member-badge-${photo.id}`}
+                  >
+                    {isKeeper ? (
+                      <>
+                        <Star size={12} aria-hidden="true" /> Keeper
+                      </>
+                    ) : (
+                      'Marked as extra'
+                    )}
+                  </span>
+                )}
+              </div>
+
+              <div className="burst-member-body">
+                <div className="photo-filename" title={photo.fileName}>
+                  {photo.fileName}
+                </div>
+                <div className="text-sm text-muted">{formatBytes(photo.byteSize)}</div>
+                <div className="text-sm text-muted">
+                  Modified: {formatDate(photo.filesystemMtimeMs)}
+                </div>
+                <div className="text-sm text-muted">
+                  Size:{' '}
+                  {photo.width && photo.height ? `${photo.width} × ${photo.height}` : 'Unknown'}
+                </div>
+
+                <button
+                  type="button"
+                  className={`btn btn-sm ${isKeeper ? 'btn-primary' : 'btn-secondary'}`}
+                  data-testid={`burst-keep-${photo.id}`}
+                  onClick={() => onPickKeeper(cluster, photo.id)}
+                >
+                  <Star size={14} aria-hidden="true" />
+                  <span>{isKeeper ? 'Keeper selected' : 'Keep this one'}</span>
+                </button>
+              </div>
+            </li>
+          )
+        })}
+      </ul>
+    </article>
   )
 }
 
-export function SimilarityReviewPanel(): ReactElement {
+export interface SimilarityReviewPanelProps {
+  readonly completedScanJobId?: number | null
+  readonly onFlagsUpdated?: () => void
+}
+
+export function SimilarityReviewPanel({
+  completedScanJobId = null,
+  onFlagsUpdated
+}: SimilarityReviewPanelProps = {}): ReactElement {
   const {
     progress,
     pairs,
@@ -343,9 +254,11 @@ export function SimilarityReviewPanel(): ReactElement {
     resumeAnalysis,
     changeFilter,
     goToPage,
-    setDecision,
+    applyClusterPlan,
     retryReconciliation
-  } = useSimilarityReview()
+  } = useSimilarityReview({ completedScanJobId, onFlagsUpdated })
+
+  const clusters = useMemo(() => buildBurstPhotoClusters(pairs), [pairs])
 
   const percentComplete =
     progress.totalPhotos > 0
@@ -353,32 +266,28 @@ export function SimilarityReviewPanel(): ReactElement {
       : 0
 
   return (
-    <div className="similarity-panel-layout">
-      {/* Top Header Card */}
+    <div className="similarity-panel-layout" data-testid="burst-similarity-panel">
       <div className="similarity-header-card">
         <div className="header-info">
-          <h2>Visual Similarity Review</h2>
           <p>
-            Find and compare visually similar photographs and potential edited derivatives.
-            Algorithmic similarity indicates visual closeness and does not prove an edited-copy
-            relationship.
+            Compare burst shots taken together, pick the best photo to keep, and mark the extras.
+            Choices are saved in Personal Vault only — your original files are never modified or
+            deleted.
           </p>
         </div>
 
-        {/* Action Error Banner */}
         {actionError && (
           <div className="notice notice-error" role="alert">
-            <AlertTriangle size={16} />
+            <AlertTriangle size={16} aria-hidden="true" />
             <span>{actionError}</span>
           </div>
         )}
 
-        {/* Persistence Pending Banner */}
         {persistencePending && (
           <div className="notice notice-warning" role="alert">
-            <AlertTriangle size={16} />
+            <AlertTriangle size={16} aria-hidden="true" />
             <span>
-              Pending review persistence: {persistenceError || 'Journal append unresolved.'}
+              Pending review persistence: {persistenceError || 'Saving review decisions.'}
             </span>
             <button
               type="button"
@@ -386,23 +295,24 @@ export function SimilarityReviewPanel(): ReactElement {
               className="btn-small"
               onClick={retryReconciliation}
             >
-              <RefreshCw size={14} /> Retry Persistence
+              <RefreshCw size={14} aria-hidden="true" /> Retry Persistence
             </button>
           </div>
         )}
 
-        {/* Analysis Status & Controls Banner */}
         <div className="analysis-status-box">
           {progress.status === 'idle' && (
             <div className="status-idle">
-              <span>Similarity analysis has not been run for the catalog.</span>
+              <span>
+                Look for burst shots or photos that look almost the same on this computer.
+              </span>
               <button
                 type="button"
                 id="start-similarity-analysis"
                 className="btn-primary"
                 onClick={startAnalysis}
               >
-                <Play size={16} /> Start Similarity Analysis
+                <Play size={16} aria-hidden="true" /> Find similar photo groups
               </button>
             </div>
           )}
@@ -414,12 +324,7 @@ export function SimilarityReviewPanel(): ReactElement {
               </div>
               <div className="progress-info-row">
                 <span>
-                  Analyzing photographs: {progress.processedPhotos} / {progress.totalPhotos} (
-                  {percentComplete}%)
-                </span>
-                <span className="stats-sub">
-                  {progress.unsupportedPhotos} unsupported, {progress.errorPhotos} errors,{' '}
-                  {progress.candidatePairsFound} candidate pairs
+                  Comparing photos: {progress.processedPhotos} of {progress.totalPhotos}
                 </span>
                 <button
                   type="button"
@@ -427,7 +332,7 @@ export function SimilarityReviewPanel(): ReactElement {
                   className="btn-secondary btn-cancel"
                   onClick={cancelAnalysis}
                 >
-                  <XCircle size={16} /> Cancel Analysis
+                  <XCircle size={16} aria-hidden="true" /> Cancel
                 </button>
               </div>
             </div>
@@ -436,10 +341,10 @@ export function SimilarityReviewPanel(): ReactElement {
           {progress.status === 'interrupted' && (
             <div className="status-interrupted">
               <div className="alert-interrupted">
-                <AlertTriangle size={18} />
+                <AlertTriangle size={18} aria-hidden="true" />
                 <span>
-                  Previous similarity analysis was interrupted ({progress.processedPhotos}/
-                  {progress.totalPhotos} processed).
+                  Previous comparison stopped partway ({progress.processedPhotos} of{' '}
+                  {progress.totalPhotos} checked).
                 </span>
               </div>
               <div className="interrupted-actions">
@@ -449,7 +354,7 @@ export function SimilarityReviewPanel(): ReactElement {
                   className="btn-primary"
                   onClick={resumeAnalysis}
                 >
-                  <RotateCcw size={16} /> Resume Analysis
+                  <RotateCcw size={16} aria-hidden="true" /> Resume
                 </button>
                 <button
                   type="button"
@@ -457,7 +362,7 @@ export function SimilarityReviewPanel(): ReactElement {
                   className="btn-secondary"
                   onClick={startAnalysis}
                 >
-                  <Play size={16} /> Start New Run
+                  <Play size={16} aria-hidden="true" /> Check from start
                 </button>
               </div>
             </div>
@@ -466,8 +371,8 @@ export function SimilarityReviewPanel(): ReactElement {
           {progress.status === 'cancelled' && (
             <div className="status-cancelled">
               <span>
-                Analysis was cancelled ({progress.processedPhotos}/{progress.totalPhotos} analyzed,{' '}
-                {progress.candidatePairsFound} candidate pairs found).
+                Comparison cancelled ({progress.processedPhotos} of {progress.totalPhotos} photos
+                checked).
               </span>
               <button
                 type="button"
@@ -475,7 +380,7 @@ export function SimilarityReviewPanel(): ReactElement {
                 className="btn-primary"
                 onClick={startAnalysis}
               >
-                <RotateCcw size={16} /> Rerun Analysis
+                <RotateCcw size={16} aria-hidden="true" /> Check again
               </button>
             </div>
           )}
@@ -483,8 +388,10 @@ export function SimilarityReviewPanel(): ReactElement {
           {progress.status === 'completed' && (
             <div className="status-completed">
               <span>
-                Analysis complete ({progress.totalPhotos} photos analyzed,{' '}
-                {progress.candidatePairsFound} candidate pairs found).
+                {clusters.length === 1
+                  ? '1 group of photos that look almost the same'
+                  : `${clusters.length} groups of photos that look almost the same`}{' '}
+                ({progress.totalPhotos} photos checked).
               </span>
               <button
                 type="button"
@@ -492,77 +399,95 @@ export function SimilarityReviewPanel(): ReactElement {
                 className="btn-secondary"
                 onClick={startAnalysis}
               >
-                <RotateCcw size={16} /> Rerun Analysis
+                <RotateCcw size={16} aria-hidden="true" /> Check again
               </button>
             </div>
           )}
         </div>
       </div>
 
-      {/* Filter & Pagination Toolbar */}
-      <div className="similarity-toolbar">
-        <div className="filter-controls">
-          <label htmlFor="similarity-filter-select">Filter Pairs:</label>
+      <div className="pairs-toolbar">
+        <div className="toolbar-filter-group">
+          <label htmlFor="similarity-filter-select">Show groups:</label>
           <select
             id="similarity-filter-select"
             value={filter}
             onChange={(e) => changeFilter(e.target.value as SimilarityGetPairsFilter)}
           >
-            <option value="all">All Pairs ({totalCount})</option>
-            <option value="unreviewed">Unreviewed</option>
+            <option value="all">All</option>
+            <option value="unreviewed">Needs review</option>
             <option value="reviewed">Reviewed</option>
-            <option value="edited_version">Edited Versions</option>
-            <option value="similar_scene">Similar Scenes</option>
-            <option value="unrelated">Dismissed / Unrelated</option>
+            <option value="unrelated">Not the same</option>
           </select>
         </div>
 
-        <div className="pagination-controls">
-          <span className="page-indicator">
-            Page {page} of {totalPages || 1} ({totalCount} pairs)
-          </span>
-          <button
-            type="button"
-            id="prev-page-button"
-            className="btn-page"
-            disabled={page <= 1}
-            onClick={() => goToPage(page - 1)}
-            aria-label="Previous Page"
-          >
-            <ChevronLeft size={16} />
-          </button>
-          <button
-            type="button"
-            id="next-page-button"
-            className="btn-page"
-            disabled={totalPages <= page}
-            onClick={() => goToPage(page + 1)}
-            aria-label="Next Page"
-          >
-            <ChevronRight size={16} />
-          </button>
-        </div>
-      </div>
-
-      {/* Candidate Pairs Grid / List */}
-      <div className="similarity-pairs-container">
-        {isLoadingPairs && (
-          <div className="pairs-loading" role="status">
-            Loading candidate pairs…
+        {totalPages > 1 && (
+          <div className="toolbar-pagination">
+            <button
+              type="button"
+              className="btn-icon"
+              disabled={page <= 1}
+              onClick={() => goToPage(page - 1)}
+              aria-label="Previous Page"
+            >
+              <ChevronLeft size={16} />
+            </button>
+            <span>
+              Page {page} of {totalPages}
+            </span>
+            <button
+              type="button"
+              className="btn-icon"
+              disabled={page >= totalPages}
+              onClick={() => goToPage(page + 1)}
+              aria-label="Next Page"
+            >
+              <ChevronRight size={16} />
+            </button>
           </div>
         )}
-
-        {!isLoadingPairs && pairs.length === 0 && (
-          <div className="pairs-empty-state">
-            <p>No similarity candidate pairs found matching the current filter.</p>
-          </div>
-        )}
-
-        {!isLoadingPairs &&
-          pairs.map((pair) => (
-            <CandidatePairCard key={pair.id} pair={pair} onDecision={setDecision} />
-          ))}
       </div>
+
+      <div className="pairs-list-container">
+        {isLoadingPairs ? (
+          <div className="notice" role="status">
+            Loading photo groups…
+          </div>
+        ) : clusters.length === 0 ? (
+          <div className="empty-pairs-card">
+            <ImageIcon size={32} className="empty-icon" aria-hidden="true" />
+            <h3>No similar photo groups found</h3>
+            <p>
+              {progress.status === 'idle'
+                ? 'Click "Find similar photo groups" above to scan your photos for burst shots and near-duplicates.'
+                : 'No groups match the selected filter.'}
+            </p>
+          </div>
+        ) : (
+          clusters.map((cluster) => (
+            <BurstClusterCard
+              key={cluster.id}
+              cluster={cluster}
+              onPickKeeper={(targetCluster, keeperId) =>
+                void applyClusterPlan(buildKeeperPlan(targetCluster, keeperId))
+              }
+              onBatchAction={(targetCluster, action) =>
+                void applyClusterPlan(buildClusterBatchPlan(targetCluster, action))
+              }
+            />
+          ))
+        )}
+      </div>
+
+      <details className="review-details-disclosure" data-testid="similarity-technical-details">
+        <summary>Details</summary>
+        <p className="text-sm text-muted">
+          Algorithm: {progress.algorithmVersion} · Candidate pairs: {totalCount} · Analyzed:{' '}
+          {progress.processedPhotos}/{progress.totalPhotos} · Unsupported:{' '}
+          {progress.unsupportedPhotos} · Errors: {progress.errorPhotos}. Exact byte-for-byte
+          duplicates appear under Exact duplicates.
+        </p>
+      </details>
     </div>
   )
 }

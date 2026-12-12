@@ -156,14 +156,12 @@ export function ExportPanel({ selectedLocationIds }: ExportPanelProps) {
     selectedLocationIds.length > 0
 
   return (
-    <section className="vault-card" aria-label="Portable Bundle Export">
+    <section className="vault-card" aria-label="Save a copy of selected items">
       <div className="vault-card-header">
         <div>
-          <h3>Selective Portable Export</h3>
+          <h3>Save a copy of selected items</h3>
           <p className="text-sm text-muted">
-            Export selected items with SHA-256 verification and portable metadata sidecars. Original
-            source and vault files are never modified; existing destination folders are never
-            overwritten.
+            Copy selected files to a new folder you choose. Your originals and vault stay untouched.
           </p>
         </div>
         <button
@@ -199,7 +197,7 @@ export function ExportPanel({ selectedLocationIds }: ExportPanelProps) {
         </div>
 
         <label style={{ display: 'grid', gap: 4, maxWidth: 360 }}>
-          <span className="text-sm">Bundle Folder Name</span>
+          <span className="text-sm">New folder name</span>
           <input
             type="text"
             value={bundleFolderName}
@@ -208,24 +206,31 @@ export function ExportPanel({ selectedLocationIds }: ExportPanelProps) {
           />
         </label>
 
-        <div style={{ display: 'grid', gap: 6 }}>
-          <label style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-            <input
-              type="checkbox"
-              checked={includeOriginalPaths}
-              onChange={(e) => setIncludeOriginalPaths(e.target.checked)}
-            />
-            <span className="text-sm">Include original source paths in sidecars/manifest</span>
-          </label>
-          <label style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-            <input
-              type="checkbox"
-              checked={includeExtractedText}
-              onChange={(e) => setIncludeExtractedText(e.target.checked)}
-            />
-            <span className="text-sm">Include extracted document text in sidecars</span>
-          </label>
-        </div>
+        <details className="vault-details-disclosure" data-testid="export-technical-details">
+          <summary>Details</summary>
+          <p className="text-sm text-muted" style={{ marginBottom: 8 }}>
+            Saved folders include SHA-256 verification and portable metadata sidecars. Existing
+            destination folders are never overwritten.
+          </p>
+          <div style={{ display: 'grid', gap: 6 }}>
+            <label style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+              <input
+                type="checkbox"
+                checked={includeOriginalPaths}
+                onChange={(e) => setIncludeOriginalPaths(e.target.checked)}
+              />
+              <span className="text-sm">Include original source paths in sidecars/manifest</span>
+            </label>
+            <label style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+              <input
+                type="checkbox"
+                checked={includeExtractedText}
+                onChange={(e) => setIncludeExtractedText(e.target.checked)}
+              />
+              <span className="text-sm">Include extracted document text in sidecars</span>
+            </label>
+          </div>
+        </details>
 
         <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
           <button
@@ -234,7 +239,7 @@ export function ExportPanel({ selectedLocationIds }: ExportPanelProps) {
             disabled={!canStart}
             onClick={() => void handleStartExport()}
           >
-            <span>Export Selected ({selectedLocationIds.length})</span>
+            <span>Save Selected ({selectedLocationIds.length})</span>
           </button>
           {activeJob && (
             <button

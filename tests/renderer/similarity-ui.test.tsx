@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { PhotosPanel } from '../../src/renderer/src/components/PhotosPanel'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { DuplicateReviewPanel } from '../../src/renderer/src/components/DuplicateReviewPanel'
 import { SimilarityReviewPanel } from '../../src/renderer/src/components/SimilarityReviewPanel'
 import type { VaultApi } from '../../src/preload/index.d'
 import type {
@@ -261,6 +261,17 @@ describe('Visual Similarity Review UI (Stage 5C)', () => {
       getPhotosPage: mockGetPhotosPage,
       listCollections: mockListCollections,
       getPhotoMemberships: mockGetPhotoMemberships,
+      getDuplicateGroups: vi.fn().mockResolvedValue({ groups: [], totalGroups: 0 }),
+      getPhotoAnnotation: vi.fn().mockResolvedValue({ annotation: null }),
+      setPhotoAnnotation: vi.fn().mockResolvedValue({
+        success: true,
+        annotation: {
+          fileLocationId: 101,
+          rating: null,
+          flag: 'pick',
+          version: 1
+        }
+      }),
       startSimilarityAnalysis: mockStartAnalysis,
       cancelSimilarityAnalysis: mockCancelAnalysis,
       resumeSimilarityAnalysis: mockResumeAnalysis,
@@ -277,38 +288,45 @@ describe('Visual Similarity Review UI (Stage 5C)', () => {
     } as unknown as VaultApi
   })
 
-  it('switches between Photo Grid and Visual Similarity mode in PhotosPanel', async () => {
-    render(<PhotosPanel />)
+  it('switches between Exact duplicates and Bursts & similar photos inside DuplicateReviewPanel with Details collapsed', async () => {
+    render(<DuplicateReviewPanel />)
 
-    expect(screen.getByRole('button', { name: 'Photo Grid' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Visual Similarity' })).toBeInTheDocument()
+    expect(screen.getByTestId('review-duplicates-heading')).toHaveTextContent('Review duplicates')
+    expect(screen.getByTestId('duplicate-section-exact-tab')).toHaveTextContent('Exact duplicates')
+    expect(screen.getByTestId('duplicate-section-burst-tab')).toHaveTextContent(
+      'Bursts & similar photos'
+    )
+    expect((screen.getByTestId('duplicates-technical-details') as HTMLDetailsElement).open).toBe(
+      false
+    )
 
-    // Switch to similarity mode
-    fireEvent.click(screen.getByRole('button', { name: 'Visual Similarity' }))
+    fireEvent.click(screen.getByTestId('duplicate-section-burst-tab'))
 
     await waitFor(() => {
-      expect(screen.getByText('Visual Similarity Review')).toBeInTheDocument()
+      expect(screen.getByTestId('burst-similarity-panel')).toBeInTheDocument()
+      expect((screen.getByTestId('similarity-technical-details') as HTMLDetailsElement).open).toBe(
+        false
+      )
     })
 
-    // Switch back to grid mode
-    fireEvent.click(screen.getByRole('button', { name: 'Photo Grid' }))
-
+    fireEvent.click(screen.getByTestId('duplicate-section-exact-tab'))
     await waitFor(() => {
-      expect(screen.getByTestId('photos-toggle-metadata-filters')).toBeInTheDocument()
-      expect(screen.getByRole('region', { name: 'Photographs Grid' })).toBeInTheDocument()
+      expect(screen.getByTestId('duplicates-technical-details')).toBeInTheDocument()
     })
   })
 
-  it('renders idle state with Start Analysis button and starts analysis', async () => {
+  it('renders idle state with Find similar photo groups button and starts analysis', async () => {
     render(<SimilarityReviewPanel />)
 
     await waitFor(() => {
       expect(
-        screen.getByText('Similarity analysis has not been run for the catalog.')
+        screen.getByText(
+          'Look for burst shots or photos that look almost the same on this computer.'
+        )
       ).toBeInTheDocument()
     })
 
-    const startBtn = screen.getByRole('button', { name: /Start Similarity Analysis/i })
+    const startBtn = screen.getByRole('button', { name: /Find similar photo groups/i })
     expect(startBtn).toBeInTheDocument()
 
     fireEvent.click(startBtn)
@@ -318,29 +336,28 @@ describe('Visual Similarity Review UI (Stage 5C)', () => {
     })
   })
 
-  it('shows running progress bar, stats, and cancellation', async () => {
+  it('shows running progress bar and cancellation without technical overload', async () => {
     mockGetProgress.mockResolvedValueOnce({
       jobId: 'job-1',
       status: 'running',
+      algorithmVersion: 'dhash64_v1',
       totalPhotos: 20,
       processedPhotos: 10,
       unsupportedPhotos: 2,
       errorPhotos: 1,
       candidatePairsFound: 4,
       startedAtMs: 1700000000000,
-      completedAtMs: null,
-      interruptedAtMs: null,
-      cancelledAtMs: null
+      updatedAtMs: 1700000001000,
+      completedAtMs: null
     })
 
     render(<SimilarityReviewPanel />)
 
     await waitFor(() => {
-      expect(screen.getByText(/Analyzing photographs: 10 \/ 20 \(50%\)/)).toBeInTheDocument()
-      expect(screen.getByText(/2 unsupported, 1 errors, 4 candidate pairs/)).toBeInTheDocument()
+      expect(screen.getByText(/Comparing photos: 10 of 20/)).toBeInTheDocument()
     })
 
-    const cancelBtn = screen.getByRole('button', { name: /Cancel Analysis/i })
+    const cancelBtn = screen.getByRole('button', { name: /^Cancel$/i })
     expect(cancelBtn).toBeInTheDocument()
 
     fireEvent.click(cancelBtn)
@@ -350,30 +367,30 @@ describe('Visual Similarity Review UI (Stage 5C)', () => {
     })
   })
 
-  it('renders interrupted state with Resume Analysis button', async () => {
+  it('renders interrupted state with Resume button', async () => {
     mockGetProgress.mockResolvedValueOnce({
       jobId: 'job-1',
       status: 'interrupted',
+      algorithmVersion: 'dhash64_v1',
       totalPhotos: 100,
       processedPhotos: 40,
       unsupportedPhotos: 0,
       errorPhotos: 0,
       candidatePairsFound: 5,
       startedAtMs: 1700000000000,
-      completedAtMs: null,
-      interruptedAtMs: 1700000005000,
-      cancelledAtMs: null
+      updatedAtMs: 1700000005000,
+      completedAtMs: null
     })
 
     render(<SimilarityReviewPanel />)
 
     await waitFor(() => {
       expect(
-        screen.getByText(/Previous similarity analysis was interrupted \(40\/100 processed\)\./)
+        screen.getByText(/Previous comparison stopped partway \(40 of 100 checked\)\./)
       ).toBeInTheDocument()
     })
 
-    const resumeBtn = screen.getByRole('button', { name: /Resume Analysis/i })
+    const resumeBtn = screen.getByRole('button', { name: /Resume/i })
     expect(resumeBtn).toBeInTheDocument()
 
     fireEvent.click(resumeBtn)
@@ -383,103 +400,86 @@ describe('Visual Similarity Review UI (Stage 5C)', () => {
     })
   })
 
-  it('renders candidate pairs with side-by-side comparison, truthful metadata, and algorithmic similarity score', async () => {
+  it('renders burst groups cleanly without numeric percentages and preserves Unknown dimensions', async () => {
     render(<SimilarityReviewPanel />)
 
     await waitFor(() => {
-      // Check Pair 1 filenames
       expect(screen.getByText('sunset.jpg')).toBeInTheDocument()
       expect(screen.getByText('sunset_compressed.jpg')).toBeInTheDocument()
-      // Check Algorithmic Similarity label (not calibrated probability)
-      expect(screen.getByText('97%')).toBeInTheDocument()
-      expect(screen.getByText(/Hamming distance: 2\/64 bits • dhash64_v1/)).toBeInTheDocument()
-      // Known dimensions
-      expect(screen.getAllByText('1920 × 1080').length).toBe(2)
-      // Unknown dimensions remain unknown
-      expect(screen.getAllByText('Unknown').length).toBeGreaterThan(0)
+      expect(screen.getAllByText('2 photos in this group').length).toBe(2)
+      expect(screen.getAllByText(/1920 × 1080/).length).toBe(2)
+      expect(screen.getAllByText(/Unknown/).length).toBeGreaterThan(0)
+    })
+
+    // Zero numeric percentage badges shown outside Details
+    expect(screen.queryByText('97%')).not.toBeInTheDocument()
+    const details = screen.getByTestId('similarity-technical-details') as HTMLDetailsElement
+    expect(details.open).toBe(false)
+    expect(details).toHaveTextContent(/dhash64_v1/)
+  })
+
+  it('allows picking a keeper, keeping all, marking not the same, and resetting a burst group', async () => {
+    mockSetDecision.mockResolvedValue({
+      success: true,
+      decision: 'similar_scene',
+      version: 1,
+      persistencePending: false
+    })
+
+    render(<SimilarityReviewPanel />)
+
+    const keepBtn = await screen.findByTestId('burst-keep-102')
+    fireEvent.click(keepBtn)
+
+    await waitFor(() => {
+      expect(window.api.setPhotoAnnotation).toHaveBeenCalledWith(
+        expect.objectContaining({
+          fileLocationId: 102,
+          flag: 'pick'
+        })
+      )
+      expect(window.api.setPhotoAnnotation).toHaveBeenCalledWith(
+        expect.objectContaining({
+          fileLocationId: 101,
+          flag: 'reject'
+        })
+      )
+      expect(mockSetDecision).toHaveBeenCalledWith(
+        expect.objectContaining({
+          locationIdA: 101,
+          locationIdB: 102,
+          decision: 'similar_scene'
+        })
+      )
+    })
+
+    fireEvent.click(screen.getByTestId('burst-not-same-cluster-101-102'))
+    await waitFor(() => {
+      expect(mockSetDecision).toHaveBeenCalledWith(
+        expect.objectContaining({
+          locationIdA: 101,
+          locationIdB: 102,
+          decision: 'unrelated'
+        })
+      )
     })
   })
 
-  it('allows user to classify a pair as Edited Version, Similar Scene, Unrelated, and Clear Decision', async () => {
+  it('filters burst groups using pageSize 100', async () => {
     render(<SimilarityReviewPanel />)
 
     await waitFor(() => {
-      expect(screen.getByTestId('decision-edited-1')).toBeInTheDocument()
+      expect(screen.getByLabelText(/Show groups:/i)).toBeInTheDocument()
     })
 
-    // Click "Edited Version" on pair 1
-    fireEvent.click(screen.getByTestId('decision-edited-1'))
-
-    await waitFor(() => {
-      expect(mockSetDecision).toHaveBeenCalledWith({
-        locationIdA: 101,
-        locationIdB: 102,
-        expectedRevisionA: expect.stringContaining('rev:1:'),
-        expectedRevisionB: expect.stringContaining('rev:2:'),
-        decision: 'edited_version',
-        expectedVersion: undefined
-      })
-    })
-
-    // Click "Similar Scene" on pair 1
-    fireEvent.click(screen.getByTestId('decision-similar-1'))
-
-    await waitFor(() => {
-      expect(mockSetDecision).toHaveBeenCalledWith({
-        locationIdA: 101,
-        locationIdB: 102,
-        expectedRevisionA: expect.stringContaining('rev:1:'),
-        expectedRevisionB: expect.stringContaining('rev:2:'),
-        decision: 'similar_scene',
-        expectedVersion: 1
-      })
-    })
-
-    // Click "Dismiss (Unrelated)" on pair 1
-    fireEvent.click(screen.getByTestId('decision-unrelated-1'))
-
-    await waitFor(() => {
-      expect(mockSetDecision).toHaveBeenCalledWith({
-        locationIdA: 101,
-        locationIdB: 102,
-        expectedRevisionA: expect.stringContaining('rev:1:'),
-        expectedRevisionB: expect.stringContaining('rev:2:'),
-        decision: 'unrelated',
-        expectedVersion: 1
-      })
-    })
-
-    // Pair 2 already has decision "similar_scene", verify Clear Decision is present
-    expect(screen.getByTestId('decision-clear-2')).toBeInTheDocument()
-    fireEvent.click(screen.getByTestId('decision-clear-2'))
-
-    await waitFor(() => {
-      expect(mockSetDecision).toHaveBeenCalledWith({
-        locationIdA: 103,
-        locationIdB: 104,
-        expectedRevisionA: expect.stringContaining('rev:3:'),
-        expectedRevisionB: expect.stringContaining('rev:4:'),
-        decision: 'unreviewed',
-        expectedVersion: 1
-      })
-    })
-  })
-
-  it('filters candidate pairs by decision status', async () => {
-    render(<SimilarityReviewPanel />)
-
-    await waitFor(() => {
-      expect(screen.getByLabelText(/Filter Pairs/i)).toBeInTheDocument()
-    })
-
-    const filterSelect = screen.getByLabelText(/Filter Pairs/i)
-    fireEvent.change(filterSelect, { target: { value: 'edited_version' } })
+    const filterSelect = screen.getByLabelText(/Show groups:/i)
+    fireEvent.change(filterSelect, { target: { value: 'reviewed' } })
 
     await waitFor(() => {
       expect(mockGetPairs).toHaveBeenCalledWith({
         page: 1,
-        pageSize: 10,
-        filter: 'edited_version'
+        pageSize: 100,
+        filter: 'reviewed'
       })
     })
   })
@@ -487,7 +487,7 @@ describe('Visual Similarity Review UI (Stage 5C)', () => {
   it('handles pending persistence warning and retry', async () => {
     mockSetDecision.mockResolvedValueOnce({
       success: true,
-      decision: 'edited_version',
+      decision: 'similar_scene',
       version: 1,
       persistencePending: true,
       message: 'Disk write pending'
@@ -495,11 +495,8 @@ describe('Visual Similarity Review UI (Stage 5C)', () => {
 
     render(<SimilarityReviewPanel />)
 
-    await waitFor(() => {
-      expect(screen.getByTestId('decision-edited-1')).toBeInTheDocument()
-    })
-
-    fireEvent.click(screen.getByTestId('decision-edited-1'))
+    const keepAllBtn = await screen.findByTestId('burst-keep-all-cluster-101-102')
+    fireEvent.click(keepAllBtn)
 
     await waitFor(() => {
       expect(screen.getByText(/Pending review persistence: Disk write pending/)).toBeInTheDocument()
@@ -513,5 +510,48 @@ describe('Visual Similarity Review UI (Stage 5C)', () => {
     await waitFor(() => {
       expect(mockReconcile).toHaveBeenCalled()
     })
+  })
+
+  it('R4-HIGH-8. Serializes/guards applyClusterPlan against double-clicks while mutations are in flight', async () => {
+    let resolveAnn!: (val: {
+      success: boolean
+      annotation: null
+      persistencePending: boolean
+    }) => void
+    ;(window.api.setPhotoAnnotation as ReturnType<typeof vi.fn>).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveAnn = resolve
+        })
+    )
+    mockSetDecision.mockResolvedValue({
+      success: true,
+      decision: 'similar_scene',
+      version: 1,
+      persistencePending: false
+    })
+
+    render(<SimilarityReviewPanel />)
+    const keepBtn = await screen.findByTestId('burst-keep-102')
+
+    fireEvent.click(keepBtn)
+    fireEvent.click(screen.getByTestId('burst-not-same-cluster-101-102'))
+
+    await waitFor(() => {
+      expect(typeof resolveAnn).toBe('function')
+    })
+
+    await act(async () => {
+      resolveAnn({ success: true, annotation: null, persistencePending: false })
+      await Promise.resolve()
+    })
+
+    await waitFor(() => {
+      expect(mockSetDecision).toHaveBeenCalledTimes(1)
+    })
+    expect(window.api.setPhotoAnnotation).toHaveBeenCalledTimes(2)
+    expect(mockSetDecision).toHaveBeenCalledWith(
+      expect.objectContaining({ decision: 'similar_scene' })
+    )
   })
 })

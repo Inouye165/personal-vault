@@ -243,6 +243,7 @@ export function usePhotos(): UsePhotosResult {
   const [error, setError] = useState<string | null>(null)
   const [errorDetails, setErrorDetails] = useState<string | null>(null)
   const [selectedId, setSelectedId] = useState<number | null>(null)
+  const [fallbackSelectedPhoto, setFallbackSelectedPhoto] = useState<PhotoItem | null>(null)
   const [thumbnails, setThumbnails] = useState<Map<number, ThumbnailResult>>(new Map())
   const thumbnailsRef = useRef(thumbnails)
   const thumbnailRevisionsRef = useRef<Map<number, string>>(new Map())
@@ -1412,6 +1413,7 @@ export function usePhotos(): UsePhotosResult {
   const removePhotoFromFilterView = useCallback(
     (photoId: number) => {
       setSelectedId((prev) => (prev === photoId ? null : prev))
+      setFallbackSelectedPhoto((prev) => (prev?.id === photoId ? null : prev))
       void refresh()
     },
     [refresh]
@@ -1584,10 +1586,13 @@ export function usePhotos(): UsePhotosResult {
   }, [])
 
   const photos = Array.from(pages.values()).flat()
-  const selectedPhoto = photos.find((p) => p.id === selectedId) ?? null
+  const selectedPhoto =
+    photos.find((p) => p.id === selectedId) ??
+    (fallbackSelectedPhoto?.id === selectedId ? fallbackSelectedPhoto : null)
 
-  const selectPhoto = useCallback((id: number | null) => {
+  const selectPhoto = useCallback((id: number | null, fallbackPhoto?: PhotoItem) => {
     setSelectedId(id)
+    setFallbackSelectedPhoto(id === null ? null : (fallbackPhoto ?? null))
   }, [])
 
   const cachedPageIndices = useMemo(() => Array.from(pages.keys()).sort((a, b) => a - b), [pages])

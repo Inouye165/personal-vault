@@ -27,6 +27,7 @@ import type {
   SemanticIndexJobStatus,
   SemanticModelProvisionState
 } from '../../../shared/validation/ipc-schemas'
+import { SearchByPhotoButton } from './SearchByPhotoButton'
 
 export interface PhotosSearchBarResultMeta {
   readonly totalMatched: number
@@ -98,6 +99,8 @@ export interface PhotosSearchBarProps {
   readonly onCancelEnablePhotoSearch?: () => Promise<void> | void
   readonly onRetryIndexing?: () => Promise<void> | void
   readonly onDismissSearchReady?: () => void
+  readonly onPickPhotoFromComputer?: () => void
+  readonly onOpenLibraryPhotoPicker?: () => void
 }
 
 function formatMiB(bytes: number): string {
@@ -130,7 +133,9 @@ export function PhotosSearchBar({
   onEnablePhotoSearch,
   onCancelEnablePhotoSearch,
   onRetryIndexing,
-  onDismissSearchReady
+  onDismissSearchReady,
+  onPickPhotoFromComputer,
+  onOpenLibraryPhotoPicker
 }: PhotosSearchBarProps): ReactElement {
   const [inputValue, setInputValue] = useState(query)
   const [prevQuery, setPrevQuery] = useState(query)
@@ -255,6 +260,14 @@ export function PhotosSearchBar({
                 <X size={16} aria-hidden="true" />
               </button>
             )}
+          {onPickPhotoFromComputer && onOpenLibraryPhotoPicker && (
+            <SearchByPhotoButton
+              disabled={disabled || isSearching}
+              onPickFromComputer={onPickPhotoFromComputer}
+              onPickFromLibrary={onOpenLibraryPhotoPicker}
+              testId="photos-search-with-photo-btn"
+            />
+          )}
         </div>
         <button
           type="submit"

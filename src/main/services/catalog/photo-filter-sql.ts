@@ -9,6 +9,7 @@
 import type { SQLInputValue } from 'node:sqlite'
 import type { QueryFileLocationsOptions } from './types'
 import { METADATA_PARSER_RECIPE_VERSION } from '../metadata/types'
+import { escapeSqlLike } from './document-snapshot-query'
 
 export interface PhotoFilterSqlClauses {
   readonly conditions: string[]
@@ -51,6 +52,19 @@ export function buildPhotoFilterClauses(options: QueryFileLocationsOptions): Pho
   if (options.sha256) {
     conditions.push('h.sha256 = ?')
     params.push(options.sha256.toLowerCase())
+  }
+
+  if (options.filenameQuery !== undefined) {
+    const trimmed = options.filenameQuery.trim()
+    if (trimmed.length > 0) {
+      conditions.push("LOWER(f.file_name) LIKE ? ESCAPE '\\'")
+      params.push(`%${escapeSqlLike(trimmed.toLowerCase())}%`)
+    }
+  }
+
+  if (typeof options.excludeFileLocationId === 'number') {
+    conditions.push('f.id != ?')
+    params.push(options.excludeFileLocationId)
   }
 
   if (options.ratingFilter && options.ratingFilter !== 'all') {

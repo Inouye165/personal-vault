@@ -182,6 +182,8 @@ export interface QueryFileLocationsOptions extends PaginationOptions {
   readonly fileTypeBasis?: 'detected_format' | 'filename_extension'
   readonly fileTypeValue?: string | null
   readonly onlyUnknownDetectedFormat?: boolean
+  readonly filenameQuery?: string
+  readonly excludeFileLocationId?: number
 }
 
 export type ScanJobStatus =
@@ -200,6 +202,7 @@ export interface ScanJobRecord {
   readonly totalBytes: number
   readonly hashedBytes: number
   readonly skippedCount: number
+  readonly skippedReasons?: Readonly<Record<string, number>>
   readonly errorCount: number
   readonly errorMessage: string | null
   readonly isDismissed: boolean
@@ -232,6 +235,7 @@ export interface UpdateScanJobProgressInput {
   readonly totalBytes?: number
   readonly hashedBytes?: number
   readonly skippedCount?: number
+  readonly skippedReasons?: Readonly<Record<string, number>>
   readonly errorCount?: number
   readonly nowMs?: number
 }

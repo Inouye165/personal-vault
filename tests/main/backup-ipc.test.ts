@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -926,6 +926,117 @@ describe('Stage 8B Sub-slice 1C — Backup & Restore IPC handlers', () => {
           maxBytesPerSecond: null
         })
       ).rejects.toThrow(/overlaps/i)
+    } finally {
+      await backupCoordinator.shutdown()
+      catalog.close()
+    }
+  })
+
+  it('inspects nonempty folders, suggests Personal Vault Backup without creating it, handles collisions and existing repos, and creates only on confirmation', async () => {
+    const baseDir = makeTempDir('pv-backup-inspect-ipc-')
+    const { catalog, userDataDir, vaultDir } = await createPopulatedProfile(baseDir)
+    const backupCoordinator = new BackupCoordinator({
+      catalog,
+      userDataDir,
+      appVersion: '0.1.0'
+    })
+    await backupCoordinator.initialize()
+
+    const handlers = new Map<string, (...args: unknown[]) => Promise<unknown>>()
+    try {
+      registerBackupIpcHandlers({
+        handle: (ch, fn) => {
+          handlers.set(ch, async (_event: unknown, ...rest: unknown[]) => fn(...rest))
+        },
+        backupCoordinator,
+        catalog,
+        userDataDir
+      })
+
+      const inspectHandler = handlers.get(IPC_CHANNELS.BACKUP_INSPECT_LOCAL_DESTINATION)!
+      const configureHandler = handlers.get(IPC_CHANNELS.BACKUP_CONFIGURE_DESTINATION)!
+
+      // 1. Nonempty folder with unrelated files -> suggests "Personal Vault Backup" without creating it
+      const nonemptyParent = join(baseDir, 'nonempty-drive')
+      mkdirSync(nonemptyParent, { recursive: true })
+      writeFileSync(join(nonemptyParent, 'unrelated.txt'), 'keep me untouched')
+
+      const suggestion1 = (await inspectHandler('trusted', {
+        targetPath: nonemptyParent
+      })) as {
+        status: string
+        suggestedPath: string | null
+        suggestedKind: string | null
+      }
+      expect(suggestion1.status).toBe('suggest_subfolder')
+      expect(suggestion1.suggestedKind).toBe('new_folder')
+      expect(suggestion1.suggestedPath).toBe(join(nonemptyParent, 'Personal Vault Backup'))
+      expect(existsSync(join(nonemptyParent, 'Personal Vault Backup'))).toBe(false)
+
+      // 2. If "Personal Vault Backup" also contains unrelated files -> suggests "Personal Vault Backup 2"
+      mkdirSync(join(nonemptyParent, 'Personal Vault Backup'), { recursive: true })
+      writeFileSync(join(nonemptyParent, 'Personal Vault Backup', 'other.txt'), 'unrelated')
+
+      const suggestion2 = (await inspectHandler('trusted', {
+        targetPath: nonemptyParent
+      })) as {
+        status: string
+        suggestedPath: string | null
+        suggestedKind: string | null
+        conflictPath: string | null
+      }
+      expect(suggestion2.status).toBe('suggest_subfolder')
+      expect(suggestion2.suggestedKind).toBe('renamed_new_folder')
+      expect(suggestion2.suggestedPath).toBe(join(nonemptyParent, 'Personal Vault Backup 2'))
+      expect(suggestion2.conflictPath).toBe(join(nonemptyParent, 'Personal Vault Backup'))
+      expect(existsSync(join(nonemptyParent, 'Personal Vault Backup 2'))).toBe(false)
+
+      // 3. Confirming with createDirectory: true creates the folder and saves destination
+      const configured = (await configureHandler('trusted', {
+        name: 'USB Backup',
+        kind: 'local_fs',
+        targetPath: suggestion2.suggestedPath!,
+        createDirectory: true,
+        maxBytesPerSecond: null
+      })) as { id: string; targetPath: string | null }
+      expect(configured.targetPath).toBe(join(nonemptyParent, 'Personal Vault Backup 2'))
+      expect(existsSync(join(nonemptyParent, 'Personal Vault Backup 2'))).toBe(true)
+
+      // 4. Existing recognized repository in subfolder -> suggests using it to preserve history
+      const repoParent = join(baseDir, 'existing-repo-drive')
+      const existingRepoDir = join(repoParent, 'Personal Vault Backup')
+      const existingRepoId = randomUUID()
+      mkdirSync(existingRepoDir, { recursive: true })
+      writeFileSync(
+        join(existingRepoDir, 'repository.json'),
+        JSON.stringify({
+          formatVersion: 1,
+          repositoryId: existingRepoId,
+          createdAtMs: 1700000000000,
+          appVersion: '0.1.0',
+          chunkSizeBytes: 4 * 1024 * 1024,
+          encryptionMode: 'none',
+          encryption: null
+        })
+      )
+      const existingSuggestion = (await inspectHandler('trusted', {
+        targetPath: repoParent
+      })) as {
+        status: string
+        suggestedKind: string | null
+        suggestedPath: string | null
+        existingRepository: { repositoryId: string } | null
+      }
+      expect(existingSuggestion.status).toBe('suggest_subfolder')
+      expect(existingSuggestion.suggestedKind).toBe('existing_backup')
+      expect(existingSuggestion.suggestedPath).toBe(existingRepoDir)
+      expect(existingSuggestion.existingRepository?.repositoryId).toBe(existingRepoId)
+
+      // 5. Overlap with vault -> status 'overlap'
+      const overlapRes = (await inspectHandler('trusted', {
+        targetPath: vaultDir
+      })) as { status: string }
+      expect(overlapRes.status).toBe('overlap')
     } finally {
       await backupCoordinator.shutdown()
       catalog.close()

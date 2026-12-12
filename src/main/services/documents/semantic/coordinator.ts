@@ -120,6 +120,7 @@ export class DocumentSemanticCoordinator {
   private cachedCatalogGeneration: string | null = null
   private coverageRefreshPromise: Promise<DocSemanticCoverage> | null = null
   private coverageEpoch = 0
+  private readonly listeners = new Set<(progress: DocumentSemanticProgress) => void>()
 
   public constructor(options: DocumentSemanticCoordinatorOptions) {
     this.catalog = options.catalog
@@ -208,6 +209,25 @@ export class DocumentSemanticCoordinator {
     return this.getProgress()
   }
 
+  public onProgress(listener: (progress: DocumentSemanticProgress) => void): () => void {
+    this.listeners.add(listener)
+    return () => {
+      this.listeners.delete(listener)
+    }
+  }
+
+  private emitProgress(): void {
+    if (this.isShutdown || this.catalog.isClosed()) return
+    const snapshot = this.getProgress()
+    for (const listener of this.listeners) {
+      try {
+        listener(snapshot)
+      } catch {
+        // Ignore listener error
+      }
+    }
+  }
+
   private isCoverageCacheFresh(specKey: string): boolean {
     if (this.cachedCoverage === null || this.cachedCoverageSpecKey !== specKey) {
       return false
@@ -266,6 +286,9 @@ export class DocumentSemanticCoordinator {
             this.cachedCoverage = computed
             this.cachedCoverageSpecKey = specKey
             this.cachedCatalogGeneration = genAfter
+            if (this.activeJobId === null) {
+              this.emitProgress()
+            }
           }
           resolvePromise(computed)
         } catch {
@@ -367,7 +390,8 @@ export class DocumentSemanticCoordinator {
       if (job.totalItems === 0) {
         repo.updateJobStatus(job.id, 'completed')
         this.activeJobId = null
-        void this.scheduleCoverageRefresh()
+        await this.refreshCoverage().catch(() => {})
+        this.emitProgress()
         return repo.getJob(job.id)
       }
 
@@ -385,9 +409,11 @@ export class DocumentSemanticCoordinator {
         repo.updateJobStatus(job.id, finalStatus)
         this.activeJobId = null
         void this.scheduleCoverageRefresh()
+        this.emitProgress()
         return repo.getJob(job.id)
       }
 
+      this.emitProgress()
       return await this.processJobLoop(job.id, installDir, compat)
     }
 
@@ -434,6 +460,7 @@ export class DocumentSemanticCoordinator {
 
       repo.updateJobStatus(target.id, 'running')
       this.activeJobId = target.id
+      this.emitProgress()
       return await this.processJobLoop(target.id, installDir, compat)
     }
 
@@ -655,6 +682,7 @@ export class DocumentSemanticCoordinator {
           } finally {
             this.activeFileLocationId = null
             this.activeTextSourceKind = null
+            this.emitProgress()
           }
         }
       }
@@ -669,7 +697,9 @@ export class DocumentSemanticCoordinator {
               : 'completed'
         repo.updateJobStatus(jobId, finalStatus)
         this.invalidateCoverageCache()
-        void this.scheduleCoverageRefresh()
+        this.activeJobId = null
+        await this.refreshCoverage().catch(() => {})
+        this.emitProgress()
         return repo.getJob(jobId)
       }
       return null
@@ -715,6 +745,12 @@ export class DocumentSemanticCoordinator {
       ...options,
       compat
     })
+  }
+
+  public getSearchExceptions(limit = 100) {
+    return this.catalog
+      .getDocumentSemanticRepository()
+      .getUnsearchableDocuments(this.getCompatibilitySpec(), limit)
   }
 
   public getProgress(): DocumentSemanticProgress {

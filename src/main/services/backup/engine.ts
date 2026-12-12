@@ -7,7 +7,7 @@
  */
 
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { existsSync, readFileSync, statSync } from 'node:fs'
 import { open } from 'node:fs/promises'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -19,6 +19,7 @@ import {
   BackupSnapshotManifestV1Schema,
   BackupStagingManifestV1Schema,
   EMPTY_SHA256_HEX,
+  isValidBackupSnapshotId,
   type BackupChunkRef,
   type BackupEncryptionKdfParams,
   type BackupEncryptionMode,
@@ -31,8 +32,14 @@ import {
   type BackupVerificationScope
 } from '../../../shared/validation/backup-schemas'
 import { Aes256GcmObjectCodec, PlaintextObjectCodec, type BackupObjectCodec } from './codec'
-import { validateBackupDestinationPath, validateBackupStagingDir } from './containment'
-import { BackupSnapshotError } from './errors'
+import {
+  assertContainedBackupReadPath,
+  resolveValidatedLocalBackupRepoDir,
+  validateBackupDestinationPath,
+  validateBackupStagingDir
+} from './containment'
+import { BackupContainmentError, BackupSnapshotError } from './errors'
+import { safeCleanupJobStagingDir } from './staging-cleanup'
 import { TransferRateLimiter } from './rate-limiter'
 import {
   captureConsistentBackupSnapshot,
@@ -73,6 +80,7 @@ export interface RunLocalBackupOptions {
   readonly isPackaged?: boolean
   readonly onRepositoryResolved?: (repositoryId: string) => void
   readonly onChunkVerified?: (chunk: BackupChunkRef, action: 'written' | 'reused') => void
+  readonly onCleanupDiagnostic?: (result: import('./staging-cleanup').StagingCleanupResult) => void
 }
 
 export interface RunBackupWithTransportOptions extends Omit<
@@ -95,8 +103,11 @@ export interface RunLocalBackupResult {
 }
 
 export type RecoveryPointIncompleteReason =
+  | 'snapshot_id_invalid'
+  | 'containment_violation'
   | 'repository_missing'
   | 'repository_invalid'
+  | 'repository_mismatch'
   | 'snapshot_dir_missing'
   | 'in_progress_marker_present'
   | 'completion_marker_missing'
@@ -147,14 +158,63 @@ function collectManifestChunks(manifest: BackupSnapshotManifestV1): BackupChunkR
 export function inspectRecoveryPointStatus(
   backupRepoDir: string,
   snapshotId: string,
-  options?: { readonly manifest?: BackupSnapshotManifestV1 }
+  options?: {
+    readonly manifest?: BackupSnapshotManifestV1
+    readonly allowInProgressMarker?: boolean
+    readonly expectedRepositoryId?: string
+  }
 ): RecoveryPointInspectionResult {
+  const emptyResult = (
+    reasons: readonly RecoveryPointIncompleteReason[],
+    completeMarker: BackupSnapshotCompleteMarkerV1 | null = null,
+    completionMarker = false
+  ): RecoveryPointInspectionResult => ({
+    isComplete: false,
+    integrityStatus: 'incomplete',
+    checked: {
+      completionMarker,
+      manifestChecksum: false,
+      objectPresenceAndSizes: false
+    },
+    reasons,
+    completeMarker
+  })
+
+  if (!isValidBackupSnapshotId(snapshotId)) {
+    return emptyResult(['snapshot_id_invalid'])
+  }
+
+  let canonicalRepoDir: string
+  try {
+    const validatedRepo = resolveValidatedLocalBackupRepoDir(backupRepoDir)
+    if (!validatedRepo.exists) {
+      return emptyResult(['repository_missing'])
+    }
+    canonicalRepoDir = validatedRepo.canonicalDir
+  } catch {
+    return emptyResult(['containment_violation'])
+  }
+
   const reasons: RecoveryPointIncompleteReason[] = []
 
-  const repoPath = join(backupRepoDir, BACKUP_REPO_IDENTITY_FILE)
   let repoIdentity: BackupRepositoryIdentityV1 | null = null
-  if (!existsSync(repoPath)) {
-    reasons.push('repository_missing')
+  let repoPath: string | null = null
+  try {
+    repoPath = assertContainedBackupReadPath(
+      canonicalRepoDir,
+      [BACKUP_REPO_IDENTITY_FILE],
+      'file',
+      {
+        allowMissing: true
+      }
+    )
+  } catch {
+    reasons.push('containment_violation')
+  }
+  if (!repoPath) {
+    if (!reasons.includes('containment_violation')) {
+      reasons.push('repository_missing')
+    }
   } else {
     try {
       repoIdentity = BackupRepositoryIdentityV1Schema.parse(
@@ -165,29 +225,65 @@ export function inspectRecoveryPointStatus(
     }
   }
 
-  const snapDir = join(backupRepoDir, BACKUP_SNAPSHOTS_DIR, snapshotId)
-  if (!existsSync(snapDir)) {
-    reasons.push('snapshot_dir_missing')
-    return {
-      isComplete: false,
-      integrityStatus: 'incomplete',
-      checked: {
-        completionMarker: false,
-        manifestChecksum: false,
-        objectPresenceAndSizes: false
-      },
-      reasons,
-      completeMarker: null
-    }
+  if (
+    options?.expectedRepositoryId &&
+    repoIdentity &&
+    repoIdentity.repositoryId !== options.expectedRepositoryId
+  ) {
+    reasons.push('repository_mismatch')
   }
 
-  if (existsSync(join(snapDir, BACKUP_SNAPSHOT_IN_PROGRESS_FILE))) {
+  let snapDir: string | null
+  try {
+    snapDir = assertContainedBackupReadPath(
+      canonicalRepoDir,
+      [BACKUP_SNAPSHOTS_DIR, snapshotId],
+      'dir',
+      { allowMissing: true }
+    )
+  } catch {
+    if (!reasons.includes('containment_violation')) {
+      reasons.push('containment_violation')
+    }
+    return emptyResult(reasons)
+  }
+  if (!snapDir) {
+    reasons.push('snapshot_dir_missing')
+    return emptyResult(reasons)
+  }
+
+  let inProgressPath: string | null = null
+  try {
+    inProgressPath = assertContainedBackupReadPath(
+      canonicalRepoDir,
+      [BACKUP_SNAPSHOTS_DIR, snapshotId, BACKUP_SNAPSHOT_IN_PROGRESS_FILE],
+      'file',
+      { allowMissing: true }
+    )
+  } catch {
+    if (!reasons.includes('containment_violation')) {
+      reasons.push('containment_violation')
+    }
+  }
+  if (!options?.allowInProgressMarker && inProgressPath) {
     reasons.push('in_progress_marker_present')
   }
 
-  const completePath = join(snapDir, BACKUP_SNAPSHOT_COMPLETE_FILE)
+  let completePath: string | null = null
+  try {
+    completePath = assertContainedBackupReadPath(
+      canonicalRepoDir,
+      [BACKUP_SNAPSHOTS_DIR, snapshotId, BACKUP_SNAPSHOT_COMPLETE_FILE],
+      'file',
+      { allowMissing: true }
+    )
+  } catch {
+    if (!reasons.includes('containment_violation')) {
+      reasons.push('containment_violation')
+    }
+  }
   let completeMarker: BackupSnapshotCompleteMarkerV1 | null = null
-  if (!existsSync(completePath)) {
+  if (!completePath) {
     reasons.push('completion_marker_missing')
   } else {
     try {
@@ -198,10 +294,23 @@ export function inspectRecoveryPointStatus(
         reasons.push('completion_marker_invalid')
       }
       if (
+        options?.expectedRepositoryId &&
+        completeMarker.repositoryId !== options.expectedRepositoryId &&
+        !reasons.includes('repository_mismatch')
+      ) {
+        reasons.push('repository_mismatch')
+      }
+      if (
         repoIdentity &&
         (completeMarker.repositoryId !== repoIdentity.repositoryId ||
           completeMarker.encryptionMode !== repoIdentity.encryptionMode)
       ) {
+        if (
+          completeMarker.repositoryId !== repoIdentity.repositoryId &&
+          !reasons.includes('repository_mismatch')
+        ) {
+          reasons.push('repository_mismatch')
+        }
         reasons.push('completion_marker_invalid')
       }
     } catch {
@@ -215,9 +324,21 @@ export function inspectRecoveryPointStatus(
     encryptionMode === 'aes-256-gcm-v1'
       ? BACKUP_SNAPSHOT_ENCRYPTED_MANIFEST_FILE
       : BACKUP_SNAPSHOT_MANIFEST_FILE
-  const manifestPath = join(snapDir, manifestFileName)
+  let manifestPath: string | null = null
+  try {
+    manifestPath = assertContainedBackupReadPath(
+      canonicalRepoDir,
+      [BACKUP_SNAPSHOTS_DIR, snapshotId, manifestFileName],
+      'file',
+      { allowMissing: true }
+    )
+  } catch {
+    if (!reasons.includes('containment_violation')) {
+      reasons.push('containment_violation')
+    }
+  }
   let manifest: BackupSnapshotManifestV1 | null = options?.manifest ?? null
-  if (!existsSync(manifestPath)) {
+  if (!manifestPath) {
     reasons.push('manifest_missing')
   } else {
     try {
@@ -234,6 +355,19 @@ export function inspectRecoveryPointStatus(
         if (manifest.snapshotId !== snapshotId) {
           reasons.push('manifest_invalid')
         }
+        if (
+          options?.expectedRepositoryId &&
+          manifest.repositoryId !== options.expectedRepositoryId &&
+          !reasons.includes('repository_mismatch')
+        ) {
+          reasons.push('repository_mismatch')
+        }
+        if (repoIdentity && manifest.repositoryId !== repoIdentity.repositoryId) {
+          if (!reasons.includes('repository_mismatch')) {
+            reasons.push('repository_mismatch')
+          }
+          reasons.push('manifest_invalid')
+        }
       } else {
         if (rawBytes.length < 28) {
           reasons.push('manifest_invalid')
@@ -245,13 +379,21 @@ export function inspectRecoveryPointStatus(
         ) {
           reasons.push('manifest_invalid')
         }
+        if (
+          manifest &&
+          options?.expectedRepositoryId &&
+          manifest.repositoryId !== options.expectedRepositoryId &&
+          !reasons.includes('repository_mismatch')
+        ) {
+          reasons.push('repository_mismatch')
+        }
       }
     } catch {
       reasons.push('manifest_invalid')
     }
   }
 
-  const manifestChecksumChecked = completeMarker !== null && existsSync(manifestPath)
+  const manifestChecksumChecked = completeMarker !== null && manifestPath !== null
   let objectsChecked = false
   if (manifest) {
     objectsChecked = true
@@ -260,8 +402,24 @@ export function inspectRecoveryPointStatus(
       const lower = chunk.objectId.toLowerCase()
       if (seenObjectIds.has(lower)) continue
       seenObjectIds.add(lower)
-      const objPath = join(backupRepoDir, BACKUP_OBJECTS_DIR, lower.slice(0, 2), `${lower}.pvchunk`)
-      if (!existsSync(objPath)) {
+      let objPath: string | null
+      try {
+        objPath = assertContainedBackupReadPath(
+          canonicalRepoDir,
+          [BACKUP_OBJECTS_DIR, lower.slice(0, 2), `${lower}.pvchunk`],
+          'file',
+          { allowMissing: true }
+        )
+      } catch (err) {
+        if (err instanceof BackupContainmentError) {
+          if (!reasons.includes('containment_violation')) {
+            reasons.push('containment_violation')
+          }
+          continue
+        }
+        throw err
+      }
+      if (!objPath) {
         if (!reasons.includes('missing_object')) {
           reasons.push('missing_object')
         }
@@ -284,7 +442,7 @@ export function inspectRecoveryPointStatus(
     isComplete,
     integrityStatus,
     checked: {
-      completionMarker: existsSync(completePath),
+      completionMarker: completePath !== null,
       manifestChecksum: manifestChecksumChecked,
       objectPresenceAndSizes: objectsChecked
     },
@@ -484,13 +642,23 @@ async function processFileInChunks(
   }
 }
 
-async function sha256StreamFile(filePath: string): Promise<{ sha256: string; byteSize: number }> {
+function checkStagingVerifyAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) {
+    throw new BackupSnapshotError('backup_cancelled', 'Backup staging verification cancelled')
+  }
+}
+
+async function sha256StreamFile(
+  filePath: string,
+  signal?: AbortSignal
+): Promise<{ sha256: string; byteSize: number }> {
   const hash = createHash('sha256')
   const handle = await open(filePath, 'r')
   let total = 0
   try {
     const buf = Buffer.allocUnsafe(64 * 1024)
     while (true) {
+      checkStagingVerifyAborted(signal)
       const { bytesRead } = await handle.read(buf, 0, buf.length, null)
       if (bytesRead <= 0) break
       hash.update(bytesRead === buf.length ? buf : buf.subarray(0, bytesRead))
@@ -506,8 +674,10 @@ async function assertStagedFileMatches(
   filePath: string,
   expectedByteSize: number,
   expectedSha256: string,
-  label: string
+  label: string,
+  signal?: AbortSignal
 ): Promise<void> {
+  checkStagingVerifyAborted(signal)
   if (!existsSync(filePath)) {
     throw new BackupSnapshotError(
       'backup_staging_error',
@@ -521,7 +691,7 @@ async function assertStagedFileMatches(
       `Staged ${label} size mismatch: expected ${expectedByteSize}, got ${st.size}`
     )
   }
-  const actual = await sha256StreamFile(filePath)
+  const actual = await sha256StreamFile(filePath, signal)
   if (actual.sha256.toLowerCase() !== expectedSha256.toLowerCase()) {
     throw new BackupSnapshotError('backup_staging_error', `Staged ${label} SHA-256 mismatch`)
   }
@@ -534,11 +704,13 @@ export interface VerifyCapturedStagingOptions {
   readonly userDataDir: string
   readonly sourceRoots: readonly string[]
   readonly vaultRoots: readonly string[]
+  readonly signal?: AbortSignal
 }
 
 export async function verifyCapturedStagingIntegrity(
   options: VerifyCapturedStagingOptions
 ): Promise<CaptureConsistentBackupSnapshotResult> {
+  checkStagingVerifyAborted(options.signal)
   const canonicalStagingDir = validateBackupStagingDir({
     stagingDir: options.stagingDir,
     userDataDir: options.userDataDir,
@@ -576,9 +748,11 @@ export async function verifyCapturedStagingIntegrity(
     stagedCatalogPath,
     sm.catalog.byteSize,
     sm.catalog.sha256,
-    'vault-catalog.sqlite'
+    'vault-catalog.sqlite',
+    options.signal
   )
 
+  checkStagingVerifyAborted(options.signal)
   let db: DatabaseSync | null = null
   try {
     db = new DatabaseSync(stagedCatalogPath, { readOnly: true, timeout: 5000 })
@@ -616,13 +790,15 @@ export async function verifyCapturedStagingIntegrity(
       join(canonicalStagingDir, sm.annotations.ownerMarkerRelativePath),
       sm.annotations.ownerMarkerByteSize,
       sm.annotations.ownerMarkerSha256,
-      '.pv_annotations_owner'
+      '.pv_annotations_owner',
+      options.signal
     )
     await assertStagedFileMatches(
       join(canonicalStagingDir, sm.annotations.journalRelativePath),
       sm.annotations.journalByteSize,
       sm.annotations.journalSha256,
-      'review-journal.jsonl'
+      'review-journal.jsonl',
+      options.signal
     )
   }
 
@@ -631,20 +807,23 @@ export async function verifyCapturedStagingIntegrity(
       join(canonicalStagingDir, sm.vault.identityRelativePath),
       sm.vault.identityByteSize,
       sm.vault.identitySha256,
-      'vault.json'
+      'vault.json',
+      options.signal
     )
     for (const copy of sm.vault.copies) {
       await assertStagedFileMatches(
         join(canonicalStagingDir, copy.stagedManifestRelativePath),
         copy.manifestByteSize,
         copy.manifestSha256,
-        `staged manifest (${copy.sourceManifestRelativePath})`
+        `staged manifest (${copy.sourceManifestRelativePath})`,
+        options.signal
       )
       await assertStagedFileMatches(
         join(sm.vault.sourceVaultPath, copy.sourcePayloadRelativePath),
         copy.byteSize,
         copy.sha256,
-        `source vault payload (${copy.sourcePayloadRelativePath})`
+        `source vault payload (${copy.sourcePayloadRelativePath})`,
+        options.signal
       )
     }
   }
@@ -679,6 +858,9 @@ export async function runBackupWithTransport(
   options: RunBackupWithTransportOptions,
   hooks?: LocalBackupTestHooks
 ): Promise<RunLocalBackupResult> {
+  if (options.signal?.aborted) {
+    throw new BackupSnapshotError('backup_cancelled', 'Backup cancelled')
+  }
   const stagingDir = join(options.userDataDir, '.backup-staging', options.jobId)
   const captured = await captureConsistentBackupSnapshot({
     jobId: options.jobId,
@@ -695,6 +877,9 @@ export async function runBackupWithTransport(
   })
 
   await hooks?.onAfterSnapshotCapture?.(options.snapshotId)
+  if (options.signal?.aborted) {
+    throw new BackupSnapshotError('backup_cancelled', 'Backup cancelled')
+  }
 
   return executeTransferFromStaging(options, options.transport, captured, false)
 }
@@ -732,8 +917,10 @@ async function executeTransferFromStaging(
   captured: CaptureConsistentBackupSnapshotResult,
   isResume: boolean
 ): Promise<RunLocalBackupResult> {
-  await transport.ensureRepositoryLayout()
+  // Validate encryption / unlock recovery key BEFORE creating objects/ or snapshots/ directories so
+  // pausing on recovery_secret_required leaves a clean destination folder without orphaned layout dirs.
   let repoIdentity = await transport.readRepositoryIdentity()
+  const needsIdentityWrite = !repoIdentity
   let codec: BackupObjectCodec
   if (!repoIdentity) {
     const requestedMode: BackupEncryptionMode =
@@ -779,7 +966,6 @@ async function executeTransferFromStaging(
         encryption: null
       }
     }
-    await transport.writeRepositoryIdentity(repoIdentity, options.signal)
   } else if (repoIdentity.encryptionMode === 'aes-256-gcm-v1') {
     if (options.encryptionMode && options.encryptionMode !== 'aes-256-gcm-v1') {
       throw new BackupSnapshotError(
@@ -826,6 +1012,22 @@ async function executeTransferFromStaging(
         `Repository encryptionMode "${repoIdentity.encryptionMode}" does not match codec "${codec.encryptionMode}"`
       )
     }
+  }
+
+  if (options.signal?.aborted) {
+    throw new BackupSnapshotError('backup_cancelled', 'Backup cancelled')
+  }
+
+  if (needsIdentityWrite) {
+    try {
+      await transport.ensureRepositoryLayout()
+      await transport.writeRepositoryIdentity(repoIdentity, options.signal)
+    } catch (err) {
+      await transport.rollbackEmptyRepositoryLayout?.()
+      throw err
+    }
+  } else {
+    await transport.ensureRepositoryLayout()
   }
 
   options.onRepositoryResolved?.(repoIdentity.repositoryId)
@@ -1000,12 +1202,16 @@ async function executeTransferFromStaging(
   await transport.removeSnapshotInProgress(options.snapshotId)
   await transport.cleanupTempDir()
 
-  // Clean up local staging only after terminal completion
-  try {
-    rmSync(captured.canonicalStagingDir, { recursive: true, force: true })
-  } catch {
-    // best-effort staging cleanup
-  }
+  // Clean up local staging only after terminal completion via centralized safe cleanup
+  const cleanupResult = safeCleanupJobStagingDir({
+    userDataDir: options.userDataDir,
+    jobId: options.jobId,
+    expectedSnapshotId: options.snapshotId,
+    recordedStagingDir: captured.canonicalStagingDir,
+    sourceRoots: options.sourceRoots,
+    vaultRoots: options.vaultRoots
+  })
+  options.onCleanupDiagnostic?.(cleanupResult)
 
   return {
     repositoryId: repoIdentity.repositoryId,

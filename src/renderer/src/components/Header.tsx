@@ -1,4 +1,4 @@
-import { Check, Menu, Moon, MoreHorizontal, Search, Sun, X } from 'lucide-react'
+import { Check, Copy, Images, Menu, Moon, MoreHorizontal, Search, Sun, X } from 'lucide-react'
 import {
   useEffect,
   useRef,
@@ -10,6 +10,7 @@ import {
 import type { BridgeState } from '../hooks/useVaultApi'
 import type { ThemeMode } from '../hooks/useTheme'
 import type { NavigationTab } from '../../../shared/validation/ipc-schemas'
+import { SearchByPhotoButton } from './SearchByPhotoButton'
 
 interface HeaderProps {
   searchQuery: string
@@ -17,9 +18,15 @@ interface HeaderProps {
   onSearchSubmit?: (query: string) => void
   onClearSearch?: () => void
   hasActiveUnifiedSearch?: boolean
+  onPickPhotoFromComputer?: () => void
+  onOpenLibraryPhotoPicker?: () => void
   searchInputRef?: RefObject<HTMLInputElement | null>
   state: BridgeState
   currentTab?: NavigationTab
+  isDuplicateReviewOpen?: boolean
+  onOpenReviewDuplicates?: () => void
+  onOpenReviewBursts?: () => void
+  appMenuBtnRef?: RefObject<HTMLButtonElement | null>
   isNavOpen?: boolean
   onToggleNav?: () => void
   navToggleRef?: RefObject<HTMLButtonElement | null>
@@ -36,7 +43,7 @@ function statusLabel(state: BridgeState): string {
     case 'ready':
       return state.vaultStatus.sourceCount === 0
         ? 'No sources connected'
-        : `${state.vaultStatus.itemCount} items`
+        : `${state.vaultStatus.itemCount} items in library`
   }
 }
 
@@ -46,9 +53,15 @@ export function Header({
   onSearchSubmit,
   onClearSearch,
   hasActiveUnifiedSearch = false,
+  onPickPhotoFromComputer,
+  onOpenLibraryPhotoPicker,
   searchInputRef,
   state,
   currentTab,
+  isDuplicateReviewOpen = false,
+  onOpenReviewDuplicates,
+  onOpenReviewBursts,
+  appMenuBtnRef: externalAppMenuBtnRef,
   isNavOpen = false,
   onToggleNav,
   navToggleRef,
@@ -59,10 +72,24 @@ export function Header({
   const resolvedInputRef = searchInputRef ?? internalInputRef
   const [isAppMenuOpen, setIsAppMenuOpen] = useState(false)
   const appMenuWrapperRef = useRef<HTMLDivElement>(null)
-  const appMenuBtnRef = useRef<HTMLButtonElement>(null)
-  const hideGlobalSearch = currentTab === 'photos' || currentTab === 'documents'
+  const internalAppMenuBtnRef = useRef<HTMLButtonElement>(null)
+  const resolvedAppMenuBtnRef = externalAppMenuBtnRef ?? internalAppMenuBtnRef
+  const hideGlobalSearch =
+    currentTab === 'photos' || currentTab === 'documents' || isDuplicateReviewOpen
   const searchAvailable =
     state.phase === 'ready' && state.vaultStatus.sourceCount > 0 && !hideGlobalSearch
+  const showReviewDuplicatesAction =
+    state.phase === 'ready' &&
+    state.vaultStatus.sourceCount > 0 &&
+    !isDuplicateReviewOpen &&
+    currentTab === 'all' &&
+    Boolean(onOpenReviewDuplicates)
+  const showReviewBurstsAction =
+    state.phase === 'ready' &&
+    state.vaultStatus.sourceCount > 0 &&
+    !isDuplicateReviewOpen &&
+    currentTab === 'photos' &&
+    Boolean(onOpenReviewBursts)
 
   useEffect(() => {
     if (!isAppMenuOpen) return
@@ -75,7 +102,7 @@ export function Header({
       if (event.key === 'Escape') {
         event.preventDefault()
         setIsAppMenuOpen(false)
-        appMenuBtnRef.current?.focus()
+        resolvedAppMenuBtnRef.current?.focus()
       }
     }
     document.addEventListener('mousedown', handlePointerDown)
@@ -84,7 +111,38 @@ export function Header({
       document.removeEventListener('mousedown', handlePointerDown)
       document.removeEventListener('keydown', handleDocumentKeyDown)
     }
+  }, [isAppMenuOpen, resolvedAppMenuBtnRef])
+
+  useEffect(() => {
+    if (!isAppMenuOpen) return
+    const firstItem = appMenuWrapperRef.current?.querySelector<HTMLButtonElement>(
+      '#app-appearance-menu [role="menuitem"], #app-appearance-menu [role="menuitemradio"]'
+    )
+    firstItem?.focus()
   }, [isAppMenuOpen])
+
+  const handleMenuKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    const menuItems = Array.from(
+      e.currentTarget.querySelectorAll<HTMLButtonElement>(
+        '[role="menuitem"], [role="menuitemradio"]'
+      )
+    )
+    if (menuItems.length === 0) return
+    const idx = menuItems.indexOf(document.activeElement as HTMLButtonElement)
+    if (e.key === 'ArrowDown') {
+      e.preventDefault()
+      menuItems[(idx + 1) % menuItems.length]?.focus()
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault()
+      menuItems[(idx - 1 + menuItems.length) % menuItems.length]?.focus()
+    } else if (e.key === 'Home') {
+      e.preventDefault()
+      menuItems[0]?.focus()
+    } else if (e.key === 'End') {
+      e.preventDefault()
+      menuItems[menuItems.length - 1]?.focus()
+    }
+  }
 
   const triggerSubmit = () => {
     if (!searchAvailable) return
@@ -157,6 +215,14 @@ export function Header({
                 <X size={15} aria-hidden="true" />
               </button>
             )}
+            {onPickPhotoFromComputer && onOpenLibraryPhotoPicker && (
+              <SearchByPhotoButton
+                disabled={!searchAvailable}
+                onPickFromComputer={onPickPhotoFromComputer}
+                onPickFromLibrary={onOpenLibraryPhotoPicker}
+                testId="search-with-photo-btn"
+              />
+            )}
             <span id="search-help" className="visually-hidden">
               {searchAvailable
                 ? 'Press Enter to search across photos and documents.'
@@ -168,13 +234,15 @@ export function Header({
 
       <div className="top-status">
         <span className="status-badge">
-          <span className={`status-dot ${state.phase}`} aria-hidden="true" />
+          {state.phase !== 'ready' && (
+            <span className={`status-dot ${state.phase}`} aria-hidden="true" />
+          )}
           <span>{statusLabel(state)}</span>
         </span>
 
         <div ref={appMenuWrapperRef} className="app-menu-wrapper">
           <button
-            ref={appMenuBtnRef}
+            ref={resolvedAppMenuBtnRef}
             type="button"
             className="app-menu-trigger-btn"
             data-testid="app-menu-btn"
@@ -183,6 +251,12 @@ export function Header({
             aria-expanded={isAppMenuOpen}
             aria-controls="app-appearance-menu"
             onClick={() => setIsAppMenuOpen((prev) => !prev)}
+            onKeyDown={(e) => {
+              if (e.key === 'ArrowDown') {
+                e.preventDefault()
+                setIsAppMenuOpen(true)
+              }
+            }}
           >
             <MoreHorizontal size={16} aria-hidden="true" />
           </button>
@@ -194,7 +268,48 @@ export function Header({
               data-testid="app-menu"
               role="menu"
               aria-label="App menu"
+              onKeyDown={handleMenuKeyDown}
             >
+              {showReviewDuplicatesAction && (
+                <>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    data-testid="menu-review-duplicates"
+                    className="app-menu-item"
+                    onClick={() => {
+                      setIsAppMenuOpen(false)
+                      onOpenReviewDuplicates?.()
+                    }}
+                  >
+                    <span className="app-menu-item-label">
+                      <Copy size={15} aria-hidden="true" />
+                      <span>Review duplicates</span>
+                    </span>
+                  </button>
+                  <div className="app-menu-divider" role="separator" />
+                </>
+              )}
+              {showReviewBurstsAction && (
+                <>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    data-testid="menu-review-bursts"
+                    className="app-menu-item"
+                    onClick={() => {
+                      setIsAppMenuOpen(false)
+                      onOpenReviewBursts?.()
+                    }}
+                  >
+                    <span className="app-menu-item-label">
+                      <Images size={15} aria-hidden="true" />
+                      <span>Review bursts and similar photos</span>
+                    </span>
+                  </button>
+                  <div className="app-menu-divider" role="separator" />
+                </>
+              )}
               <div className="app-menu-section-title" role="presentation">
                 Appearance
               </div>

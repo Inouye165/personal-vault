@@ -19,6 +19,7 @@ export type BackupSnapshotErrorCode =
   | 'recovery_secret_required'
   | 'wrong_recovery_secret'
   | 'daily_budget_exhausted'
+  | 'snapshot_id_invalid'
   | 'backup_cancelled'
 
 export type BackupRestoreErrorCode =
@@ -41,6 +42,8 @@ export type BackupRestoreErrorCode =
   | 'restore_incomplete'
   | 'restore_cancelled'
   | 'restore_cleanup_refused'
+  | 'snapshot_id_invalid'
+  | 'repository_mismatch'
   | 'recovery_secret_required'
   | 'wrong_recovery_secret'
 

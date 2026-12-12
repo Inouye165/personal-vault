@@ -321,3 +321,65 @@ Status: **Complete through Stage 8D. Ron accepted the Windows x64 baseline on No
 | Public release, public signing/SmartScreen, public Drive OAuth, macOS/Linux         | **Out of Scope**        | Personal Windows x64 is the accepted scope. Private local and Drive backup remain available.                                                                            |
 | Local auto-updater branch (`D:\organizer` commit `809b0b8`)                         | **Deferred**            | Manual installer upgrades are the personal Windows baseline. The updater remains a future improvement.                                                                  |
 | Representative Windows photo trial and personal acceptance                          | **Accepted**            | Ron accepted `b6e608b` on November 24, 2026.                                                                                                                            |
+
+---
+
+## Audit Remediation Ledger — Batch A (`fix/batch-a-backup-integrity`)
+
+Remediated in `D:\workspace\pv-batch-a-backup-integrity` on branch `fix/batch-a-backup-integrity` (preserving earlier unmerged commits through `cb8932e` and adding Batch A integrity remediation, user-facing local backup encryption workflow, PR #23 triage closeout fixes, and disposable v20/v23 -> v24 catalog upgrade verification):
+
+- [x] **AUD-01 (HIGH — Validated & Remediated, `c0e3726`, `c1cfd34`)**: Replaced `cleanupStagingDirBestEffort` with strict app-owned staging containment, Windows junction/symlink chain rejection, owner-marker verification, and `(dev, ino)` two-pass bottom-up cleanup (`src/main/services/backup/staging-cleanup.ts`), plus matching containment checks in `restore.ts` (`cleanupInterruptedRestoreTarget`) and `catalog-recovery.ts` (`cleanupInterruptedCatalogRecoveryTarget`).
+- [x] **AUD-02 (HIGH — Validated & Remediated, `7111939`, `c1cfd34`)**: Established exclusive synchronous coordinator ownership (`activeOp`), atomic terminal-state immutability guards (`BackupRepository`), preparation cancellation/shutdown/updater-drain serialization (`BackupCoordinator`), and aborted snapshot claim cleanup (`LocalFsTransport.writeSnapshotInProgress`).
+- [x] **AUD-03 (HIGH — Validated & Remediated, `e8c22b6`, `c1cfd34`)**: Unified local and remote crash reconciliation onto encryption-aware manifest verification (`verifyLocalRecoveryPointWithManifest` / `verifyRemoteRecoveryPointWithManifest`), strict `encryptionMode` anti-downgrade enforcement, retryable `destination_access_denied` / `destination_unavailable` / recovery-key handling, and `LocalFsTransport.readSnapshotInProgressMarker` disconnect error propagation.
+- [x] **AUD-06 (MEDIUM — Validated & Remediated, `4154a72`, `c1cfd34`)**: Updated `BackupRestorePanel.tsx` to evaluate `pauseBackup`/`cancelBackup` `{ accepted, jobId }` responses against refreshed authoritative state, enforce per-job pending locks (`aria-busy`), prevent destination-switch/out-of-order response races, sync `activeJob`, and route IPC/technical errors behind `<details>`.
+- [x] **AUD-20 (Environmental Restriction — Confirmed Passing)**: Verified all 84 Windows symlink/junction/hardlink/containment tests across 8 files pass (`0` failures) in an unrestricted Windows host environment.
+- [x] **AUD-21 (Environmental Restriction — Confirmed Passing)**: Verified `npm run smoke:built` and `npm run smoke:unpacked` boot Electron (`45.2.3`) cleanly with exit `0` outside the prior audit's restricted sandbox.
+- [x] **Batch A Closeout — Local Backup Encryption UX & Triage Hardening (`0f2131b`, `cb26cdf`, `5798b6c`, `b517d45`)**: Added user-facing `"Protect my backup with a recovery key (Recommended)"` and informed unencrypted setup in `BackupRestorePanel.tsx`, `inspectLocalBackupDestination` repo detection & compatibility guards, recovery key creation/confirmation/safe-storage acknowledgement, `restoreSnapshotManuallyPickedRef`, first-backup capture rollback cleanup (`R1-H1`), Drive read error propagation (`R1-H2`), `listRecoveryPoints` encrypted spoofed `snapshot.json` ignore (`R1-M1`), bounded single-pass DOCX preview zip extraction (`R2-HIGH-1`), `DocumentGalleryPreviewCoordinator` worker/shutdown/budget hardening (`R2-HIGH-2`), off-main query photo decode (`R2-HIGH-3`), `'not_prepared'`/truncated exception classification fixes (`R2-HIGH-4`) and `'unsupported'` photos support (`R2-HIGH-5`), UI concurrency/stale-guard fixes in `SimilarPhotosResultsView`/`usePhotos`, `useScanSearchPreparation`, `document-search-setup.ts`/`useDocuments`/`DocumentsPanel`, and `useSimilarityReview` (`R4-HIGH-1`..`R4-HIGH-8`), and CI/verifier fixes (`verify-electron-backup-restore.mjs` `encRestoreProfileDir`, `verify-electron-doc-classify-ui.mjs`, offline PNG fixture in `search-by-photo.test.ts`).
+- [x] **AUD-22 (Backup Safety Portions — `edc19e1`, `8f5ce25`, `bee0d91`)**: Centralized browser-safe `BackupSnapshotIdSchema` (`src/shared/validation/backup-snapshot-id.ts`) across preload/IPC/main/transport boundaries without leaking `node:path` into sandboxed preload; enforced canonical symlink/junction & dangling-link read/write/claim containment across `containment.ts`, `transport.ts`, `engine.ts`, and `restore.ts`; enforced `expectedRepositoryId` binding across listing, verification, crash reconciliation, restore, and `BackupRestorePanel.tsx` multi-destination tracking (`getConfiguredDestinationMatchKey`); and wrapped malformed `repository.json`/marker/manifest JSON/Zod failures in `configureDestination`, `cleanupInterruptedRestoreTarget`, `listRecoveryPoints`, `readSnapshotCompleteMarker`, and remote metadata readers without overwriting ambiguous repositories.
+- [x] **AUD-24 & OCR/BGE Test Restoration (`0bbdee5`, `4d9a5bd`, `e657407`, `bee0d91`)**:
+  - `verify:photos`: Fixed real product flex-height regression (`.origin-view-preserve--fill` in `App.tsx` / `index.css`) preventing `.photos-grid-container` from scrolling past Page 0 (`camera_raw.cr2` placement verified deterministically across 3 consecutive runs, plus new ordering/containment tests).
+  - `verify:metadata`: Established exact 67-item fixture composition (52 Canon incl. 1 duplicate pair, 4 Sony, 3 PNG, 2 WebP, 1 disguised PNG, 1 mod-date-only, 1 HEIC, 1 CR2, 1 corrupt, 1 mutable) and resolved `AutoMetadataExtractionScheduler` racing ahead of Phase 1 (`PV_DISABLE_AUTO_METADATA='1'`) + `.photo-card-details-btn` selector (3 consecutive passing runs).
+  - `verify:photo-review`: Updated verifier to exercise both `.photo-card-open-btn` lightbox (`.focus()` restoration on Escape) and `.photo-card-details-btn` details/review actions across Phase 6 restart persistence.
+  - `verify:documents-setup`: Confirmed `Read scanned pages` intentionally defaults `false` (~35 MB base, ~39 MB opt-in) and `'Picture-only matches are unavailable'` copy; updated assertions to verify pre/post-toggle disclosures.
+  - `verify:ocr-ui` & optional OCR/BGE unit tests: Restored pinned `tessdata_fast_eng@65727574` and `bge-small-en-v1.5` local caches in gitignored `spikes/` after independent SHA-256 verification against `document-model-manifests.ts`, updated `.photo-card-details-btn` selector & default `dist/win-unpacked` target in `scripts/verify-electron-ocr-ui.mjs`, and eliminated all 6 optional Vitest skips.
+
+---
+
+## Remaining Audit Backlog (Batches B–F)
+
+Track remaining audit and independent PR #23 review findings below without expanding Batch A scope:
+
+### Batch B — Large-Library Scalability, Pagination & Exceptions
+
+- [ ] **AUD-04**: Eliminate full-library `document_semantic_tracks` loading (`document-semantic-repository.ts` `.all()` and main-thread SHA-256 IPC work) in search exceptions handling.
+- [ ] **AUD-05**: Add bounded exception pagination and stale-response cancellation guards in the Search Exceptions UI/hook path.
+- [ ] **AUD-07**: Large-library scalability verification; address connected-component burst clustering truncation across 100-pair paginated batches (`database.ts` `similarity` clustering) and idle worker release in `DocumentClassificationCoordinator`.
+
+### Batch C — Recovery Secret Lifecycle, Security & Containment Hardening
+
+- [ ] **AUD-08 — Recovery Secret Lifecycle**:
+  - `BackupCoordinator.secretCache` (`src/main/services/backup/coordinator.ts`) currently holds per-destination recovery secret strings across `completed`, `cancelled`, and `failed` terminal jobs in memory until `shutdown()`, `recovery_secret_required` / `wrong_recovery_secret`, or explicit overwrite; clear or tightly scope cached secrets when terminal jobs complete/cancel, zero `Buffer.from(recoverySecret, 'utf8')` inside `deriveKek()` (`src/main/services/backup/codec.ts`) right after `crypto.scrypt` completes, and minimize plaintext JS string lifetime across `engine.ts` / `restore.ts` / renderer inputs (renderer `cb26cdf` already clears `restoreRecoverySecret` on destination/snapshot switch and unmount).
+- [ ] **AUD-09**: Security policy and threat-model documentation closeout.
+- [ ] **AUD-10**: Dependency security review (`npm audit` and lockfile hygiene).
+- [ ] **AUD-22 (Remaining Non-Backup Items from PR #23 Reviewer 1/3 MEDIUM)**: Check `searchByPhoto` vault-copy fallback when originals are offline, truncate raw payloads in `google-drive-transport.ts` `mapHttpError`, and align `openDocument`/`PhotoItem` schemas with `.strict()` boundaries. (Backup snapshot ID validation, read/write containment, `expectedRepositoryId` binding, and malformed backup metadata portions moved to Batch A as resolved.)
+
+### Batch D — Accessibility & UX Polish
+
+- [ ] **AUD-11**: Backup progress accessibility improvements.
+- [ ] **AUD-12**: Accessible button names across icon-only and card actions.
+- [ ] **AUD-13**: Asynchronous accessibility announcements (`aria-live`) across long-running panels.
+- [ ] **AUD-14**: Malformed or technical explanation text refinement.
+- [ ] **AUD-23 (PR #23 Reviewer 4 MEDIUM)**: Distinguish offline existing encrypted repos from aborted initial backup repos (`hasExistingJobForDest`), fix `SimilarityReviewPanel` filtered cluster count banner, stabilize `onVaultOrImportUpdated` prop identity & focus return, handle paused-on-tab-switch auto-resume in `useUnifiedSearch`, return focus cleanly in `LibraryPhotoPickerModal` / `SearchByPhotoButton`, and harmonize remaining `"recovery secret"` / `"Backup Repository Folder"` terminology in `BackupRestorePanel.tsx`.
+
+### Batch E — Modularity & Refactoring
+
+- [ ] **AUD-15**: Break up oversized React components (`PhotosPanel.tsx`, `DocumentsPanel.tsx`, `BackupRestorePanel.tsx`).
+- [ ] **AUD-16**: Break up oversized database and IPC modules (`database.ts`, `handlers.ts`, `preload/index.ts`, `ipc-schemas.ts`).
+
+### Batch F — Documentation, Tooling & Baseline Maintenance
+
+- [ ] **AUD-17**: Remaining documentation consistency & stale stage note cleanup.
+- [ ] **AUD-18**: Resolve pre-existing React hook dependency warning in `src/renderer/src/App.tsx:155:6` (`react-hooks/exhaustive-deps` on `unifiedSearch`).
+- [ ] **AUD-19**: Normalize repository-wide Prettier CRLF/LF baseline formatting (487 baseline files flagged by bare `npm run format:check` without `--end-of-line auto`).
+- [x] **AUD-24 (Moved to Batch A — Resolved)**: Legacy E2E verifier scripts (`verify-electron-documents-setup.mjs`, `verify-electron-photo-review.mjs`, `verify-electron-metadata.mjs`, `verify-electron-photos.mjs`) and `App.tsx`/`index.css` Photos scroll containment resolved above.
+- [ ] **AUD-25 (Platform Behavior Clarification)**: Confirm Windows `.pdf` action in `DocumentGalleryPreviewCoordinator` (`Open in LibreOffice Draw` vs `shell.openPath` fallback).

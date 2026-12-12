@@ -1,14 +1,14 @@
 import { FolderLock } from 'lucide-react'
 import type { NavigationTab } from '../../../shared/validation/ipc-schemas'
-import { viewLabel } from '../views'
 import { ScanJobsPanel, type ScanJobsPanelProps } from './ScanJobsPanel'
 
 export interface EmptyStateProps {
   readonly currentTab: NavigationTab
   readonly scanJobsProps?: ScanJobsPanelProps
+  readonly queuedSearchMessage?: string | null
 }
 
-export function EmptyState({ currentTab, scanJobsProps }: EmptyStateProps) {
+export function EmptyState({ currentTab, scanJobsProps, queuedSearchMessage }: EmptyStateProps) {
   return (
     <section className="empty-state-container" aria-labelledby="empty-state-heading">
       <div className="empty-state-card">
@@ -16,20 +16,29 @@ export function EmptyState({ currentTab, scanJobsProps }: EmptyStateProps) {
           <FolderLock size={24} />
         </div>
         <h2 id="empty-state-heading" className="empty-title">
-          No sources connected
+          {currentTab === 'documents' ? 'No documents yet' : 'Add folders to your library'}
         </h2>
         <p className="empty-description">
-          The {viewLabel(currentTab)} view is empty because no sources are connected.
+          {currentTab === 'documents'
+            ? 'Choose a folder with PDFs, receipts, or other documents.'
+            : 'Choose the folders with photos and documents you want to find in Personal Vault.'}
         </p>
-        <p className="empty-note">
-          Your original files are only ever read; they are never modified or deleted by cataloging.
-        </p>
+        {(!scanJobsProps || (scanJobsProps.selectedRoots.length === 0 && !scanJobsProps.job)) && (
+          <p className="empty-note">Scanning leaves your original files as they are.</p>
+        )}
 
         {scanJobsProps && (
           <div className="empty-state-scan-section">
             <ScanJobsPanel
               {...scanJobsProps}
-              selectButtonLabel={currentTab === 'photos' ? 'Add photos' : undefined}
+              queuedSearchMessage={queuedSearchMessage}
+              selectButtonLabel={
+                currentTab === 'photos'
+                  ? 'Add photos'
+                  : currentTab === 'documents'
+                    ? 'Choose folders'
+                    : undefined
+              }
             />
           </div>
         )}

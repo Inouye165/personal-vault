@@ -1190,14 +1190,21 @@ describe('BackupRestorePanel — Redesigned everyday view', () => {
     const prestart = await screen.findByTestId('backup-prestart-summary')
     expect(prestart).toHaveTextContent('D:\\Backups\\PV')
     expect(screen.getByTestId('backup-prestart-files')).toHaveTextContent(
-      /0 vault files \(catalog only\)/i
+      /0 files included \(catalog only\)/i
     )
     expect(screen.getByTestId('backup-prestart-files')).toHaveTextContent(
-      /4 scanned-only files excluded/i
+      /4 library files are outside vault storage \(excluded\)/i
     )
     expect(screen.getByTestId('backup-prestart-size')).toHaveTextContent(/257\.0 KiB/i)
     expect(screen.getByTestId('backup-prestart-catalog-only-warning')).toHaveTextContent(
-      /Catalog-only backup/i
+      /Only files copied into vault storage are backed up/i
+    )
+    expect(screen.getByTestId('backup-prestart-catalog-only-warning')).not.toHaveTextContent(
+      /Open Review/i
+    )
+    expect(screen.getByRole('button', { name: /Add files to backup/i })).toHaveClass('btn-primary')
+    expect(screen.getByRole('button', { name: /Back up catalog only/i })).toHaveClass(
+      'btn-secondary'
     )
 
     unmount()
@@ -1207,12 +1214,11 @@ describe('BackupRestorePanel — Redesigned everyday view', () => {
 
     await screen.findByTestId('backup-prestart-summary')
     expect(screen.getByTestId('backup-prestart-destination')).toHaveTextContent('D:\\Backups\\PV')
-    expect(screen.getByTestId('backup-prestart-files')).toHaveTextContent(/3 vault files/i)
-    expect(screen.getByTestId('backup-prestart-files')).toHaveTextContent(
-      /1 scanned-only file excluded/i
-    )
+    expect(screen.getByTestId('backup-prestart-files')).toHaveTextContent(/3 files included/i)
+    expect(screen.getByTestId('backup-prestart-files')).toHaveTextContent(/1 file still excluded/i)
     expect(screen.getByTestId('backup-prestart-size')).toHaveTextContent(/3\.50 MiB/i)
     expect(screen.queryByTestId('backup-prestart-catalog-only-warning')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Back up now/i })).toHaveClass('btn-primary')
   })
 
   it('browses folders on C: and D:, remembers selected destination across restart, and prefers a newer external destination', async () => {
@@ -1343,5 +1349,365 @@ describe('BackupRestorePanel — Redesigned everyday view', () => {
     await waitFor(() => {
       expect(screen.getByTestId('backup-prestart-destination')).toHaveTextContent('E:\\BackupE')
     })
+  })
+
+  it('suggests E:\\Personal Vault Backup when picking a nonempty drive root, creates only on confirmation, and puts raw errors under Details', async () => {
+    const configureBackupDestination = vi.fn().mockResolvedValue({
+      ...baseDest,
+      id: 'dest-e',
+      name: 'Local Backup Folder',
+      targetPath: 'E:\\Personal Vault Backup'
+    })
+    const selectBackupDirectory = vi
+      .fn()
+      .mockResolvedValueOnce({ canceled: false, directoryPath: 'E:\\' })
+      .mockResolvedValueOnce({ canceled: false, directoryPath: 'F:\\' })
+
+    const inspectLocalBackupDestination = vi
+      .fn()
+      .mockResolvedValueOnce({
+        status: 'suggest_subfolder',
+        resolvedPath: 'E:\\',
+        isDriveRoot: true,
+        message: 'Backups should be kept in a dedicated folder rather than at the root of E:\\.',
+        nextSteps: 'Confirm to create and use this folder, or choose another folder.',
+        suggestedPath: 'E:\\Personal Vault Backup',
+        suggestedKind: 'new_folder',
+        conflictPath: null,
+        existingRepository: null,
+        rawError: null
+      })
+      .mockResolvedValueOnce({
+        status: 'read_only',
+        resolvedPath: 'F:\\',
+        isDriveRoot: true,
+        message: 'This drive or folder is read-only.',
+        nextSteps:
+          'Unlock the drive or switch off write protection, or choose another writable folder.',
+        suggestedPath: null,
+        suggestedKind: null,
+        conflictPath: null,
+        existingRepository: null,
+        rawError: 'EROFS: read-only file system, access F:\\'
+      })
+
+    Object.defineProperty(window, 'api', {
+      configurable: true,
+      writable: true,
+      value: {
+        listBackupDestinations: vi.fn().mockResolvedValue([]),
+        listBackupJobs: vi.fn().mockResolvedValue({ items: [], total: 0, limit: 20, offset: 0 }),
+        getActiveBackupJob: vi.fn().mockResolvedValue(null),
+        getBackupSummary: vi.fn().mockResolvedValue({
+          hasActiveVault: false,
+          activeVaultName: null,
+          activeVaultPath: null,
+          vaultFileCount: 0,
+          vaultLogicalBytes: 0,
+          catalogedFileCount: 0,
+          excludedScannedOnlyCount: 0,
+          catalogApproxBytes: 1024,
+          annotationsApproxBytes: 0,
+          estimatedTotalBytes: 1024,
+          isCatalogOnly: true
+        }),
+        selectBackupDirectory,
+        inspectLocalBackupDestination,
+        configureBackupDestination,
+        listRecoveryPoints: vi.fn().mockResolvedValue({
+          backupRepoDir: 'E:\\Personal Vault Backup',
+          repositoryId: 'repo-e',
+          recoveryPoints: []
+        }),
+        onBackupProgress: vi.fn().mockReturnValue(() => {})
+      }
+    })
+
+    render(<BackupRestorePanel />)
+    await screen.findByText(/Set up a backup destination/i)
+
+    // Pick E:\ -> shows suggestion without calling configureBackupDestination yet
+    fireEvent.click(screen.getAllByRole('button', { name: /Browse…/i })[0]!)
+    const suggestedCard = await screen.findByTestId('backup-suggested-folder-card')
+    expect(suggestedCard).toHaveTextContent('E:\\Personal Vault Backup')
+    expect(configureBackupDestination).not.toHaveBeenCalled()
+
+    // Click "Choose another folder" -> picks F:\ (read-only) -> shows plain guidance and raw error under Details
+    fireEvent.click(screen.getByRole('button', { name: /Choose another folder/i }))
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent(/read-only/i)
+    expect(alert).toHaveTextContent(/Details/i)
+    expect(alert).toHaveTextContent('EROFS: read-only file system, access F:\\')
+
+    // Now pick E:\ again and click "Use this folder" -> creates and saves E:\Personal Vault Backup
+    selectBackupDirectory.mockResolvedValueOnce({ canceled: false, directoryPath: 'E:\\' })
+    inspectLocalBackupDestination.mockResolvedValueOnce({
+      status: 'suggest_subfolder',
+      resolvedPath: 'E:\\',
+      isDriveRoot: true,
+      message: 'Backups should be kept in a dedicated folder rather than at the root of E:\\.',
+      nextSteps: 'Confirm to create and use this folder, or choose another folder.',
+      suggestedPath: 'E:\\Personal Vault Backup',
+      suggestedKind: 'new_folder',
+      conflictPath: null,
+      existingRepository: null,
+      rawError: null
+    })
+    fireEvent.click(screen.getAllByRole('button', { name: /Browse…/i })[0]!)
+    await screen.findByTestId('backup-suggested-folder-card')
+    fireEvent.click(screen.getByRole('button', { name: /Use this folder/i }))
+
+    await waitFor(() => {
+      expect(configureBackupDestination).toHaveBeenCalledWith(
+        expect.objectContaining({
+          targetPath: 'E:\\Personal Vault Backup',
+          createDirectory: true
+        })
+      )
+    })
+  })
+
+  it('makes Add files to backup primary when 75 browsable files exist with 0 in vault, guides copying, and refreshes counts on return', async () => {
+    let summary = {
+      hasActiveVault: false,
+      activeVaultName: null as string | null,
+      activeVaultPath: null as string | null,
+      vaultFileCount: 0,
+      vaultLogicalBytes: 0,
+      catalogedFileCount: 75,
+      excludedScannedOnlyCount: 75,
+      catalogApproxBytes: 128 * 1024,
+      annotationsApproxBytes: 1024,
+      estimatedTotalBytes: 129 * 1024,
+      isCatalogOnly: true
+    }
+
+    let importListener: ((evt: unknown) => void) | null = null
+    Object.defineProperty(window, 'api', {
+      configurable: true,
+      writable: true,
+      value: {
+        listBackupDestinations: vi.fn().mockResolvedValue([baseDest]),
+        listBackupJobs: vi.fn().mockResolvedValue({ items: [], total: 0, limit: 20, offset: 0 }),
+        getActiveBackupJob: vi.fn().mockResolvedValue(null),
+        getBackupSummary: vi.fn().mockImplementation(async () => summary),
+        listRecoveryPoints: vi.fn().mockResolvedValue({
+          backupRepoDir: baseDest.targetPath,
+          repositoryId: 'repo-1',
+          recoveryPoints: []
+        }),
+        onBackupProgress: vi.fn().mockReturnValue(() => {}),
+        getActiveVault: vi.fn().mockResolvedValue({
+          vault: {
+            vaultId: 'v-1',
+            vaultPath: 'D:\\MyVault',
+            name: 'My Vault',
+            createdAtMs: 1000
+          }
+        }),
+        getActiveImportJob: vi.fn().mockResolvedValue({ job: null }),
+        getLatestImportJob: vi.fn().mockResolvedValue({
+          job: {
+            id: 'imp-1',
+            vaultId: 'v-1',
+            status: 'completed',
+            totalFiles: 12,
+            totalBytes: 4096,
+            copiedFiles: 10,
+            copiedBytes: 3500,
+            verifiedFiles: 10,
+            failedFiles: 1,
+            startedAtMs: 1000,
+            completedAtMs: 2000,
+            errorMessage: null
+          }
+        }),
+        getImportCandidates: vi.fn().mockResolvedValue({
+          items: [
+            {
+              fileLocationId: 1,
+              fileName: 'photo1.jpg',
+              originalPath: 'C:\\Photos\\photo1.jpg',
+              category: 'photo',
+              byteSize: 2048,
+              vaultStatus: 'unimported'
+            }
+          ],
+          totalCount: 1
+        }),
+        onImportProgress: vi.fn().mockImplementation((cb: (evt: unknown) => void) => {
+          importListener = cb
+          return () => {}
+        })
+      }
+    })
+
+    render(<BackupRestorePanel />)
+
+    // 75 browsable files, 0 in vault -> Add files to backup is primary, Back up catalog only is secondary
+    const addBtn = await screen.findByRole('button', { name: /Add files to backup/i })
+    expect(addBtn).toHaveClass('btn-primary')
+    expect(screen.getByRole('button', { name: /Back up catalog only/i })).toHaveClass(
+      'btn-secondary'
+    )
+    expect(screen.getByTestId('backup-prestart-files')).toHaveTextContent(
+      /75 library files are outside vault storage \(excluded\)/i
+    )
+
+    // Click Add files to backup -> enters guided copy flow
+    fireEvent.click(addBtn)
+    await screen.findByTestId('backup-add-files-flow')
+
+    // Simulate import completion updating summary to 10 included, 65 still excluded
+    summary = {
+      hasActiveVault: true,
+      activeVaultName: 'My Vault',
+      activeVaultPath: 'D:\\MyVault',
+      vaultFileCount: 10,
+      vaultLogicalBytes: 5 * 1024 * 1024,
+      catalogedFileCount: 75,
+      excludedScannedOnlyCount: 65,
+      catalogApproxBytes: 128 * 1024,
+      annotationsApproxBytes: 1024,
+      estimatedTotalBytes: 5 * 1024 * 1024 + 129 * 1024,
+      isCatalogOnly: false
+    }
+
+    await act(async () => {
+      importListener?.({
+        jobId: 'imp-1',
+        vaultId: 'v-1',
+        status: 'completed',
+        phase: 'idle',
+        totalFiles: 12,
+        totalBytes: 4096,
+        copiedFiles: 10,
+        copiedBytes: 3500,
+        verifiedFiles: 10,
+        failedFiles: 1
+      })
+    })
+
+    // Return to Backup & Restore -> refreshed counts, Back up now is primary, skipped/failed surfaced
+    fireEvent.click(screen.getByRole('button', { name: /Back to Backup & Restore/i }))
+    await screen.findByTestId('backup-prestart-summary')
+    expect(screen.getByRole('button', { name: /Back up now/i })).toHaveClass('btn-primary')
+    expect(screen.getByTestId('backup-prestart-files')).toHaveTextContent(/10 files included/i)
+    expect(screen.getByTestId('backup-prestart-files')).toHaveTextContent(
+      /65 files still excluded/i
+    )
+    expect(screen.getByTestId('backup-vault-copy-outcome')).toHaveTextContent(
+      /Added 10 files to vault storage \(1 failed\) \(1 skipped\)/i
+    )
+  })
+
+  it('uses sensible destination name defaults, explains missing folders clearly, and hides raw IPC errors on restore/recover', async () => {
+    let savedDestinations: (typeof baseDest)[] = []
+    const configureBackupDestination = vi.fn().mockImplementation(async (req) => {
+      const created = {
+        ...baseDest,
+        id: 'dest-new',
+        name: req.name,
+        targetPath: req.targetPath
+      }
+      savedDestinations = [created]
+      return created
+    })
+    const inspectLocalBackupDestination = vi.fn().mockResolvedValue({
+      status: 'ready_empty',
+      inputPath: 'D:\\SafeBackup',
+      resolvedPath: 'D:\\SafeBackup',
+      suggestedPath: null,
+      message: 'This empty folder is ready for your backups.',
+      nextSteps: null,
+      existingRepository: null
+    })
+    const listRecoveryPoints = vi
+      .fn()
+      .mockRejectedValue(
+        new Error(
+          "Error invoking remote method 'backup:list-recovery-points': Error: ENOENT: no such file or directory"
+        )
+      )
+    const restoreRecoveryPoint = vi
+      .fn()
+      .mockRejectedValue(
+        new Error(
+          "Error invoking remote method 'backup:restore-recovery-point': Error: ENOENT: no such file or directory"
+        )
+      )
+    const recoverCatalogFromVault = vi
+      .fn()
+      .mockRejectedValue(
+        new Error(
+          "Error invoking remote method 'backup:recover-catalog-from-vault': Error: cannot find the path specified"
+        )
+      )
+
+    Object.assign(window, {
+      api: {
+        listBackupDestinations: vi.fn().mockImplementation(async () => savedDestinations),
+        listBackupJobs: vi.fn().mockResolvedValue({ items: [], total: 0, limit: 20, offset: 0 }),
+        getActiveBackupJob: vi.fn().mockResolvedValue(null),
+        onBackupProgress: vi.fn().mockReturnValue(() => {}),
+        selectBackupDirectory: vi.fn().mockResolvedValue({ canceled: true, directoryPath: null }),
+        configureBackupDestination,
+        inspectLocalBackupDestination,
+        listRecoveryPoints,
+        restoreRecoveryPoint,
+        recoverCatalogFromVault
+      }
+    })
+
+    render(<BackupRestorePanel />)
+
+    // Clicking Save destination with empty folder gives clear guidance on how to proceed
+    await screen.findByText(/Local folder or USB drive/i)
+    fireEvent.click(screen.getByRole('button', { name: /Save destination/i }))
+    expect(
+      await screen.findByText(/Choose a destination folder before saving/i)
+    ).toBeInTheDocument()
+
+    // Clearing Destination Name still saves cleanly using sensible default when folder is given
+    fireEvent.change(screen.getByLabelText(/Destination Name/i), { target: { value: '   ' } })
+    fireEvent.change(screen.getByLabelText(/Destination Folder/i), {
+      target: { value: 'D:\\SafeBackup' }
+    })
+    fireEvent.click(screen.getByRole('button', { name: /Save destination/i }))
+    await waitFor(() => {
+      expect(configureBackupDestination).toHaveBeenCalledWith(
+        expect.objectContaining({
+          name: 'Local Backup Folder',
+          targetPath: 'D:\\SafeBackup'
+        })
+      )
+    })
+
+    // Disconnected / ENOENT repo load formats cleanly without exposing raw remote-method error text
+    await waitFor(() => {
+      expect(
+        screen.getByText(/Backup destination is disconnected or unavailable/i)
+      ).toBeInTheDocument()
+    })
+    expect(screen.queryByText(/Error invoking remote method/i)).not.toBeInTheDocument()
+
+    // Recover catalog ENOENT error is formatted plainly with Technical details tucked away
+    fireEvent.change(screen.getByTestId('recover-vault-dir-input'), {
+      target: { value: 'Z:\\MissingVault' }
+    })
+    fireEvent.change(screen.getByTestId('recover-profile-dir-input'), {
+      target: { value: 'D:\\NewProfile' }
+    })
+    fireEvent.click(screen.getByTestId('recover-catalog-submit-btn'))
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent(/This drive or folder is unavailable/i)
+    })
+    const alertEl = screen.getByRole('alert')
+    const detailsEl = alertEl.querySelector('details')
+    expect(detailsEl).not.toBeNull()
+    expect(detailsEl?.open).toBe(false)
+    expect(alertEl.querySelector('div > div > div')).not.toHaveTextContent(
+      /Error invoking remote method/i
+    )
   })
 })

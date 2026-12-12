@@ -22,10 +22,75 @@ import {
   statSync
 } from 'node:fs'
 import { join, relative, resolve, sep } from 'node:path'
+import { access, lstat, realpath } from 'node:fs/promises'
 import type { CatalogDatabase } from '../catalog/database'
+import { isPathContainedInRoot, normalizePathForComparison } from '../hashing/path-security'
 import { assertPathContainedInVault } from '../vault/containment'
 
 const STREAM_CHUNK_BYTES = 64 * 1024
+
+/** Resolves a preview path without blocking Electron's main thread on a drive. */
+export async function resolveDocumentPreviewLocation(
+  catalog: CatalogDatabase,
+  locationId: number,
+  signal?: AbortSignal
+): Promise<ResolvedFileReadSuccess | null> {
+  const source = catalog.getLocationReadResolutionContext(locationId)
+  if (!source || signal?.aborted) return null
+  if (source.sourceKind === 'user') {
+    const available = await access(source.originalPath).then(
+      () => true,
+      () => false
+    )
+    if (signal?.aborted) return null
+    if (available) {
+      const location = resolveReadableFileLocation(catalog, locationId)
+      return location.ok && location.mode === 'source' ? location : null
+    }
+  }
+
+  const vault = catalog.getActiveVault()
+  const hash = source.activeHash?.toLowerCase()
+  if (!vault || !hash || !/^[a-f0-9]{64}$/.test(hash)) return null
+  const copy = catalog.getVaultCopy(vault.vaultId, hash, source.byteSize)
+  if (!copy) return null
+  const vaultRoot = resolve(vault.vaultPath)
+  const contentDir = join(vaultRoot, 'files', hash.slice(0, 2), hash)
+  const path = resolve(vaultRoot, copy.relativePath)
+  const entry = relative(contentDir, path)
+  if (!isPathContainedInRoot(contentDir, path) || !entry || entry.includes(sep)) return null
+
+  try {
+    if (
+      normalizePathForComparison(await realpath(vaultRoot)) !==
+      normalizePathForComparison(vaultRoot)
+    )
+      return null
+    let current = vaultRoot
+    for (const part of relative(vaultRoot, path).split(sep)) {
+      if (signal?.aborted) return null
+      current = join(current, part)
+      if ((await lstat(current)).isSymbolicLink()) return null
+    }
+    if (normalizePathForComparison(await realpath(path)) !== normalizePathForComparison(path))
+      return null
+    const info = await lstat(path)
+    if (signal?.aborted || !info.isFile() || info.size !== copy.byteSize) return null
+    return {
+      ok: true,
+      mode: 'vault_copy',
+      locationId,
+      filePath: path,
+      originalPath: source.originalPath,
+      expectedByteSize: copy.byteSize,
+      expectedMtimeMs: Number.isFinite(info.mtimeMs) ? info.mtimeMs : null,
+      expectedSha256: copy.sha256,
+      approvedRoots: [contentDir]
+    }
+  } catch {
+    return null
+  }
+}
 
 export type ResolvedFileReadSuccess = {
   readonly ok: true

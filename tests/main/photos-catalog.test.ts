@@ -136,4 +136,87 @@ describe('CatalogDatabase — Photo queries', () => {
       expect(page1.items[i]!.id).toBeGreaterThan(page1.items[i - 1]!.id)
     }
   })
+
+  it('orders missing capture dates, matching capture dates, and mixed JPG/RAW/HEIC types deterministically across pagination and reopen without inventing capture dates', () => {
+    const sourceRoot = 'C:\\photos_mixed_order'
+    catalog.registerSource(sourceRoot)
+
+    catalog.persistDiscoveryBatch(sourceRoot, [
+      {
+        originalPath: 'C:\\photos_mixed_order\\camera_raw.cr2',
+        fileName: 'camera_raw.cr2',
+        extension: '.cr2',
+        category: 'photo',
+        byteSize: 2048,
+        birthtimeMs: null,
+        mtimeMs: 1700000005000,
+        discoveredAtMs: 1700000010000
+      },
+      {
+        originalPath: 'C:\\photos_mixed_order\\img_heic.heic',
+        fileName: 'img_heic.heic',
+        extension: '.heic',
+        category: 'photo',
+        byteSize: 1500,
+        birthtimeMs: 1700000001000,
+        mtimeMs: 1700000001000,
+        discoveredAtMs: 1700000010000
+      },
+      {
+        originalPath: 'C:\\photos_mixed_order\\match_b.jpg',
+        fileName: 'match_b.jpg',
+        extension: '.jpg',
+        category: 'photo',
+        byteSize: 1200,
+        birthtimeMs: 1700000002000,
+        mtimeMs: 1700000002000,
+        discoveredAtMs: 1700000010000
+      },
+      {
+        originalPath: 'C:\\photos_mixed_order\\match_a.jpg',
+        fileName: 'match_a.jpg',
+        extension: '.jpg',
+        category: 'photo',
+        byteSize: 1200,
+        birthtimeMs: 1700000002000,
+        mtimeMs: 1700000002000,
+        discoveredAtMs: 1700000010000
+      },
+      {
+        originalPath: 'C:\\photos_mixed_order\\no_date.jpg',
+        fileName: 'no_date.jpg',
+        extension: '.jpg',
+        category: 'photo',
+        byteSize: 900,
+        birthtimeMs: null,
+        mtimeMs: 1700000003000,
+        discoveredAtMs: 1700000010000
+      }
+    ])
+
+    const all = catalog.queryFileLocations({ category: 'photo', offset: 0, limit: 10 })
+    expect(all.totalCount).toBe(5)
+    expect(all.items.map((item) => item.fileName)).toEqual([
+      'camera_raw.cr2',
+      'img_heic.heic',
+      'match_b.jpg',
+      'match_a.jpg',
+      'no_date.jpg'
+    ])
+    for (const item of all.items) {
+      expect(item.inferredCaptureTimeMs).toBeNull()
+    }
+
+    const slice1 = catalog.queryFileLocations({ category: 'photo', offset: 0, limit: 2 })
+    const slice2 = catalog.queryFileLocations({ category: 'photo', offset: 2, limit: 2 })
+    const slice3 = catalog.queryFileLocations({ category: 'photo', offset: 4, limit: 2 })
+    expect([...slice1.items, ...slice2.items, ...slice3.items].map((i) => i.id)).toEqual(
+      all.items.map((i) => i.id)
+    )
+
+    catalog.close()
+    catalog = CatalogDatabase.open({ catalogPath })
+    const afterReopen = catalog.queryFileLocations({ category: 'photo', offset: 0, limit: 10 })
+    expect(afterReopen.items.map((i) => i.fileName)).toEqual(all.items.map((i) => i.fileName))
+  })
 })

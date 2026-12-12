@@ -14,6 +14,8 @@ import {
   BackupGoogleDriveFolderSchema,
   BackupGoogleDriveListFoldersRequestSchema,
   BackupGoogleDriveListFoldersResponseSchema,
+  BackupInspectLocalDestinationRequestSchema,
+  BackupInspectLocalDestinationResponseSchema,
   BackupJobActionRequestSchema,
   BackupJobActionResponseSchema,
   BackupJobRecordSchema,
@@ -41,6 +43,8 @@ import {
   type BackupGoogleDriveFolderDto,
   type BackupGoogleDriveListFoldersRequest,
   type BackupGoogleDriveListFoldersResponse,
+  type BackupInspectLocalDestinationRequest,
+  type BackupInspectLocalDestinationResponse,
   type BackupJobActionResponse,
   type BackupJobRecordDto,
   type BackupListDestinationsRequest,
@@ -176,6 +180,9 @@ import {
   SemanticSearchResponseSchema,
   SemanticSearchCancelRequestSchema,
   SemanticSearchCancelResponseSchema,
+  PickQueryPhotoResponseSchema,
+  SearchByPhotoRequestSchema,
+  SearchByPhotoResponseSchema,
   MetadataAwarePhotoSearchRequestSchema,
   MetadataAwarePhotoSearchResponseSchema,
   SavedEventsListResponseSchema,
@@ -199,6 +206,10 @@ import {
   GetDocumentExtensionFacetsResponseSchema,
   GetDocumentPreviewRequestSchema,
   GetDocumentPreviewResponseSchema,
+  GetDocumentTileRequestSchema,
+  GetDocumentTileResponseSchema,
+  CancelDocumentTileRequestSchema,
+  CancelDocumentTileResponseSchema,
   ExtractSelectedDocumentsRequestSchema,
   StartDocumentExtractionRequestSchema,
   DocumentExtractionProgressSchema,
@@ -208,6 +219,7 @@ import {
   GetDocumentOcrPreviewRequestSchema,
   GetDocumentOcrPreviewResponseSchema,
   OcrSelectedDocumentsRequestSchema,
+  OpenDocumentResponseSchema,
   StartDocumentOcrRequestSchema,
   DocumentOcrProgressSchema,
   DocSemanticModelStatusSchema,
@@ -218,6 +230,8 @@ import {
   DocSemanticSearchResponseSchema,
   DocSemanticSearchCancelRequestSchema,
   DocSemanticSearchCancelResponseSchema,
+  DocumentSearchExceptionsRequestSchema,
+  DocumentSearchExceptionsResponseSchema,
   UnifiedSearchPhotosRequestSchema,
   UnifiedSearchPhotosResponseSchema,
   UnifiedSearchDocumentsRequestSchema,
@@ -322,6 +336,9 @@ import {
   type SemanticSearchResponse,
   type SemanticSearchCancelRequest,
   type SemanticSearchCancelResponse,
+  type PickQueryPhotoResponse,
+  type SearchByPhotoRequest,
+  type SearchByPhotoResponse,
   type MetadataAwarePhotoSearchRequest,
   type MetadataAwarePhotoSearchResponse,
   type SavedEventsListResponse,
@@ -344,6 +361,10 @@ import {
   type GetDocumentExtensionFacetsResponse,
   type GetDocumentPreviewRequest,
   type GetDocumentPreviewResponse,
+  type GetDocumentTileRequest,
+  type GetDocumentTileResponse,
+  type CancelDocumentTileRequest,
+  type CancelDocumentTileResponse,
   type ExtractSelectedDocumentsRequest,
   type StartDocumentExtractionRequest,
   type DocumentExtractionProgressDto,
@@ -353,6 +374,7 @@ import {
   type GetDocumentOcrPreviewRequest,
   type GetDocumentOcrPreviewResponse,
   type OcrSelectedDocumentsRequest,
+  type OpenDocumentResponse,
   type StartDocumentOcrRequest,
   type DocumentOcrProgressDto,
   type DocSemanticModelStatusDto,
@@ -362,6 +384,8 @@ import {
   type DocSemanticSearchRequest,
   type DocSemanticSearchResponseDto,
   type DocSemanticSearchCancelRequest,
+  type DocumentSearchExceptionsRequest,
+  type DocumentSearchExceptionsResponseDto,
   type UnifiedSearchPhotosRequest,
   type UnifiedSearchPhotosResponse,
   type UnifiedSearchDocumentsRequest,
@@ -1309,6 +1333,28 @@ const api: VaultApi = {
     return result.data
   },
 
+  async pickQueryPhoto(): Promise<PickQueryPhotoResponse> {
+    const raw = await ipcRenderer.invoke(IPC_CHANNELS.SEMANTIC_PICK_QUERY_PHOTO)
+    const result = validatePayload(PickQueryPhotoResponseSchema, raw)
+    if (!result.success) {
+      throw new Error(`Invalid pickQueryPhoto response from main: ${result.error}`)
+    }
+    return result.data
+  },
+
+  async searchByPhoto(request: SearchByPhotoRequest): Promise<SearchByPhotoResponse> {
+    const parsed = validatePayload(SearchByPhotoRequestSchema, request)
+    if (!parsed.success) {
+      throw new Error(`Invalid searchByPhoto request: ${parsed.error}`)
+    }
+    const raw = await ipcRenderer.invoke(IPC_CHANNELS.SEMANTIC_SEARCH_BY_PHOTO, parsed.data)
+    const result = validatePayload(SearchByPhotoResponseSchema, raw)
+    if (!result.success) {
+      throw new Error(`Invalid searchByPhoto response from main: ${result.error}`)
+    }
+    return result.data
+  },
+
   async searchPhotosMetadataAware(
     request: MetadataAwarePhotoSearchRequest
   ): Promise<MetadataAwarePhotoSearchResponse> {
@@ -1448,6 +1494,12 @@ const api: VaultApi = {
     return result.data
   },
 
+  async openDocument(request: GetDocumentDetailRequest): Promise<OpenDocumentResponse> {
+    const parsed = GetDocumentDetailRequestSchema.parse(request)
+    const raw: unknown = await ipcRenderer.invoke(IPC_CHANNELS.DOCUMENTS_OPEN, parsed)
+    return OpenDocumentResponseSchema.parse(raw)
+  },
+
   async getDocumentDetail(request: GetDocumentDetailRequest): Promise<GetDocumentDetailResponse> {
     const parsed = validatePayload(GetDocumentDetailRequestSchema, request)
     if (!parsed.success) {
@@ -1487,6 +1539,34 @@ const api: VaultApi = {
     const result = validatePayload(GetDocumentPreviewResponseSchema, raw)
     if (!result.success) {
       throw new Error(`Invalid getDocumentPreview response from main: ${result.error}`)
+    }
+    return result.data
+  },
+
+  async getDocumentTile(request: GetDocumentTileRequest): Promise<GetDocumentTileResponse> {
+    const parsed = validatePayload(GetDocumentTileRequestSchema, request)
+    if (!parsed.success) {
+      throw new Error(`Invalid getDocumentTile request: ${parsed.error}`)
+    }
+    const raw = await ipcRenderer.invoke(IPC_CHANNELS.DOCUMENTS_GET_TILE, parsed.data)
+    const result = validatePayload(GetDocumentTileResponseSchema, raw)
+    if (!result.success) {
+      throw new Error(`Invalid getDocumentTile response from main: ${result.error}`)
+    }
+    return result.data
+  },
+
+  async cancelDocumentTile(
+    request: CancelDocumentTileRequest
+  ): Promise<CancelDocumentTileResponse> {
+    const parsed = validatePayload(CancelDocumentTileRequestSchema, request)
+    if (!parsed.success) {
+      throw new Error(`Invalid cancelDocumentTile request: ${parsed.error}`)
+    }
+    const raw = await ipcRenderer.invoke(IPC_CHANNELS.DOCUMENTS_CANCEL_TILE, parsed.data)
+    const result = validatePayload(CancelDocumentTileResponseSchema, raw)
+    if (!result.success) {
+      throw new Error(`Invalid cancelDocumentTile response from main: ${result.error}`)
     }
     return result.data
   },
@@ -1766,6 +1846,19 @@ const api: VaultApi = {
     return result.data
   },
 
+  onDocSemanticModelStatus(callback: (status: DocSemanticModelStatusDto) => void): () => void {
+    const handler = (_event: Electron.IpcRendererEvent, rawPayload: unknown) => {
+      const result = validatePayload(DocSemanticModelStatusSchema, rawPayload)
+      if (result.success) {
+        callback(result.data)
+      }
+    }
+    ipcRenderer.on(IPC_CHANNELS.DOC_SEMANTIC_MODEL_STATUS_EVENT, handler)
+    return () => {
+      ipcRenderer.removeListener(IPC_CHANNELS.DOC_SEMANTIC_MODEL_STATUS_EVENT, handler)
+    }
+  },
+
   async indexSelectedDocuments(
     request: IndexSelectedDocumentsRequest
   ): Promise<DocumentSemanticProgressDto> {
@@ -1832,6 +1925,21 @@ const api: VaultApi = {
     return result.data
   },
 
+  onDocumentSemanticProgress(
+    callback: (progress: DocumentSemanticProgressDto) => void
+  ): () => void {
+    const handler = (_event: Electron.IpcRendererEvent, rawPayload: unknown) => {
+      const result = validatePayload(DocSemanticProgressSchema, rawPayload)
+      if (result.success) {
+        callback(result.data)
+      }
+    }
+    ipcRenderer.on(IPC_CHANNELS.DOC_SEMANTIC_INDEX_PROGRESS_EVENT, handler)
+    return () => {
+      ipcRenderer.removeListener(IPC_CHANNELS.DOC_SEMANTIC_INDEX_PROGRESS_EVENT, handler)
+    }
+  },
+
   async searchDocumentsSemantic(
     request: DocSemanticSearchRequest
   ): Promise<DocSemanticSearchResponseDto> {
@@ -1866,6 +1974,32 @@ const api: VaultApi = {
     const result = validatePayload(DocSemanticSearchCancelResponseSchema, raw)
     if (!result.success) {
       throw new Error(`Invalid cancelDocumentSemanticSearch response from main: ${result.error}`)
+    }
+    return result.data
+  },
+
+  async getDocumentSearchExceptions(
+    request?: DocumentSearchExceptionsRequest
+  ): Promise<DocumentSearchExceptionsResponseDto> {
+    if (request !== undefined) {
+      const parsed = validatePayload(DocumentSearchExceptionsRequestSchema, request)
+      if (!parsed.success) {
+        throw new Error(`Invalid getDocumentSearchExceptions request: ${parsed.error}`)
+      }
+      const raw = await ipcRenderer.invoke(
+        IPC_CHANNELS.DOCUMENTS_GET_SEARCH_EXCEPTIONS,
+        parsed.data
+      )
+      const result = validatePayload(DocumentSearchExceptionsResponseSchema, raw)
+      if (!result.success) {
+        throw new Error(`Invalid getDocumentSearchExceptions response from main: ${result.error}`)
+      }
+      return result.data
+    }
+    const raw = await ipcRenderer.invoke(IPC_CHANNELS.DOCUMENTS_GET_SEARCH_EXCEPTIONS)
+    const result = validatePayload(DocumentSearchExceptionsResponseSchema, raw)
+    if (!result.success) {
+      throw new Error(`Invalid getDocumentSearchExceptions response from main: ${result.error}`)
     }
     return result.data
   },
@@ -2179,6 +2313,21 @@ const api: VaultApi = {
     const result = validatePayload(BackupSelectDirectoryResponseSchema, raw)
     if (!result.success) {
       throw new Error(`Invalid selectBackupDirectory response from main: ${result.error}`)
+    }
+    return result.data
+  },
+
+  async inspectLocalBackupDestination(
+    request: BackupInspectLocalDestinationRequest
+  ): Promise<BackupInspectLocalDestinationResponse> {
+    const parsed = validatePayload(BackupInspectLocalDestinationRequestSchema, request)
+    if (!parsed.success) {
+      throw new Error(`Invalid inspectLocalBackupDestination request: ${parsed.error}`)
+    }
+    const raw = await ipcRenderer.invoke(IPC_CHANNELS.BACKUP_INSPECT_LOCAL_DESTINATION, parsed.data)
+    const result = validatePayload(BackupInspectLocalDestinationResponseSchema, raw)
+    if (!result.success) {
+      throw new Error(`Invalid inspectLocalBackupDestination response from main: ${result.error}`)
     }
     return result.data
   },

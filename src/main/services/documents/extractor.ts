@@ -15,6 +15,7 @@ import {
   inspectPdfPageForOcr,
   type PdfPageLike
 } from './ocr/pdf-page-policy'
+import { SUPPORTED_OCR_IMAGE_EXTENSIONS } from './ocr/types'
 import {
   DOCUMENT_EXTRACTION_LIMITS,
   DOCUMENT_EXTRACTION_RECIPE_VERSION,
@@ -63,7 +64,7 @@ function truncateText(
   }
 }
 
-function decodeTextBuffer(buffer: Buffer):
+export function decodeTextBuffer(buffer: Buffer):
   | {
       ok: true
       text: string
@@ -512,6 +513,18 @@ function extractDocxFromBuffer(
   const documentXmlChunks: Uint8Array[] = []
   let documentXmlBytes = 0
   let foundDocumentXml = false
+  let embeddedRasterImageCount = 0
+
+  const isDocxSupportedRasterMedia = (entryName: string): boolean => {
+    const normalized = entryName.replace(/\\/g, '/')
+    if (!/^word\/media\/[^/]+$/i.test(normalized)) {
+      return false
+    }
+    const dotIdx = normalized.lastIndexOf('.')
+    if (dotIdx < 0) return false
+    const ext = normalized.slice(dotIdx).toLowerCase()
+    return SUPPORTED_OCR_IMAGE_EXTENSIONS.has(ext)
+  }
 
   class ZipLimitExceededError extends Error {
     public constructor(message: string) {
@@ -527,6 +540,9 @@ function extractDocxFromBuffer(
         throw new ZipLimitExceededError(
           `DOCX archive entry count exceeded limit (${limits.maxZipEntries})`
         )
+      }
+      if (isDocxSupportedRasterMedia(file.name)) {
+        embeddedRasterImageCount += 1
       }
       const isDocumentXml = file.name === 'word/document.xml'
       if (!isDocumentXml) {
@@ -668,9 +684,13 @@ function extractDocxFromBuffer(
       status: 'no_text_ocr_required',
       text: null,
       pageCount: null,
+      ocrCandidatePageCount: embeddedRasterImageCount,
       truncated: false,
       truncationReason: null,
-      statusDetail: 'DOCX contains no extractable text',
+      statusDetail:
+        embeddedRasterImageCount > 0
+          ? `DOCX contains no extractable text (${embeddedRasterImageCount} embedded ${embeddedRasterImageCount === 1 ? 'image' : 'images'} eligible for OCR)`
+          : 'DOCX contains no extractable text',
       detectedEncoding: 'utf-8'
     })
   }
@@ -680,6 +700,7 @@ function extractDocxFromBuffer(
     status: truncated ? 'truncated' : 'extracted',
     text,
     pageCount: null,
+    ocrCandidatePageCount: embeddedRasterImageCount,
     truncated,
     truncationReason,
     statusDetail: truncated ? truncationReason : null,

@@ -71,14 +71,86 @@ describe('Stage 3 — Duplicate IPC Handlers and Sender Validation', () => {
     ).rejects.toThrow(/unauthorized/i)
   })
 
-  it('handles DUPLICATES_GET_GROUPS for trusted sender with valid Zod response', async () => {
+  it('handles DUPLICATES_GET_GROUPS for trusted sender with valid Zod response and distinguishes empty filter from empty library', async () => {
     const res = await invoke(IPC_CHANNELS.DUPLICATES_GET_GROUPS, trusted, { offset: 0, limit: 10 })
     expect(res).toEqual({
       items: [],
       totalCount: 0,
+      totalLibraryCount: 0,
+      unhashedFileCount: 0,
+      connectedRoots: [],
       offset: 0,
       limit: 10,
       hasMore: false
     })
+
+    const src = catalog.registerSource('D:/library')
+    const job = catalog.createScanJob({ roots: [src.rootPath] })
+    catalog.persistDiscoveryBatch(
+      src.rootPath,
+      [
+        {
+          originalPath: 'D:/library/one.jpg',
+          fileName: 'one.jpg',
+          extension: '.jpg',
+          category: 'photo',
+          byteSize: 512,
+          birthtimeMs: null,
+          mtimeMs: 1700000000000,
+          discoveredAtMs: 1700000001000
+        },
+        {
+          originalPath: 'D:/library/two.jpg',
+          fileName: 'two.jpg',
+          extension: '.jpg',
+          category: 'photo',
+          byteSize: 512,
+          birthtimeMs: null,
+          mtimeMs: 1700000000000,
+          discoveredAtMs: 1700000001000
+        },
+        {
+          originalPath: 'D:/library/unhashed.jpg',
+          fileName: 'unhashed.jpg',
+          extension: '.jpg',
+          category: 'photo',
+          byteSize: 256,
+          birthtimeMs: null,
+          mtimeMs: 1700000000000,
+          discoveredAtMs: 1700000001000
+        }
+      ],
+      job.id
+    )
+    const sha = 'b'.repeat(64)
+    catalog.recordHashObservation({
+      originalPath: 'D:/library/one.jpg',
+      sha256: sha,
+      observedByteSize: 512,
+      observedMtimeMs: 1700000000000,
+      hashedAtMs: 1700000002000
+    })
+    catalog.recordHashObservation({
+      originalPath: 'D:/library/two.jpg',
+      sha256: sha,
+      observedByteSize: 512,
+      observedMtimeMs: 1700000000000,
+      hashedAtMs: 1700000002000
+    })
+
+    const reviewedRes = (await invoke(IPC_CHANNELS.DUPLICATES_GET_GROUPS, trusted, {
+      offset: 0,
+      limit: 10,
+      filter: 'reviewed'
+    })) as {
+      totalCount: number
+      totalLibraryCount: number
+      unhashedFileCount: number
+      connectedRoots: string[]
+    }
+    expect(reviewedRes.totalCount).toBe(0)
+    expect(reviewedRes.totalLibraryCount).toBe(1)
+    expect(reviewedRes.unhashedFileCount).toBe(1)
+    expect(reviewedRes.connectedRoots).toEqual(['D:/library'])
   })
 })

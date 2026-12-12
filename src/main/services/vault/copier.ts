@@ -58,7 +58,11 @@ function getCanonicalPath(targetPath: string): string {
   }
 }
 
-export function validateVaultSeparation(vaultPath: string, sourceRoots: readonly string[]): void {
+export function validateVaultSeparation(
+  vaultPath: string,
+  sourceRoots: readonly string[],
+  backupTargets: readonly string[] = []
+): void {
   const canonicalVault = getCanonicalPath(vaultPath)
 
   for (const root of sourceRoots) {
@@ -68,6 +72,19 @@ export function validateVaultSeparation(vaultPath: string, sourceRoots: readonly
       isSameOrDescendantPath(canonicalSource, canonicalVault)
     ) {
       throw new VaultOverlapError(`Vault path "${vaultPath}" overlaps with source root "${root}"`)
+    }
+  }
+
+  for (const backupTarget of backupTargets) {
+    if (!backupTarget) continue
+    const canonicalBackup = getCanonicalPath(backupTarget)
+    if (
+      isSameOrDescendantPath(canonicalVault, canonicalBackup) ||
+      isSameOrDescendantPath(canonicalBackup, canonicalVault)
+    ) {
+      throw new VaultOverlapError(
+        `Vault storage "${vaultPath}" must be separate from backup destination "${backupTarget}"`
+      )
     }
   }
 }

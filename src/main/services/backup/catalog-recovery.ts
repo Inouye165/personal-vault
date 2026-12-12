@@ -48,6 +48,7 @@ import {
   CatalogRecoveryError,
   RecoveryIncompleteError
 } from './errors'
+import { findSymlinkOrJunctionInChain, safeRemoveContainedEntry } from './staging-cleanup'
 
 export const RECOVERY_IN_PROGRESS_MARKER = '.pv-recovery-in-progress.json'
 export const RECOVERY_COMPLETE_MARKER = '.pv-recovery-complete.json'
@@ -740,7 +741,11 @@ export async function recoverCatalogFromVaultManifests(
     })
 
     rmSync(inProgressMarkerPath, { force: true })
-    rmSync(tempDir, { recursive: true, force: true })
+    safeRemoveContainedEntry({
+      parentDir: canonicalTargetProfileDir,
+      entryName: RECOVERY_TEMP_DIR,
+      jobId: recoveryJobId
+    })
 
     return {
       recoveryJobId,
@@ -894,6 +899,13 @@ export async function cleanupInterruptedCatalogRecoveryTarget(params: {
   readonly targetProfileDir: string
   readonly expectedRecoveryJobId?: string
 }): Promise<void> {
+  const linkSegment = findSymlinkOrJunctionInChain(params.targetProfileDir)
+  if (linkSegment) {
+    throw new CatalogRecoveryError(
+      'recovery_cleanup_refused',
+      `Refusing cleanup: symbolic link or junction detected at "${linkSegment}"`
+    )
+  }
   if (!existsSync(params.targetProfileDir)) {
     throw new CatalogRecoveryError(
       'recovery_cleanup_refused',
@@ -953,16 +965,21 @@ export async function cleanupInterruptedCatalogRecoveryTarget(params: {
       areSameHardLinkedFile(stagedDbPath, publishedDbPath) &&
       (await hashFileSha256(publishedDbPath)) === marker.stagedCatalogSha256
 
-    const pathsToRemove = [
-      join(canonicalTarget, RECOVERY_TEMP_DIR),
-      join(canonicalTarget, RECOVERY_COMPLETE_MARKER),
-      ...(isOwnedPublishedDb ? [publishedDbPath] : []),
-      inProgressPath
+    const entriesToRemove = [
+      RECOVERY_TEMP_DIR,
+      RECOVERY_COMPLETE_MARKER,
+      ...(isOwnedPublishedDb ? ['vault-catalog.db'] : []),
+      RECOVERY_IN_PROGRESS_MARKER
     ]
 
-    for (const p of pathsToRemove) {
-      if (existsSync(p)) {
-        rmSync(p, { recursive: true, force: true })
+    for (const entryName of entriesToRemove) {
+      const res = safeRemoveContainedEntry({
+        parentDir: canonicalTarget,
+        entryName,
+        jobId: marker.recoveryJobId
+      })
+      if (res.status === 'refused' || res.status === 'failed') {
+        throw new CatalogRecoveryError('recovery_cleanup_refused', res.diagnostic)
       }
     }
   } finally {
