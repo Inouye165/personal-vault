@@ -21,10 +21,11 @@ import {
   accessSync,
   constants,
   existsSync,
+  lstatSync,
   mkdirSync,
   readdirSync,
   readFileSync,
-  rmSync,
+  realpathSync,
   statSync
 } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -71,6 +72,14 @@ import {
 } from './google-drive-transport'
 import { TransferRateLimiter } from './rate-limiter'
 import { verifyRecoveryPoint, verifyRemoteRecoveryPoint } from './restore'
+import {
+  BACKUP_STAGING_DIR_NAME,
+  BACKUP_STAGING_ROOT_OWNER_FILE,
+  findSymlinkOrJunctionInChain,
+  resolveExpectedJobStagingDir,
+  safeCleanupJobStagingDir,
+  type StagingCleanupResult
+} from './staging-cleanup'
 import type { CaptureConsistentBackupSnapshotResult } from './snapshot-capture'
 import {
   BACKUP_SNAPSHOT_COMPLETE_FILE,
@@ -106,6 +115,7 @@ export interface BackupCoordinatorOptions {
   readonly recoverySecret?: string
   readonly getRecoverySecret?: (dest: BackupDestinationRecord) => string | undefined
   readonly kdfParams?: BackupEncryptionKdfParams
+  readonly onCleanupDiagnostic?: (result: StagingCleanupResult) => void
 }
 
 export interface ConfigureBackupDestinationInput {
@@ -128,6 +138,7 @@ export interface StartBackupOptions {
 export interface BackupInitializeSummary {
   readonly interruptedCount: number
   readonly cleanedStagingDirs: readonly string[]
+  readonly refusedStagingDirs?: readonly string[]
 }
 
 export interface BackupSummary {
@@ -180,6 +191,8 @@ export class BackupCoordinator {
   private readonly recoverySecret?: string
   private readonly getRecoverySecret?: (dest: BackupDestinationRecord) => string | undefined
   private readonly kdfParams?: BackupEncryptionKdfParams
+  private readonly onCleanupDiagnostic?: (result: StagingCleanupResult) => void
+  private readonly cleanupDiagnostics: StagingCleanupResult[] = []
   private readonly secretCache = new Map<string, string>()
   private readonly events = new EventEmitter()
 
@@ -204,6 +217,7 @@ export class BackupCoordinator {
     this.recoverySecret = options.recoverySecret
     this.getRecoverySecret = options.getRecoverySecret
     this.kdfParams = options.kdfParams
+    this.onCleanupDiagnostic = options.onCleanupDiagnostic
 
     if (options.vaultImportCoordinator) {
       options.vaultImportCoordinator.setCaptureGuard(this.captureGuard)
@@ -214,55 +228,127 @@ export class BackupCoordinator {
     return this.captureGuard
   }
 
+  public getCleanupDiagnostics(): readonly StagingCleanupResult[] {
+    return [...this.cleanupDiagnostics]
+  }
+
+  private recordCleanupDiagnostic(result: StagingCleanupResult): void {
+    if (result.status === 'refused' || result.status === 'failed') {
+      this.cleanupDiagnostics.push(result)
+      if (this.cleanupDiagnostics.length > 100) {
+        this.cleanupDiagnostics.shift()
+      }
+      this.onCleanupDiagnostic?.(result)
+    }
+  }
+
   private getStagingRoot(): string {
-    return join(this.userDataDir, '.backup-staging')
+    return join(this.userDataDir, BACKUP_STAGING_DIR_NAME)
   }
 
   private getJobStagingDir(jobId: string): string {
-    return join(this.getStagingRoot(), jobId)
+    return resolveExpectedJobStagingDir(this.userDataDir, jobId)
   }
 
-  private cleanupStagingDirBestEffort(stagingDir: string | null): void {
-    if (!stagingDir) return
-    try {
-      if (existsSync(stagingDir)) {
-        rmSync(stagingDir, { recursive: true, force: true })
-      }
-    } catch {
-      // best-effort staging cleanup
-    }
+  private cleanupStagingDirSafe(params: {
+    readonly jobId: string
+    readonly snapshotId?: string | null
+    readonly recordedStagingDir?: string | null
+    readonly activeOrPreservedJobIds?: ReadonlySet<string>
+    readonly allowOrphanManifestWithoutJobIdMatch?: boolean
+  }): StagingCleanupResult {
+    const { sourceRoots, vaultRoots } = this.getSourceAndVaultRoots()
+    const result = safeCleanupJobStagingDir({
+      userDataDir: this.userDataDir,
+      jobId: params.jobId,
+      expectedSnapshotId: params.snapshotId,
+      recordedStagingDir: params.recordedStagingDir,
+      sourceRoots,
+      vaultRoots,
+      activeOrPreservedJobIds: params.activeOrPreservedJobIds,
+      allowOrphanManifestWithoutJobIdMatch: params.allowOrphanManifestWithoutJobIdMatch
+    })
+    this.recordCleanupDiagnostic(result)
+    return result
   }
 
   /**
    * Startup recovery:
    * - Transitions stale `capturing`/`running` jobs to `interrupted`.
    * - Preserves `.backup-staging/<jobId>/` for `paused` and `interrupted` jobs.
-   * - Deletes staging directories only for terminal/queued jobs or orphaned dirs.
+   * - Safely deletes staging directories only for terminal/queued jobs or orphaned dirs,
+   *   refusing symlinks, junctions, path escapes, or manifests owned by preserved jobs.
    */
   public initialize(): BackupInitializeSummary {
     const repo = this.catalog.getBackupRepository()
     const interruptedCount = repo.markRunningJobsAsInterrupted()
 
     const cleanedStagingDirs: string[] = []
+    const refusedStagingDirs: string[] = []
     const stagingRoot = this.getStagingRoot()
-    if (existsSync(stagingRoot)) {
-      for (const entry of readdirSync(stagingRoot, { withFileTypes: true })) {
-        if (!entry.isDirectory()) continue
-        const job = repo.getJob(entry.name)
-        if (job && (job.status === 'paused' || job.status === 'interrupted')) {
-          continue
-        }
-        const entryPath = join(stagingRoot, entry.name)
-        try {
-          rmSync(entryPath, { recursive: true, force: true })
-          cleanedStagingDirs.push(entry.name)
-        } catch {
-          // ignore best-effort cleanup error
+
+    if (!findSymlinkOrJunctionInChain(this.userDataDir)) {
+      const rootStat = lstatSync(stagingRoot, { throwIfNoEntry: false })
+      if (rootStat && !rootStat.isSymbolicLink() && rootStat.isDirectory()) {
+        const canonicalRoot = realpathSync(stagingRoot)
+        const preservedJobIds = new Set(
+          repo
+            .getResumableJobs()
+            .filter((j) => j.status === 'paused' || j.status === 'interrupted')
+            .map((j) => j.id)
+        )
+
+        for (const entry of readdirSync(canonicalRoot, { withFileTypes: true })) {
+          if (entry.name === BACKUP_STAGING_ROOT_OWNER_FILE) continue
+          const entryPath = join(canonicalRoot, entry.name)
+          const entryStat = lstatSync(entryPath, { throwIfNoEntry: false })
+          if (!entryStat) continue
+
+          if (entryStat.isSymbolicLink()) {
+            const refused: StagingCleanupResult = {
+              status: 'refused',
+              jobId: entry.name,
+              expectedPath: entryPath,
+              recordedPath: null,
+              reason: 'symlink_or_junction_rejected',
+              diagnostic: `Refused orphan staging cleanup: "${entryPath}" is a symbolic link or directory junction`
+            }
+            this.recordCleanupDiagnostic(refused)
+            refusedStagingDirs.push(entry.name)
+            continue
+          }
+
+          if (!entryStat.isDirectory()) continue
+
+          const job = repo.getJob(entry.name)
+          if (
+            job &&
+            (job.status === 'paused' ||
+              job.status === 'interrupted' ||
+              job.status === 'capturing' ||
+              job.status === 'running')
+          ) {
+            preservedJobIds.add(job.id)
+            continue
+          }
+
+          const res = this.cleanupStagingDirSafe({
+            jobId: entry.name,
+            snapshotId: job?.snapshotId ?? null,
+            recordedStagingDir: job?.stagingDir ?? null,
+            activeOrPreservedJobIds: preservedJobIds,
+            allowOrphanManifestWithoutJobIdMatch: job === null
+          })
+          if (res.status === 'cleaned') {
+            cleanedStagingDirs.push(entry.name)
+          } else if (res.status === 'refused' || res.status === 'failed') {
+            refusedStagingDirs.push(entry.name)
+          }
         }
       }
     }
 
-    return { interruptedCount, cleanedStagingDirs }
+    return { interruptedCount, cleanedStagingDirs, refusedStagingDirs }
   }
 
   public setUpdateInstallPending(pending: boolean): void {
@@ -814,7 +900,11 @@ export class BackupCoordinator {
       completedAtMs: completeMarker.completedAtMs
     })
 
-    this.cleanupStagingDirBestEffort(job.stagingDir ?? this.getJobStagingDir(job.id))
+    this.cleanupStagingDirSafe({
+      jobId: job.id,
+      snapshotId: job.snapshotId,
+      recordedStagingDir: job.stagingDir
+    })
     this.emitProgress(reconciled)
     return reconciled
   }
@@ -934,7 +1024,11 @@ export class BackupCoordinator {
           errorMessage: `Staging verification failed; abandoned for fresh snapshot: ${message}`,
           completedAtMs: Date.now()
         })
-        this.cleanupStagingDirBestEffort(stagingDir)
+        this.cleanupStagingDirSafe({
+          jobId: job.id,
+          snapshotId: job.snapshotId,
+          recordedStagingDir: job.stagingDir
+        })
 
         const newJobId = randomUUID()
         const newSnapshotId = options?.snapshotId ?? generateSnapshotId()
@@ -1108,7 +1202,11 @@ export class BackupCoordinator {
         return interrupted
       }
       if (intent === 'cancel') {
-        this.cleanupStagingDirBestEffort(initialJob.stagingDir)
+        this.cleanupStagingDirSafe({
+          jobId: initialJob.id,
+          snapshotId: initialJob.snapshotId,
+          recordedStagingDir: initialJob.stagingDir
+        })
         const cancelled = repo.updateJobState(initialJob.id, {
           status: 'cancelled',
           errorCode: 'backup_cancelled',
@@ -1173,7 +1271,11 @@ export class BackupCoordinator {
         return paused
       }
 
-      this.cleanupStagingDirBestEffort(initialJob.stagingDir)
+      this.cleanupStagingDirSafe({
+        jobId: initialJob.id,
+        snapshotId: initialJob.snapshotId,
+        recordedStagingDir: initialJob.stagingDir
+      })
       const failed = repo.updateJobState(initialJob.id, {
         status: 'failed',
         errorCode: classifiedCode,
@@ -1230,7 +1332,11 @@ export class BackupCoordinator {
         job.status === 'paused' ||
         job.status === 'interrupted')
     ) {
-      this.cleanupStagingDirBestEffort(job.stagingDir)
+      this.cleanupStagingDirSafe({
+        jobId: job.id,
+        snapshotId: job.snapshotId,
+        recordedStagingDir: job.stagingDir
+      })
       const cancelled = repo.updateJobState(job.id, {
         status: 'cancelled',
         pauseReason: null,

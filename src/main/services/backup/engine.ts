@@ -7,7 +7,7 @@
  */
 
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { existsSync, readFileSync, statSync } from 'node:fs'
 import { open } from 'node:fs/promises'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -33,6 +33,7 @@ import {
 import { Aes256GcmObjectCodec, PlaintextObjectCodec, type BackupObjectCodec } from './codec'
 import { validateBackupDestinationPath, validateBackupStagingDir } from './containment'
 import { BackupSnapshotError } from './errors'
+import { safeCleanupJobStagingDir } from './staging-cleanup'
 import { TransferRateLimiter } from './rate-limiter'
 import {
   captureConsistentBackupSnapshot,
@@ -1000,12 +1001,15 @@ async function executeTransferFromStaging(
   await transport.removeSnapshotInProgress(options.snapshotId)
   await transport.cleanupTempDir()
 
-  // Clean up local staging only after terminal completion
-  try {
-    rmSync(captured.canonicalStagingDir, { recursive: true, force: true })
-  } catch {
-    // best-effort staging cleanup
-  }
+  // Clean up local staging only after terminal completion via centralized safe cleanup
+  safeCleanupJobStagingDir({
+    userDataDir: options.userDataDir,
+    jobId: options.jobId,
+    expectedSnapshotId: options.snapshotId,
+    recordedStagingDir: captured.canonicalStagingDir,
+    sourceRoots: options.sourceRoots,
+    vaultRoots: options.vaultRoots
+  })
 
   return {
     repositoryId: repoIdentity.repositoryId,

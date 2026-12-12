@@ -12,14 +12,15 @@ import {
   closeSync,
   existsSync,
   fsyncSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   openSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   renameSync,
   rmSync,
-  statSync,
   unlinkSync,
   writeSync
 } from 'node:fs'
@@ -64,6 +65,7 @@ import {
   type RecoveryPointIntegrityStatus
 } from './engine'
 import { BackupRestoreError, BackupSnapshotError } from './errors'
+import { findSymlinkOrJunctionInChain, safeRemoveContainedEntry } from './staging-cleanup'
 import {
   BACKUP_OBJECTS_DIR,
   BACKUP_REPO_IDENTITY_FILE,
@@ -1223,8 +1225,12 @@ async function restoreRecoveryPointFromLoaded(
     if (existsSync(vaultInProgPath)) {
       unlinkSync(vaultInProgPath)
     }
-    if (vaultTempDir !== null && existsSync(vaultTempDir)) {
-      rmSync(vaultTempDir, { recursive: true, force: true })
+    if (vaultTempDir !== null) {
+      safeRemoveContainedEntry({
+        parentDir: targetVaultDir,
+        entryName: RESTORE_TEMP_DIR,
+        jobId: restoreJobId
+      })
     }
   }
 
@@ -1232,9 +1238,11 @@ async function restoreRecoveryPointFromLoaded(
   if (existsSync(profileInProgPath)) {
     unlinkSync(profileInProgPath)
   }
-  if (existsSync(profileTempDir)) {
-    rmSync(profileTempDir, { recursive: true, force: true })
-  }
+  safeRemoveContainedEntry({
+    parentDir: targetProfileDir,
+    entryName: RESTORE_TEMP_DIR,
+    jobId: restoreJobId
+  })
 
   return {
     restoreJobId,
@@ -1340,8 +1348,22 @@ export function inspectRestoredProfileStatus(
 }
 
 function tryReadInProgressMarker(dir: string): BackupRestoreInProgressMarkerV1 | null {
+  const linkSegment = findSymlinkOrJunctionInChain(dir)
+  if (linkSegment) {
+    throw new BackupRestoreError(
+      'restore_cleanup_refused',
+      `Refusing restore cleanup: symbolic link or junction detected at "${linkSegment}"`
+    )
+  }
   const markerPath = join(dir, RESTORE_IN_PROGRESS_FILE)
-  if (!existsSync(markerPath)) return null
+  const st = lstatSync(markerPath, { throwIfNoEntry: false })
+  if (!st) return null
+  if (st.isSymbolicLink() || !st.isFile()) {
+    throw new BackupRestoreError(
+      'restore_cleanup_refused',
+      `Refusing restore cleanup: "${markerPath}" is not a regular file`
+    )
+  }
   try {
     return BackupRestoreInProgressMarkerV1Schema.parse(JSON.parse(readFileSync(markerPath, 'utf8')))
   } catch (err) {
@@ -1380,11 +1402,21 @@ export function cleanupInterruptedRestoreTarget(options: CleanupInterruptedResto
     )
   }
 
+  const canonicalProfileDir = realpathSync(options.targetProfileDir)
+  const canonicalVaultDir =
+    options.targetVaultDir !== null && existsSync(options.targetVaultDir)
+      ? realpathSync(options.targetVaultDir)
+      : options.targetVaultDir
+        ? resolve(options.targetVaultDir)
+        : null
+
   if (
-    resolve(activeMarker.targetProfileDir) !== resolve(options.targetProfileDir) ||
-    (options.targetVaultDir !== null &&
+    normalizePathForLookup(activeMarker.targetProfileDir) !==
+      normalizePathForLookup(canonicalProfileDir) ||
+    (canonicalVaultDir !== null &&
       activeMarker.targetVaultDir !== null &&
-      resolve(activeMarker.targetVaultDir) !== resolve(options.targetVaultDir))
+      normalizePathForLookup(activeMarker.targetVaultDir) !==
+        normalizePathForLookup(canonicalVaultDir))
   ) {
     throw new BackupRestoreError(
       'restore_cleanup_refused',
@@ -1393,10 +1425,17 @@ export function cleanupInterruptedRestoreTarget(options: CleanupInterruptedResto
   }
 
   // Verify any .pv-restore-complete.json being removed belongs to this same restoreJobId
-  for (const dir of [options.targetProfileDir, options.targetVaultDir]) {
+  for (const dir of [canonicalProfileDir, canonicalVaultDir]) {
     if (!dir) continue
     const completePath = join(dir, RESTORE_COMPLETE_FILE)
-    if (existsSync(completePath)) {
+    const completeStat = lstatSync(completePath, { throwIfNoEntry: false })
+    if (completeStat) {
+      if (completeStat.isSymbolicLink() || !completeStat.isFile()) {
+        throw new BackupRestoreError(
+          'restore_cleanup_refused',
+          `Refusing restore cleanup: "${completePath}" is not a regular file`
+        )
+      }
       const parsed = BackupRestoreCompleteMarkerV1Schema.safeParse(
         JSON.parse(readFileSync(completePath, 'utf8'))
       )
@@ -1409,35 +1448,43 @@ export function cleanupInterruptedRestoreTarget(options: CleanupInterruptedResto
     }
   }
 
-  // Scoped cleanup: remove ONLY restore-owned files/directories
+  // Scoped cleanup: remove ONLY restore-owned regular files/directories, refusing any symlink or junction
   const profileOwnedEntries = [
     RESTORE_TEMP_DIR,
-    RESTORE_IN_PROGRESS_FILE,
-    RESTORE_COMPLETE_FILE,
     'vault-catalog.db',
     'vault-catalog.db-wal',
     'vault-catalog.db-shm',
-    'annotations'
+    'annotations',
+    RESTORE_COMPLETE_FILE,
+    RESTORE_IN_PROGRESS_FILE
   ]
   for (const rel of profileOwnedEntries) {
-    const p = join(options.targetProfileDir, rel)
-    if (existsSync(p) || statSync(p, { throwIfNoEntry: false })) {
-      rmSync(p, { recursive: true, force: true })
+    const res = safeRemoveContainedEntry({
+      parentDir: canonicalProfileDir,
+      entryName: rel,
+      jobId: activeMarker.restoreJobId
+    })
+    if (res.status === 'refused' || res.status === 'failed') {
+      throw new BackupRestoreError('restore_cleanup_refused', res.diagnostic)
     }
   }
 
-  if (options.targetVaultDir) {
+  if (canonicalVaultDir && existsSync(canonicalVaultDir)) {
     const vaultOwnedEntries = [
       RESTORE_TEMP_DIR,
-      RESTORE_IN_PROGRESS_FILE,
-      RESTORE_COMPLETE_FILE,
       'vault.json',
-      'files'
+      'files',
+      RESTORE_COMPLETE_FILE,
+      RESTORE_IN_PROGRESS_FILE
     ]
     for (const rel of vaultOwnedEntries) {
-      const p = join(options.targetVaultDir, rel)
-      if (existsSync(p) || statSync(p, { throwIfNoEntry: false })) {
-        rmSync(p, { recursive: true, force: true })
+      const res = safeRemoveContainedEntry({
+        parentDir: canonicalVaultDir,
+        entryName: rel,
+        jobId: activeMarker.restoreJobId
+      })
+      if (res.status === 'refused' || res.status === 'failed') {
+        throw new BackupRestoreError('restore_cleanup_refused', res.diagnostic)
       }
     }
   }

@@ -37,6 +37,7 @@ import { VaultManifestSchema } from '../vault/manifest-schema'
 import { resolveMainWorkerScriptPath } from '../worker-path'
 import { validateBackupStagingDir } from './containment'
 import { BackupSnapshotError } from './errors'
+import { ensureSafeStagingRootOwnerMarker } from './staging-cleanup'
 import type {
   BackupSnapshotWorkerData,
   BackupSnapshotWorkerMessage,
@@ -577,6 +578,7 @@ export async function captureConsistentBackupSnapshot(
     vaultRoots: options.vaultRoots
   })
 
+  ensureSafeStagingRootOwnerMarker(options.userDataDir)
   mkdirSync(canonicalStagingDir, { recursive: true })
   const stagingCatalogPath = join(canonicalStagingDir, 'vault-catalog.sqlite')
   if (
