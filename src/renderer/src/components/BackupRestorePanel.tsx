@@ -102,6 +102,17 @@ function getDestinationTargetKey(
   return trimmed ? `dir:${trimmed}` : ''
 }
 
+function getConfiguredDestinationMatchKey(
+  dest: Pick<BackupDestinationRecordDto, 'kind' | 'targetPath'> | null | undefined
+): string {
+  if (!dest) return ''
+  if (dest.kind === 'google_drive') {
+    return dest.targetPath ? `gdrive:${dest.targetPath.trim()}` : ''
+  }
+  const trimmed = dest.targetPath?.trim().replace(/[\\/]+$/, '') ?? ''
+  return trimmed ? `dir:${trimmed.toLowerCase()}` : ''
+}
+
 function formatBytes(bytes: number | null): string {
   if (bytes === null) return '—'
   if (bytes < 1024) return `${bytes} B`
@@ -655,12 +666,10 @@ export function BackupRestorePanel() {
   const contextSeqRef = useRef(0)
   const mountedRef = useRef(true)
   const destinationsRef = useRef(destinations)
-  const repoDirRef = useRef(repoDir)
 
   useEffect(() => {
     destinationsRef.current = destinations
-    repoDirRef.current = repoDir
-  }, [destinations, repoDir])
+  }, [destinations])
 
   const applyFormattedError = useCallback((err: unknown, fallback: string): void => {
     const formatted = formatBackupError(err, fallback)
@@ -709,11 +718,14 @@ export function BackupRestorePanel() {
         setRepoLoadError(null)
       }
       try {
+        const lookupKey = isDrive
+          ? targetKey
+          : trimmedDir
+            ? `dir:${trimmedDir.replace(/[\\/]+$/, '').toLowerCase()}`
+            : ''
         const expectedRepoId = !forRestoreOnly
           ? getTrustedExpectedRepositoryId(
-              destinationsRef.current.find(
-                (d) => getDestinationTargetKey(d, repoDirRef.current) === targetKey
-              )
+              destinationsRef.current.find((d) => getConfiguredDestinationMatchKey(d) === lookupKey)
             )
           : undefined
         const res = await window.api.listRecoveryPoints({

@@ -305,8 +305,7 @@ function launchElectron(userDataDir, port) {
   }
 
   if (mode === 'unpacked') {
-    const unpackedDir =
-      process.env.PV_UNPACKED_DIR || join(rootDir, 'dist-stage-7c-ui-verify', 'win-unpacked')
+    const unpackedDir = process.env.PV_UNPACKED_DIR || join(rootDir, 'dist', 'win-unpacked')
     const exePath = explicitExecutable || join(unpackedDir, 'Personal Vault.exe')
     if (!existsSync(exePath)) {
       throw new Error(`Unpacked executable not found at: ${exePath}`)

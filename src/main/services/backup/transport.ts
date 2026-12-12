@@ -143,6 +143,22 @@ export class LocalFsTransport implements BackupTransport {
     }
   }
 
+  private assertSafeObjectId(objectId: string): string {
+    if (!objectId || typeof objectId !== 'string' || !/^[0-9a-f]{64}$/i.test(objectId)) {
+      throw new BackupContainmentError(
+        'Backup object identifier must be a valid SHA-256 hex digest'
+      )
+    }
+    return objectId.toLowerCase()
+  }
+
+  private assertSafeContainedTarget(
+    relativeSegments: readonly string[],
+    expectedKind: 'file' | 'dir'
+  ): void {
+    this.resolveContainedPath(relativeSegments, expectedKind, { allowMissing: true })
+  }
+
   private resolveContainedRepoRoot(options?: { readonly allowMissing?: boolean }): string | null {
     const validated = resolveValidatedLocalBackupRepoDir(this.repositoryDir)
     if (!validated.exists) {
@@ -295,6 +311,8 @@ export class LocalFsTransport implements BackupTransport {
     signal?: AbortSignal
   ): Promise<void> {
     const validated = BackupRepositoryIdentityV1Schema.parse(identity)
+    this.assertSafeContainedTarget([BACKUP_TEMP_DIR], 'dir')
+    this.assertSafeContainedTarget([BACKUP_REPO_IDENTITY_FILE], 'file')
     const identityPath = join(this.repositoryDir, BACKUP_REPO_IDENTITY_FILE)
     const tempPath = join(this.getTempDir(), `repo_${randomUUID()}.tmp`)
     const bytes = Buffer.from(JSON.stringify(validated, null, 2), 'utf8')
@@ -312,7 +330,7 @@ export class LocalFsTransport implements BackupTransport {
   }
 
   public async statObject(objectId: string): Promise<{ exists: boolean; byteSize: number }> {
-    const lower = objectId.toLowerCase()
+    const lower = this.assertSafeObjectId(objectId)
     const containedObjPath = this.resolveContainedPath(
       [BACKUP_OBJECTS_DIR, lower.slice(0, 2), `${lower}.pvchunk`],
       'file',
@@ -330,13 +348,13 @@ export class LocalFsTransport implements BackupTransport {
   }
 
   public async readObject(objectId: string, signal?: AbortSignal): Promise<Buffer> {
-    const lower = objectId.toLowerCase()
+    const lower = this.assertSafeObjectId(objectId)
     const containedObjPath = this.resolveContainedPath(
       [BACKUP_OBJECTS_DIR, lower.slice(0, 2), `${lower}.pvchunk`],
       'file',
       { allowMissing: true }
     )
-    return this.readPacedFile(containedObjPath ?? this.getObjectPath(objectId), signal)
+    return this.readPacedFile(containedObjPath ?? this.getObjectPath(lower), signal)
   }
 
   public async writeObjectAtomic(
@@ -345,7 +363,12 @@ export class LocalFsTransport implements BackupTransport {
     jobId: string,
     options?: { readonly replaceIfCorrupt?: boolean; readonly signal?: AbortSignal }
   ): Promise<void> {
-    const lower = objectId.toLowerCase()
+    const lower = this.assertSafeObjectId(objectId)
+    this.assertSafeContainedTarget([BACKUP_TEMP_DIR], 'dir')
+    this.assertSafeContainedTarget(
+      [BACKUP_OBJECTS_DIR, lower.slice(0, 2), `${lower}.pvchunk`],
+      'file'
+    )
     const objPath = this.getObjectPath(lower)
     const objParent = join(this.repositoryDir, BACKUP_OBJECTS_DIR, lower.slice(0, 2))
     const tempPath = join(this.getTempDir(), `chunk_${jobId}_${lower}_${randomUUID()}.tmp`)
@@ -380,6 +403,8 @@ export class LocalFsTransport implements BackupTransport {
     if (signal?.aborted) {
       throw new BackupSnapshotError('backup_cancelled', 'Backup operation was cancelled')
     }
+    this.assertSafeSnapshotId(snapshotId)
+    this.assertSafeContainedTarget([BACKUP_SNAPSHOTS_DIR, snapshotId], 'dir')
     const snapDir = this.getSnapshotDir(snapshotId)
     const markerPath = join(snapDir, BACKUP_SNAPSHOT_IN_PROGRESS_FILE)
     let createdDir = false
@@ -411,22 +436,33 @@ export class LocalFsTransport implements BackupTransport {
     marker: BackupSnapshotInProgressMarkerV1,
     signal?: AbortSignal
   ): Promise<void> {
-    const snapDir = this.getSnapshotDir(snapshotId)
-    if (!existsSync(snapDir)) {
+    this.assertSafeSnapshotId(snapshotId)
+    const containedSnapDir = this.resolveContainedPath([BACKUP_SNAPSHOTS_DIR, snapshotId], 'dir', {
+      allowMissing: true
+    })
+    if (!containedSnapDir) {
       await this.writeSnapshotInProgress(snapshotId, marker, signal)
       return
     }
 
-    const completePath = join(snapDir, BACKUP_SNAPSHOT_COMPLETE_FILE)
-    if (existsSync(completePath)) {
+    const completePath = this.resolveContainedPath(
+      [BACKUP_SNAPSHOTS_DIR, snapshotId, BACKUP_SNAPSHOT_COMPLETE_FILE],
+      'file',
+      { allowMissing: true }
+    )
+    if (completePath) {
       throw new BackupSnapshotError(
         'destination_collision',
         `Cannot resume snapshot "${snapshotId}": complete.json already exists`
       )
     }
 
-    const markerPath = join(snapDir, BACKUP_SNAPSHOT_IN_PROGRESS_FILE)
-    if (!existsSync(markerPath)) {
+    const markerPath = this.resolveContainedPath(
+      [BACKUP_SNAPSHOTS_DIR, snapshotId, BACKUP_SNAPSHOT_IN_PROGRESS_FILE],
+      'file',
+      { allowMissing: true }
+    )
+    if (!markerPath) {
       throw new BackupSnapshotError(
         'destination_collision',
         `Cannot resume snapshot "${snapshotId}": missing ownership marker .pv-snapshot-in-progress.json`
@@ -442,7 +478,7 @@ export class LocalFsTransport implements BackupTransport {
       if (err instanceof BackupSnapshotError) throw err
       throw new BackupSnapshotError(
         'destination_collision',
-        `Cannot resume snapshot "${snapshotId}": invalid ownership marker (${err instanceof Error ? err.message : String(err)})`
+        `Cannot resume snapshot "${snapshotId}": invalid ownership marker`
       )
     }
 
@@ -459,9 +495,14 @@ export class LocalFsTransport implements BackupTransport {
   }
 
   public async removeSnapshotInProgress(snapshotId: string): Promise<void> {
-    const markerPath = join(this.getSnapshotDir(snapshotId), BACKUP_SNAPSHOT_IN_PROGRESS_FILE)
+    this.assertSafeSnapshotId(snapshotId)
+    const markerPath = this.resolveContainedPath(
+      [BACKUP_SNAPSHOTS_DIR, snapshotId, BACKUP_SNAPSHOT_IN_PROGRESS_FILE],
+      'file',
+      { allowMissing: true }
+    )
     try {
-      if (existsSync(markerPath)) {
+      if (markerPath) {
         unlinkSync(markerPath)
       }
     } catch (err) {
@@ -476,6 +517,9 @@ export class LocalFsTransport implements BackupTransport {
     signal?: AbortSignal,
     fileName = BACKUP_SNAPSHOT_MANIFEST_FILE
   ): Promise<void> {
+    this.assertSafeSnapshotId(snapshotId)
+    this.assertSafeContainedTarget([BACKUP_TEMP_DIR], 'dir')
+    this.assertSafeContainedTarget([BACKUP_SNAPSHOTS_DIR, snapshotId, fileName], 'file')
     const snapDir = this.getSnapshotDir(snapshotId)
     const manifestPath = join(snapDir, fileName)
     const tempPath = join(this.getTempDir(), `snap_${jobId}_${snapshotId}_${randomUUID()}.tmp`)
@@ -568,7 +612,14 @@ export class LocalFsTransport implements BackupTransport {
       return null
     }
     const bytes = await this.readPacedFile(containedCompletePath, signal)
-    return BackupSnapshotCompleteMarkerV1Schema.parse(JSON.parse(bytes.toString('utf8')))
+    try {
+      return BackupSnapshotCompleteMarkerV1Schema.parse(JSON.parse(bytes.toString('utf8')))
+    } catch {
+      throw new BackupSnapshotError(
+        'destination_corrupt',
+        'Snapshot completion metadata (complete.json) is damaged or unreadable.'
+      )
+    }
   }
 
   public async writeSnapshotCompleteMarker(
@@ -577,6 +628,12 @@ export class LocalFsTransport implements BackupTransport {
     signal?: AbortSignal
   ): Promise<void> {
     const validated = BackupSnapshotCompleteMarkerV1Schema.parse(marker)
+    this.assertSafeSnapshotId(snapshotId)
+    this.assertSafeContainedTarget([BACKUP_TEMP_DIR], 'dir')
+    this.assertSafeContainedTarget(
+      [BACKUP_SNAPSHOTS_DIR, snapshotId, BACKUP_SNAPSHOT_COMPLETE_FILE],
+      'file'
+    )
     const snapDir = this.getSnapshotDir(snapshotId)
     const completePath = join(snapDir, BACKUP_SNAPSHOT_COMPLETE_FILE)
     const tempPath = join(this.getTempDir(), `complete_${snapshotId}_${randomUUID()}.tmp`)

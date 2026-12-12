@@ -37,23 +37,40 @@ export interface ValidateBackupStagingDirParams {
   readonly vaultRoots: readonly string[]
 }
 
+function safeLstatForContainment(targetPath: string): ReturnType<typeof lstatSync> | undefined {
+  try {
+    return lstatSync(targetPath, { throwIfNoEntry: false })
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException | undefined)?.code
+    if (
+      isUncPath(targetPath) &&
+      (code === 'UNKNOWN' ||
+        code === 'ENOENT' ||
+        code === 'ENOTDIR' ||
+        code === 'EHOSTUNREACH' ||
+        code === 'ENETUNREACH')
+    ) {
+      return undefined
+    }
+    throw err
+  }
+}
+
 function assertNoSymlinkOrJunctionInChain(targetPath: string, label: string): void {
   let curr = resolve(targetPath)
   while (true) {
-    if (existsSync(curr)) {
-      let st
-      try {
-        st = lstatSync(curr)
-      } catch (err) {
-        throw new BackupContainmentError(
-          `Unable to inspect ${label} path segment "${curr}": ${(err as Error).message}`
-        )
-      }
-      if (st.isSymbolicLink()) {
-        throw new BackupContainmentError(
-          `Symbolic link or directory junction rejected in ${label}: "${curr}"`
-        )
-      }
+    let st: ReturnType<typeof lstatSync> | undefined
+    try {
+      st = safeLstatForContainment(curr)
+    } catch (err) {
+      throw new BackupContainmentError(
+        `Unable to inspect ${label} path segment "${curr}": ${(err as Error).message}`
+      )
+    }
+    if (st && st.isSymbolicLink()) {
+      throw new BackupContainmentError(
+        `Symbolic link or directory junction rejected in ${label}: "${curr}"`
+      )
     }
     const parent = dirname(curr)
     if (parent === curr) {
@@ -154,9 +171,9 @@ export function validateBackupDestinationPath(params: ValidateBackupDestinationP
 
   let canonicalDest: string
   let existingEntries: string[] | null = null
-  if (existsSync(resolvedDest)) {
-    const st = lstatSync(resolvedDest)
-    if (st.isSymbolicLink() || !st.isDirectory()) {
+  const destStat = safeLstatForContainment(resolvedDest)
+  if (destStat) {
+    if (destStat.isSymbolicLink() || !destStat.isDirectory()) {
       throw new BackupContainmentError('Backup destination path must be a regular directory')
     }
     canonicalDest = realpathSync(resolvedDest)
@@ -241,9 +258,9 @@ function validateIsolatedEmptyTargetDir(targetDir: string, label: string): strin
   const resolved = resolve(targetDir)
   assertNoSymlinkOrJunctionInChain(resolved, label)
 
-  if (existsSync(resolved)) {
-    const st = lstatSync(resolved)
-    if (st.isSymbolicLink() || !st.isDirectory()) {
+  const targetStat = safeLstatForContainment(resolved)
+  if (targetStat) {
+    if (targetStat.isSymbolicLink() || !targetStat.isDirectory()) {
       throw new BackupContainmentError(`${label} must be a regular directory`)
     }
     const canonical = realpathSync(resolved)
@@ -861,16 +878,13 @@ export function resolveValidatedLocalBackupRepoDir(
   const resolvedRepo = resolve(backupRepoDir)
   assertNoSymlinkOrJunctionInChain(resolvedRepo, 'backup repository directory')
 
-  let st: ReturnType<typeof lstatSync> | null = null
+  let st: ReturnType<typeof lstatSync> | undefined
   try {
-    st = lstatSync(resolvedRepo)
+    st = safeLstatForContainment(resolvedRepo)
   } catch (err) {
-    const code = (err as NodeJS.ErrnoException | undefined)?.code
-    if (code !== 'ENOENT' && code !== 'ENOTDIR') {
-      throw new BackupContainmentError(
-        `Cannot access backup repository directory: ${(err as Error).message}`
-      )
-    }
+    throw new BackupContainmentError(
+      `Cannot access backup repository directory: ${(err as Error).message}`
+    )
   }
 
   if (!st) {

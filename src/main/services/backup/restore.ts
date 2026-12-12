@@ -2054,7 +2054,18 @@ async function loadAndValidateRemoteRecoveryPointMetadata(
     )
   }
 
-  const repository = await transport.readRepositoryIdentity()
+  let repository: BackupRepositoryIdentityV1 | null
+  try {
+    repository = await transport.readRepositoryIdentity()
+  } catch (err) {
+    if (err instanceof BackupContainmentError || err instanceof BackupRestoreError) {
+      throw err
+    }
+    throw new BackupRestoreError(
+      'repository_invalid',
+      'Backup repository metadata (repository.json) is damaged or unreadable. Existing backup files were left untouched.'
+    )
+  }
   if (!repository) {
     throw new BackupRestoreError('repository_missing', 'Remote repository.json missing')
   }
@@ -2100,9 +2111,20 @@ async function loadAndValidateRemoteRecoveryPointMetadata(
     )
   }
 
-  const completeMarker = transport.readSnapshotCompleteMarker
-    ? await transport.readSnapshotCompleteMarker(snapshotId, options?.signal)
-    : null
+  let completeMarker: BackupSnapshotCompleteMarkerV1 | null = null
+  if (transport.readSnapshotCompleteMarker) {
+    try {
+      completeMarker = await transport.readSnapshotCompleteMarker(snapshotId, options?.signal)
+    } catch (err) {
+      if (err instanceof BackupContainmentError || err instanceof BackupRestoreError) {
+        throw err
+      }
+      throw new BackupRestoreError(
+        'recovery_point_incomplete',
+        `Remote recovery point "${snapshotId}" has damaged completion metadata.`
+      )
+    }
+  }
   if (!completeMarker) {
     throw new BackupRestoreError(
       'recovery_point_incomplete',
@@ -2159,10 +2181,10 @@ async function loadAndValidateRemoteRecoveryPointMetadata(
     manifest = BackupSnapshotManifestV1Schema.parse(
       JSON.parse(plaintextManifestBytes.toString('utf8'))
     )
-  } catch (err) {
+  } catch {
     throw new BackupRestoreError(
       'manifest_invalid',
-      `Invalid remote ${manifestFileName} for "${snapshotId}": ${(err as Error).message}`
+      `Remote ${manifestFileName} for recovery point "${snapshotId}" is damaged or unreadable.`
     )
   }
   if (manifest.snapshotId !== snapshotId || manifest.repositoryId !== repository.repositoryId) {

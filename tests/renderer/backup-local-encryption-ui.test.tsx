@@ -874,4 +874,121 @@ describe('Local Backup Encryption UX in BackupRestorePanel', () => {
       })
     )
   })
+
+  it('AUD-22 R1-HIGH-1. Sends the active destination expectedRepositoryId when multiple local destinations exist', async () => {
+    const repoUuid1 = '11111111-1111-4111-8111-111111111111'
+    const repoUuid2 = '22222222-2222-4222-8222-222222222222'
+    const now = Date.now()
+    const dest1 = makeDest({
+      id: 'dest-local-1',
+      name: 'First Local Drive',
+      targetPath: 'E:\\RepoOne',
+      repositoryId: repoUuid1,
+      encryptionMode: 'none',
+      lastVerifiedSnapshotId: 'snap-1',
+      lastVerifiedAtMs: now - 2000
+    })
+    const dest2 = makeDest({
+      id: 'dest-local-2',
+      name: 'Second Local Drive',
+      targetPath: 'F:\\RepoTwo',
+      repositoryId: repoUuid2,
+      encryptionMode: 'none',
+      lastVerifiedSnapshotId: 'snap-2',
+      lastVerifiedAtMs: now - 1000
+    })
+
+    const listRecoveryPoints = vi.fn(async (req: { backupRepoDir?: string }) => ({
+      backupRepoDir: req.backupRepoDir ?? 'E:\\RepoOne',
+      repositoryId: req.backupRepoDir === 'F:\\RepoTwo' ? repoUuid2 : repoUuid1,
+      recoveryPoints: [
+        {
+          snapshotId: req.backupRepoDir === 'F:\\RepoTwo' ? 'snap-2' : 'snap-1',
+          isComplete: true,
+          reasons: [],
+          repositoryId: req.backupRepoDir === 'F:\\RepoTwo' ? repoUuid2 : repoUuid1,
+          createdAtMs: now - 1000,
+          completedAtMs: now - 1000,
+          verificationScope: 'full_readback' as const,
+          totalObjectCount: 1,
+          totalLogicalBytes: 128,
+          totalStoredBytes: 128,
+          vaultName: 'Test',
+          vaultCopyCount: 1
+        }
+      ]
+    }))
+    const verifyRecoveryPoint = vi.fn(async () => ({
+      repositoryId: repoUuid2,
+      snapshotId: 'snap-2',
+      schemaVersion: 24,
+      verifiedObjectCount: 1,
+      verifiedFileCount: 1,
+      hasVault: false,
+      vaultFileCount: 0,
+      verifiedAtMs: now
+    }))
+
+    Object.defineProperty(window, 'api', {
+      configurable: true,
+      writable: true,
+      value: {
+        listBackupDestinations: vi.fn().mockResolvedValue([dest1, dest2]),
+        listBackupJobs: vi.fn().mockResolvedValue({ items: [], total: 0, limit: 25, offset: 0 }),
+        getActiveBackupJob: vi.fn().mockResolvedValue(null),
+        getBackupSummary: vi.fn().mockResolvedValue(null),
+        getGoogleDriveAuthStatus: vi.fn().mockResolvedValue({
+          status: 'disconnected',
+          accountEmail: null,
+          accountDisplayName: null,
+          lastError: null
+        }),
+        onBackupProgress: vi.fn().mockReturnValue(() => {}),
+        selectBackupDirectory: vi.fn().mockResolvedValue({ canceled: true, directoryPath: null }),
+        listRecoveryPoints,
+        verifyRecoveryPoint
+      }
+    })
+
+    render(<BackupRestorePanel />)
+
+    await waitFor(() => {
+      expect(listRecoveryPoints).toHaveBeenCalledWith(
+        expect.objectContaining({
+          backupRepoDir: 'E:\\RepoOne',
+          expectedRepositoryId: repoUuid1
+        })
+      )
+    })
+
+    fireEvent.click(await screen.findByRole('button', { name: /Change backup location/i }))
+    const dest2Radio = await screen.findByRole('radio', { name: /Second Local Drive/i })
+    fireEvent.click(dest2Radio)
+
+    await waitFor(() => {
+      expect(listRecoveryPoints).toHaveBeenCalledWith(
+        expect.objectContaining({
+          backupRepoDir: 'F:\\RepoTwo',
+          expectedRepositoryId: repoUuid2
+        })
+      )
+    })
+    expect(listRecoveryPoints).not.toHaveBeenCalledWith(
+      expect.objectContaining({
+        backupRepoDir: 'F:\\RepoTwo',
+        expectedRepositoryId: repoUuid1
+      })
+    )
+
+    fireEvent.click(await screen.findByRole('button', { name: /Verify backup/i }))
+    await waitFor(() => {
+      expect(verifyRecoveryPoint).toHaveBeenCalledWith(
+        expect.objectContaining({
+          backupRepoDir: 'F:\\RepoTwo',
+          snapshotId: 'snap-2',
+          expectedRepositoryId: repoUuid2
+        })
+      )
+    })
+  })
 })
