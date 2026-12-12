@@ -761,8 +761,10 @@ async function executeTransferFromStaging(
   captured: CaptureConsistentBackupSnapshotResult,
   isResume: boolean
 ): Promise<RunLocalBackupResult> {
-  await transport.ensureRepositoryLayout()
+  // Validate encryption / unlock recovery key BEFORE creating objects/ or snapshots/ directories so
+  // pausing on recovery_secret_required leaves a clean destination folder without orphaned layout dirs.
   let repoIdentity = await transport.readRepositoryIdentity()
+  const needsIdentityWrite = !repoIdentity
   let codec: BackupObjectCodec
   if (!repoIdentity) {
     const requestedMode: BackupEncryptionMode =
@@ -808,7 +810,6 @@ async function executeTransferFromStaging(
         encryption: null
       }
     }
-    await transport.writeRepositoryIdentity(repoIdentity, options.signal)
   } else if (repoIdentity.encryptionMode === 'aes-256-gcm-v1') {
     if (options.encryptionMode && options.encryptionMode !== 'aes-256-gcm-v1') {
       throw new BackupSnapshotError(
@@ -855,6 +856,11 @@ async function executeTransferFromStaging(
         `Repository encryptionMode "${repoIdentity.encryptionMode}" does not match codec "${codec.encryptionMode}"`
       )
     }
+  }
+
+  await transport.ensureRepositoryLayout()
+  if (needsIdentityWrite) {
+    await transport.writeRepositoryIdentity(repoIdentity, options.signal)
   }
 
   options.onRepositoryResolved?.(repoIdentity.repositoryId)

@@ -107,7 +107,8 @@ export const BackupLocalRepositoryDetailsSchema = z
   .object({
     repositoryId: z.string().min(1),
     formatVersion: z.number().int().positive(),
-    createdAtMs: z.number().int().nonnegative()
+    createdAtMs: z.number().int().nonnegative(),
+    encryptionMode: BackupEncryptionModeSchema.default('none')
   })
   .strict()
 export type BackupLocalRepositoryDetails = z.infer<typeof BackupLocalRepositoryDetailsSchema>

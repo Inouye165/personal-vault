@@ -24,15 +24,17 @@ import {
   lstatSync,
   mkdirSync,
   readdirSync,
+  readFileSync,
   realpathSync,
   statSync
 } from 'node:fs'
 import { dirname, join } from 'node:path'
-import type {
-  BackupChunkRef,
-  BackupEncryptionKdfParams,
-  BackupEncryptionMode,
-  BackupSnapshotManifestV1
+import {
+  BackupRepositoryIdentityV1Schema,
+  type BackupChunkRef,
+  type BackupEncryptionKdfParams,
+  type BackupEncryptionMode,
+  type BackupSnapshotManifestV1
 } from '../../../shared/validation/backup-schemas'
 import { JournalSecurityError } from '../annotations/journal'
 import {
@@ -505,6 +507,13 @@ export class BackupCoordinator {
   // ---------------------------------------------------------------------------
 
   public configureDestination(input: ConfigureBackupDestinationInput): BackupDestinationRecord {
+    if (input.kind === 'google_drive' && input.encryptionMode === 'none') {
+      throw new BackupContainmentError(
+        'Google Drive backups must remain protected with a recovery key'
+      )
+    }
+    let resolvedEncryptionMode: BackupEncryptionMode =
+      input.encryptionMode ?? (input.kind === 'google_drive' ? 'aes-256-gcm-v1' : 'none')
     if (input.kind === 'local_fs' || input.kind === 'drive_for_desktop') {
       const trimmedTarget = input.targetPath?.trim() ?? ''
       if (!trimmedTarget) {
@@ -522,6 +531,23 @@ export class BackupCoordinator {
         if (input.createDirectory && !existsSync(canonicalDest)) {
           mkdirSync(canonicalDest, { recursive: true })
         }
+        const repoIdentityPath = join(canonicalDest, 'repository.json')
+        if (existsSync(canonicalDest) && existsSync(repoIdentityPath)) {
+          const parsedIdentity = BackupRepositoryIdentityV1Schema.parse(
+            JSON.parse(readFileSync(repoIdentityPath, 'utf8'))
+          )
+          if (
+            input.encryptionMode !== undefined &&
+            input.encryptionMode !== parsedIdentity.encryptionMode
+          ) {
+            throw new BackupContainmentError(
+              parsedIdentity.encryptionMode === 'aes-256-gcm-v1'
+                ? 'This folder already contains an encrypted backup protected with a recovery key. Keep recovery-key protection enabled or choose a new empty folder.'
+                : 'This folder already contains an unencrypted backup. Encryption cannot be changed on an existing backup—keep its current setting or choose a new empty folder.'
+            )
+          }
+          resolvedEncryptionMode = parsedIdentity.encryptionMode
+        }
       } catch (err) {
         if (err instanceof BackupContainmentError) {
           throw err
@@ -534,15 +560,13 @@ export class BackupCoordinator {
         }
       }
     }
-    const encryptionMode =
-      input.encryptionMode ?? (input.kind === 'google_drive' ? 'aes-256-gcm-v1' : 'none')
     return this.catalog.getBackupRepository().createDestination({
       name: input.name,
       kind: input.kind,
       targetPath: input.targetPath,
       maxBytesPerSecond: input.maxBytesPerSecond,
       dailyBudgetBytes: input.dailyBudgetBytes,
-      encryptionMode
+      encryptionMode: resolvedEncryptionMode
     })
   }
 

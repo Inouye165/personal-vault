@@ -392,12 +392,15 @@ function checkProtectedOverlap(
   return check(params.userDataDir, 'app data storage')
 }
 
-function tryReadBackupRepositoryInfo(
-  dirPath: string
-):
+function tryReadBackupRepositoryInfo(dirPath: string):
   | {
       readonly valid: true
-      readonly info: { repositoryId: string; formatVersion: number; createdAtMs: number }
+      readonly info: {
+        repositoryId: string
+        formatVersion: number
+        createdAtMs: number
+        encryptionMode: 'none' | 'aes-256-gcm-v1'
+      }
     }
   | { readonly valid: false; readonly error: string }
   | null {
@@ -412,7 +415,8 @@ function tryReadBackupRepositoryInfo(
       info: {
         repositoryId: parsed.repositoryId,
         formatVersion: parsed.formatVersion,
-        createdAtMs: parsed.createdAtMs
+        createdAtMs: parsed.createdAtMs,
+        encryptionMode: parsed.encryptionMode
       }
     }
   } catch (err) {
@@ -505,11 +509,15 @@ function suggestDedicatedSubfolder(
 
     const repoCheck = tryReadBackupRepositoryInfo(canonicalCandidate)
     if (repoCheck?.valid) {
+      const encNote =
+        repoCheck.info.encryptionMode === 'aes-256-gcm-v1'
+          ? 'protected with a recovery key'
+          : 'not encrypted'
       return {
         status: 'suggest_subfolder',
         resolvedPath: parentDir,
         isDriveRoot,
-        message: `Found an existing Personal Vault backup in "${canonicalCandidate}".`,
+        message: `Found an existing Personal Vault backup (${encNote}) in "${canonicalCandidate}".`,
         nextSteps:
           'Use this folder to keep your existing backup history, or choose another folder.',
         suggestedPath: canonicalCandidate,
@@ -791,7 +799,9 @@ export function inspectLocalBackupDestination(
       resolvedPath: canonicalDest,
       isDriveRoot,
       message:
-        'This folder already contains a Personal Vault backup. Using it will preserve your backup history.',
+        repoCheck.info.encryptionMode === 'aes-256-gcm-v1'
+          ? 'This folder already contains a Personal Vault backup protected with a recovery key. Using it will preserve your backup history.'
+          : 'This folder already contains an unencrypted Personal Vault backup. Using it will preserve your backup history.',
       nextSteps: null,
       suggestedPath: null,
       suggestedKind: null,

@@ -297,6 +297,38 @@ function formatBackupError(
       rawDetail: raw
     }
   }
+  if (
+    lower.includes('wrong_recovery_secret') ||
+    lower.includes('incorrect recovery secret') ||
+    lower.includes('invalid recovery secret') ||
+    lower.includes('failed to decrypt') ||
+    lower.includes('unable to authenticate data')
+  ) {
+    return {
+      message:
+        'That recovery key did not match this backup. Check your recovery key and try again.',
+      rawDetail: raw
+    }
+  }
+  if (
+    lower.includes('recovery_secret_required') ||
+    lower.includes('recovery secret is required') ||
+    lower.includes('enter an encryption recovery')
+  ) {
+    return {
+      message: 'Enter your recovery key and try again.',
+      rawDetail: raw
+    }
+  }
+  if (
+    lower.includes('already contains an encrypted backup') ||
+    lower.includes('already contains an unencrypted backup')
+  ) {
+    return {
+      message: stripped,
+      rawDetail: raw !== stripped ? raw : null
+    }
+  }
   const looksTechnical =
     raw !== stripped ||
     /\b(sqlite_[a-z0-9_]+|database is locked|typeerror|referenceerror|syntaxerror|rangeerror|errno|ebusy|enospc|econn[a-z]*|ipc)\b/i.test(
@@ -496,6 +528,7 @@ export function BackupRestorePanel() {
   const [nasRateCapMiB, setNasRateCapMiB] = useState<string>('10')
   const [driveRateCapMiB, setDriveRateCapMiB] = useState<string>('')
   const [driveDailyBudgetMiB, setDriveDailyBudgetMiB] = useState<string>('1024')
+  const [localProtectWithKey, setLocalProtectWithKey] = useState<boolean>(true)
   const [isEditingLocation, setIsEditingLocation] = useState<boolean>(false)
 
   // Google Drive account & folder state
@@ -507,7 +540,12 @@ export function BackupRestorePanel() {
 
   // Transient recovery secret inputs (never persisted; cleared immediately on submit)
   const [backupRecoverySecret, setBackupRecoverySecret] = useState<string>('')
+  const [backupRecoverySecretConfirm, setBackupRecoverySecretConfirm] = useState<string>('')
+  const [recoveryKeySavedAck, setRecoveryKeySavedAck] = useState<boolean>(false)
   const [restoreRecoverySecret, setRestoreRecoverySecret] = useState<string>('')
+  const recoveryKeyInputRef = useRef<HTMLInputElement | null>(null)
+  const recoveryKeyConfirmInputRef = useRef<HTMLInputElement | null>(null)
+  const recoveryKeyAckCheckboxRef = useRef<HTMLInputElement | null>(null)
 
   const [destinations, setDestinations] = useState<readonly BackupDestinationRecordDto[]>([])
   const [selectedDestId, setSelectedDestId] = useState<string>('')
@@ -556,6 +594,7 @@ export function BackupRestorePanel() {
   )
   const [isBusy, setIsBusy] = useState<boolean>(false)
   const lastCompletedJobIdRef = useRef<string | null>(null)
+  const restoreSnapshotManuallyPickedRef = useRef(false)
   const repoLoadSeqRef = useRef(0)
   const restoreLoadSeqRef = useRef(0)
   const pendingJobActionsRef = useRef<Map<string, BackupJobActionKind>>(new Map())
@@ -624,7 +663,11 @@ export function BackupRestorePanel() {
           setRestoreRecoveryPoints(res.recoveryPoints)
           setRestoreLoadedRepoDir(targetKey)
           setSelectedRestoreSnapshotId((prev) => {
-            if (prev && res.recoveryPoints.some((rp) => rp.snapshotId === prev && rp.isComplete)) {
+            if (
+              restoreSnapshotManuallyPickedRef.current &&
+              prev &&
+              res.recoveryPoints.some((rp) => rp.snapshotId === prev && rp.isComplete)
+            ) {
               return prev
             }
             return res.recoveryPoints.find((rp) => rp.isComplete)?.snapshotId ?? ''
@@ -764,6 +807,7 @@ export function BackupRestorePanel() {
         const newestCompleted = nextItems.find((j) => j.status === 'completed')
         if (newestCompleted && newestCompleted.id !== lastCompletedJobIdRef.current && activeDest) {
           lastCompletedJobIdRef.current = newestCompleted.id
+          restoreSnapshotManuallyPickedRef.current = false
           if (
             activeDest.kind === 'google_drive' &&
             activeDest.targetPath &&
@@ -891,7 +935,8 @@ export function BackupRestorePanel() {
 
   const applyInspectionResult = (
     inspection: BackupInspectLocalDestinationResponse,
-    updatePath: boolean
+    updatePath: boolean,
+    syncProtectionMode = true
   ): boolean => {
     if (
       inspection.status === 'unavailable' ||
@@ -910,6 +955,13 @@ export function BackupRestorePanel() {
     }
 
     clearErrors()
+    if (
+      syncProtectionMode &&
+      inspection.existingRepository &&
+      (inspection.status === 'existing_backup' || inspection.suggestedKind === 'existing_backup')
+    ) {
+      setLocalProtectWithKey(inspection.existingRepository.encryptionMode === 'aes-256-gcm-v1')
+    }
     if (inspection.status === 'suggest_subfolder') {
       setLocalInspection(inspection)
       return false
@@ -920,6 +972,17 @@ export function BackupRestorePanel() {
     }
     setLocalInspection(inspection.status === 'existing_backup' ? inspection : null)
     return true
+  }
+
+  const handleInspectTypedDestinationPath = async (): Promise<void> => {
+    const trimmed = destPath.trim()
+    if (!trimmed || typeof window.api?.inspectLocalBackupDestination !== 'function') return
+    try {
+      const inspection = await window.api.inspectLocalBackupDestination({ targetPath: trimmed })
+      applyInspectionResult(inspection, false, true)
+    } catch {
+      // Final save-time validation surfaces errors explicitly
+    }
   }
 
   const handleBrowseFolder = async (
@@ -1115,6 +1178,16 @@ export function BackupRestorePanel() {
       maxBytesPerSecond = Math.max(65536, Math.round(parsedMiB * 1024 * 1024))
     }
 
+    const desiredLocalEncryptionMode: 'aes-256-gcm-v1' | 'none' = localProtectWithKey
+      ? 'aes-256-gcm-v1'
+      : 'none'
+    if (
+      localInspection?.existingRepository &&
+      localInspection.existingRepository.encryptionMode !== desiredLocalEncryptionMode
+    ) {
+      return
+    }
+
     let targetPathToSave = destPath.trim()
     let shouldCreateDirectory = false
     if (typeof window.api?.inspectLocalBackupDestination === 'function') {
@@ -1122,7 +1195,18 @@ export function BackupRestorePanel() {
         const inspection = await window.api.inspectLocalBackupDestination({
           targetPath: targetPathToSave
         })
-        const canProceed = applyInspectionResult(inspection, false)
+        if (
+          inspection.existingRepository &&
+          inspection.existingRepository.encryptionMode !== desiredLocalEncryptionMode &&
+          (inspection.status === 'existing_backup' ||
+            inspection.suggestedKind === 'existing_backup')
+        ) {
+          setDestPath(inspection.resolvedPath)
+          setLocalInspection(inspection)
+          clearErrors()
+          return
+        }
+        const canProceed = applyInspectionResult(inspection, false, false)
         if (!canProceed) {
           return
         }
@@ -1136,13 +1220,19 @@ export function BackupRestorePanel() {
       }
     }
 
-    await saveLocalDestination(targetPathToSave, maxBytesPerSecond, shouldCreateDirectory)
+    await saveLocalDestination(
+      targetPathToSave,
+      maxBytesPerSecond,
+      shouldCreateDirectory,
+      desiredLocalEncryptionMode
+    )
   }
 
   const saveLocalDestination = async (
     targetPathToSave: string,
     maxBytesPerSecond: number | null,
-    createDirectory: boolean
+    createDirectory: boolean,
+    encryptionMode: 'aes-256-gcm-v1' | 'none' = localProtectWithKey ? 'aes-256-gcm-v1' : 'none'
   ): Promise<void> => {
     if (typeof window.api?.configureBackupDestination !== 'function') return
     clearErrors()
@@ -1154,9 +1244,14 @@ export function BackupRestorePanel() {
         kind: 'local_fs',
         targetPath: targetPathToSave,
         createDirectory: createDirectory || undefined,
-        maxBytesPerSecond
+        maxBytesPerSecond,
+        encryptionMode
       })
       setLocalInspection(null)
+      setLocalProtectWithKey(true)
+      setBackupRecoverySecret('')
+      setBackupRecoverySecretConfirm('')
+      setRecoveryKeySavedAck(false)
       setDestPath(created.targetPath ?? targetPathToSave)
       setRequestedJob(null)
       setSelectedDestId(created.id)
@@ -1189,6 +1284,13 @@ export function BackupRestorePanel() {
   const handleUseSuggestedFolder = async (): Promise<void> => {
     const suggested = localInspection?.suggestedPath
     if (!suggested) return
+    const desiredMode: 'aes-256-gcm-v1' | 'none' = localProtectWithKey ? 'aes-256-gcm-v1' : 'none'
+    if (
+      localInspection?.existingRepository &&
+      localInspection.existingRepository.encryptionMode !== desiredMode
+    ) {
+      return
+    }
     let maxBytesPerSecond: number | null = null
     if (storageType === 'nas' && nasRateCapMiB.trim() !== '') {
       const parsedMiB = Number(nasRateCapMiB)
@@ -1199,7 +1301,7 @@ export function BackupRestorePanel() {
     const shouldCreate =
       localInspection.suggestedKind === 'new_folder' ||
       localInspection.suggestedKind === 'renamed_new_folder'
-    await saveLocalDestination(suggested, maxBytesPerSecond, shouldCreate)
+    await saveLocalDestination(suggested, maxBytesPerSecond, shouldCreate, desiredMode)
   }
 
   const handleSelectDestination = (dest: BackupDestinationRecordDto): void => {
@@ -1207,6 +1309,9 @@ export function BackupRestorePanel() {
     setActionFeedback(null)
     setErrorMessage(null)
     setErrorDetail(null)
+    setBackupRecoverySecret('')
+    setBackupRecoverySecretConfirm('')
+    setRecoveryKeySavedAck(false)
     setRequestedJob(null)
     setSelectedDestId(dest.id)
     writeStoredDestinationSelection(dest.id)
@@ -1239,12 +1344,44 @@ export function BackupRestorePanel() {
   const handleStartBackup = async (): Promise<void> => {
     if (typeof window.api?.startBackup !== 'function' || !selectedDestId) return
     const selectedDest = destinations.find((d) => d.id === selectedDestId) ?? null
+    const isEncryptedDest =
+      selectedDest?.kind === 'google_drive' || selectedDest?.encryptionMode === 'aes-256-gcm-v1'
+    const hasExistingJobForDest = jobs.some((j) => j.destinationId === selectedDest?.id)
+    const isFirstTimeKeySetupForDest = Boolean(
+      isEncryptedDest &&
+      selectedDest?.repositoryId === null &&
+      recoveryPoints.length === 0 &&
+      !hasExistingJobForDest
+    )
     const secret = backupRecoverySecret
-    setBackupRecoverySecret('')
-    if (selectedDest?.kind === 'google_drive' && !secret.trim()) {
-      setErrorMessage('Enter an encryption recovery secret before starting a Google Drive backup.')
-      return
+    const confirmSecret = backupRecoverySecretConfirm
+    if (isEncryptedDest) {
+      if (!secret.trim()) {
+        setErrorMessage('Enter your recovery key before starting this encrypted backup.')
+        setErrorDetail(null)
+        recoveryKeyInputRef.current?.focus()
+        return
+      }
+      if (isFirstTimeKeySetupForDest) {
+        if (secret !== confirmSecret) {
+          setErrorMessage('Recovery keys do not match. Enter the same recovery key in both boxes.')
+          setErrorDetail(null)
+          recoveryKeyConfirmInputRef.current?.focus()
+          return
+        }
+        if (!recoveryKeySavedAck) {
+          setErrorMessage(
+            'Confirm that you have saved your recovery key in a safe place before continuing.'
+          )
+          setErrorDetail(null)
+          recoveryKeyAckCheckboxRef.current?.focus()
+          return
+        }
+      }
     }
+    setBackupRecoverySecret('')
+    setBackupRecoverySecretConfirm('')
+    setRecoveryKeySavedAck(false)
     setErrorMessage(null)
     setErrorDetail(null)
     setActionFeedback(null)
@@ -1387,8 +1524,22 @@ export function BackupRestorePanel() {
   const handleResumeJob = async (jobId: string): Promise<void> => {
     if (typeof window.api?.resumeBackup !== 'function') return
     const selectedDest = destinations.find((d) => d.id === selectedDestId) ?? null
+    const targetJob =
+      jobs.find((j) => j.id === jobId) ?? (activeJob?.id === jobId ? activeJob : null)
     const secret = backupRecoverySecret
+    if (
+      (targetJob?.errorCode === 'recovery_secret_required' ||
+        targetJob?.errorCode === 'wrong_recovery_secret') &&
+      !secret.trim()
+    ) {
+      setErrorMessage('Enter your recovery key before resuming this encrypted backup.')
+      setErrorDetail(null)
+      recoveryKeyInputRef.current?.focus()
+      return
+    }
     setBackupRecoverySecret('')
+    setBackupRecoverySecretConfirm('')
+    setRecoveryKeySavedAck(false)
     setErrorMessage(null)
     setErrorDetail(null)
     setActionFeedback(null)
@@ -1432,6 +1583,7 @@ export function BackupRestorePanel() {
     secretOverride?: string
   ): Promise<void> => {
     const isDrive = selectedDestination?.kind === 'google_drive'
+    const isEncryptedDest = isDrive || selectedDestination?.encryptionMode === 'aes-256-gcm-v1'
     const trimmedRepo = repoDir.trim()
     if (
       typeof window.api?.verifyRecoveryPoint !== 'function' ||
@@ -1442,11 +1594,19 @@ export function BackupRestorePanel() {
     }
     const targetKey = getDestinationTargetKey(selectedDestination, trimmedRepo)
     const key = `${targetKey}::${snapshotId}`
-    const secret = secretOverride ?? (isDrive ? backupRecoverySecret : '')
-    if (!secretOverride && isDrive && backupRecoverySecret) {
+    const secret = secretOverride ?? (isEncryptedDest ? backupRecoverySecret : '')
+    if (isEncryptedDest && !secret.trim()) {
+      setErrorMessage('Enter your recovery key before checking this encrypted backup.')
+      setErrorDetail(null)
+      recoveryKeyInputRef.current?.focus()
+      return
+    }
+    if (!secretOverride && isEncryptedDest && backupRecoverySecret) {
       setBackupRecoverySecret('')
+      setBackupRecoverySecretConfirm('')
     }
     setErrorMessage(null)
+    setErrorDetail(null)
     setIsBusy(true)
     try {
       const res = await window.api.verifyRecoveryPoint({
@@ -1467,10 +1627,7 @@ export function BackupRestorePanel() {
         delete next[key]
         return next
       })
-      applyFormattedError(
-        err,
-        'Backup verification failed. Check the recovery secret and try again.'
-      )
+      applyFormattedError(err, 'Backup verification failed. Check the recovery key and try again.')
     } finally {
       setIsBusy(false)
     }
@@ -1600,6 +1757,13 @@ export function BackupRestorePanel() {
       : 0
 
   const showLocationEditor = destinations.length === 0 || isEditingLocation
+  const desiredLocalEncryptionMode: 'aes-256-gcm-v1' | 'none' = localProtectWithKey
+    ? 'aes-256-gcm-v1'
+    : 'none'
+  const detectedExistingRepo = localInspection?.existingRepository ?? null
+  const hasEncryptionMismatch = Boolean(
+    detectedExistingRepo && detectedExistingRepo.encryptionMode !== desiredLocalEncryptionMode
+  )
 
   const effectiveRestoreTargetKey = useCustomRestoreSource
     ? restoreRepoDir.trim()
@@ -1989,42 +2153,122 @@ export function BackupRestorePanel() {
               {(selectedDestination?.kind === 'google_drive' ||
                 selectedDestination?.encryptionMode === 'aes-256-gcm-v1' ||
                 latestJob?.errorCode === 'recovery_secret_required' ||
-                latestJob?.errorCode === 'wrong_recovery_secret') && (
-                <div
-                  className="backup-field-row"
-                  style={{ marginTop: '8px', alignItems: 'flex-end', flexWrap: 'wrap' }}
-                >
-                  <label style={{ flex: 1, minWidth: '240px' }}>
-                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                      <KeyRound size={14} aria-hidden="true" /> Encryption Recovery Secret
-                    </span>
-                    <input
-                      type="password"
-                      autoComplete="new-password"
-                      data-testid="backup-recovery-secret-input"
-                      value={backupRecoverySecret}
-                      onChange={(e) => setBackupRecoverySecret(e.target.value)}
-                      placeholder={
-                        isLatestResumable
-                          ? 'Optional to resume if session stayed open; required after restart'
-                          : 'Required to encrypt Google Drive backups'
-                      }
-                      style={{ width: '100%' }}
-                    />
-                  </label>
-                  {(gdriveAuth?.status === 'expired' ||
-                    latestJob?.errorCode === 'destination_access_denied') && (
-                    <button
-                      type="button"
-                      className="btn btn-secondary"
-                      disabled={isBusy}
-                      onClick={() => void handleConnectGoogleDrive()}
+                latestJob?.errorCode === 'wrong_recovery_secret') &&
+                (() => {
+                  const isFirstTimeSetup =
+                    (selectedDestination?.kind === 'google_drive' ||
+                      selectedDestination?.encryptionMode === 'aes-256-gcm-v1') &&
+                    selectedDestination?.repositoryId === null &&
+                    recoveryPoints.length === 0 &&
+                    !latestJob
+                  return isFirstTimeSetup ? (
+                    <div
+                      className="backup-callout"
+                      data-testid="backup-recovery-key-setup"
+                      style={{
+                        marginTop: '8px',
+                        flexDirection: 'column',
+                        alignItems: 'stretch',
+                        gap: '10px'
+                      }}
                     >
-                      <LogIn size={14} aria-hidden="true" /> Reconnect Google Drive
-                    </button>
-                  )}
-                </div>
-              )}
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                        <KeyRound size={16} aria-hidden="true" />
+                        <strong>Create a recovery key for this encrypted backup</strong>
+                      </div>
+                      <p style={{ margin: 0, fontSize: '13px', color: 'var(--text-muted)' }}>
+                        Your files will be encrypted before leaving this computer. Keep this
+                        recovery key in a safe place — a lost recovery key may make your backup
+                        unrecoverable.
+                      </p>
+                      <div
+                        className="backup-field-row"
+                        style={{ alignItems: 'flex-end', flexWrap: 'wrap' }}
+                      >
+                        <label style={{ flex: 1, minWidth: '210px' }}>
+                          Create recovery key
+                          <input
+                            ref={recoveryKeyInputRef}
+                            type="password"
+                            autoComplete="new-password"
+                            data-testid="backup-recovery-secret-input"
+                            value={backupRecoverySecret}
+                            onChange={(e) => setBackupRecoverySecret(e.target.value)}
+                            placeholder="Enter a strong recovery key"
+                            style={{ width: '100%' }}
+                          />
+                        </label>
+                        <label style={{ flex: 1, minWidth: '210px' }}>
+                          Confirm recovery key
+                          <input
+                            ref={recoveryKeyConfirmInputRef}
+                            type="password"
+                            autoComplete="new-password"
+                            data-testid="backup-recovery-secret-confirm-input"
+                            value={backupRecoverySecretConfirm}
+                            onChange={(e) => setBackupRecoverySecretConfirm(e.target.value)}
+                            placeholder="Re-enter your recovery key"
+                            style={{ width: '100%' }}
+                          />
+                        </label>
+                      </div>
+                      <label
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: '8px',
+                          fontSize: '13px',
+                          cursor: 'pointer'
+                        }}
+                      >
+                        <input
+                          ref={recoveryKeyAckCheckboxRef}
+                          type="checkbox"
+                          data-testid="backup-recovery-key-saved-checkbox"
+                          checked={recoveryKeySavedAck}
+                          onChange={(e) => setRecoveryKeySavedAck(e.target.checked)}
+                        />
+                        <span>I have saved this recovery key in a safe place</span>
+                      </label>
+                    </div>
+                  ) : (
+                    <div
+                      className="backup-field-row"
+                      style={{ marginTop: '8px', alignItems: 'flex-end', flexWrap: 'wrap' }}
+                    >
+                      <label style={{ flex: 1, minWidth: '240px' }}>
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                          <KeyRound size={14} aria-hidden="true" /> Recovery key
+                        </span>
+                        <input
+                          ref={recoveryKeyInputRef}
+                          type="password"
+                          autoComplete="new-password"
+                          data-testid="backup-recovery-secret-input"
+                          value={backupRecoverySecret}
+                          onChange={(e) => setBackupRecoverySecret(e.target.value)}
+                          placeholder={
+                            isLatestResumable
+                              ? 'Enter your recovery key to resume (optional if this session stayed open)'
+                              : 'Required to start or check this encrypted backup'
+                          }
+                          style={{ width: '100%' }}
+                        />
+                      </label>
+                      {(gdriveAuth?.status === 'expired' ||
+                        latestJob?.errorCode === 'destination_access_denied') && (
+                        <button
+                          type="button"
+                          className="btn btn-secondary"
+                          disabled={isBusy}
+                          onClick={() => void handleConnectGoogleDrive()}
+                        >
+                          <LogIn size={14} aria-hidden="true" /> Reconnect Google Drive
+                        </button>
+                      )}
+                    </div>
+                  )
+                })()}
 
               {latestJob && getPlainPauseOrFailureDetail(latestJob) && (
                 <div
@@ -2066,6 +2310,12 @@ export function BackupRestorePanel() {
                         : selectedDestination
                           ? getDestinationLocationLabel(selectedDestination)
                           : '—'}
+                    </span>
+                    <span className="backup-metric-sub">
+                      {(latestDestination ?? selectedDestination).encryptionMode ===
+                      'aes-256-gcm-v1'
+                        ? 'Protected with recovery key'
+                        : 'Not encrypted'}
                     </span>
                   </div>
 
@@ -2280,7 +2530,11 @@ export function BackupRestorePanel() {
                                   : '(full speed)'}
                                 {d.dailyBudgetBytes !== null
                                   ? ` • ${formatBytes(d.dailyBudgetBytes)}/24h budget`
-                                  : ''}
+                                  : ''}{' '}
+                                •{' '}
+                                {d.encryptionMode === 'aes-256-gcm-v1'
+                                  ? 'Protected with recovery key'
+                                  : 'Not encrypted'}
                               </span>
                             </label>
                           </li>
@@ -2508,6 +2762,7 @@ export function BackupRestorePanel() {
                                 setDestPath(e.target.value)
                                 setLocalInspection(null)
                               }}
+                              onBlur={() => void handleInspectTypedDestinationPath()}
                               placeholder="D:\PersonalVaultBackup or \\NAS\Backups\PersonalVault"
                               style={{ width: '100%' }}
                             />
@@ -2520,6 +2775,102 @@ export function BackupRestorePanel() {
                             <FolderOpen size={14} aria-hidden="true" /> Browse…
                           </button>
                         </div>
+
+                        <div
+                          className="backup-callout"
+                          style={{
+                            flexDirection: 'column',
+                            alignItems: 'flex-start',
+                            gap: '6px'
+                          }}
+                        >
+                          <label
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: '8px',
+                              fontWeight: 600,
+                              cursor: 'pointer'
+                            }}
+                          >
+                            <input
+                              type="checkbox"
+                              data-testid="local-protect-with-key-checkbox"
+                              checked={localProtectWithKey}
+                              onChange={(e) => setLocalProtectWithKey(e.target.checked)}
+                            />
+                            <span>Protect my backup with a recovery key (Recommended)</span>
+                          </label>
+                          <div style={{ fontSize: '13px', color: 'var(--text-muted)' }}>
+                            Your backup will be encrypted. Anyone who finds or accesses the drive
+                            will need your recovery key to open it.
+                          </div>
+                          {localProtectWithKey ? (
+                            <div style={{ fontSize: '12.5px', color: 'var(--text-muted)' }}>
+                              Keep your recovery key in a safe place — if you lose it, the backup
+                              cannot be recovered.
+                            </div>
+                          ) : (
+                            <div
+                              className="backup-callout backup-callout-warning"
+                              role="note"
+                              style={{ width: '100%', marginTop: '4px' }}
+                            >
+                              <AlertTriangle size={16} aria-hidden="true" />
+                              <span>
+                                Without a recovery key, anyone who can access this backup location
+                                can read the backed-up files.
+                              </span>
+                            </div>
+                          )}
+                        </div>
+
+                        {hasEncryptionMismatch && detectedExistingRepo && (
+                          <div
+                            className="backup-callout backup-callout-warning"
+                            role="status"
+                            data-testid="backup-encryption-mismatch-callout"
+                            style={{
+                              flexDirection: 'column',
+                              alignItems: 'flex-start',
+                              gap: '8px'
+                            }}
+                          >
+                            <div>
+                              <strong>
+                                {detectedExistingRepo.encryptionMode === 'aes-256-gcm-v1'
+                                  ? 'This folder already contains an encrypted backup.'
+                                  : 'This folder already contains an unencrypted backup.'}
+                              </strong>{' '}
+                              {detectedExistingRepo.encryptionMode === 'aes-256-gcm-v1'
+                                ? 'Protection cannot be turned off for an existing backup without choosing a new folder.'
+                                : 'Encryption cannot be added in place to an existing unencrypted backup. Keep its current protection to reuse it, or choose a new empty folder for an encrypted backup.'}
+                            </div>
+                            <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                              <button
+                                type="button"
+                                className="btn btn-primary"
+                                onClick={() =>
+                                  setLocalProtectWithKey(
+                                    detectedExistingRepo.encryptionMode === 'aes-256-gcm-v1'
+                                  )
+                                }
+                              >
+                                Keep existing protection
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-secondary"
+                                onClick={() => {
+                                  setLocalInspection(null)
+                                  void handleBrowseDestinationFolder()
+                                }}
+                              >
+                                Choose another folder
+                              </button>
+                            </div>
+                          </div>
+                        )}
 
                         {localInspection?.status === 'suggest_subfolder' &&
                           localInspection.suggestedPath && (
@@ -2548,26 +2899,37 @@ export function BackupRestorePanel() {
                                 </code>
                               </div>
                               {localInspection.existingRepository && (
-                                <details>
-                                  <summary style={{ cursor: 'pointer', fontSize: '12px' }}>
-                                    Details
-                                  </summary>
-                                  <div style={{ marginTop: '4px', fontSize: '12px' }}>
-                                    Repository ID:{' '}
-                                    <code>{localInspection.existingRepository.repositoryId}</code> •
-                                    Format v{localInspection.existingRepository.formatVersion} •
-                                    Created{' '}
-                                    {formatTimestamp(
-                                      localInspection.existingRepository.createdAtMs
-                                    )}
+                                <>
+                                  <div style={{ fontSize: '12.5px' }}>
+                                    Protection:{' '}
+                                    <strong>
+                                      {localInspection.existingRepository.encryptionMode ===
+                                      'aes-256-gcm-v1'
+                                        ? 'Protected with recovery key'
+                                        : 'Not encrypted'}
+                                    </strong>
                                   </div>
-                                </details>
+                                  <details>
+                                    <summary style={{ cursor: 'pointer', fontSize: '12px' }}>
+                                      Details
+                                    </summary>
+                                    <div style={{ marginTop: '4px', fontSize: '12px' }}>
+                                      Backup ID:{' '}
+                                      <code>{localInspection.existingRepository.repositoryId}</code>{' '}
+                                      • Format v{localInspection.existingRepository.formatVersion} •
+                                      Created{' '}
+                                      {formatTimestamp(
+                                        localInspection.existingRepository.createdAtMs
+                                      )}
+                                    </div>
+                                  </details>
+                                </>
                               )}
                               <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
                                 <button
                                   type="button"
                                   className="btn btn-primary"
-                                  disabled={isBusy}
+                                  disabled={isBusy || hasEncryptionMismatch}
                                   onClick={() => void handleUseSuggestedFolder()}
                                 >
                                   Use this folder
@@ -2600,18 +2962,31 @@ export function BackupRestorePanel() {
                           >
                             <div>{localInspection.message}</div>
                             {localInspection.existingRepository && (
-                              <details>
-                                <summary style={{ cursor: 'pointer', fontSize: '12px' }}>
-                                  Details
-                                </summary>
-                                <div style={{ marginTop: '4px', fontSize: '12px' }}>
-                                  Repository ID:{' '}
-                                  <code>{localInspection.existingRepository.repositoryId}</code> •
-                                  Format v{localInspection.existingRepository.formatVersion} •
-                                  Created{' '}
-                                  {formatTimestamp(localInspection.existingRepository.createdAtMs)}
+                              <>
+                                <div style={{ fontSize: '12.5px' }}>
+                                  Protection:{' '}
+                                  <strong>
+                                    {localInspection.existingRepository.encryptionMode ===
+                                    'aes-256-gcm-v1'
+                                      ? 'Protected with recovery key'
+                                      : 'Not encrypted'}
+                                  </strong>
                                 </div>
-                              </details>
+                                <details>
+                                  <summary style={{ cursor: 'pointer', fontSize: '12px' }}>
+                                    Details
+                                  </summary>
+                                  <div style={{ marginTop: '4px', fontSize: '12px' }}>
+                                    Backup ID:{' '}
+                                    <code>{localInspection.existingRepository.repositoryId}</code> •
+                                    Format v{localInspection.existingRepository.formatVersion} •
+                                    Created{' '}
+                                    {formatTimestamp(
+                                      localInspection.existingRepository.createdAtMs
+                                    )}
+                                  </div>
+                                </details>
+                              </>
                             )}
                           </div>
                         )}
@@ -2636,7 +3011,9 @@ export function BackupRestorePanel() {
                       <button
                         type="button"
                         className="btn btn-primary"
-                        disabled={isBusy}
+                        disabled={
+                          isBusy || (storageType !== 'google_drive' && hasEncryptionMismatch)
+                        }
                         onClick={() => void handleSaveDestination()}
                       >
                         Save destination
@@ -3036,7 +3413,10 @@ export function BackupRestorePanel() {
                                 type="radio"
                                 name="restore-backup-choice"
                                 checked={isSelected}
-                                onChange={() => setSelectedRestoreSnapshotId(rp.snapshotId)}
+                                onChange={() => {
+                                  restoreSnapshotManuallyPickedRef.current = true
+                                  setSelectedRestoreSnapshotId(rp.snapshotId)
+                                }}
                               />
                               <div>
                                 <div style={{ fontWeight: 500, color: 'var(--text-main)' }}>
@@ -3131,8 +3511,8 @@ export function BackupRestorePanel() {
                     <div className="backup-field-row">
                       <label style={{ flex: 1, minWidth: '240px' }}>
                         <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                          <KeyRound size={14} aria-hidden="true" /> Recovery Secret (for encrypted
-                          restore)
+                          <KeyRound size={14} aria-hidden="true" /> Recovery key (for encrypted
+                          backup restore)
                         </span>
                         <input
                           type="password"
@@ -3140,7 +3520,7 @@ export function BackupRestorePanel() {
                           data-testid="restore-recovery-secret-input"
                           value={restoreRecoverySecret}
                           onChange={(e) => setRestoreRecoverySecret(e.target.value)}
-                          placeholder="Enter backup encryption recovery secret"
+                          placeholder="Enter recovery key for this backup"
                           style={{ width: '100%' }}
                         />
                       </label>

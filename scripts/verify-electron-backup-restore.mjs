@@ -186,8 +186,9 @@ async function main() {
   const encryptedBackupRepoDir = join(workRoot, 'backup-encrypted')
   const restoreProfileDir = join(workRoot, 'restored-profile')
   const restoreVaultDir = join(workRoot, 'restored-vault')
-  const encRestoreProfileDir = join(workRoot, 'enc-restored-profile')
-  const encRestoreVaultDir = join(workRoot, 'enc-restored-vault')
+  const encRestoreRootDir = join(workRoot, 'enc-restored')
+  const encRestoreProfileDir = join(encRestoreRootDir, 'profile')
+  const encRestoreVaultDir = join(encRestoreRootDir, 'vault')
   const incompleteProfileDir = join(workRoot, 'incomplete-profile')
 
   mkdirSync(sourceDir, { recursive: true })
@@ -195,6 +196,7 @@ async function main() {
   mkdirSync(profileDir, { recursive: true })
   mkdirSync(backupRepoDir, { recursive: true })
   mkdirSync(encryptedBackupRepoDir, { recursive: true })
+  mkdirSync(encRestoreRootDir, { recursive: true })
   mkdirSync(incompleteProfileDir, { recursive: true })
 
   const photoPath = join(sourceDir, 'family-photo.png')
@@ -255,7 +257,7 @@ async function main() {
       const scanDeadline = Date.now() + 20000;
       while (Date.now() < scanDeadline) {
         const latest = await window.api.getLatestScanJob();
-        if (latest && latest.status === 'completed') break;
+        if (latest?.job?.jobId === scan?.job?.jobId && latest?.job?.status === 'completed') break;
         await new Promise((r) => setTimeout(r, 100));
       }
       const candidates = await window.api.getImportCandidates({ vaultId, limit: 20, offset: 0 });
@@ -265,7 +267,7 @@ async function main() {
       const impDeadline = Date.now() + 20000;
       while (Date.now() < impDeadline) {
         const latest = await window.api.getLatestImportJob();
-        if (latest && latest.status === 'completed') break;
+        if (latest?.job?.id === imp?.job?.id && latest?.job?.status === 'completed') break;
         await new Promise((r) => setTimeout(r, 100));
       }
       const photos = await window.api.getPhotosPage({ limit: 10, offset: 0 });
@@ -458,48 +460,118 @@ async function main() {
     activeChild = null
     await sleep(300)
 
-    // 4. Verify encrypted backup creation, incremental backup, wrong/right key verify, and restore
+    // 4. Verify encrypted backup creation, incremental backup, wrong/right key verify, and restore via real UI controls
     console.log(
-      '[5/6] Verifying encrypted backup, incremental, verify, and restore via Electron IPC...'
+      '[5/6] Verifying encrypted backup, incremental, verify, and restore via real Electron UI controls...'
     )
     const encSecret = 'batch-a-e2e-recovery-secret-2026'
     const session4 = await launchAndConnect(profileDir)
     activeChild = session4.child
     const encSummary = await session4.cdp.eval(`(async () => {
-      const waitJob = async (jobId) => {
-        const deadline = Date.now() + 30000;
+      const setReactInput = (el, value) => {
+        const proto = el instanceof HTMLInputElement ? HTMLInputElement.prototype : HTMLTextAreaElement.prototype;
+        const setter = Object.getOwnPropertyDescriptor(proto, 'value').set;
+        setter.call(el, value);
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+      };
+      const setReactCheckbox = (el, desired) => {
+        if (Boolean(el.checked) !== Boolean(desired)) {
+          el.click();
+        }
+      };
+      const waitFor = async (fn, desc, timeoutMs = 30000) => {
+        const deadline = Date.now() + timeoutMs;
         while (Date.now() < deadline) {
-          const cur = await window.api.getBackupJob(jobId);
-          if (cur && cur.status === 'completed') return cur;
-          if (cur && (cur.status === 'failed' || cur.status === 'abandoned' || cur.status === 'cancelled')) {
-            throw new Error('Encrypted backup job ended in ' + cur.status + ': ' + (cur.errorMessage || cur.errorCode));
-          }
+          const val = await fn();
+          if (val) return val;
           await new Promise((r) => setTimeout(r, 100));
         }
-        throw new Error('Timed out waiting for encrypted backup job ' + jobId);
+        throw new Error('Timed out waiting for: ' + desc);
       };
+      const findButton = (re) =>
+        Array.from(document.querySelectorAll('button')).find((b) => re.test((b.textContent || '').trim()));
 
-      const encDest = await window.api.configureBackupDestination({
-        name: 'E2E Encrypted Drive',
-        kind: 'local_fs',
-        targetPath: ${JSON.stringify(encryptedBackupRepoDir)},
-        encryptionMode: 'aes-256-gcm-v1'
-      });
+      // Navigate to Backup & Restore screen in UI
+      const navBtn = Array.from(document.querySelectorAll('#main-sidebar button')).find((b) =>
+        /Backup & Restore/i.test(b.textContent || '')
+      );
+      if (!navBtn) throw new Error('Backup & Restore sidebar button not found');
+      navBtn.click();
 
-      const job1Start = await window.api.startBackup({
-        destinationId: encDest.id,
-        recoverySecret: ${JSON.stringify(encSecret)}
-      });
-      const job1Done = await waitJob(job1Start.id);
+      // Open location editor via Change backup location
+      const changeLocBtn = await waitFor(() => findButton(/Change backup location/i), 'Change backup location button');
+      changeLocBtn.click();
+
+      // Verify local encryption checkbox is checked by default, fill new destination path, and save
+      const protectBox = await waitFor(
+        () => document.querySelector('[data-testid="local-protect-with-key-checkbox"]'),
+        'local-protect-with-key-checkbox'
+      );
+      if (!protectBox.checked) {
+        throw new Error('Expected local backup encryption checkbox to default to checked');
+      }
+      const destInput = await waitFor(
+        () => document.querySelector('input[placeholder*="PersonalVaultBackup"]'),
+        'destination path input'
+      );
+      setReactInput(destInput, ${JSON.stringify(encryptedBackupRepoDir)});
+      destInput.blur();
+      const saveDestBtn = findButton(/^Save destination$/i);
+      if (!saveDestBtn) throw new Error('Save destination button not found');
+      saveDestBtn.click();
+
+      // Wait for first-time recovery key setup card
+      await waitFor(
+        () => document.querySelector('[data-testid="backup-recovery-key-setup"]'),
+        'first-time recovery key setup card'
+      );
+      const existingCompletedIds = new Set(
+        (await window.api.listBackupJobs({ limit: 50, offset: 0 })).items
+          .filter((j) => j.status === 'completed')
+          .map((j) => j.id)
+      );
+
+      // Enter recovery key, confirm key, check saved acknowledgement, and click Back up now
+      const keyInput1 = document.querySelector('[data-testid="backup-recovery-secret-input"]');
+      const confirmInput1 = document.querySelector('[data-testid="backup-recovery-secret-confirm-input"]');
+      const savedAck = document.querySelector('[data-testid="backup-recovery-key-saved-checkbox"]');
+      if (!keyInput1 || !confirmInput1 || !savedAck) {
+        throw new Error('Missing recovery key setup inputs');
+      }
+      setReactInput(keyInput1, ${JSON.stringify(encSecret)});
+      setReactInput(confirmInput1, ${JSON.stringify(encSecret)});
+      setReactCheckbox(savedAck, true);
+      const backUpBtn1 = findButton(/^Back up now$/i);
+      if (!backUpBtn1) throw new Error('Back up now button not found');
+      backUpBtn1.click();
+
+      const job1Done = await waitFor(async () => {
+        const jobs = (await window.api.listBackupJobs({ limit: 25, offset: 0 })).items;
+        const done = jobs.find((j) => j.status === 'completed' && !existingCompletedIds.has(j.id));
+        const failed = jobs.find(
+          (j) => !existingCompletedIds.has(j.id) && (j.status === 'failed' || j.status === 'abandoned')
+        );
+        if (failed) {
+          throw new Error('UI encrypted backup 1 failed: ' + (failed.errorMessage || failed.errorCode));
+        }
+        return done || null;
+      }, 'first encrypted UI backup completion');
 
       // Add a 3rd file via scan + import for incremental encrypted backup verification
-      await window.api.startScan({ roots: [${JSON.stringify(sourceDir2)}] });
-      const scanDeadline = Date.now() + 20000;
-      while (Date.now() < scanDeadline) {
-        const latest = await window.api.getLatestScanJob();
-        if (latest && latest.status === 'completed') break;
-        await new Promise((r) => setTimeout(r, 100));
+      const scanRes = await window.api.startScan({ roots: [${JSON.stringify(sourceDir2)}] });
+      if (!scanRes?.success || !scanRes?.job?.jobId) {
+        throw new Error('Failed to start incremental scan: ' + JSON.stringify(scanRes));
       }
+      await waitFor(async () => {
+        const latest = await window.api.getLatestScanJob();
+        if (latest?.job?.jobId === scanRes.job.jobId && latest.job.status === 'failed') {
+          throw new Error('Incremental scan failed: ' + (latest.job.errorMessage || 'unknown'));
+        }
+        return latest?.job?.jobId === scanRes.job.jobId && latest.job.status === 'completed'
+          ? latest.job
+          : null;
+      }, 'incremental scan completion');
       const activeVault = await window.api.getActiveVault();
       const candidates = await window.api.getImportCandidates({
         vaultId: activeVault.vault.vaultId,
@@ -510,19 +582,50 @@ async function main() {
       if (extraIds.length < 1) {
         throw new Error('Expected at least 1 incremental import candidate, got ' + extraIds.length);
       }
-      await window.api.startImport({ vaultId: activeVault.vault.vaultId, fileLocationIds: extraIds });
-      const impDeadline = Date.now() + 20000;
-      while (Date.now() < impDeadline) {
-        const latest = await window.api.getLatestImportJob();
-        if (latest && latest.status === 'completed') break;
-        await new Promise((r) => setTimeout(r, 100));
-      }
-
-      const job2Start = await window.api.startBackup({
-        destinationId: encDest.id,
-        recoverySecret: ${JSON.stringify(encSecret)}
+      const impRes = await window.api.startImport({
+        vaultId: activeVault.vault.vaultId,
+        fileLocationIds: extraIds
       });
-      const job2Done = await waitJob(job2Start.id);
+      await waitFor(async () => {
+        const latest = await window.api.getLatestImportJob();
+        if (latest?.job?.id === impRes?.job?.id && latest.job.status === 'failed') {
+          throw new Error('Incremental import failed: ' + (latest.job.errorMessage || 'unknown'));
+        }
+        return latest?.job?.id === impRes?.job?.id && latest.job.status === 'completed'
+          ? latest.job
+          : null;
+      }, 'incremental import completion');
+
+      // Returning destination should prompt for a single key (no first-time confirm card)
+      await waitFor(
+        () =>
+          !document.querySelector('[data-testid="backup-recovery-key-setup"]') &&
+          document.querySelector('[data-testid="backup-recovery-secret-input"]'),
+        'returning recovery key input'
+      );
+      const keyInput2 = document.querySelector('[data-testid="backup-recovery-secret-input"]');
+      setReactInput(keyInput2, ${JSON.stringify(encSecret)});
+      const backUpBtn2 = await waitFor(
+        () => {
+          const btn = findButton(/^Back up now$/i);
+          return btn && !btn.disabled ? btn : null;
+        },
+        'enabled Back up now button for incremental backup'
+      );
+      backUpBtn2.click();
+
+      const job2Done = await waitFor(async () => {
+        const jobs = (await window.api.listBackupJobs({ limit: 25, offset: 0 })).items;
+        return (
+          jobs.find(
+            (j) =>
+              j.status === 'completed' &&
+              !existingCompletedIds.has(j.id) &&
+              j.id !== job1Done.id
+          ) || null
+        );
+      }, 'second incremental encrypted UI backup completion');
+
       if (job2Done.snapshotId === job1Done.snapshotId) {
         throw new Error('Expected a new encrypted incremental snapshotId');
       }
@@ -530,39 +633,83 @@ async function main() {
         throw new Error('Expected incremental encrypted backup to reuse chunks, got ' + job2Done.reusedChunkCount);
       }
 
-      let wrongSecretRejected = false;
-      try {
-        await window.api.verifyRecoveryPoint({
-          backupRepoDir: ${JSON.stringify(encryptedBackupRepoDir)},
-          snapshotId: job2Done.snapshotId,
-          recoverySecret: 'incorrect-recovery-secret'
-        });
-      } catch {
-        wrongSecretRejected = true;
+      // Wait for React UI to reload recovery points so newest snapshot (snap2) is selected
+      await waitFor(
+        () => document.querySelectorAll('input[name="restore-backup-choice"]').length >= 2,
+        'reloaded recovery points list containing both snapshots'
+      );
+
+      // Test UI Verify backup with wrong key -> friendly alert, no raw remote method error or secret leak
+      const keyVerifyWrong = await waitFor(
+        () => document.querySelector('[data-testid="backup-recovery-secret-input"]'),
+        'recovery key input before wrong verify'
+      );
+      setReactInput(keyVerifyWrong, 'incorrect-recovery-secret');
+      const verifyBtnWrong = await waitFor(() => {
+        const btn = findButton(/Verify backup/i);
+        return btn && !btn.disabled ? btn : null;
+      }, 'Verify backup button');
+      verifyBtnWrong.click();
+
+      const wrongAlertPrimary = await waitFor(
+        () => document.querySelector('[data-testid="backup-error-primary"]'),
+        'wrong recovery key UI alert'
+      );
+      const wrongPrimaryText = wrongAlertPrimary.textContent || '';
+      if (/Error invoking remote method/i.test(wrongPrimaryText)) {
+        throw new Error('Primary error exposed raw IPC wrapper: ' + wrongPrimaryText);
       }
-      if (!wrongSecretRejected) {
-        throw new Error('Expected encrypted verification with wrong secret to fail');
+      if (wrongPrimaryText.includes('incorrect-recovery-secret')) {
+        throw new Error('Primary error leaked recovery key!');
       }
 
-      const verified = await window.api.verifyRecoveryPoint({
-        backupRepoDir: ${JSON.stringify(encryptedBackupRepoDir)},
-        snapshotId: job2Done.snapshotId,
-        recoverySecret: ${JSON.stringify(encSecret)}
-      });
-      const restored = await window.api.restoreRecoveryPoint({
-        backupRepoDir: ${JSON.stringify(encryptedBackupRepoDir)},
-        snapshotId: job2Done.snapshotId,
-        targetProfileDir: ${JSON.stringify(encRestoreProfileDir)},
-        targetVaultDir: ${JSON.stringify(encRestoreVaultDir)},
-        recoverySecret: ${JSON.stringify(encSecret)}
-      });
+      // Test UI Verify backup with right key -> Verified on pill appears
+      const keyVerifyRight = document.querySelector('[data-testid="backup-recovery-secret-input"]');
+      setReactInput(keyVerifyRight, ${JSON.stringify(encSecret)});
+      const verifyBtnRight = await waitFor(() => {
+        const btn = findButton(/Verify backup/i);
+        return btn && !btn.disabled ? btn : null;
+      }, 'enabled Verify backup button');
+      verifyBtnRight.click();
+
+      await waitFor(
+        () => {
+          const pill = document.querySelector('.backup-verified-pill');
+          return pill && /Verified on/i.test(pill.textContent || '') ? pill : null;
+        },
+        'Verified on pill after encrypted UI verify'
+      );
+
+      // Test UI Restore files workflow into isolated encRestoreRootDir
+      const restoreLocInput = await waitFor(
+        () => document.querySelector('input[placeholder*="RestoredVault"]'),
+        'restore location input'
+      );
+      setReactInput(restoreLocInput, ${JSON.stringify(encRestoreRootDir)});
+      const restoreKeyInput = await waitFor(
+        () => document.querySelector('[data-testid="restore-recovery-secret-input"]'),
+        'restore recovery key input'
+      );
+      setReactInput(restoreKeyInput, ${JSON.stringify(encSecret)});
+      const restoreBtn = await waitFor(() => {
+        const btn = findButton(/^Restore files$/i);
+        return btn && !btn.disabled ? btn : null;
+      }, 'enabled Restore files button');
+      restoreBtn.click();
+
+      const restoreStatus = await waitFor(
+        () => {
+          const box = document.querySelector('.backup-restore-result-box[role="status"]');
+          return box && /Restore complete/i.test(box.textContent || '') ? box : null;
+        },
+        'Restore complete UI banner'
+      );
 
       return {
         snap1: job1Done.snapshotId,
         snap2: job2Done.snapshotId,
         reusedChunkCount: job2Done.reusedChunkCount,
-        verifiedFileCount: verified.verifiedFileCount,
-        restoredFileCount: restored.verifiedFileCount
+        restoreBanner: (restoreStatus.textContent || '').trim()
       };
     })()`)
     session4.cdp.close()
