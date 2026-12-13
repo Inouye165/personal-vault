@@ -33,6 +33,8 @@ export interface ResolveTestModeOptions {
   readonly resourcesPath?: string
   readonly productionUserDataDir: string
   readonly homeDir?: string
+  readonly execPath?: string
+  readonly appName?: string
 }
 
 interface TestModeMarkerFile {
@@ -63,6 +65,11 @@ function hasFlag(argv: readonly string[], flagName: string): boolean {
   return argv.some((arg) => arg === `--${flagName}` || arg.startsWith(`--${flagName}=`))
 }
 
+function isUncPath(rawPath: string): boolean {
+  const trimmed = rawPath.trim()
+  return trimmed.startsWith('\\\\') || trimmed.startsWith('//')
+}
+
 function normalizeForCompare(targetPath: string): string {
   const resolved = resolve(targetPath)
   const trimmed =
@@ -85,14 +92,14 @@ function pathsOverlap(a: string, b: string): boolean {
 }
 
 function resolveCanonicalExistingDirectory(dirPath: string, label: string): string {
-  if (!isAbsolute(dirPath)) {
+  if (!dirPath || isUncPath(dirPath) || !isAbsolute(dirPath)) {
     throw new TestModeConfigurationError(
-      `TEST MODE refuses non-absolute ${label} path: "${dirPath}"`
+      `TEST MODE refuses unsupported or non-absolute ${label} path: "${dirPath}".`
     )
   }
   if (!existsSync(dirPath)) {
     throw new TestModeConfigurationError(
-      `TEST MODE refuses startup because ${label} directory does not exist: "${dirPath}"`
+      `TEST MODE cannot start because ${label} directory does not exist: "${dirPath}".`
     )
   }
   const st = lstatSync(dirPath)
@@ -100,7 +107,7 @@ function resolveCanonicalExistingDirectory(dirPath: string, label: string): stri
     const real = realpathSync(dirPath)
     if (!statSync(real).isDirectory()) {
       throw new TestModeConfigurationError(
-        `TEST MODE ${label} is not a valid directory: "${dirPath}"`
+        `TEST MODE ${label} is not a valid directory: "${dirPath}".`
       )
     }
     return real
@@ -109,9 +116,9 @@ function resolveCanonicalExistingDirectory(dirPath: string, label: string): stri
 }
 
 function resolveCanonicalPathAllowingMissingTail(rawPath: string, purpose: string): string {
-  if (!rawPath || !isAbsolute(rawPath)) {
+  if (!rawPath || isUncPath(rawPath) || !isAbsolute(rawPath)) {
     throw new TestModeRestrictionError(
-      `TEST MODE requires an absolute path for ${purpose}; received "${rawPath}"`
+      `TEST MODE blocked ${purpose}: please choose a local folder inside the test sandbox.`
     )
   }
   const abs = resolve(rawPath)
@@ -130,7 +137,7 @@ function resolveCanonicalPathAllowingMissingTail(rawPath: string, purpose: strin
         realBase = realpathSync(current)
       } catch {
         throw new TestModeRestrictionError(
-          `TEST MODE blocked broken symbolic link or junction for ${purpose}: "${rawPath}"`
+          `TEST MODE blocked ${purpose} because it contains a broken link: "${rawPath}".`
         )
       }
       return missingParts.length === 0 ? realBase : join(realBase, ...missingParts.reverse())
@@ -138,7 +145,7 @@ function resolveCanonicalPathAllowingMissingTail(rawPath: string, purpose: strin
     const parent = dirname(current)
     if (parent === current) {
       throw new TestModeRestrictionError(
-        `TEST MODE blocked ${purpose} because drive/root does not exist: "${rawPath}"`
+        `TEST MODE blocked ${purpose} because its drive or folder root is unavailable: "${rawPath}".`
       )
     }
     missingParts.push(basename(current))
@@ -170,10 +177,26 @@ function buildForbiddenRoots(options: ResolveTestModeOptions): string[] {
   return roots.map(canonicalizeForbiddenRoot)
 }
 
-function readMarkerFile(resourcesPath: string | undefined): TestModeMarkerFile | null {
-  if (!resourcesPath) return null
+function hasTestBuildIdentity(execPath?: string, appName?: string): boolean {
+  if (execPath) {
+    const exeStem = basename(execPath, '.exe')
+    if (/\btest\b/i.test(exeStem)) {
+      return true
+    }
+  }
+  if (appName && /\btest\b/i.test(appName)) {
+    return true
+  }
+  return false
+}
+
+function readMarkerFile(resourcesPath: string | undefined): {
+  readonly present: boolean
+  readonly marker: TestModeMarkerFile | null
+} {
+  if (!resourcesPath) return { present: false, marker: null }
   const markerPath = join(resourcesPath, 'test-mode.json')
-  if (!existsSync(markerPath)) return null
+  if (!existsSync(markerPath)) return { present: false, marker: null }
   let parsed: unknown
   try {
     parsed = JSON.parse(readFileSync(markerPath, 'utf8'))
@@ -187,33 +210,51 @@ function readMarkerFile(resourcesPath: string | undefined): TestModeMarkerFile |
       `Invalid TEST MODE configuration object at "${markerPath}"`
     )
   }
-  return parsed as TestModeMarkerFile
+  return { present: true, marker: parsed as TestModeMarkerFile }
 }
 
 export function resolveTestModeConfig(options: ResolveTestModeOptions): TestModeConfig {
   const flagEnabled = hasFlag(options.argv, 'test-mode')
   const envEnabled = options.env.PV_TEST_MODE === '1'
-  const marker = readMarkerFile(options.resourcesPath)
-  const markerEnabled = marker?.enabled === true
+  const markerState = readMarkerFile(options.resourcesPath)
+  const testBuildIdentity = hasTestBuildIdentity(options.execPath, options.appName)
 
-  if (!flagEnabled && !envEnabled && !markerEnabled) {
+  if (!flagEnabled && !envEnabled && !markerState.present && !testBuildIdentity) {
     return { enabled: false }
   }
 
-  const rawTestRoot =
-    getArgValue(options.argv, 'test-root') ??
-    options.env.PV_TEST_ROOT?.trim() ??
-    (typeof marker?.testRoot === 'string' ? marker.testRoot.trim() : null)
+  if (markerState.present && markerState.marker?.enabled !== true) {
+    throw new TestModeConfigurationError(
+      'TEST MODE configuration file exists but is disabled or incomplete. Refusing to start in production mode.'
+    )
+  }
 
+  const cliOrEnvTestRoot =
+    getArgValue(options.argv, 'test-root') ?? options.env.PV_TEST_ROOT?.trim() ?? null
+  const markerTestRoot =
+    typeof markerState.marker?.testRoot === 'string' &&
+    markerState.marker.testRoot.trim().length > 0
+      ? markerState.marker.testRoot.trim()
+      : null
+
+  const rawTestRoot = cliOrEnvTestRoot ?? markerTestRoot
   if (!rawTestRoot) {
     throw new TestModeConfigurationError(
-      'TEST MODE is enabled without a valid --test-root directory. Refusing to fall back to production.'
+      'TEST MODE cannot start without an isolated test sandbox folder. Refusing to fall back to production.'
     )
   }
 
   const canonicalRoot = resolveCanonicalExistingDirectory(rawTestRoot, 'testRoot')
-  const forbiddenRoots = buildForbiddenRoots(options)
+  if (cliOrEnvTestRoot && markerTestRoot) {
+    const canonicalMarkerRoot = resolveCanonicalExistingDirectory(markerTestRoot, 'marker testRoot')
+    if (normalizeForCompare(canonicalRoot) !== normalizeForCompare(canonicalMarkerRoot)) {
+      throw new TestModeConfigurationError(
+        `Conflicting TEST MODE folders specified ("${canonicalRoot}" vs "${canonicalMarkerRoot}"). Refusing startup.`
+      )
+    }
+  }
 
+  const forbiddenRoots = buildForbiddenRoots(options)
   for (const forbidden of forbiddenRoots) {
     if (pathsOverlap(canonicalRoot, forbidden)) {
       throw new TestModeConfigurationError(
@@ -222,14 +263,17 @@ export function resolveTestModeConfig(options: ResolveTestModeOptions): TestMode
     }
   }
 
-  const rawUserDataDir =
-    getArgValue(options.argv, 'user-data-dir') ??
-    (typeof marker?.userDataDir === 'string' ? marker.userDataDir.trim() : null) ??
-    join(canonicalRoot, 'profile')
+  const cliUserDataDir = getArgValue(options.argv, 'user-data-dir')
+  const markerUserDataDir =
+    typeof markerState.marker?.userDataDir === 'string' &&
+    markerState.marker.userDataDir.trim().length > 0
+      ? markerState.marker.userDataDir.trim()
+      : null
+  const rawUserDataDir = cliUserDataDir ?? markerUserDataDir ?? join(canonicalRoot, 'profile')
 
-  if (!isAbsolute(rawUserDataDir)) {
+  if (isUncPath(rawUserDataDir) || !isAbsolute(rawUserDataDir)) {
     throw new TestModeConfigurationError(
-      `TEST MODE refuses non-absolute userDataDir: "${rawUserDataDir}"`
+      `TEST MODE refuses unsupported or non-absolute userDataDir: "${rawUserDataDir}"`
     )
   }
 
@@ -240,6 +284,29 @@ export function resolveTestModeConfig(options: ResolveTestModeOptions): TestMode
     throw new TestModeConfigurationError(
       err instanceof Error ? err.message : `Invalid TEST MODE userDataDir: "${rawUserDataDir}"`
     )
+  }
+
+  if (cliUserDataDir && markerUserDataDir) {
+    let canonicalMarkerUserDataDir: string
+    try {
+      canonicalMarkerUserDataDir = resolveCanonicalPathAllowingMissingTail(
+        markerUserDataDir,
+        'marker userData'
+      )
+    } catch (err) {
+      throw new TestModeConfigurationError(
+        err instanceof Error
+          ? err.message
+          : `Invalid TEST MODE marker userDataDir: "${markerUserDataDir}"`
+      )
+    }
+    if (
+      normalizeForCompare(canonicalUserDataDir) !== normalizeForCompare(canonicalMarkerUserDataDir)
+    ) {
+      throw new TestModeConfigurationError(
+        `Conflicting TEST MODE profile folders specified ("${canonicalUserDataDir}" vs "${canonicalMarkerUserDataDir}"). Refusing startup.`
+      )
+    }
   }
 
   if (!isSameOrInside(canonicalUserDataDir, canonicalRoot)) {

@@ -487,6 +487,21 @@ export function registerIpcHandlers({
     if (!coordinator) {
       return formatActionResponse({ success: false, error: 'ScanJobCoordinator not available' })
     }
+    if (testModeConfig?.enabled && catalog && !catalog.isClosed()) {
+      const existingJob = catalog.getScanJob(parsed.data.jobId)
+      if (existingJob) {
+        try {
+          for (const root of existingJob.roots) {
+            testModeConfig.assertPathAllowed(root, 'scan source folder')
+          }
+        } catch (err) {
+          return formatActionResponse({
+            success: false,
+            error: err instanceof Error ? err.message : String(err)
+          })
+        }
+      }
+    }
     try {
       const job = await coordinator.resumeScan(parsed.data.jobId)
       return formatActionResponse({ success: true, job })
@@ -759,6 +774,9 @@ export function registerIpcHandlers({
     }
     if (!catalog || catalog.isClosed()) {
       throw new Error('Catalog database is not available')
+    }
+    if (testModeConfig?.enabled) {
+      testModeConfig.assertPathAllowed(parsed.data.vaultPath, 'vault folder')
     }
     const sourceRoots = catalog.listSources().items.map((s) => s.rootPath)
     const backupTargets = catalog
@@ -1237,6 +1255,16 @@ export function registerIpcHandlers({
       throw new Error(`Invalid incoming PrepareVideoPlaybackRequest in main: ${parsed.error}`)
     }
     const { locationId } = parsed.data
+    if (testModeConfig?.enabled && catalog && !catalog.isClosed()) {
+      const loc = catalog.getFileLocationById(locationId)
+      if (loc) {
+        testModeConfig.assertPathAllowed(loc.originalPath, 'video playback')
+      }
+      const resolved = resolveReadableFileLocation(catalog, locationId)
+      if (resolved.ok) {
+        testModeConfig.assertPathAllowed(resolved.filePath, 'video playback')
+      }
+    }
     const validateVideoResult = (res: VideoPlaybackResult): VideoPlaybackResult => {
       const validated = validatePayload(VideoPlaybackResultSchema, res)
       if (!validated.success) {
@@ -1272,6 +1300,16 @@ export function registerIpcHandlers({
       const parsed = validatePayload(OpenInDefaultPlayerRequestSchema, raw)
       if (!parsed.success) {
         throw new Error(`Invalid incoming OpenInDefaultPlayerRequest in main: ${parsed.error}`)
+      }
+      if (testModeConfig?.enabled && catalog && !catalog.isClosed()) {
+        const loc = catalog.getFileLocationById(parsed.data.locationId)
+        if (loc) {
+          testModeConfig.assertPathAllowed(loc.originalPath, 'video playback')
+        }
+        const resolved = resolveReadableFileLocation(catalog, parsed.data.locationId)
+        if (resolved.ok) {
+          testModeConfig.assertPathAllowed(resolved.filePath, 'video playback')
+        }
       }
       const res: OpenInDefaultPlayerResponse = videoPlaybackCoordinator
         ? await videoPlaybackCoordinator.openInDefaultPlayer(parsed.data.locationId)
@@ -1763,6 +1801,10 @@ export function registerIpcHandlers({
         return validateModelStatusOut(semanticModelManager.getStatus())
       }
 
+      if (testModeConfig?.enabled) {
+        testModeConfig.assertPathAllowed(chosenDir, 'photo search model folder')
+      }
+
       const res = await semanticModelManager.importFromDirectory(chosenDir)
       return validateModelStatusOut(res)
     }
@@ -1932,6 +1974,10 @@ export function registerIpcHandlers({
       return empty.data
     }
 
+    if (testModeConfig?.enabled) {
+      testModeConfig.assertPathAllowed(selectedPath, 'search photo')
+    }
+
     const MAX_QUERY_PHOTO_BYTES = 50 * 1024 * 1024
     const st = await lstat(selectedPath).catch(() => null)
     if (!st || st.isSymbolicLink() || !st.isFile()) {
@@ -1991,6 +2037,19 @@ export function registerIpcHandlers({
       const parsed = validatePayload(SearchByPhotoRequestSchema, raw)
       if (!parsed.success) {
         throw new Error(`Invalid incoming SearchByPhotoRequest: ${parsed.error}`)
+      }
+      if (testModeConfig?.enabled) {
+        if (parsed.data.source.kind === 'external') {
+          const tokenEntry = queryPhotoTokens.get(parsed.data.source.queryToken)
+          if (tokenEntry) {
+            testModeConfig.assertPathAllowed(tokenEntry.filePath, 'search photo')
+          }
+        } else if (catalog && !catalog.isClosed()) {
+          const loc = catalog.getFileLocationById(parsed.data.source.fileLocationId)
+          if (loc) {
+            testModeConfig.assertPathAllowed(loc.originalPath, 'library search photo')
+          }
+        }
       }
       if (!semanticSearchCoordinator) {
         const fallbackRef =
@@ -2518,6 +2577,7 @@ export function registerIpcHandlers({
     unifiedSearchCoordinator: resolvedUnifiedSearchCoordinator,
     documentClassificationCoordinator,
     documentGalleryPreviewCoordinator,
+    testModeConfig,
     getMainWindow,
     selectOcrModelDirectory,
     selectDocSemanticModelDirectory

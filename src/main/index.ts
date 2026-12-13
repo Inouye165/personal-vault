@@ -75,7 +75,9 @@ try {
     env: process.env,
     resourcesPath: process.resourcesPath,
     productionUserDataDir,
-    homeDir: app.getPath('home')
+    homeDir: app.getPath('home'),
+    execPath: process.execPath,
+    appName: app.getName()
   })
 } catch (err) {
   testModeFatalError = true
@@ -118,9 +120,11 @@ function logStartup(message: string): void {
   }
 }
 
-logStartup(
-  `Process start: version=${app.getVersion()}, isPackaged=${app.isPackaged}, execPath=${process.execPath}, argv=${JSON.stringify(process.argv)}`
-)
+if (!testModeFatalError) {
+  logStartup(
+    `Process start: version=${app.getVersion()}, isPackaged=${app.isPackaged}, execPath=${process.execPath}, argv=${JSON.stringify(process.argv)}`
+  )
+}
 
 const documentPath = join(__dirname, '../renderer/index.html')
 
@@ -416,6 +420,30 @@ if (testModeFatalError) {
         const db = CatalogDatabase.open({ catalogPath })
         catalog = db
         logStartup('CatalogDatabase.open completed')
+
+        if (testModeConfig.enabled) {
+          for (const sourceRoot of db.getAllSourceRoots()) {
+            testModeConfig.assertPathAllowed(sourceRoot, 'persisted source folder')
+          }
+          for (const scanJob of db.getResumableScanJobs()) {
+            for (const root of scanJob.roots) {
+              testModeConfig.assertPathAllowed(root, 'persisted scan job folder')
+            }
+          }
+          for (const vault of db.getAllVaults()) {
+            testModeConfig.assertPathAllowed(vault.vaultPath, 'persisted vault folder')
+          }
+          for (const dest of db.getBackupRepository().listDestinations({ enabledOnly: false })) {
+            if (dest.kind === 'google_drive') {
+              throw new Error(
+                'TEST MODE refuses catalog containing a real Google Drive backup destination.'
+              )
+            }
+            if (dest.targetPath) {
+              testModeConfig.assertPathAllowed(dest.targetPath, 'persisted backup destination')
+            }
+          }
+        }
 
         const annotationsDir = join(app.getPath('userData'), 'annotations')
         const journal = new AnnotationJournal({

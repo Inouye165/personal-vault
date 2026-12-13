@@ -56,6 +56,7 @@ import type {
   DocumentSearchCoordinator,
   DocumentSemanticCoordinator
 } from '../services/documents/semantic'
+import type { TestModeConfig } from '../test-mode'
 import type { UnifiedSearchCoordinator } from '../services/unified-search'
 
 export interface DocumentIpcHandlerDeps {
@@ -73,6 +74,7 @@ export interface DocumentIpcHandlerDeps {
   readonly unifiedSearchCoordinator?: UnifiedSearchCoordinator
   readonly documentClassificationCoordinator?: DocumentClassificationCoordinator
   readonly documentGalleryPreviewCoordinator?: DocumentGalleryPreviewCoordinator
+  readonly testModeConfig?: TestModeConfig
   readonly getMainWindow?: () => BrowserWindow | null
   readonly selectOcrModelDirectory?: () => Promise<string | null>
   readonly selectDocSemanticModelDirectory?: () => Promise<string | null>
@@ -130,6 +132,7 @@ export function registerDocumentIpcHandlers({
   unifiedSearchCoordinator,
   documentClassificationCoordinator,
   documentGalleryPreviewCoordinator,
+  testModeConfig,
   getMainWindow,
   selectOcrModelDirectory,
   selectDocSemanticModelDirectory
@@ -140,10 +143,19 @@ export function registerDocumentIpcHandlers({
   handle(IPC_CHANNELS.DOCUMENTS_OPEN, async (rawRequest: unknown) => {
     const req = validatePayload(GetDocumentDetailRequestSchema, rawRequest)
     if (!req.success) throw new Error(`Invalid documents:open request: ${req.error}`)
+    if (testModeConfig?.enabled && catalog && !catalog.isClosed()) {
+      const loc = catalog.getFileLocationById(req.data.fileLocationId)
+      if (loc) {
+        testModeConfig.assertPathAllowed(loc.originalPath, 'document')
+      }
+    }
     const result = catalog
-      ? await openCatalogedDocument(catalog, req.data.fileLocationId, (path) =>
-          shell.openPath(path)
-        )
+      ? await openCatalogedDocument(catalog, req.data.fileLocationId, (path) => {
+          if (testModeConfig?.enabled) {
+            testModeConfig.assertPathAllowed(path, 'document')
+          }
+          return shell.openPath(path)
+        })
       : { error: 'The document library is unavailable.' }
     return OpenDocumentResponseSchema.parse(result)
   })
@@ -391,6 +403,10 @@ export function registerDocumentIpcHandlers({
       return validateOcrModelStatusOut(ocrModelManager.getStatus())
     }
 
+    if (testModeConfig?.enabled) {
+      testModeConfig.assertPathAllowed(chosenDir, 'OCR model folder')
+    }
+
     const status = await ocrModelManager.importFromDirectory(chosenDir)
     return validateOcrModelStatusOut(status)
   })
@@ -574,6 +590,9 @@ export function registerDocumentIpcHandlers({
 
     if (!selectedDir) {
       return validateDocSemanticModelStatusOut(docSemanticModelManager.getStatus())
+    }
+    if (testModeConfig?.enabled) {
+      testModeConfig.assertPathAllowed(selectedDir, 'document search model folder')
     }
     const status = await docSemanticModelManager.importFromDirectory(selectedDir)
     return validateDocSemanticModelStatusOut(status)

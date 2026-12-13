@@ -257,6 +257,12 @@ async function main() {
     rmSync(copiedAppUpdate, { force: true })
   }
 
+  writeFileSync(
+    join(testRoot, '.pv-test-environment'),
+    `${JSON.stringify({ kind: 'personal-vault-test-environment', testRoot }, null, 2)}\n`,
+    'utf8'
+  )
+
   const markerPath = join(appDir, 'resources', 'test-mode.json')
   writeFileSync(
     markerPath,

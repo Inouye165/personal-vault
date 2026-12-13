@@ -1,8 +1,17 @@
 // @vitest-environment node
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import {
+  linkSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { scanSourceRoots } from '../../src/main/services/discovery/scanner'
 import {
   resolveTestModeConfig,
   TestModeConfigurationError,
@@ -186,5 +195,126 @@ describe('Isolated TEST MODE configuration and enforcement', () => {
     })
     expect(feed.configured).toBe(false)
     expect(feed.reason).toBe('test_mode_disabled')
+  })
+
+  it('refuses startup rather than falling back to production when Personal Vault TEST.exe runs with missing or corrupt marker', () => {
+    const prodProfile = makeTempDir('pv-prod-profile-')
+    const resDirMissing = makeTempDir('pv-res-empty-')
+
+    expect(() =>
+      resolveTestModeConfig({
+        argv: ['D:\\workspace\\pv-test-env\\app\\Personal Vault TEST.exe'],
+        execPath: 'D:\\workspace\\pv-test-env\\app\\Personal Vault TEST.exe',
+        env: {},
+        resourcesPath: resDirMissing,
+        productionUserDataDir: prodProfile,
+        homeDir: 'C:\\Users\\ExampleUser'
+      })
+    ).toThrow(TestModeConfigurationError)
+
+    const resDirDisabledMarker = makeTempDir('pv-res-disabled-')
+    writeFileSync(
+      join(resDirDisabledMarker, 'test-mode.json'),
+      JSON.stringify({ enabled: false }),
+      'utf8'
+    )
+    expect(() =>
+      resolveTestModeConfig({
+        argv: ['D:\\workspace\\pv-test-env\\app\\Personal Vault TEST.exe'],
+        execPath: 'D:\\workspace\\pv-test-env\\app\\Personal Vault TEST.exe',
+        env: {},
+        resourcesPath: resDirDisabledMarker,
+        productionUserDataDir: prodProfile,
+        homeDir: 'C:\\Users\\ExampleUser'
+      })
+    ).toThrow(TestModeConfigurationError)
+  })
+
+  it('rejects conflicting CLI testRoot vs marker testRoot and rejects UNC or relative paths', () => {
+    const prodProfile = makeTempDir('pv-prod-profile-')
+    const resDir = makeTempDir('pv-res-conflict-')
+    const rootA = realpathSync(makeTempDir('pv-root-a-'))
+    const rootB = realpathSync(makeTempDir('pv-root-b-'))
+    writeFileSync(
+      join(resDir, 'test-mode.json'),
+      JSON.stringify({ enabled: true, testRoot: rootA }),
+      'utf8'
+    )
+
+    expect(() =>
+      resolveTestModeConfig({
+        argv: ['Personal Vault TEST.exe', '--test-mode', `--test-root=${rootB}`],
+        execPath: 'Personal Vault TEST.exe',
+        env: {},
+        resourcesPath: resDir,
+        productionUserDataDir: prodProfile,
+        homeDir: 'C:\\Users\\ExampleUser'
+      })
+    ).toThrow(TestModeConfigurationError)
+
+    const cfg = resolveTestModeConfig({
+      argv: ['Personal Vault TEST.exe', '--test-mode', `--test-root=${rootA}`],
+      execPath: 'Personal Vault TEST.exe',
+      env: {},
+      resourcesPath: resDir,
+      productionUserDataDir: prodProfile,
+      homeDir: 'C:\\Users\\ExampleUser'
+    })
+    expect(cfg.enabled).toBe(true)
+    if (!cfg.enabled) return
+
+    expect(() => cfg.assertPathAllowed('\\\\server\\share\\photos', 'UNC path')).toThrow(
+      TestModeRestrictionError
+    )
+    expect(() => cfg.assertPathAllowed('relative\\photos', 'relative path')).toThrow(
+      TestModeRestrictionError
+    )
+
+    // Nested junction escaping testRoot must also be rejected
+    const nestedDir = join(rootA, 'sources', 'sub')
+    mkdirSync(nestedDir, { recursive: true })
+    const nestedEscape = join(nestedDir, 'escape')
+    symlinkSync(rootB, nestedEscape, process.platform === 'win32' ? 'junction' : 'dir')
+    expect(() => cfg.assertPathAllowed(join(nestedEscape, 'photo.jpg'), 'nested file')).toThrow(
+      TestModeRestrictionError
+    )
+
+    // Hard link creation probe kept harmless (hard links require same volume and mirror file contents, not dir escape)
+    const insideFile = join(nestedDir, 'sample.txt')
+    const secondHardLink = join(nestedDir, 'sample_link.txt')
+    writeFileSync(insideFile, 'ok', 'utf8')
+    linkSync(insideFile, secondHardLink)
+    expect(() => cfg.assertPathAllowed(secondHardLink, 'inside hardlink')).not.toThrow()
+  })
+
+  it('excludes .pv-test-environment directories when production discovery scans a parent folder', async () => {
+    const parentRoot = realpathSync(makeTempDir('pv-parent-scan-'))
+    const realSub = join(parentRoot, 'real-folder')
+    const testEnvDir = join(parentRoot, 'pv-test-env')
+    const testSampleDir = join(testEnvDir, 'sources')
+    mkdirSync(realSub, { recursive: true })
+    mkdirSync(testSampleDir, { recursive: true })
+    writeFileSync(join(realSub, 'real_photo.jpg'), 'fake-jpg', 'utf8')
+    writeFileSync(join(testEnvDir, '.pv-test-environment'), '{}', 'utf8')
+    writeFileSync(join(testSampleDir, 'synthetic_photo.jpg'), 'fake-jpg', 'utf8')
+
+    const prevEnv = process.env.PV_TEST_MODE
+    delete process.env.PV_TEST_MODE
+    try {
+      const candidates: string[] = []
+      const skips: Array<{ path: string; reason: string }> = []
+      for await (const ev of scanSourceRoots({ roots: [parentRoot] })) {
+        if (ev.kind === 'candidate') candidates.push(ev.candidate.absolutePath)
+        if (ev.kind === 'skip') skips.push({ path: ev.skip.path, reason: ev.skip.reason })
+      }
+
+      expect(candidates.some((p) => p.includes('real_photo.jpg'))).toBe(true)
+      expect(candidates.some((p) => p.includes('synthetic_photo.jpg'))).toBe(false)
+      expect(skips.some((s) => s.reason === 'test_environment_excluded')).toBe(true)
+    } finally {
+      if (prevEnv !== undefined) {
+        process.env.PV_TEST_MODE = prevEnv
+      }
+    }
   })
 })

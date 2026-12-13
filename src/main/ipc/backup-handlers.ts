@@ -136,7 +136,16 @@ export function registerBackupIpcHandlers(deps: BackupIpcHandlerDeps): void {
     selectBackupDirectory
   } = deps
 
+  const assertGoogleDriveAllowed = (): void => {
+    if (testModeConfig?.enabled && !createGoogleDriveTransport) {
+      throw new Error(
+        'TEST MODE blocks real Google Drive accounts and cloud backups. Use a local backup folder inside the test sandbox instead.'
+      )
+    }
+  }
+
   const resolveDriveTransport = (folderId: string): GoogleDriveTransport => {
+    assertGoogleDriveAllowed()
     if (createGoogleDriveTransport) {
       return createGoogleDriveTransport(folderId)
     }
@@ -192,6 +201,9 @@ export function registerBackupIpcHandlers(deps: BackupIpcHandlerDeps): void {
       throw new Error('BackupCoordinator is not initialized')
     }
     const req = BackupConfigureDestinationRequestSchema.parse(rawPayload)
+    if (testModeConfig?.enabled && req.kind === 'google_drive' && !createGoogleDriveTransport) {
+      assertGoogleDriveAllowed()
+    }
     if (testModeConfig?.enabled && req.kind === 'local_fs' && req.targetPath) {
       testModeConfig.assertPathAllowed(req.targetPath, 'backup destination')
     }
@@ -418,6 +430,7 @@ export function registerBackupIpcHandlers(deps: BackupIpcHandlerDeps): void {
   })
 
   handle(IPC_CHANNELS.BACKUP_GDRIVE_CONNECT, async () => {
+    assertGoogleDriveAllowed()
     if (!googleDriveAuth) {
       throw new Error('Google Drive auth service is not initialized')
     }
@@ -438,6 +451,7 @@ export function registerBackupIpcHandlers(deps: BackupIpcHandlerDeps): void {
   })
 
   handle(IPC_CHANNELS.BACKUP_GDRIVE_LIST_FOLDERS, async (rawPayload) => {
+    assertGoogleDriveAllowed()
     if (!googleDriveAuth) {
       throw new Error('Google Drive auth service is not initialized')
     }
@@ -448,6 +462,7 @@ export function registerBackupIpcHandlers(deps: BackupIpcHandlerDeps): void {
   })
 
   handle(IPC_CHANNELS.BACKUP_GDRIVE_CREATE_FOLDER, async (rawPayload) => {
+    assertGoogleDriveAllowed()
     if (!googleDriveAuth) {
       throw new Error('Google Drive auth service is not initialized')
     }

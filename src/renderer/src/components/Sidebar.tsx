@@ -9,6 +9,7 @@ interface SidebarProps {
   currentTab: NavigationTab
   onSelectTab: (tab: NavigationTab) => void
   appVersion?: string
+  isTestMode?: boolean
   updateState?: UpdateStateDto | null
   onCheckForUpdates?: () => void
   isOpen?: boolean
@@ -28,6 +29,7 @@ export function Sidebar({
   currentTab,
   onSelectTab,
   appVersion,
+  isTestMode = false,
   updateState = null,
   onCheckForUpdates,
   isOpen = false,
@@ -98,10 +100,10 @@ export function Sidebar({
           })}
         </nav>
 
-        {(appVersion || updateState?.configured) && (
+        {(appVersion || (!isTestMode && updateState?.configured)) && (
           <div className="sidebar-footer">
             {appVersion ? <span>Version {appVersion}</span> : null}
-            {updateState?.configured && onCheckForUpdates ? (
+            {!isTestMode && updateState?.configured && onCheckForUpdates ? (
               <button
                 type="button"
                 className="sidebar-update-btn"

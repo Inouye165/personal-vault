@@ -22,8 +22,8 @@ export function TestModeBanner({ testMode }: TestModeBannerProps) {
     >
       <span className="test-mode-badge">{testMode.label}</span>
       <span className="test-mode-text">
-        Isolated development sandbox ({testMode.rootDir}) — Production updates and real library
-        access are disabled.
+        Using sample files in {testMode.rootDir} — real folders, production backups, and app updates
+        are disabled.
       </span>
     </aside>
   )

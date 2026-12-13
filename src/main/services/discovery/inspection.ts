@@ -1,4 +1,5 @@
-import { basename, isAbsolute, relative, sep } from 'node:path'
+import { lstat as nodeLstat } from 'node:fs/promises'
+import { basename, isAbsolute, join, relative, sep } from 'node:path'
 import type { ReadOnlyFsAdapter } from './fs-adapter'
 import { inspectMediaFileByContent } from '../video/inspector'
 import {
@@ -205,6 +206,26 @@ export async function inspectDirectoryTarget(params: {
 
   if (signal?.aborted) {
     return { outcome: 'cancelled' }
+  }
+
+  if (process.env.PV_TEST_MODE !== '1') {
+    let hasTestMarker = false
+    try {
+      const markerStats = await nodeLstat(join(realPath, '.pv-test-environment'))
+      hasTestMarker = markerStats.isFile()
+    } catch {
+      // No .pv-test-environment marker present
+    }
+    if (hasTestMarker) {
+      return {
+        outcome: 'skip',
+        skip: {
+          path: dirPath,
+          reason: 'test_environment_excluded',
+          detail: 'Skipped isolated TEST MODE environment directory'
+        }
+      }
+    }
   }
 
   if (context.kind !== 'root') {

@@ -35,6 +35,7 @@ export interface DiscoveredCandidate {
 
 export type DiscoverySkipReason =
   | 'excluded_directory'
+  | 'test_environment_excluded'
   | 'hidden_or_system_entry'
   | 'software_clutter_directory'
   | 'software_clutter_file'
