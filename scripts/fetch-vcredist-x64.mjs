@@ -40,16 +40,23 @@ function verifyAuthenticodeSignature(filePath) {
     `$subj = if ($sig.SignerCertificate) { $sig.SignerCertificate.Subject } else { '' };`,
     `Write-Output "$($sig.Status)|$subj"`
   ].join(' ')
+  const cleanEnv = { ...process.env }
+  delete cleanEnv.PSModulePath
   const res = spawnSync('powershell.exe', ['-NoProfile', '-Command', psScript], {
     stdio: 'pipe',
-    encoding: 'utf8'
+    encoding: 'utf8',
+    env: cleanEnv
   })
   if (res.status !== 0) {
     throw new Error(`Authenticode check failed: ${res.stderr || res.stdout}`)
   }
-  const [status = '', subject = ''] = res.stdout.trim().split('|')
+  const output = res.stdout.trim()
+  const [status = '', subject = ''] = output.split('|')
   if (status !== 'Valid') {
-    throw new Error(`Invalid Authenticode signature status: ${status}`)
+    const details = [output, res.stderr?.trim()].filter(Boolean).join(' | ')
+    throw new Error(
+      `Invalid Authenticode signature status: ${status || '(empty)'}${details ? ` (${details})` : ''}`
+    )
   }
   if (!subject.includes(PINNED_VCREDIST.expectedSubject)) {
     throw new Error(`Unexpected Authenticode signer subject: ${subject}`)
