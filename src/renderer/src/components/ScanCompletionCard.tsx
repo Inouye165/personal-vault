@@ -63,7 +63,8 @@ const SKIP_REASON_LABELS: Readonly<Record<string, string>> = {
   excluded_directory: 'Excluded folders',
   symbolic_link_or_junction: 'Shortcuts or links',
   non_regular_entry: 'Non-regular entries',
-  outside_approved_root: 'Outside selected folders'
+  outside_approved_root: 'Outside selected folders',
+  test_environment_excluded: 'Isolated TEST MODE folder'
 }
 
 function formatSkipReasonLabel(reason: string): string {

@@ -2403,6 +2403,16 @@ export class CatalogDatabase {
     return row ? this.mapScanJobRow(row) : null
   }
 
+  public getResumableScanJobs(): ScanJobRecord[] {
+    this.assertOpen()
+    const rows = this.db
+      .prepare(
+        "SELECT * FROM scan_jobs WHERE status IN ('running', 'paused', 'interrupted') ORDER BY created_at_ms DESC, id DESC;"
+      )
+      .all() as unknown as RawScanJobRow[]
+    return rows.map((row) => this.mapScanJobRow(row))
+  }
+
   public updateScanJobProgress(id: number, input: UpdateScanJobProgressInput): void {
     this.assertOpen()
     validateSafeInteger(id, 'id', 1)
@@ -2861,6 +2871,24 @@ export class CatalogDatabase {
       isActive: true,
       isReadOnly: row.is_read_only === 1
     }
+  }
+
+  public getAllVaults(): CatalogVaultRecord[] {
+    this.assertOpen()
+    const rows = this.db
+      .prepare('SELECT * FROM vaults ORDER BY updated_at_ms DESC;')
+      .all() as unknown as RawVaultRow[]
+    return rows.map((row) => ({
+      id: row.id,
+      vaultId: row.vault_id,
+      vaultPath: row.vault_path,
+      normalizedVaultPath: row.normalized_vault_path,
+      name: row.name,
+      createdAtMs: row.created_at_ms,
+      updatedAtMs: row.updated_at_ms,
+      isActive: row.is_active === 1,
+      isReadOnly: row.is_read_only === 1
+    }))
   }
 
   public setActiveVault(vaultPath: string): CatalogVaultRecord {

@@ -54,6 +54,7 @@ import { recoverCatalogFromVaultManifests } from '../services/backup/catalog-rec
 import { inspectLocalBackupDestination } from '../services/backup/containment'
 import type { CatalogDatabase } from '../services/catalog'
 import { normalizePathForLookup } from '../services/catalog/path-normalization'
+import type { TestModeConfig } from '../test-mode'
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
@@ -106,6 +107,7 @@ export interface BackupIpcHandlerDeps {
   readonly createGoogleDriveTransport?: (folderId: string) => GoogleDriveTransport
   readonly catalog?: CatalogDatabase
   readonly userDataDir?: string
+  readonly testModeConfig?: TestModeConfig
   readonly getMainWindow?: () => BrowserWindow | null
   readonly selectBackupDirectory?: (title?: string) => Promise<{
     canceled: boolean
@@ -129,11 +131,21 @@ export function registerBackupIpcHandlers(deps: BackupIpcHandlerDeps): void {
     createGoogleDriveTransport,
     catalog,
     userDataDir,
+    testModeConfig,
     getMainWindow,
     selectBackupDirectory
   } = deps
 
+  const assertGoogleDriveAllowed = (): void => {
+    if (testModeConfig?.enabled && !createGoogleDriveTransport) {
+      throw new Error(
+        'TEST MODE blocks real Google Drive accounts and cloud backups. Use a local backup folder inside the test sandbox instead.'
+      )
+    }
+  }
+
   const resolveDriveTransport = (folderId: string): GoogleDriveTransport => {
+    assertGoogleDriveAllowed()
     if (createGoogleDriveTransport) {
       return createGoogleDriveTransport(folderId)
     }
@@ -170,6 +182,9 @@ export function registerBackupIpcHandlers(deps: BackupIpcHandlerDeps): void {
 
   handle(IPC_CHANNELS.BACKUP_INSPECT_LOCAL_DESTINATION, (rawPayload) => {
     const req = BackupInspectLocalDestinationRequestSchema.parse(rawPayload)
+    if (testModeConfig?.enabled) {
+      testModeConfig.assertPathAllowed(req.targetPath, 'backup destination')
+    }
     const sourceRoots = catalog && !catalog.isClosed() ? catalog.getAllSourceRoots() : []
     const vaultRoots = getAllRegisteredVaultRoots(catalog)
     const result = inspectLocalBackupDestination({
@@ -186,6 +201,12 @@ export function registerBackupIpcHandlers(deps: BackupIpcHandlerDeps): void {
       throw new Error('BackupCoordinator is not initialized')
     }
     const req = BackupConfigureDestinationRequestSchema.parse(rawPayload)
+    if (testModeConfig?.enabled && req.kind === 'google_drive' && !createGoogleDriveTransport) {
+      assertGoogleDriveAllowed()
+    }
+    if (testModeConfig?.enabled && req.kind === 'local_fs' && req.targetPath) {
+      testModeConfig.assertPathAllowed(req.targetPath, 'backup destination')
+    }
     const dest = backupCoordinator.configureDestination({
       name: req.name,
       kind: req.kind,
@@ -311,6 +332,9 @@ export function registerBackupIpcHandlers(deps: BackupIpcHandlerDeps): void {
     if (!req.backupRepoDir) {
       throw new Error('backupRepoDir is required for local recovery points')
     }
+    if (testModeConfig?.enabled) {
+      testModeConfig.assertPathAllowed(req.backupRepoDir, 'backup repository')
+    }
     const result = listRecoveryPoints(req.backupRepoDir, { expectedRepositoryId })
     return BackupListRecoveryPointsResponseSchema.parse(result)
   })
@@ -334,6 +358,9 @@ export function registerBackupIpcHandlers(deps: BackupIpcHandlerDeps): void {
     if (!req.backupRepoDir) {
       throw new Error('backupRepoDir is required for local recovery point verification')
     }
+    if (testModeConfig?.enabled) {
+      testModeConfig.assertPathAllowed(req.backupRepoDir, 'backup repository')
+    }
     const result = await verifyRecoveryPoint({
       backupRepoDir: req.backupRepoDir,
       snapshotId: req.snapshotId,
@@ -345,6 +372,12 @@ export function registerBackupIpcHandlers(deps: BackupIpcHandlerDeps): void {
 
   handle(IPC_CHANNELS.BACKUP_RESTORE_RECOVERY_POINT, async (rawPayload) => {
     const req = BackupRestoreRequestSchema.parse(rawPayload)
+    if (testModeConfig?.enabled) {
+      testModeConfig.assertPathAllowed(req.targetProfileDir, 'restore target profile')
+      if (req.targetVaultDir) {
+        testModeConfig.assertPathAllowed(req.targetVaultDir, 'restore target vault')
+      }
+    }
     const expectedRepositoryId = resolveExpectedRepositoryId(req, backupCoordinator)
     if (req.destinationKind === 'google_drive') {
       if (!req.driveFolderId) {
@@ -366,6 +399,9 @@ export function registerBackupIpcHandlers(deps: BackupIpcHandlerDeps): void {
     }
     if (!req.backupRepoDir) {
       throw new Error('backupRepoDir is required for local recovery point restore')
+    }
+    if (testModeConfig?.enabled) {
+      testModeConfig.assertPathAllowed(req.backupRepoDir, 'backup repository')
     }
     const result = await restoreRecoveryPointToIsolatedProfile({
       backupRepoDir: req.backupRepoDir,
@@ -394,6 +430,7 @@ export function registerBackupIpcHandlers(deps: BackupIpcHandlerDeps): void {
   })
 
   handle(IPC_CHANNELS.BACKUP_GDRIVE_CONNECT, async () => {
+    assertGoogleDriveAllowed()
     if (!googleDriveAuth) {
       throw new Error('Google Drive auth service is not initialized')
     }
@@ -414,6 +451,7 @@ export function registerBackupIpcHandlers(deps: BackupIpcHandlerDeps): void {
   })
 
   handle(IPC_CHANNELS.BACKUP_GDRIVE_LIST_FOLDERS, async (rawPayload) => {
+    assertGoogleDriveAllowed()
     if (!googleDriveAuth) {
       throw new Error('Google Drive auth service is not initialized')
     }
@@ -424,6 +462,7 @@ export function registerBackupIpcHandlers(deps: BackupIpcHandlerDeps): void {
   })
 
   handle(IPC_CHANNELS.BACKUP_GDRIVE_CREATE_FOLDER, async (rawPayload) => {
+    assertGoogleDriveAllowed()
     if (!googleDriveAuth) {
       throw new Error('Google Drive auth service is not initialized')
     }
@@ -434,6 +473,10 @@ export function registerBackupIpcHandlers(deps: BackupIpcHandlerDeps): void {
 
   handle(IPC_CHANNELS.BACKUP_RECOVER_CATALOG_FROM_VAULT, async (rawPayload) => {
     const req = BackupRecoverCatalogRequestSchema.parse(rawPayload)
+    if (testModeConfig?.enabled) {
+      testModeConfig.assertPathAllowed(req.sourceVaultDir, 'vault recovery source')
+      testModeConfig.assertPathAllowed(req.targetProfileDir, 'catalog recovery target profile')
+    }
     const result = await recoverCatalogFromVaultManifests({
       sourceVaultDir: req.sourceVaultDir,
       targetProfileDir: req.targetProfileDir,

@@ -23,6 +23,7 @@ import {
   ExportVerifyJobRequestSchema
 } from '../../shared/validation/export-schemas'
 import type { ExportCoordinator } from '../services/export/coordinator'
+import type { TestModeConfig } from '../test-mode'
 
 type RegisterHandleFn = (
   channel: string,
@@ -32,6 +33,7 @@ type RegisterHandleFn = (
 export interface ExportIpcHandlerDeps {
   readonly handle: RegisterHandleFn
   readonly exportCoordinator?: ExportCoordinator
+  readonly testModeConfig?: TestModeConfig
   readonly getMainWindow?: () => BrowserWindow | null
   readonly selectDestinationDirectory?: () => Promise<{
     canceled: boolean
@@ -40,7 +42,8 @@ export interface ExportIpcHandlerDeps {
 }
 
 export function registerExportIpcHandlers(deps: ExportIpcHandlerDeps): void {
-  const { handle, exportCoordinator, getMainWindow, selectDestinationDirectory } = deps
+  const { handle, exportCoordinator, testModeConfig, getMainWindow, selectDestinationDirectory } =
+    deps
 
   handle(IPC_CHANNELS.EXPORT_SELECT_DESTINATION, async () => {
     const result = selectDestinationDirectory
@@ -68,6 +71,9 @@ export function registerExportIpcHandlers(deps: ExportIpcHandlerDeps): void {
       throw new Error('ExportCoordinator is not initialized')
     }
     const req = ExportStartRequestSchema.parse(rawPayload)
+    if (testModeConfig?.enabled) {
+      testModeConfig.assertPathAllowed(req.parentDir, 'export destination')
+    }
     const job = exportCoordinator.startExport({
       parentDir: req.parentDir,
       bundleFolderName: req.bundleFolderName,

@@ -1,6 +1,7 @@
 import { app, BrowserWindow, dialog, protocol, safeStorage } from 'electron'
-import { appendFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
+import { resolveTestModeConfig, type TestModeConfig } from './test-mode'
 import { registerIpcHandlers } from './ipc/handlers'
 import { createSenderValidator } from './ipc/sender'
 import { resolveAppLocation, secureWebContents } from './navigation'
@@ -65,6 +66,43 @@ protocol.registerSchemesAsPrivileged([
   }
 ])
 
+let testModeConfig: TestModeConfig = { enabled: false }
+let testModeFatalError = false
+try {
+  const productionUserDataDir = join(app.getPath('appData'), 'personal-vault')
+  testModeConfig = resolveTestModeConfig({
+    argv: process.argv,
+    env: process.env,
+    resourcesPath: process.resourcesPath,
+    productionUserDataDir,
+    homeDir: app.getPath('home'),
+    execPath: process.execPath,
+    appName: app.getName()
+  })
+} catch (err) {
+  testModeFatalError = true
+  const detail = err instanceof Error ? err.message : String(err)
+  console.error(`[TEST MODE FATAL] ${detail}`)
+  if (
+    process.env.PV_SUPPRESS_ERROR_DIALOG !== '1' &&
+    shouldShowStartupErrorDialog({ env: process.env, argv: process.argv })
+  ) {
+    dialog.showErrorBox('Personal Vault TEST MODE — Configuration Error', detail)
+  }
+  app.exit(1)
+}
+
+if (testModeConfig.enabled) {
+  process.env.PV_TEST_MODE = '1'
+  process.env.PV_DISABLE_AUTO_UPDATE = '1'
+  mkdirSync(testModeConfig.userDataDir, { recursive: true })
+  app.setName(testModeConfig.appName)
+  app.setPath('userData', testModeConfig.userDataDir)
+  if (process.platform === 'win32') {
+    app.setAppUserModelId('com.personalvault.testmode')
+  }
+}
+
 function getStartupLogPath(): string {
   return join(app.getPath('userData'), 'startup.log')
 }
@@ -82,9 +120,11 @@ function logStartup(message: string): void {
   }
 }
 
-logStartup(
-  `Process start: version=${app.getVersion()}, isPackaged=${app.isPackaged}, execPath=${process.execPath}, argv=${JSON.stringify(process.argv)}`
-)
+if (!testModeFatalError) {
+  logStartup(
+    `Process start: version=${app.getVersion()}, isPackaged=${app.isPackaged}, execPath=${process.execPath}, argv=${JSON.stringify(process.argv)}`
+  )
+}
 
 const documentPath = join(__dirname, '../renderer/index.html')
 
@@ -138,7 +178,7 @@ function createWindow(): BrowserWindow {
     minHeight: 480,
     show: false,
     autoHideMenuBar: true,
-    title: 'Personal Vault',
+    title: testModeConfig.enabled ? 'Personal Vault — TEST MODE' : 'Personal Vault',
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
       sandbox: true,
@@ -201,7 +241,9 @@ function createWindow(): BrowserWindow {
 }
 
 // Ensure a single instance of Personal Vault per user-data directory.
-if (!app.requestSingleInstanceLock()) {
+if (testModeFatalError) {
+  // Handled by fail-closed TEST MODE startup abort above.
+} else if (!app.requestSingleInstanceLock()) {
   logStartup('Failed to acquire single instance lock -> calling app.quit()')
   app.quit()
 } else {
@@ -378,6 +420,30 @@ if (!app.requestSingleInstanceLock()) {
         const db = CatalogDatabase.open({ catalogPath })
         catalog = db
         logStartup('CatalogDatabase.open completed')
+
+        if (testModeConfig.enabled) {
+          for (const sourceRoot of db.getAllSourceRoots()) {
+            testModeConfig.assertPathAllowed(sourceRoot, 'persisted source folder')
+          }
+          for (const scanJob of db.getResumableScanJobs()) {
+            for (const root of scanJob.roots) {
+              testModeConfig.assertPathAllowed(root, 'persisted scan job folder')
+            }
+          }
+          for (const vault of db.getAllVaults()) {
+            testModeConfig.assertPathAllowed(vault.vaultPath, 'persisted vault folder')
+          }
+          for (const dest of db.getBackupRepository().listDestinations({ enabledOnly: false })) {
+            if (dest.kind === 'google_drive') {
+              throw new Error(
+                'TEST MODE refuses catalog containing a real Google Drive backup destination.'
+              )
+            }
+            if (dest.targetPath) {
+              testModeConfig.assertPathAllowed(dest.targetPath, 'persisted backup destination')
+            }
+          }
+        }
 
         const annotationsDir = join(app.getPath('userData'), 'annotations')
         const journal = new AnnotationJournal({
@@ -755,6 +821,7 @@ if (!app.requestSingleInstanceLock()) {
         googleDriveAuth,
         updateCoordinator,
         userDataDir,
+        testModeConfig,
         getMainWindow: () => mainWindow
       })
       logStartup('registerIpcHandlers completed')

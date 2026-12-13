@@ -163,6 +163,19 @@ export function resolveFeedConfiguration(options: {
     .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
     .map((v) => v.trim())
 
+  if (env.PV_TEST_MODE === '1') {
+    return {
+      configured: false,
+      source: 'none',
+      provider: null,
+      feedUrl: null,
+      allowLoopback: false,
+      authToken: null,
+      secrets,
+      reason: 'test_mode_disabled'
+    }
+  }
+
   const envUrl = env.PV_UPDATE_FEED_URL?.trim()
   if (envUrl) {
     const checked = validateFeedUrl(envUrl, allowLoopback)
