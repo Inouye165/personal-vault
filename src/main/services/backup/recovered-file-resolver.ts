@@ -272,8 +272,8 @@ function resolveVerifiedVaultCopyForLocation(
         hasRecordedVaultCopy: true
       }
     }
-    const contentDirReal = realpathSync(expectedContentDir)
-    const copyReal = realpathSync(vaultCopyPath)
+    const contentDirReal = realpathSync.native(expectedContentDir)
+    const copyReal = realpathSync.native(vaultCopyPath)
     const rel = relative(contentDirReal, copyReal)
     if (!rel || rel.startsWith('..') || rel.includes(sep)) {
       return {

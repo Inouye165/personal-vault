@@ -12,6 +12,7 @@ import { open } from 'node:fs/promises'
 import { extname } from 'node:path'
 import * as ExifReader from 'exifreader'
 import { identifyNonPhotoImage, unsupportedPhotoReason } from '../thumbnails/file-content'
+import { isPathContainedInRoot } from '../hashing/path-security'
 import sharp, { type Metadata as SharpMetadata } from 'sharp'
 import { resolveCaptureDate } from './date-policy'
 import { resolveGpsCoordinates } from './gps-policy'
@@ -75,15 +76,11 @@ export async function readAndVerifySourceBytesForMetadata(
 
   if (approvedRoots && approvedRoots.length > 0) {
     try {
-      const canonicalSource = realpathSync(sourcePath)
+      const canonicalSource = realpathSync.native(sourcePath)
       const isContained = approvedRoots.some((root) => {
         try {
-          const canonicalRoot = realpathSync(root)
-          return (
-            canonicalSource === canonicalRoot ||
-            canonicalSource.startsWith(canonicalRoot + '\\') ||
-            canonicalSource.startsWith(canonicalRoot + '/')
-          )
+          const canonicalRoot = realpathSync.native(root)
+          return isPathContainedInRoot(canonicalRoot, canonicalSource)
         } catch {
           return false
         }
@@ -120,7 +117,7 @@ export async function readAndVerifySourceBytesForMetadata(
         message: 'Source is not a regular file or is a symbolic link'
       }
     }
-    canonicalPath = realpathSync(sourcePath)
+    canonicalPath = realpathSync.native(sourcePath)
 
     if (preLstat.size > maxSourceSizeBytes) {
       return {
@@ -238,7 +235,7 @@ export async function readAndVerifySourceBytesForMetadata(
   }
 
   try {
-    const postCanonical = realpathSync(sourcePath)
+    const postCanonical = realpathSync.native(sourcePath)
     if (postCanonical !== canonicalPath) {
       return {
         status: 'error',
