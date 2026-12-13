@@ -96,11 +96,63 @@ export function warpRgbBilinear112(
   srcHeight: number,
   matrix2x3: readonly number[]
 ): Uint8Array
+export interface NormalizedBbox {
+  readonly x: number
+  readonly y: number
+  readonly w: number
+  readonly h: number
+}
+
+export interface GroundTruthRegion {
+  readonly identityId: string | null
+  readonly species?: string
+  readonly bbox: NormalizedBbox
+}
+
+export interface SpatialMatchItem<
+  TDet = { readonly bbox: NormalizedBbox; readonly species?: string; readonly confidence?: number }
+> {
+  readonly detectionIndex: number
+  readonly detection: TDet
+  readonly gtIndex: number
+  readonly gt: GroundTruthRegion
+  readonly iou: number
+}
+
+export interface SpatialMatchResult<
+  TDet = { readonly bbox: NormalizedBbox; readonly species?: string; readonly confidence?: number }
+> {
+  readonly matched: readonly SpatialMatchItem<TDet>[]
+  readonly missedGroundTruth: readonly GroundTruthRegion[]
+  readonly duplicateDetections: readonly {
+    readonly detectionIndex: number
+    readonly detection: TDet
+    readonly overlappedGt: GroundTruthRegion
+    readonly iou: number
+  }[]
+  readonly unexpectedDetections: readonly {
+    readonly detectionIndex: number
+    readonly detection: TDet
+  }[]
+}
+
 export function normalizeBboxToUnit(
   rect: { readonly x: number; readonly y: number; readonly width: number; readonly height: number },
   imageWidth: number,
   imageHeight: number
-): { readonly x: number; readonly y: number; readonly w: number; readonly h: number }
+): NormalizedBbox
+export function computeBboxIoU(a: NormalizedBbox, b: NormalizedBbox): number
+export function matchDetectionsToGroundTruth<
+  TDet extends {
+    readonly bbox: NormalizedBbox
+    readonly species?: string
+    readonly confidence?: number
+  }
+>(
+  detections: readonly TDet[],
+  groundTruthRegions: readonly GroundTruthRegion[],
+  iouThreshold?: number
+): SpatialMatchResult<TDet>
 export function computeBirthdayWindow(
   birthday: BirthdaySpec | null | undefined
 ): { readonly minMs: number; readonly maxMs: number; readonly isApproximate: boolean } | null

@@ -261,6 +261,96 @@ export function normalizeBboxToUnit(rect, imageWidth, imageHeight) {
   }
 }
 
+export function computeBboxIoU(a, b) {
+  const x0 = Math.max(a.x, b.x)
+  const y0 = Math.max(a.y, b.y)
+  const x1 = Math.min(a.x + a.w, b.x + b.w)
+  const y1 = Math.min(a.y + a.h, b.y + b.h)
+  const inter = Math.max(0, x1 - x0) * Math.max(0, y1 - y0)
+  const union = Math.max(0, a.w) * Math.max(0, a.h) + Math.max(0, b.w) * Math.max(0, b.h) - inter
+  return union > 0 ? inter / union : 0
+}
+
+/**
+ * Identity-blind greedy one-to-one spatial matching between detected boxes
+ * and independent ground-truth regions.
+ */
+export function matchDetectionsToGroundTruth(detections, groundTruthRegions, iouThreshold = 0.3) {
+  const pairs = []
+  for (let dIdx = 0; dIdx < detections.length; dIdx++) {
+    const det = detections[dIdx]
+    for (let gIdx = 0; gIdx < groundTruthRegions.length; gIdx++) {
+      const gt = groundTruthRegions[gIdx]
+      if (gt.species && det.species && gt.species !== det.species) continue
+      const iou = computeBboxIoU(det.bbox, gt.bbox)
+      if (iou >= iouThreshold) {
+        pairs.push({ dIdx, gIdx, iou, conf: det.confidence ?? 0 })
+      }
+    }
+  }
+
+  pairs.sort((a, b) => b.iou - a.iou || b.conf - a.conf || a.dIdx - b.dIdx || a.gIdx - b.gIdx)
+
+  const usedDet = new Set()
+  const usedGt = new Set()
+  const matched = []
+
+  for (const p of pairs) {
+    if (usedDet.has(p.dIdx) || usedGt.has(p.gIdx)) continue
+    usedDet.add(p.dIdx)
+    usedGt.add(p.gIdx)
+    matched.push({
+      detectionIndex: p.dIdx,
+      detection: detections[p.dIdx],
+      gtIndex: p.gIdx,
+      gt: groundTruthRegions[p.gIdx],
+      iou: p.iou
+    })
+  }
+
+  const missedGroundTruth = []
+  for (let gIdx = 0; gIdx < groundTruthRegions.length; gIdx++) {
+    if (!usedGt.has(gIdx)) {
+      missedGroundTruth.push(groundTruthRegions[gIdx])
+    }
+  }
+
+  const duplicateDetections = []
+  const unexpectedDetections = []
+  for (let dIdx = 0; dIdx < detections.length; dIdx++) {
+    if (usedDet.has(dIdx)) continue
+    const det = detections[dIdx]
+    let bestOverlapGt = null
+    let bestOverlapIoU = 0
+    for (let gIdx = 0; gIdx < groundTruthRegions.length; gIdx++) {
+      const gt = groundTruthRegions[gIdx]
+      if (gt.species && det.species && gt.species !== det.species) continue
+      const iou = computeBboxIoU(det.bbox, gt.bbox)
+      if (iou >= iouThreshold && iou > bestOverlapIoU) {
+        bestOverlapIoU = iou
+        bestOverlapGt = gt
+      }
+    }
+    if (bestOverlapGt) {
+      duplicateDetections.push({
+        detectionIndex: dIdx,
+        detection: det,
+        overlappedGt: bestOverlapGt,
+        iou: bestOverlapIoU
+      })
+    } else {
+      unexpectedDetections.push({ detectionIndex: dIdx, detection: det })
+    }
+  }
+
+  return {
+    matched,
+    missedGroundTruth,
+    duplicateDetections,
+    unexpectedDetections
+  }
+}
+
 export function computeBirthdayWindow(birthday) {
   if (!birthday || birthday.precision === 'unknown') {
     return null

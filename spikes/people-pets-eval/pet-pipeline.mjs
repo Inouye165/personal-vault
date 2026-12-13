@@ -95,6 +95,7 @@ export class PetRecognitionPipeline {
     const scoreThreshold = options.scoreThreshold ?? 0.45
     const nmsThreshold = options.nmsThreshold ?? 0.5
     const cropMargin = options.cropMargin ?? 0.05
+    const featureMode = options.featureMode ?? 'cls' // 'cls' | 'center_patch_cls'
 
     const tDecode0 = performance.now()
     const { data: origRgb, info: origInfo } = await this.sharp(imagePath)
@@ -207,12 +208,31 @@ export class PetRecognitionPipeline {
       const dinoTensor = new this.ort.Tensor('float32', dinoInput, [1, 3, DINOV2_SIZE, DINOV2_SIZE])
       const dinoOut = await this.dinov2Session.run({ pixel_values: dinoTensor })
       const hidden = dinoOut.last_hidden_state
+      const numTokens = hidden.dims[1] // 257 = 1 CLS + 16x16 patches
       const dim = hidden.dims[2] // 384 for ViT-S/14
-      const clsRaw = new Float32Array(dim)
-      for (let d = 0; d < dim; d++) {
-        clsRaw[d] = hidden.data[d] // token 0 = CLS token
+      const rawVec = new Float32Array(dim)
+      if (featureMode === 'center_patch_cls' && numTokens >= 257) {
+        const patchGrid = 16
+        const centerSum = new Float32Array(dim)
+        let patchCount = 0
+        for (let py = 4; py < 12; py++) {
+          for (let px = 4; px < 12; px++) {
+            const tokenOffset = (1 + py * patchGrid + px) * dim
+            for (let d = 0; d < dim; d++) {
+              centerSum[d] += hidden.data[tokenOffset + d]
+            }
+            patchCount++
+          }
+        }
+        for (let d = 0; d < dim; d++) {
+          rawVec[d] = 0.5 * hidden.data[d] + 0.5 * (centerSum[d] / patchCount)
+        }
+      } else {
+        for (let d = 0; d < dim; d++) {
+          rawVec[d] = hidden.data[d] // token 0 = CLS token
+        }
       }
-      const embedding = l2NormalizeFloat32(clsRaw)
+      const embedding = l2NormalizeFloat32(rawVec)
 
       observations.push({
         kind: 'pet',

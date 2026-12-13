@@ -2,12 +2,14 @@ import { describe, expect, it } from 'vitest'
 import {
   MS_PER_YEAR,
   computeAgeYears,
+  computeBboxIoU,
   computeBirthdayWindow,
   computeEvaluationMetrics,
   computeSimilarityTransform2x3,
   cosineSimilarityNormalized,
   evaluateObservationAgainstIdentities,
   l2NormalizeFloat32,
+  matchDetectionsToGroundTruth,
   normalizeBboxToUnit,
   warpRgbBilinear112
 } from '../../spikes/people-pets-eval/age-aware-core.mjs'
@@ -292,6 +294,67 @@ describe('Stage 1 People & Pets Feasibility Spike — Core Logic', () => {
       expect(metrics.falseAcceptanceRate).toBeCloseTo(2 / 5, 4) // 2 wrong auto_matched out of 5 queries
       expect(metrics.unknownFalseAcceptRate).toBeCloseTo(0.5, 4)
       expect(metrics.reviewWorkloadRate).toBeCloseTo(1 / 5, 4)
+    })
+  })
+
+  describe('Identity-blind spatial ground-truth matching (Stage 1 correction)', () => {
+    it('computes normalized bbox IoU accurately', () => {
+      const a = { x: 0.1, y: 0.1, w: 0.4, h: 0.4 }
+      const b = { x: 0.3, y: 0.1, w: 0.4, h: 0.4 }
+      // Intersection: 0.2 * 0.4 = 0.08; Union: 0.16 + 0.16 - 0.08 = 0.24
+      expect(computeBboxIoU(a, b)).toBeCloseTo(1 / 3, 5)
+      expect(computeBboxIoU(a, { x: 0.6, y: 0.6, w: 0.2, h: 0.2 })).toBe(0)
+    })
+
+    it('performs one-to-one spatial matching and scores duplicates, missed GTs, and unexpected detections', () => {
+      const gtRegions = [
+        { identityId: 'barack_obama', species: 'human', bbox: { x: 0.6, y: 0.2, w: 0.1, h: 0.2 } },
+        {
+          identityId: 'michelle_obama',
+          species: 'human',
+          bbox: { x: 0.27, y: 0.19, w: 0.1, h: 0.2 }
+        },
+        { identityId: 'missed_person', species: 'human', bbox: { x: 0.85, y: 0.2, w: 0.1, h: 0.2 } }
+      ]
+      const detections = [
+        // Duplicate/higher-conf detection near Michelle
+        { bbox: { x: 0.275, y: 0.192, w: 0.1, h: 0.2 }, species: 'human', confidence: 0.94 },
+        // Second overlapping detection on Michelle -> must be scored as duplicate_detection, NOT matched to missed_person
+        { bbox: { x: 0.28, y: 0.195, w: 0.09, h: 0.19 }, species: 'human', confidence: 0.88 },
+        // Detection near Barack
+        { bbox: { x: 0.602, y: 0.203, w: 0.098, h: 0.2 }, species: 'human', confidence: 0.93 },
+        // Unexpected/unknown person (e.g., Malia)
+        { bbox: { x: 0.39, y: 0.25, w: 0.09, h: 0.19 }, species: 'human', confidence: 0.92 }
+      ]
+
+      const res = matchDetectionsToGroundTruth(detections, gtRegions, 0.3)
+      expect(res.matched).toHaveLength(2)
+      expect(res.matched.map((m) => m.gt.identityId).sort()).toEqual([
+        'barack_obama',
+        'michelle_obama'
+      ])
+      expect(res.missedGroundTruth).toHaveLength(1)
+      expect(res.missedGroundTruth[0]!.identityId).toBe('missed_person')
+      expect(res.duplicateDetections).toHaveLength(1)
+      expect(res.duplicateDetections[0]!.detectionIndex).toBe(1)
+      expect(res.unexpectedDetections).toHaveLength(1)
+      expect(res.unexpectedDetections[0]!.detectionIndex).toBe(3)
+    })
+
+    it('matches multiple animals independently without collapsing to first observation', () => {
+      const gtRegions = [
+        { identityId: 'dog_left', species: 'dog', bbox: { x: 0.05, y: 0.4, w: 0.6, h: 0.5 } },
+        { identityId: 'dog_right', species: 'dog', bbox: { x: 0.35, y: 0.2, w: 0.6, h: 0.5 } }
+      ]
+      const detections = [
+        { bbox: { x: 0.36, y: 0.22, w: 0.58, h: 0.49 }, species: 'dog', confidence: 0.96 },
+        { bbox: { x: 0.06, y: 0.41, w: 0.59, h: 0.49 }, species: 'dog', confidence: 0.95 }
+      ]
+      const res = matchDetectionsToGroundTruth(detections, gtRegions, 0.3)
+      expect(res.matched).toHaveLength(2)
+      expect(res.missedGroundTruth).toHaveLength(0)
+      expect(res.duplicateDetections).toHaveLength(0)
+      expect(res.unexpectedDetections).toHaveLength(0)
     })
   })
 })

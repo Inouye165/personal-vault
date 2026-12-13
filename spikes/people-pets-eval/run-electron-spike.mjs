@@ -3,10 +3,11 @@
  * Personal Vault — Stage 1 People & Pets Feasibility Spike (Real Electron Harness)
  *
  * Launches under real Electron 45.2.3 (ELECTRON_RUN_AS_NODE=1) and runs
- * isolated worker-thread benchmarks and accuracy evaluations for:
+ * isolated worker-thread benchmarks and corrected identity-blind spatial
+ * ground-truth evaluations for:
  * - Humans: YuNet (MIT) + SFace (Apache-2.0) on CPU and DirectML
  * - Pets: RT-DETR R50vd (Apache-2.0) + DINOv2 ViT-S/14 (Apache-2.0) on CPU and DirectML
- * - Age-aware multi-reference matcher, EXIF orientation, corrupt files, and bitwise invariance
+ * - Visual-only vs age-aware comparison + pre-birth guard + Bo vs Sunny crop/pooling study
  */
 
 import { spawnSync } from 'node:child_process'
@@ -20,10 +21,11 @@ import { Worker } from 'node:worker_threads'
 import {
   computeEvaluationMetrics,
   cosineSimilarityNormalized,
-  evaluateObservationAgainstIdentities
+  evaluateObservationAgainstIdentities,
+  matchDetectionsToGroundTruth
 } from './age-aware-core.mjs'
 import { DEFAULT_EVAL_CACHE_DIR, ensureModelsDownloaded } from './fetch-models.mjs'
-import { prepareEvalDataset } from './prepare-eval-dataset.mjs'
+import { IDENTITY_BIRTHDAYS, prepareEvalDataset } from './prepare-eval-dataset.mjs'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const require = createRequire(import.meta.url)
@@ -90,210 +92,61 @@ function mean(nums) {
   return nums.reduce((a, b) => a + b, 0) / nums.length
 }
 
-function evaluateHumanSubset(entries, perImageResults) {
-  const references = entries.filter((e) => e.domain === 'human' && e.role === 'reference')
+/**
+ * Identity-blind spatial matching + independent scoring of EVERY detected observation.
+ * No knowledge of expected identity influences which observation is evaluated.
+ */
+function evaluateSpatialDomain({
+  domain,
+  entries,
+  perImageResults,
+  evalOptions,
+  extraReferenceIds = []
+}) {
+  const references = entries.filter(
+    (e) => e.domain === domain && (e.role === 'reference' || extraReferenceIds.includes(e.id))
+  )
   const queries = entries.filter(
     (e) =>
-      (e.domain === 'human' && e.role === 'query') || (e.domain === 'none' && e.role === 'negative')
+      ((e.domain === domain && e.role === 'query') ||
+        (e.domain === 'none' && e.role === 'negative')) &&
+      !extraReferenceIds.includes(e.id)
   )
 
-  const identities = []
+  const identitiesMap = new Map()
   for (const ref of references) {
     const res = perImageResults.get(ref.id)
     const obs = res?.observations?.[0]
     if (!obs) continue
     const id = ref.groundTruthIds[0]
-    identities.push({
-      id,
-      name: id,
-      species: 'human',
-      birthday: { precision: 'unknown' },
-      references: [
-        {
-          observationId: ref.id,
-          vector: new Float32Array(obs.embedding),
-          captureTimeMs: ref.captureYear ? Date.UTC(ref.captureYear, 6, 1) : null,
-          dateReliability: ref.captureYear ? 'reliable_exif' : 'unknown'
-        }
-      ]
-    })
-  }
-
-  const pairDetails = []
-  const evalRecords = []
-  const sameSims = []
-  const diffSims = []
-  let detectedFacesOnHumans = 0
-  let expectedMinFacesOnHumans = 0
-  let falseDetectionsOnNegative = 0
-
-  for (const q of queries) {
-    const res = perImageResults.get(q.id)
-    const obsList = res?.observations ?? []
-    if (q.domain === 'none') {
-      falseDetectionsOnNegative += obsList.length
-      continue
-    }
-
-    expectedMinFacesOnHumans += Math.max(1, q.groundTruthIds.length)
-    detectedFacesOnHumans += obsList.length
-
-    if (obsList.length === 0) {
-      for (const gt of q.groundTruthIds) {
-        evalRecords.push({ groundTruthId: gt, predictedId: null, decision: 'unknown' })
-      }
-      continue
-    }
-
-    // Compare each detected face against every reference identity
-    const obsMatches = obsList.map((obs, idx) => {
-      const vec = new Float32Array(obs.embedding)
-      const evalRes = evaluateObservationAgainstIdentities(
-        {
-          observationId: `${q.id}#${idx}`,
-          species: 'human',
-          vector: vec,
-          captureTimeMs: q.captureYear ? Date.UTC(q.captureYear, 6, 1) : null,
-          dateReliability: q.captureYear ? 'reliable_exif' : 'unknown',
-          rejectedIdentityIds: []
-        },
-        identities,
-        {
-          autoThreshold: 0.363, // OpenCV SFace official LFW cosine threshold
-          reviewThreshold: 0.25,
-          marginThreshold: 0.04,
-          ageBoostWeight: 0
-        }
-      )
-      return { idx, obs, evalRes }
-    })
-
-    for (const m of obsMatches) {
-      const scores = {}
-      for (const idObj of identities) {
-        const sim = cosineSimilarityNormalized(
-          new Float32Array(m.obs.embedding),
-          idObj.references[0].vector
-        )
-        scores[idObj.id] = Number(sim.toFixed(4))
-        if (
-          q.groundTruthIds.includes(idObj.id) &&
-          m.evalRes.bestCandidate?.identityId === idObj.id
-        ) {
-          sameSims.push(sim)
-        } else if (!q.groundTruthIds.includes(idObj.id)) {
-          diffSims.push(sim)
-        }
-      }
-      pairDetails.push({
-        queryId: q.id,
-        faceIndex: m.idx,
-        confidence: Number(m.obs.confidence.toFixed(4)),
-        groundTruthIds: q.groundTruthIds,
-        decision: m.evalRes.decision,
-        predictedId: m.evalRes.bestCandidate?.identityId ?? null,
-        topScore: m.evalRes.bestCandidate
-          ? Number(m.evalRes.bestCandidate.rawVisualScore.toFixed(4))
-          : null,
-        scores
+    if (!identitiesMap.has(id)) {
+      identitiesMap.set(id, {
+        id,
+        name: id,
+        species: ref.species ?? (domain === 'human' ? 'human' : 'dog'),
+        birthday: IDENTITY_BIRTHDAYS[id] ?? { precision: 'unknown' },
+        references: []
       })
     }
-
-    if (q.groundTruthIds.length === 0) {
-      // Unknown distractor (e.g., Marie Curie)
-      for (const m of obsMatches) {
-        evalRecords.push({
-          groundTruthId: null,
-          predictedId: m.evalRes.bestCandidate?.identityId ?? null,
-          decision: m.evalRes.decision
-        })
-      }
-    } else if (q.groundTruthIds.length === 1) {
-      const primary = obsMatches[0]
-      evalRecords.push({
-        groundTruthId: q.groundTruthIds[0],
-        predictedId: primary.evalRes.bestCandidate?.identityId ?? null,
-        decision: primary.evalRes.decision
-      })
-    } else {
-      // Multi-person photo: match each expected identity to best matching observation
-      for (const gt of q.groundTruthIds) {
-        const bestForGt = obsMatches
-          .slice()
-          .sort(
-            (a, b) =>
-              (b.evalRes.bestCandidate?.identityId === gt
-                ? b.evalRes.bestCandidate.rawVisualScore
-                : -1) -
-              (a.evalRes.bestCandidate?.identityId === gt
-                ? a.evalRes.bestCandidate.rawVisualScore
-                : -1)
-          )[0]
-        evalRecords.push({
-          groundTruthId: gt,
-          predictedId: bestForGt?.evalRes.bestCandidate?.identityId ?? null,
-          decision: bestForGt?.evalRes.decision ?? 'unknown'
-        })
-      }
-    }
-  }
-
-  return {
-    referenceCount: references.length,
-    queryCount: queries.length,
-    detectedFacesOnHumans,
-    expectedMinFacesOnHumans,
-    falseDetectionsOnNegative,
-    sameIdentitySimilarity: {
-      min: sameSims.length ? Number(Math.min(...sameSims).toFixed(4)) : null,
-      mean: sameSims.length ? Number(mean(sameSims).toFixed(4)) : null,
-      max: sameSims.length ? Number(Math.max(...sameSims).toFixed(4)) : null
-    },
-    differentIdentitySimilarity: {
-      min: diffSims.length ? Number(Math.min(...diffSims).toFixed(4)) : null,
-      mean: diffSims.length ? Number(mean(diffSims).toFixed(4)) : null,
-      max: diffSims.length ? Number(Math.max(...diffSims).toFixed(4)) : null
-    },
-    metrics: computeEvaluationMetrics(evalRecords),
-    pairDetails
-  }
-}
-
-function evaluatePetSubset(entries, perImageResults) {
-  const references = entries.filter((e) => e.domain === 'pet' && e.role === 'reference')
-  const queries = entries.filter(
-    (e) =>
-      (e.domain === 'pet' && e.role === 'query') || (e.domain === 'none' && e.role === 'negative')
-  )
-
-  const identities = []
-  for (const ref of references) {
-    const res = perImageResults.get(ref.id)
-    const obs = res?.observations?.[0]
-    if (!obs) continue
-    const id = ref.groundTruthIds[0]
-    identities.push({
-      id,
-      name: id,
-      species: ref.species,
-      birthday: { precision: 'unknown' },
-      references: [
-        {
-          observationId: ref.id,
-          vector: new Float32Array(obs.embedding),
-          captureTimeMs: ref.captureYear ? Date.UTC(ref.captureYear, 6, 1) : null,
-          dateReliability: ref.captureYear ? 'reliable_exif' : 'unknown'
-        }
-      ]
+    identitiesMap.get(id).references.push({
+      observationId: ref.id,
+      vector: new Float32Array(obs.embedding),
+      captureTimeMs: ref.captureYear ? Date.UTC(ref.captureYear, 6, 1) : null,
+      dateReliability: ref.captureYear ? 'reliable_exif' : 'unknown'
     })
   }
+  const identities = [...identitiesMap.values()]
 
   const pairDetails = []
   const evalRecords = []
   const sameSims = []
   const diffSameSpeciesSims = []
-  let detectedPets = 0
-  let expectedMinPets = 0
+
+  let totalGtRegions = 0
+  let matchedGtRegions = 0
+  let missedGtRegions = 0
+  let duplicateDetectionsCount = 0
+  let unexpectedDetectionsCount = 0
   let falseDetectionsOnNegative = 0
 
   for (const q of queries) {
@@ -301,97 +154,168 @@ function evaluatePetSubset(entries, perImageResults) {
     const obsList = res?.observations ?? []
     if (q.domain === 'none') {
       falseDetectionsOnNegative += obsList.length
-      continue
-    }
-
-    const expectedAnimals =
-      q.id === 'golden_unknown_two_dogs' ? 2 : Math.max(1, q.groundTruthIds.length)
-    expectedMinPets += expectedAnimals
-    detectedPets += obsList.length
-
-    if (obsList.length === 0) {
-      for (const gt of q.groundTruthIds) {
-        evalRecords.push({ groundTruthId: gt, predictedId: null, decision: 'unknown' })
+      for (let i = 0; i < obsList.length; i++) {
+        const vec = new Float32Array(obsList[i].embedding)
+        const evalRes = evaluateObservationAgainstIdentities(
+          {
+            observationId: `${q.id}#neg-${i}`,
+            species: obsList[i].species,
+            vector: vec,
+            captureTimeMs: q.captureYear ? Date.UTC(q.captureYear, 6, 1) : null,
+            dateReliability: q.captureYear ? 'reliable_exif' : 'unknown',
+            rejectedIdentityIds: []
+          },
+          identities,
+          evalOptions
+        )
+        evalRecords.push({
+          groundTruthId: null,
+          predictedId: evalRes.bestCandidate?.identityId ?? null,
+          decision: evalRes.decision
+        })
       }
       continue
     }
 
-    const obsMatches = obsList.map((obs, idx) => {
-      const vec = new Float32Array(obs.embedding)
+    const gtRegions = q.groundTruthRegions ?? []
+    totalGtRegions += gtRegions.length
+
+    const spatial = matchDetectionsToGroundTruth(obsList, gtRegions, 0.3)
+    matchedGtRegions += spatial.matched.length
+    missedGtRegions += spatial.missedGroundTruth.length
+    duplicateDetectionsCount += spatial.duplicateDetections.length
+    unexpectedDetectionsCount += spatial.unexpectedDetections.length
+
+    for (const missed of spatial.missedGroundTruth) {
+      evalRecords.push({
+        groundTruthId: missed.identityId,
+        predictedId: null,
+        decision: 'unknown'
+      })
+      pairDetails.push({
+        queryId: q.id,
+        status: 'missed_gt',
+        groundTruthId: missed.identityId,
+        decision: 'unknown',
+        predictedId: null,
+        topScore: null
+      })
+    }
+
+    // Score every spatially matched observation + every duplicate/unexpected detection
+    const toScore = [
+      ...spatial.matched.map((m) => ({
+        status: 'matched_gt',
+        detIdx: m.detectionIndex,
+        det: m.detection,
+        groundTruthId: m.gt.identityId,
+        iou: Number(m.iou.toFixed(4))
+      })),
+      ...spatial.duplicateDetections.map((d) => ({
+        status: 'duplicate_detection',
+        detIdx: d.detectionIndex,
+        det: d.detection,
+        groundTruthId: null,
+        iou: Number(d.iou.toFixed(4))
+      })),
+      ...spatial.unexpectedDetections.map((u) => ({
+        status: 'unexpected_detection',
+        detIdx: u.detectionIndex,
+        det: u.detection,
+        groundTruthId: null,
+        iou: 0
+      }))
+    ]
+
+    for (const item of toScore) {
+      const vec = new Float32Array(item.det.embedding)
       const evalRes = evaluateObservationAgainstIdentities(
         {
-          observationId: `${q.id}#${idx}`,
-          species: obs.species,
+          observationId: `${q.id}#${item.detIdx}`,
+          species: item.det.species,
           vector: vec,
           captureTimeMs: q.captureYear ? Date.UTC(q.captureYear, 6, 1) : null,
           dateReliability: q.captureYear ? 'reliable_exif' : 'unknown',
           rejectedIdentityIds: []
         },
         identities,
-        {
-          autoThreshold: 0.72,
-          reviewThreshold: 0.52,
-          marginThreshold: 0.04,
-          ageBoostWeight: 0
-        }
+        evalOptions
       )
-      return { idx, obs, evalRes }
-    })
 
-    for (const m of obsMatches) {
       const scores = {}
       for (const idObj of identities) {
-        if (idObj.species !== m.obs.species) continue
-        const sim = cosineSimilarityNormalized(
-          new Float32Array(m.obs.embedding),
-          idObj.references[0].vector
-        )
-        scores[idObj.id] = Number(sim.toFixed(4))
-        if (q.groundTruthIds.includes(idObj.id)) {
-          sameSims.push(sim)
-        } else {
-          diffSameSpeciesSims.push(sim)
+        if (item.det.species && idObj.species !== item.det.species) continue
+        let maxSim = -1
+        for (const ref of idObj.references) {
+          const s = cosineSimilarityNormalized(vec, ref.vector)
+          if (s > maxSim) maxSim = s
+        }
+        scores[idObj.id] = Number(maxSim.toFixed(4))
+        if (item.status === 'matched_gt') {
+          if (item.groundTruthId === idObj.id) {
+            sameSims.push(maxSim)
+          } else {
+            diffSameSpeciesSims.push(maxSim)
+          }
         }
       }
+
+      evalRecords.push({
+        groundTruthId: item.groundTruthId,
+        predictedId: evalRes.bestCandidate?.identityId ?? null,
+        decision: evalRes.decision
+      })
+
       pairDetails.push({
         queryId: q.id,
-        animalIndex: m.idx,
-        detectedSpecies: m.obs.species,
-        confidence: Number(m.obs.confidence.toFixed(4)),
-        groundTruthIds: q.groundTruthIds,
-        decision: m.evalRes.decision,
-        predictedId: m.evalRes.bestCandidate?.identityId ?? null,
-        topScore: m.evalRes.bestCandidate
-          ? Number(m.evalRes.bestCandidate.rawVisualScore.toFixed(4))
+        observationIndex: item.detIdx,
+        spatialStatus: item.status,
+        spatialIoU: item.iou,
+        detectedSpecies: item.det.species,
+        confidence: Number(item.det.confidence.toFixed(4)),
+        groundTruthId: item.groundTruthId,
+        decision: evalRes.decision,
+        predictedId: evalRes.bestCandidate?.identityId ?? null,
+        topRawScore: evalRes.bestCandidate
+          ? Number(evalRes.bestCandidate.rawVisualScore.toFixed(4))
+          : null,
+        topCombinedScore: evalRes.bestCandidate
+          ? Number(evalRes.bestCandidate.combinedScore.toFixed(4))
           : null,
         scores
-      })
-    }
-
-    if (q.groundTruthIds.length === 0) {
-      for (const m of obsMatches) {
-        evalRecords.push({
-          groundTruthId: null,
-          predictedId: m.evalRes.bestCandidate?.identityId ?? null,
-          decision: m.evalRes.decision
-        })
-      }
-    } else {
-      const primary = obsMatches[0]
-      evalRecords.push({
-        groundTruthId: q.groundTruthIds[0],
-        predictedId: primary.evalRes.bestCandidate?.identityId ?? null,
-        decision: primary.evalRes.decision
       })
     }
   }
 
   return {
     referenceCount: references.length,
-    queryCount: queries.length,
-    detectedPets,
-    expectedMinPets,
-    falseDetectionsOnNegative,
+    queryImageCount: queries.length,
+    detectionMetrics: {
+      totalGtRegions,
+      matchedGtRegions,
+      missedGtRegions,
+      duplicateDetectionsCount,
+      unexpectedDetectionsCount,
+      falseDetectionsOnNegative,
+      detectionRecall:
+        totalGtRegions > 0 ? Number((matchedGtRegions / totalGtRegions).toFixed(4)) : 1,
+      detectionPrecision:
+        matchedGtRegions +
+          duplicateDetectionsCount +
+          unexpectedDetectionsCount +
+          falseDetectionsOnNegative >
+        0
+          ? Number(
+              (
+                matchedGtRegions /
+                (matchedGtRegions +
+                  duplicateDetectionsCount +
+                  unexpectedDetectionsCount +
+                  falseDetectionsOnNegative)
+              ).toFixed(4)
+            )
+          : 1
+    },
     sameIdentitySimilarity: {
       min: sameSims.length ? Number(Math.min(...sameSims).toFixed(4)) : null,
       mean: sameSims.length ? Number(mean(sameSims).toFixed(4)) : null,
@@ -449,14 +373,28 @@ async function runProviderBenchmark(workerPath, models, dataset, executionProvid
     const petResults = new Map()
     const petTimings = []
     for (const item of petImages) {
-      const res = await client.call({ action: 'process_pet', imagePath: item.path })
+      const res = await client.call({
+        action: 'process_pet',
+        imagePath: item.path,
+        options: { cropMargin: 0.05, featureMode: 'cls' }
+      })
       petResults.set(item.id, res)
       if (res.status === 'ok' && item.role !== 'edge_case') {
         petTimings.push(res.timings.totalMs)
       }
     }
 
-    // Edge cases
+    // Tighter crop + center patch pooling study on pets (Stage 1 correction D)
+    const petTightResults = new Map()
+    for (const item of petImages) {
+      const res = await client.call({
+        action: 'process_pet',
+        imagePath: item.path,
+        options: { cropMargin: 0, featureMode: 'center_patch_cls' }
+      })
+      petTightResults.set(item.id, res)
+    }
+
     const exifRes = humanResults.get('edge_exif_orientation6')
     const obamaRefVec = new Float32Array(
       humanResults.get('obama_ref_2012').observations[0].embedding
@@ -476,16 +414,63 @@ async function runProviderBenchmark(workerPath, models, dataset, executionProvid
       imagePath: corruptEntry.path
     })
 
+    // Pre-birth guard verification on real SFace embedding (Obama born 1961, synthetic date 1950)
+    const obamaQueryVec = new Float32Array(
+      humanResults.get('obama_query_2009').observations[0].embedding
+    )
+    const preBirthTest = evaluateObservationAgainstIdentities(
+      {
+        observationId: 'prebirth_probe',
+        species: 'human',
+        vector: obamaQueryVec,
+        captureTimeMs: Date.UTC(1950, 0, 1),
+        dateReliability: 'reliable_exif',
+        rejectedIdentityIds: []
+      },
+      [
+        {
+          id: 'barack_obama',
+          name: 'Barack Obama',
+          species: 'human',
+          birthday: IDENTITY_BIRTHDAYS.barack_obama,
+          references: [
+            {
+              observationId: 'obama_ref_2012',
+              vector: obamaRefVec,
+              captureTimeMs: Date.UTC(2012, 6, 1),
+              dateReliability: 'reliable_exif'
+            }
+          ]
+        }
+      ],
+      { autoThreshold: 0.363, reviewThreshold: 0.25, marginThreshold: 0.04, ageBoostWeight: 0.08 }
+    )
+
     hLoop.disable()
     const rssMiB = Number((process.memoryUsage().rss / (1024 * 1024)).toFixed(2))
     const p95LoopDelayMs = Number((hLoop.percentile(95) / 1e6).toFixed(2))
     const maxLoopDelayMs = Number((hLoop.max / 1e6).toFixed(2))
 
-    // Exclude cold first inference from warm average when >= 2 samples
     const humanWarm = humanTimings.length > 1 ? humanTimings.slice(1) : humanTimings
     const petWarm = petTimings.length > 1 ? petTimings.slice(1) : petTimings
     const humanWarmMeanMs = Number(mean(humanWarm).toFixed(2))
     const petWarmMeanMs = Number(mean(petWarm).toFixed(2))
+
+    const humanVisualOnlyOpts = {
+      autoThreshold: 0.363,
+      reviewThreshold: 0.25,
+      marginThreshold: 0.04,
+      ageBoostWeight: 0
+    }
+    const humanAgeAwareOpts = { ...humanVisualOnlyOpts, ageBoostWeight: 0.08 }
+
+    const petVisualOnlyOpts = {
+      autoThreshold: 0.72,
+      reviewThreshold: 0.52,
+      marginThreshold: 0.04,
+      ageBoostWeight: 0
+    }
+    const petAgeAwareOpts = { ...petVisualOnlyOpts, ageBoostWeight: 0.08 }
 
     return {
       executionProvider,
@@ -507,10 +492,47 @@ async function runProviderBenchmark(workerPath, models, dataset, executionProvid
         exifOrientation6DetectedFaces: exifRes?.observations?.length ?? 0,
         exifOrientation6SimilarityToUprightRef: exifSimilarity,
         corruptFileStatus: corruptHumanRes.status,
-        corruptFileCode: corruptHumanRes.code ?? null
+        corruptFileCode: corruptHumanRes.code ?? null,
+        preBirthGuardDecision: preBirthTest.decision,
+        preBirthGuardConflictFlag: preBirthTest.bestCandidate?.preBirthConflict ?? false
       },
-      humanEval: evaluateHumanSubset(dataset.entries, humanResults),
-      petEval: evaluatePetSubset(dataset.entries, petResults)
+      humanEvalVisualOnly: evaluateSpatialDomain({
+        domain: 'human',
+        entries: dataset.entries,
+        perImageResults: humanResults,
+        evalOptions: humanVisualOnlyOpts
+      }),
+      humanEvalAgeAware: evaluateSpatialDomain({
+        domain: 'human',
+        entries: dataset.entries,
+        perImageResults: humanResults,
+        evalOptions: humanAgeAwareOpts
+      }),
+      petEvalVisualOnlyCls: evaluateSpatialDomain({
+        domain: 'pet',
+        entries: dataset.entries,
+        perImageResults: petResults,
+        evalOptions: petVisualOnlyOpts
+      }),
+      petEvalAgeAwareCls: evaluateSpatialDomain({
+        domain: 'pet',
+        entries: dataset.entries,
+        perImageResults: petResults,
+        evalOptions: petAgeAwareOpts
+      }),
+      petEvalTightCenterPatchCls: evaluateSpatialDomain({
+        domain: 'pet',
+        entries: dataset.entries,
+        perImageResults: petTightResults,
+        evalOptions: petVisualOnlyOpts
+      }),
+      petEvalMultiReferenceStudy: evaluateSpatialDomain({
+        domain: 'pet',
+        entries: dataset.entries,
+        perImageResults: petTightResults,
+        evalOptions: petVisualOnlyOpts,
+        extraReferenceIds: ['bo_query_lawn', 'sunny_query_2013']
+      })
     }
   } finally {
     await client.close()
@@ -551,8 +573,27 @@ async function main() {
 
   const reportPath = join(DEFAULT_EVAL_CACHE_DIR, 'stage-1-eval-report.json')
   writeFileSync(reportPath, `${JSON.stringify(report, null, 2)}\n`, 'utf8')
-  console.log(`[people-pets-eval] Report written to ${reportPath}`)
-  console.log(JSON.stringify(report, null, 2))
+  console.log(`[people-pets-eval] Corrected report written to ${reportPath}`)
+  console.log(
+    JSON.stringify(
+      {
+        humanVisualOnly: dmlReport.humanEvalVisualOnly.metrics,
+        humanDetection: dmlReport.humanEvalVisualOnly.detectionMetrics,
+        humanAgeAware: dmlReport.humanEvalAgeAware.metrics,
+        petClsVisualOnly: dmlReport.petEvalVisualOnlyCls.metrics,
+        petClsDiffSameSpeciesMax: dmlReport.petEvalVisualOnlyCls.differentSameSpeciesSimilarity,
+        petTightCenterPatch: dmlReport.petEvalTightCenterPatchCls.metrics,
+        petTightDiffSameSpeciesMax:
+          dmlReport.petEvalTightCenterPatchCls.differentSameSpeciesSimilarity,
+        petTightSameIdentity: dmlReport.petEvalTightCenterPatchCls.sameIdentitySimilarity,
+        petMultiRefMetrics: dmlReport.petEvalMultiReferenceStudy.metrics,
+        petMultiRefSameIdentity: dmlReport.petEvalMultiReferenceStudy.sameIdentitySimilarity,
+        edgeCases: dmlReport.edgeCases
+      },
+      null,
+      2
+    )
+  )
 }
 
 main().catch((err) => {

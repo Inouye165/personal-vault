@@ -15,6 +15,16 @@ import { DEFAULT_EVAL_CACHE_DIR } from './fetch-models.mjs'
 
 const USER_AGENT = 'PersonalVault-Stage1-Eval/1.0 (https://github.com/Inouye165/personal-vault)'
 
+export const IDENTITY_BIRTHDAYS = {
+  barack_obama: { precision: 'exact', isoDate: '1961-08-04' },
+  michelle_obama: { precision: 'exact', isoDate: '1964-01-17' },
+  albert_einstein: { precision: 'exact', isoDate: '1879-03-14' },
+  abraham_lincoln: { precision: 'exact', isoDate: '1809-02-12' },
+  bo_obama: { precision: 'exact', isoDate: '2008-10-09' },
+  sunny_obama: { precision: 'exact', isoDate: '2012-06-11' },
+  socks_clinton: { precision: 'year', year: 1989 }
+}
+
 export const CURATED_COMMONS_FIXTURES = [
   // --- HUMANS: Reference vs Query strictly separated (no duplicates/bursts) ---
   {
@@ -23,6 +33,9 @@ export const CURATED_COMMONS_FIXTURES = [
     role: 'reference',
     domain: 'human',
     groundTruthIds: ['barack_obama'],
+    groundTruthRegions: [
+      { identityId: 'barack_obama', species: 'human', bbox: { x: 0.39, y: 0.18, w: 0.42, h: 0.42 } }
+    ],
     captureYear: 2012,
     license: 'CC BY 3.0',
     sourceUrl:
@@ -34,6 +47,9 @@ export const CURATED_COMMONS_FIXTURES = [
     role: 'query',
     domain: 'human',
     groundTruthIds: ['barack_obama'],
+    groundTruthRegions: [
+      { identityId: 'barack_obama', species: 'human', bbox: { x: 0.36, y: 0.06, w: 0.26, h: 0.29 } }
+    ],
     captureYear: 2009,
     license: 'Public domain',
     sourceUrl:
@@ -45,6 +61,13 @@ export const CURATED_COMMONS_FIXTURES = [
     role: 'reference',
     domain: 'human',
     groundTruthIds: ['michelle_obama'],
+    groundTruthRegions: [
+      {
+        identityId: 'michelle_obama',
+        species: 'human',
+        bbox: { x: 0.35, y: 0.15, w: 0.28, h: 0.24 }
+      }
+    ],
     captureYear: 2013,
     license: 'Public domain',
     sourceUrl:
@@ -56,6 +79,20 @@ export const CURATED_COMMONS_FIXTURES = [
     role: 'query',
     domain: 'human',
     groundTruthIds: ['barack_obama', 'michelle_obama'],
+    groundTruthRegions: [
+      {
+        identityId: 'michelle_obama',
+        species: 'human',
+        bbox: { x: 0.27, y: 0.18, w: 0.11, h: 0.22 }
+      },
+      { identityId: null, species: 'human', bbox: { x: 0.38, y: 0.24, w: 0.11, h: 0.21 } },
+      {
+        identityId: 'barack_obama',
+        species: 'human',
+        bbox: { x: 0.59, y: 0.19, w: 0.11, h: 0.22 }
+      },
+      { identityId: null, species: 'human', bbox: { x: 0.7, y: 0.2, w: 0.12, h: 0.2 } }
+    ],
     multiSubject: true,
     captureYear: 2011,
     license: 'Public domain',
@@ -68,6 +105,13 @@ export const CURATED_COMMONS_FIXTURES = [
     role: 'reference',
     domain: 'human',
     groundTruthIds: ['albert_einstein'],
+    groundTruthRegions: [
+      {
+        identityId: 'albert_einstein',
+        species: 'human',
+        bbox: { x: 0.45, y: 0.17, w: 0.21, h: 0.21 }
+      }
+    ],
     captureYear: 1921,
     note: 'Cross-age reference (age ~42)',
     license: 'Public domain',
@@ -80,6 +124,13 @@ export const CURATED_COMMONS_FIXTURES = [
     role: 'query',
     domain: 'human',
     groundTruthIds: ['albert_einstein'],
+    groundTruthRegions: [
+      {
+        identityId: 'albert_einstein',
+        species: 'human',
+        bbox: { x: 0.32, y: 0.19, w: 0.46, h: 0.5 }
+      }
+    ],
     captureYear: 1947,
     note: 'Cross-age query (age ~68, 26-year gap)',
     license: 'Public domain',
@@ -92,6 +143,13 @@ export const CURATED_COMMONS_FIXTURES = [
     role: 'query',
     domain: 'human',
     groundTruthIds: ['albert_einstein'],
+    groundTruthRegions: [
+      {
+        identityId: 'albert_einstein',
+        species: 'human',
+        bbox: { x: 0.19, y: 0.22, w: 0.54, h: 0.56 }
+      }
+    ],
     captureYear: 1951,
     note: 'Cross-age query with non-neutral expression (tongue out)',
     license: 'Public domain',
@@ -104,6 +162,13 @@ export const CURATED_COMMONS_FIXTURES = [
     role: 'reference',
     domain: 'human',
     groundTruthIds: ['abraham_lincoln'],
+    groundTruthRegions: [
+      {
+        identityId: 'abraham_lincoln',
+        species: 'human',
+        bbox: { x: 0.25, y: 0.15, w: 0.38, h: 0.38 }
+      }
+    ],
     captureYear: 1863,
     license: 'Public domain',
     sourceUrl:
@@ -115,6 +180,13 @@ export const CURATED_COMMONS_FIXTURES = [
     role: 'query',
     domain: 'human',
     groundTruthIds: ['abraham_lincoln'],
+    groundTruthRegions: [
+      {
+        identityId: 'abraham_lincoln',
+        species: 'human',
+        bbox: { x: 0.42, y: 0.15, w: 0.27, h: 0.2 }
+      }
+    ],
     captureYear: 1864,
     license: 'Public domain',
     sourceUrl:
@@ -126,6 +198,9 @@ export const CURATED_COMMONS_FIXTURES = [
     role: 'query',
     domain: 'human',
     groundTruthIds: [], // intentionally unindexed unknown individual
+    groundTruthRegions: [
+      { identityId: null, species: 'human', bbox: { x: 0.27, y: 0.2, w: 0.39, h: 0.38 } }
+    ],
     captureYear: 1920,
     license: 'Public domain',
     sourceUrl:
@@ -140,6 +215,9 @@ export const CURATED_COMMONS_FIXTURES = [
     domain: 'pet',
     species: 'dog',
     groundTruthIds: ['bo_obama'],
+    groundTruthRegions: [
+      { identityId: 'bo_obama', species: 'dog', bbox: { x: 0.25, y: 0.4, w: 0.43, h: 0.58 } }
+    ],
     captureYear: 2010,
     license: 'Public domain',
     sourceUrl:
@@ -152,6 +230,9 @@ export const CURATED_COMMONS_FIXTURES = [
     domain: 'pet',
     species: 'dog',
     groundTruthIds: ['bo_obama'],
+    groundTruthRegions: [
+      { identityId: 'bo_obama', species: 'dog', bbox: { x: 0.16, y: 0.12, w: 0.82, h: 0.82 } }
+    ],
     captureYear: 2009,
     license: 'Public domain',
     sourceUrl:
@@ -164,6 +245,9 @@ export const CURATED_COMMONS_FIXTURES = [
     domain: 'pet',
     species: 'dog',
     groundTruthIds: ['bo_obama'],
+    groundTruthRegions: [
+      { identityId: 'bo_obama', species: 'dog', bbox: { x: 0.26, y: 0.53, w: 0.28, h: 0.34 } }
+    ],
     multiSubject: true,
     captureYear: 2009,
     license: 'Public domain',
@@ -177,6 +261,9 @@ export const CURATED_COMMONS_FIXTURES = [
     domain: 'pet',
     species: 'dog',
     groundTruthIds: ['sunny_obama'],
+    groundTruthRegions: [
+      { identityId: 'sunny_obama', species: 'dog', bbox: { x: 0.0, y: 0.24, w: 0.94, h: 0.75 } }
+    ],
     captureYear: 2013,
     note: 'Same breed (Portuguese Water Dog) visually similar to Bo Obama',
     license: 'Public domain',
@@ -190,6 +277,9 @@ export const CURATED_COMMONS_FIXTURES = [
     domain: 'pet',
     species: 'dog',
     groundTruthIds: ['sunny_obama'],
+    groundTruthRegions: [
+      { identityId: 'sunny_obama', species: 'dog', bbox: { x: 0.19, y: 0.19, w: 0.55, h: 0.76 } }
+    ],
     captureYear: 2013,
     license: 'Public domain',
     sourceUrl:
@@ -202,6 +292,9 @@ export const CURATED_COMMONS_FIXTURES = [
     domain: 'pet',
     species: 'dog',
     groundTruthIds: ['sunny_obama'],
+    groundTruthRegions: [
+      { identityId: 'sunny_obama', species: 'dog', bbox: { x: 0.3, y: 0.67, w: 0.33, h: 0.3 } }
+    ],
     multiSubject: true,
     captureYear: 2014,
     license: 'Public domain',
@@ -215,6 +308,10 @@ export const CURATED_COMMONS_FIXTURES = [
     domain: 'pet',
     species: 'dog',
     groundTruthIds: [], // unknown dogs; tests multi-dog detection + unknown rejection
+    groundTruthRegions: [
+      { identityId: null, species: 'dog', bbox: { x: 0.04, y: 0.41, w: 0.69, h: 0.56 } },
+      { identityId: null, species: 'dog', bbox: { x: 0.3, y: 0.23, w: 0.7, h: 0.55 } }
+    ],
     multiSubject: true,
     captureYear: 2010,
     license: 'Public domain',
@@ -228,6 +325,9 @@ export const CURATED_COMMONS_FIXTURES = [
     domain: 'pet',
     species: 'cat',
     groundTruthIds: ['socks_clinton'],
+    groundTruthRegions: [
+      { identityId: 'socks_clinton', species: 'cat', bbox: { x: 0.15, y: 0.16, w: 0.85, h: 0.78 } }
+    ],
     captureYear: 1994,
     license: 'Public domain',
     sourceUrl:
@@ -240,6 +340,9 @@ export const CURATED_COMMONS_FIXTURES = [
     domain: 'pet',
     species: 'cat',
     groundTruthIds: ['socks_clinton'],
+    groundTruthRegions: [
+      { identityId: 'socks_clinton', species: 'cat', bbox: { x: 0.23, y: 0.33, w: 0.21, h: 0.42 } }
+    ],
     captureYear: 1994,
     license: 'Public domain',
     sourceUrl:
@@ -252,6 +355,9 @@ export const CURATED_COMMONS_FIXTURES = [
     domain: 'pet',
     species: 'cat',
     groundTruthIds: [], // unknown cat distractor
+    groundTruthRegions: [
+      { identityId: null, species: 'cat', bbox: { x: 0.28, y: 0.41, w: 0.28, h: 0.19 } }
+    ],
     captureYear: 2019,
     license: 'Public domain',
     sourceUrl:
@@ -265,6 +371,7 @@ export const CURATED_COMMONS_FIXTURES = [
     role: 'negative',
     domain: 'none',
     groundTruthIds: [],
+    groundTruthRegions: [],
     captureYear: 2018,
     license: 'Public domain',
     sourceUrl:
