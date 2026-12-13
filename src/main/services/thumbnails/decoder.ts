@@ -10,6 +10,7 @@ import { realpathSync, lstatSync, existsSync } from 'node:fs'
 import { extname, join, relative, isAbsolute } from 'node:path'
 import { createHash } from 'node:crypto'
 import sharp from 'sharp'
+import { isPathContainedInRoot } from '../hashing/path-security'
 import { THUMBNAIL_LIMITS } from './types'
 import {
   identifyNonPhotoImage,
@@ -148,15 +149,11 @@ export async function readAndVerifySourceFile(
   // 1. Root containment check if approved roots are supplied
   if (approvedRoots && approvedRoots.length > 0) {
     try {
-      const canonicalSource = realpathSync(sourcePath)
+      const canonicalSource = realpathSync.native(sourcePath)
       const isContained = approvedRoots.some((root) => {
         try {
-          const canonicalRoot = realpathSync(root)
-          return (
-            canonicalSource === canonicalRoot ||
-            canonicalSource.startsWith(canonicalRoot + '\\') ||
-            canonicalSource.startsWith(canonicalRoot + '/')
-          )
+          const canonicalRoot = realpathSync.native(root)
+          return isPathContainedInRoot(canonicalRoot, canonicalSource)
         } catch {
           return false
         }
@@ -214,7 +211,7 @@ export async function readAndVerifySourceFile(
         message: 'Source is not a regular file or is a symbolic link'
       }
     }
-    canonicalPath = realpathSync(sourcePath)
+    canonicalPath = realpathSync.native(sourcePath)
 
     if (preLstat.size > maxSourceSizeBytes) {
       return {
@@ -334,7 +331,7 @@ export async function readAndVerifySourceFile(
 
   // 4. Post-read pathname and disk identity revalidation
   try {
-    const postCanonical = realpathSync(sourcePath)
+    const postCanonical = realpathSync.native(sourcePath)
     if (postCanonical !== canonicalPath) {
       return {
         status: 'error',
@@ -610,7 +607,7 @@ export async function verifyModelArtifactsInWorker(
     if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
       return { ok: false, error: 'Model directory is not a canonical directory' }
     }
-    const canonicalRoot = realpathSync(directoryPath)
+    const canonicalRoot = realpathSync.native(directoryPath)
 
     for (const spec of specs) {
       if (!spec.relativePath || isAbsolute(spec.relativePath) || spec.relativePath.includes('\\')) {
@@ -633,7 +630,7 @@ export async function verifyModelArtifactsInWorker(
         }
       }
 
-      const canonicalFile = realpathSync(cur)
+      const canonicalFile = realpathSync.native(cur)
       const rel = relative(canonicalRoot.toLowerCase(), canonicalFile.toLowerCase())
       if (!rel || rel.startsWith('..') || isAbsolute(rel)) {
         return { ok: false, error: `Artifact escapes model directory: ${spec.relativePath}` }

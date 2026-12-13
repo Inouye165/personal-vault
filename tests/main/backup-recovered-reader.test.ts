@@ -27,7 +27,7 @@ import { initializeVault } from '../../src/main/services/vault/identity'
 const tempDirs: string[] = []
 
 function makeTempDir(prefix: string): string {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)))
+  const dir = realpathSync.native(mkdtempSync(join(tmpdir(), prefix)))
   tempDirs.push(dir)
   return dir
 }

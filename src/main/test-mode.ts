@@ -104,7 +104,7 @@ function resolveCanonicalExistingDirectory(dirPath: string, label: string): stri
   }
   const st = lstatSync(dirPath)
   if (st.isSymbolicLink() || !st.isDirectory()) {
-    const real = realpathSync(dirPath)
+    const real = realpathSync.native(dirPath)
     if (!statSync(real).isDirectory()) {
       throw new TestModeConfigurationError(
         `TEST MODE ${label} is not a valid directory: "${dirPath}".`
@@ -112,7 +112,7 @@ function resolveCanonicalExistingDirectory(dirPath: string, label: string): stri
     }
     return real
   }
-  return realpathSync(dirPath)
+  return realpathSync.native(dirPath)
 }
 
 function resolveCanonicalPathAllowingMissingTail(rawPath: string, purpose: string): string {
@@ -134,7 +134,7 @@ function resolveCanonicalPathAllowingMissingTail(rawPath: string, purpose: strin
     if (hasLstat) {
       let realBase: string
       try {
-        realBase = realpathSync(current)
+        realBase = realpathSync.native(current)
       } catch {
         throw new TestModeRestrictionError(
           `TEST MODE blocked ${purpose} because it contains a broken link: "${rawPath}".`
@@ -156,7 +156,7 @@ function resolveCanonicalPathAllowingMissingTail(rawPath: string, purpose: strin
 function canonicalizeForbiddenRoot(rawPath: string): string {
   try {
     if (existsSync(rawPath)) {
-      return realpathSync(rawPath)
+      return realpathSync.native(rawPath)
     }
   } catch {
     // Fall back to resolved normalized path when folder does not exist yet

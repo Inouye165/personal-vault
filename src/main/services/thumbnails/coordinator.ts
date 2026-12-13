@@ -12,6 +12,7 @@ import { dirname, parse, relative, resolve } from 'node:path'
 import { Worker } from 'node:worker_threads'
 import { monitorEventLoopDelay, type IntervalHistogram } from 'node:perf_hooks'
 import { hasValidWebPStructure, ThumbnailDiskCache, readWebPDimensions } from './cache'
+import { isPathContainedInRoot } from '../hashing/path-security'
 import { resolveMainWorkerScriptPath } from '../worker-path'
 import { AppWorkerBudget } from '../worker-budget'
 import {
@@ -398,7 +399,7 @@ export class ThumbnailCoordinator {
     let allResolved = true
     for (const root of roots) {
       try {
-        resolvedRoots.push(realpathSync(root))
+        resolvedRoots.push(realpathSync.native(root))
       } catch {
         allResolved = false
       }
@@ -439,11 +440,11 @@ export class ThumbnailCoordinator {
 
     // If the matching root itself exists on disk, ensure the deepest existing ancestor resolves inside canonical root.
     try {
-      const canonicalRoot = realpathSync(matchingRoot)
+      const canonicalRoot = realpathSync.native(matchingRoot)
       let probe = dirname(resolvedSource)
       while (probe && probe !== parse(probe).root) {
         try {
-          const canonicalProbe = realpathSync(probe)
+          const canonicalProbe = realpathSync.native(probe)
           return isPathInsideRoot(canonicalProbe, canonicalRoot)
         } catch (err) {
           if (!isUnavailableErrno(err)) return false
@@ -1151,15 +1152,11 @@ export class ThumbnailCoordinator {
         : this.getApprovedRoots()
     if (roots.length > 0) {
       try {
-        const canonicalSource = realpathSync(params.sourcePath)
+        const canonicalSource = realpathSync.native(params.sourcePath)
         const isApproved = roots.some((root) => {
           try {
-            const canonicalRoot = realpathSync(root)
-            return (
-              canonicalSource === canonicalRoot ||
-              canonicalSource.startsWith(canonicalRoot + '\\') ||
-              canonicalSource.startsWith(canonicalRoot + '/')
-            )
+            const canonicalRoot = realpathSync.native(root)
+            return isPathContainedInRoot(canonicalRoot, canonicalSource)
           } catch {
             return false
           }
