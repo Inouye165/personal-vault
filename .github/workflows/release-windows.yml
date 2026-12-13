@@ -42,6 +42,7 @@ jobs:
         run: npm ci
 
       - name: Fetch and verify VC++ redistributable
+        shell: powershell
         run: npm run fetch:vcredist
 
       - name: Build application bundles
