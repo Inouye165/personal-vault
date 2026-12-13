@@ -55,6 +55,11 @@ export function App() {
     currentTab === 'all' &&
     !isDuplicateReviewOpen
   const unifiedSearch = useUnifiedSearch({ isSurfaceActive: isAllSurfaceActive })
+  const isTestMode = state.phase === 'ready' && Boolean(state.appInfo.testMode?.enabled)
+
+  useEffect(() => {
+    document.title = isTestMode ? 'Personal Vault — TEST MODE' : 'Personal Vault'
+  }, [isTestMode])
 
   const closeMobileNav = useCallback(() => {
     setIsMobileNavOpen(false)
@@ -142,22 +147,27 @@ export function App() {
 
   // When Smart Photo Search finishes direct setup during an active unified search, refresh photos
   const prevPhotoReadyRef = useRef(searchPrep.photos.kind === 'ready')
+  const {
+    hasActiveSearch: unifiedHasActiveSearch,
+    photos: { semanticPhase: unifiedPhotoSemanticPhase },
+    retryPhotos: retryUnifiedPhotos
+  } = unifiedSearch
   useEffect(() => {
     const isPhotoReady = searchPrep.photos.kind === 'ready'
     if (
       !prevPhotoReadyRef.current &&
       isPhotoReady &&
-      unifiedSearch.hasActiveSearch &&
-      unifiedSearch.photos.semanticPhase === 'unprovisioned'
+      unifiedHasActiveSearch &&
+      unifiedPhotoSemanticPhase === 'unprovisioned'
     ) {
-      unifiedSearch.retryPhotos()
+      retryUnifiedPhotos()
     }
     prevPhotoReadyRef.current = isPhotoReady
   }, [
     searchPrep.photos.kind,
-    unifiedSearch.hasActiveSearch,
-    unifiedSearch.photos.semanticPhase,
-    unifiedSearch.retryPhotos
+    unifiedHasActiveSearch,
+    unifiedPhotoSemanticPhase,
+    retryUnifiedPhotos
   ])
 
   const scanPanelProps = {
@@ -182,6 +192,7 @@ export function App() {
         currentTab={currentTab}
         onSelectTab={selectTab}
         appVersion={state.phase === 'ready' ? state.appInfo.version : undefined}
+        isTestMode={isTestMode}
         updateState={updater.updateState}
         onCheckForUpdates={() => void updater.checkForUpdates()}
         isOpen={isMobileNavOpen}

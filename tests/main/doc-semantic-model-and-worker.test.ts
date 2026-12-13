@@ -212,7 +212,8 @@ describe('DocSemanticModelManager', () => {
     })
     await manager.initialize()
 
-    const status = await manager.importFromDirectory(symlinkSource)
+    await expect(manager.importFromDirectory(symlinkSource)).rejects.toThrow(/symlink/i)
+    const status = manager.getStatus()
     expect(status.state).toBe('error')
     expect(status.errorMessage).toMatch(/symlink/i)
   })

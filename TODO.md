@@ -379,7 +379,7 @@ Track remaining audit and independent PR #23 review findings below without expan
 ### Batch F — Documentation, Tooling & Baseline Maintenance
 
 - [ ] **AUD-17**: Remaining documentation consistency & stale stage note cleanup.
-- [ ] **AUD-18**: Resolve pre-existing React hook dependency warning in `src/renderer/src/App.tsx:155:6` (`react-hooks/exhaustive-deps` on `unifiedSearch`).
+- [x] **AUD-18**: Resolved pre-existing React hook dependency warning in `src/renderer/src/App.tsx` (`react-hooks/exhaustive-deps` on `unifiedSearch`; `npm run lint -- --max-warnings=0` exits 0).
 - [ ] **AUD-19**: Normalize repository-wide Prettier CRLF/LF baseline formatting (487 baseline files flagged by bare `npm run format:check` without `--end-of-line auto`).
 - [x] **AUD-24 (Moved to Batch A — Resolved)**: Legacy E2E verifier scripts (`verify-electron-documents-setup.mjs`, `verify-electron-photo-review.mjs`, `verify-electron-metadata.mjs`, `verify-electron-photos.mjs`) and `App.tsx`/`index.css` Photos scroll containment resolved above.
 - [ ] **AUD-25 (Platform Behavior Clarification)**: Confirm Windows `.pdf` action in `DocumentGalleryPreviewCoordinator` (`Open in LibreOffice Draw` vs `shell.openPath` fallback).

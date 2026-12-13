@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest'
-import { resolve } from 'node:path'
+import { existsSync } from 'node:fs'
+import { join, resolve } from 'node:path'
 import {
   tokenizeQuery,
   embedQueryText,
@@ -17,9 +18,12 @@ const MODEL_DIR = resolve(
   __dirname,
   '../../spikes/semantic-eval/.model-cache/Xenova--clip-vit-base-patch32'
 )
+const HAS_LOCAL_CLIP_MODEL =
+  existsSync(join(MODEL_DIR, 'tokenizer.json')) &&
+  existsSync(join(MODEL_DIR, 'onnx', 'text_model_quantized.onnx'))
 
 describe('Stage 6D: Text Tokenization & Offline Query Embedding', () => {
-  describe('tokenizeQuery', () => {
+  describe.skipIf(!HAS_LOCAL_CLIP_MODEL)('tokenizeQuery', () => {
     it('tokenizes natural language queries to CLIP BPE token IDs with BOS and EOS', () => {
       const tokenizer = createClipTokenizer(MODEL_DIR)
       const res = tokenizeQuery(tokenizer, 'a warm orange sunset over the ocean horizon')
@@ -55,26 +59,29 @@ describe('Stage 6D: Text Tokenization & Offline Query Embedding', () => {
   })
 
   describe('embedQueryText', () => {
-    it('produces a 512-d unit-normalized Float32Array vector for a query', async () => {
-      const res: TextEmbedResult = await embedQueryText({
-        modelDir: MODEL_DIR,
-        queryText: 'a warm orange sunset over the ocean horizon'
-      })
+    it.skipIf(!HAS_LOCAL_CLIP_MODEL)(
+      'produces a 512-d unit-normalized Float32Array vector for a query',
+      async () => {
+        const res: TextEmbedResult = await embedQueryText({
+          modelDir: MODEL_DIR,
+          queryText: 'a warm orange sunset over the ocean horizon'
+        })
 
-      expect(res.status).toBe('ready')
-      if (res.status !== 'ready') return
+        expect(res.status).toBe('ready')
+        if (res.status !== 'ready') return
 
-      expect(res.dimensions).toBe(SEMANTIC_EMBEDDING_DIMENSIONS)
-      expect(res.vector).toBeInstanceOf(Float32Array)
-      expect(res.vector.length).toBe(512)
-      expect(res.modelId).toBe(SEMANTIC_MODEL_ID)
-      expect(res.truncated).toBe(false)
-      expect(res.tokenCount).toBeGreaterThan(0)
-      expect(res.inferMs).toBeGreaterThan(0)
+        expect(res.dimensions).toBe(SEMANTIC_EMBEDDING_DIMENSIONS)
+        expect(res.vector).toBeInstanceOf(Float32Array)
+        expect(res.vector.length).toBe(512)
+        expect(res.modelId).toBe(SEMANTIC_MODEL_ID)
+        expect(res.truncated).toBe(false)
+        expect(res.tokenCount).toBeGreaterThan(0)
+        expect(res.inferMs).toBeGreaterThan(0)
 
-      // Vector must be strictly unit-normalized with finite values
-      expect(() => validateEmbeddingVector(res.vector)).not.toThrow()
-    })
+        // Vector must be strictly unit-normalized with finite values
+        expect(() => validateEmbeddingVector(res.vector)).not.toThrow()
+      }
+    )
 
     it('returns MISSING_MODEL when model artifacts are absent', async () => {
       const fakeDir = resolve(__dirname, '../../nonexistent-model-dir-12345')
