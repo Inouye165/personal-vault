@@ -15,6 +15,13 @@ export {
   type MatchingThresholds
 } from './clustering'
 export {
+  PetRecognitionAdapter,
+  COCO_ANIMAL_CLASSES,
+  extractDinoCenterPatchCls,
+  nmsAnimalDetections,
+  type RawAnimalDetection
+} from './pet-adapter'
+export {
   PeopleRecognitionCoordinator,
   type PeopleRecognitionCoordinatorOptions,
   type PeopleModelProvider

@@ -220,12 +220,18 @@ export class PeopleRecognitionCoordinator {
     this.isStarting = true
     try {
       const modelStatus = this.modelManager.getStatus()
+      const scopeMode = req?.scopeMode ?? 'all'
       if (!modelStatus.humanReady && !modelStatus.petReady) {
         throw new Error('People & Pets recognition models are not installed yet.')
       }
+      if (scopeMode === 'human' && !modelStatus.humanReady) {
+        throw new Error('Human face recognition models are not installed yet.')
+      }
+      if (scopeMode === 'pet' && !modelStatus.petReady) {
+        throw new Error('Pet recognition models are not installed yet.')
+      }
 
       this.modelManager.markOptedIn()
-      const scopeMode = req?.scopeMode ?? 'all'
       const humanVer =
         scopeMode !== 'pet' && modelStatus.humanReady ? HUMAN_RECOGNITION_VERSION : null
       const petVer = scopeMode !== 'human' && modelStatus.petReady ? PET_RECOGNITION_VERSION : null
@@ -288,6 +294,12 @@ export class PeopleRecognitionCoordinator {
     const modelStatus = this.modelManager.getStatus()
     if (!modelStatus.humanReady && !modelStatus.petReady) {
       throw new Error('People & Pets recognition models are not installed yet.')
+    }
+    if (latest.scopeMode === 'human' && !modelStatus.humanReady) {
+      throw new Error('Human face recognition models are not installed yet.')
+    }
+    if (latest.scopeMode === 'pet' && !modelStatus.petReady) {
+      throw new Error('Pet recognition models are not installed yet.')
     }
 
     const humanVer =
@@ -366,34 +378,46 @@ export class PeopleRecognitionCoordinator {
         this.assertPathAllowed(readable.filePath, 'manual People & Pets embedding source')
       }
 
-      const res = await this.invokeAnalyzer({
-        filePath: readable.filePath,
-        expectedByteSize: readable.expectedByteSize,
-        expectedMtimeMs: readable.expectedMtimeMs,
-        expectedSha256: readable.expectedSha256,
-        approvedRoots: readable.approvedRoots,
-        yunetPath: paths.yunetPath,
-        sfacePath: paths.sfacePath,
-        rtdetrPath: paths.rtdetrPath,
-        dinov2Path: paths.dinov2Path,
-        executionProvider: this.modelManager.getExecutionProviderPreference(),
-        manualBox: {
-          subjectKind: obs.subjectKind,
-          species: obs.species,
-          bbox: obs.bbox
-        }
-      })
-      if (res.status === 'ok' && res.subjects[0] && !this.catalog.isClosed()) {
-        const sub = res.subjects[0]
-        repo.saveEmbeddingForManualObservation({
-          observationId: obs.id,
-          contentSha256: res.computedSha256 ?? readable.expectedSha256,
-          modelId: sub.modelId ?? 'unknown',
-          modelCommit: sub.modelCommit ?? 'unknown',
-          modelManifestSha256: sub.modelManifestSha256 ?? 'unknown',
-          preprocessingVersion: sub.preprocessingVersion ?? 'v1',
-          vector: sub.vector
+      try {
+        const res = await this.invokeAnalyzer({
+          filePath: readable.filePath,
+          expectedByteSize: readable.expectedByteSize,
+          expectedMtimeMs: readable.expectedMtimeMs,
+          expectedSha256: readable.expectedSha256,
+          approvedRoots: readable.approvedRoots,
+          yunetPath: paths.yunetPath,
+          sfacePath: paths.sfacePath,
+          rtdetrPath: paths.rtdetrPath,
+          dinov2Path: paths.dinov2Path,
+          executionProvider: this.modelManager.getExecutionProviderPreference(),
+          manualBox: {
+            subjectKind: obs.subjectKind,
+            species: obs.species,
+            bbox: obs.bbox
+          }
         })
+        if (res.executionProviderUsed) {
+          this.executionProviderUsed = res.executionProviderUsed
+          this.modelManager.setActiveProviderDescription?.(
+            res.executionProviderUsed === 'dml' ? 'Windows GPU (DirectML)' : 'CPU'
+          )
+        }
+        if (res.status === 'ok' && res.subjects[0] && !this.catalog.isClosed()) {
+          const sub = res.subjects[0]
+          repo.saveEmbeddingForManualObservation({
+            observationId: obs.id,
+            contentSha256: res.computedSha256 ?? readable.expectedSha256,
+            modelId: sub.modelId ?? 'unknown',
+            modelCommit: sub.modelCommit ?? 'unknown',
+            modelManifestSha256: sub.modelManifestSha256 ?? 'unknown',
+            preprocessingVersion: sub.preprocessingVersion ?? 'v1',
+            vector: sub.vector
+          })
+        }
+      } catch (err) {
+        this.log?.(
+          `Manual observation embedding skipped for ${obs.id}: ${err instanceof Error ? err.message : String(err)}`
+        )
       }
     })()
 
@@ -564,23 +588,50 @@ export class PeopleRecognitionCoordinator {
       return
     }
 
-    if (this.assertPathAllowed) {
-      this.assertPathAllowed(readable.filePath, 'People & Pets recognition source image')
-    }
+    let res: WorkerAnalyzeResult
+    try {
+      if (this.assertPathAllowed) {
+        this.assertPathAllowed(readable.filePath, 'People & Pets recognition source image')
+      }
 
-    const paths = this.modelManager.getResolvedArtifactPaths()
-    const res = await this.invokeAnalyzer({
-      filePath: readable.filePath,
-      expectedByteSize: readable.expectedByteSize,
-      expectedMtimeMs: readable.expectedMtimeMs,
-      expectedSha256: readable.expectedSha256,
-      approvedRoots: readable.approvedRoots,
-      yunetPath: humanVer ? paths.yunetPath : null,
-      sfacePath: humanVer ? paths.sfacePath : null,
-      rtdetrPath: petVer ? paths.rtdetrPath : null,
-      dinov2Path: petVer ? paths.dinov2Path : null,
-      executionProvider: this.modelManager.getExecutionProviderPreference()
-    })
+      const paths = this.modelManager.getResolvedArtifactPaths()
+      res = await this.invokeAnalyzer({
+        filePath: readable.filePath,
+        expectedByteSize: readable.expectedByteSize,
+        expectedMtimeMs: readable.expectedMtimeMs,
+        expectedSha256: readable.expectedSha256,
+        approvedRoots: readable.approvedRoots,
+        yunetPath: humanVer ? paths.yunetPath : null,
+        sfacePath: humanVer ? paths.sfacePath : null,
+        rtdetrPath: petVer ? paths.rtdetrPath : null,
+        dinov2Path: petVer ? paths.dinov2Path : null,
+        executionProvider: this.modelManager.getExecutionProviderPreference()
+      })
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      repo.saveAutoObservationsForPhoto({
+        fileLocationId: item.fileLocationId,
+        discoveryObservationId: item.discoveryObservationId,
+        contentSha256,
+        contentRevision,
+        humanModelVersion: humanVer,
+        petModelVersion: petVer,
+        status: 'error',
+        errorCode: 'WORKER_ANALYZE_FAILED',
+        errorMessage: msg,
+        observations: []
+      })
+      repo.markRecognitionJobItemDone({
+        jobId,
+        itemId: item.id,
+        status: 'failed',
+        facesDetected: 0,
+        petsDetected: 0,
+        errorCode: 'WORKER_ANALYZE_FAILED',
+        errorMessage: msg
+      })
+      return
+    }
 
     const effectiveSha = res.computedSha256 ?? contentSha256
     if (res.executionProviderUsed) {

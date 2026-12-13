@@ -2,6 +2,7 @@ import { parentPort } from 'node:worker_threads'
 import { readAndVerifySourceFile } from '../thumbnails/decoder'
 import { openSharpFromImageBuffer } from '../thumbnails/heic-decoder'
 import { HumanFaceAdapter } from './human-adapter'
+import { PetRecognitionAdapter } from './pet-adapter'
 import type { WorkerAnalyzeRequest, WorkerAnalyzeResult, WorkerDetectedSubject } from './types'
 
 type WorkerIncomingMessage =
@@ -9,7 +10,10 @@ type WorkerIncomingMessage =
   | { readonly type: 'release'; readonly requestId: number }
 
 const humanAdapter = new HumanFaceAdapter()
+const petAdapter = new PetRecognitionAdapter()
 let idleTimer: ReturnType<typeof setTimeout> | null = null
+let queue: Promise<void> = Promise.resolve()
+let activitySeq = 0
 const IDLE_UNLOAD_MS = 30_000
 
 function clearIdleTimer(): void {
@@ -21,20 +25,28 @@ function clearIdleTimer(): void {
 
 function resetIdleTimer(): void {
   clearIdleTimer()
+  const armedSeq = activitySeq
   idleTimer = setTimeout(() => {
-    void releaseSessions()
+    idleTimer = null
+    queue = queue
+      .then(async () => {
+        if (armedSeq !== activitySeq) return
+        await releaseSessions()
+      })
+      .catch(() => {})
   }, IDLE_UNLOAD_MS)
   idleTimer.unref?.()
 }
 
 async function releaseSessions(): Promise<void> {
   clearIdleTimer()
-  await humanAdapter.dispose()
+  await Promise.all([humanAdapter.dispose(), petAdapter.dispose()])
 }
 
 export async function analyzeImageInWorker(
   req: WorkerAnalyzeRequest
 ): Promise<WorkerAnalyzeResult> {
+  activitySeq++
   clearIdleTimer()
   try {
     const readRes = await readAndVerifySourceFile({
@@ -111,6 +123,21 @@ export async function analyzeImageInWorker(
           req.executionProvider
         )
         subjects.push(await humanAdapter.embedManualBox(origRgb, origW, origH, req.manualBox.bbox))
+      } else if (req.manualBox.subjectKind === 'pet' && req.dinov2Path) {
+        providerUsed = await petAdapter.ensureInitialized(
+          req.rtdetrPath,
+          req.dinov2Path,
+          req.executionProvider
+        )
+        subjects.push(
+          await petAdapter.embedManualBox(
+            origRgb,
+            origW,
+            origH,
+            req.manualBox.bbox,
+            req.manualBox.species
+          )
+        )
       }
       return {
         status: 'ok',
@@ -130,6 +157,18 @@ export async function analyzeImageInWorker(
       subjects.push(...faces)
     }
 
+    if (req.rtdetrPath && req.dinov2Path) {
+      const petEp = await petAdapter.ensureInitialized(
+        req.rtdetrPath,
+        req.dinov2Path,
+        req.executionProvider
+      )
+      providerUsed =
+        providerUsed === null ? petEp : providerUsed === 'dml' && petEp === 'dml' ? 'dml' : 'cpu'
+      const pets = await petAdapter.detectAndEmbed(origRgb, origW, origH)
+      subjects.push(...pets)
+    }
+
     return {
       status: 'ok',
       executionProviderUsed: providerUsed,
@@ -142,8 +181,9 @@ export async function analyzeImageInWorker(
 }
 
 if (parentPort) {
-  let queue: Promise<void> = Promise.resolve()
   parentPort.on('message', (msg: WorkerIncomingMessage) => {
+    activitySeq++
+    clearIdleTimer()
     queue = queue
       .then(async () => {
         if (msg.type === 'release') {

@@ -125,14 +125,16 @@ export class HumanFaceAdapter {
   }
 
   public async dispose(): Promise<void> {
+    const yunet = this.yunetSession
+    const sface = this.sfaceSession
+    this.yunetSession = null
+    this.sfaceSession = null
     this.loadedPathsKey = null
-    if (this.yunetSession) {
-      await this.yunetSession.release().catch(() => {})
-      this.yunetSession = null
+    if (yunet) {
+      await yunet.release().catch(() => {})
     }
-    if (this.sfaceSession) {
-      await this.sfaceSession.release().catch(() => {})
-      this.sfaceSession = null
+    if (sface) {
+      await sface.release().catch(() => {})
     }
   }
 
@@ -148,12 +150,22 @@ export class HumanFaceAdapter {
       sfaceInput[2 * patchPixels + i] = alignedRgb112[i * 3 + 2] ?? 0
     }
     const tensor = new ort.Tensor('float32', sfaceInput, [1, 3, 112, 112])
-    const sfaceOut = await this.sfaceSession.run({ data: tensor })
-    const fc1 = sfaceOut['fc1']
-    if (!fc1) {
-      throw new Error('SFace output missing fc1 tensor')
+    let sfaceOut: Record<string, ort.Tensor> | null = null
+    try {
+      sfaceOut = await this.sfaceSession.run({ data: tensor })
+      const fc1 = sfaceOut['fc1']
+      if (!fc1) {
+        throw new Error('SFace output missing fc1 tensor')
+      }
+      return l2NormalizeFloat32(new Float32Array(fc1.data as Float32Array))
+    } finally {
+      tensor.dispose()
+      if (sfaceOut) {
+        for (const t of Object.values(sfaceOut)) {
+          t?.dispose()
+        }
+      }
     }
-    return l2NormalizeFloat32(new Float32Array(fc1.data as Float32Array))
   }
 
   public async detectAndEmbed(
@@ -196,49 +208,59 @@ export class HumanFaceAdapter {
     }
 
     const inputTensor = new ort.Tensor('float32', inputData, [1, 3, YUNET_SIZE, YUNET_SIZE])
-    const outputs = await this.yunetSession.run({ input: inputTensor })
-
     const rawFaces: RawFaceDetection[] = []
-    for (const stride of YUNET_STRIDES) {
-      const cols = YUNET_SIZE / stride
-      const rows = YUNET_SIZE / stride
-      const clsData = outputs[`cls_${stride}`]?.data as Float32Array | undefined
-      const objData = outputs[`obj_${stride}`]?.data as Float32Array | undefined
-      const bboxData = outputs[`bbox_${stride}`]?.data as Float32Array | undefined
-      const kpsData = outputs[`kps_${stride}`]?.data as Float32Array | undefined
-      if (!clsData || !objData || !bboxData || !kpsData) continue
+    let outputs: Record<string, ort.Tensor> | null = null
+    try {
+      outputs = await this.yunetSession.run({ input: inputTensor })
 
-      for (let r = 0; r < rows; r++) {
-        for (let c = 0; c < cols; c++) {
-          const idx = r * cols + c
-          const clsScore = Math.min(1, Math.max(0, clsData[idx] ?? 0))
-          const objScore = Math.min(1, Math.max(0, objData[idx] ?? 0))
-          const score = Math.sqrt(clsScore * objScore)
-          if (score < scoreThreshold) continue
+      for (const stride of YUNET_STRIDES) {
+        const cols = YUNET_SIZE / stride
+        const rows = YUNET_SIZE / stride
+        const clsData = outputs[`cls_${stride}`]?.data as Float32Array | undefined
+        const objData = outputs[`obj_${stride}`]?.data as Float32Array | undefined
+        const bboxData = outputs[`bbox_${stride}`]?.data as Float32Array | undefined
+        const kpsData = outputs[`kps_${stride}`]?.data as Float32Array | undefined
+        if (!clsData || !objData || !bboxData || !kpsData) continue
 
-          const cx = (c + (bboxData[idx * 4 + 0] ?? 0)) * stride
-          const cy = (r + (bboxData[idx * 4 + 1] ?? 0)) * stride
-          const w = Math.exp(bboxData[idx * 4 + 2] ?? 0) * stride
-          const h = Math.exp(bboxData[idx * 4 + 3] ?? 0) * stride
-          const x = cx - w * 0.5
-          const y = cy - h * 0.5
+        for (let r = 0; r < rows; r++) {
+          for (let c = 0; c < cols; c++) {
+            const idx = r * cols + c
+            const clsScore = Math.min(1, Math.max(0, clsData[idx] ?? 0))
+            const objScore = Math.min(1, Math.max(0, objData[idx] ?? 0))
+            const score = Math.sqrt(clsScore * objScore)
+            if (score < scoreThreshold) continue
 
-          const landmarks: [number, number][] = []
-          for (let n = 0; n < 5; n++) {
-            landmarks.push([
-              (((kpsData[idx * 10 + 2 * n] ?? 0) + c) * stride) / scale,
-              (((kpsData[idx * 10 + 2 * n + 1] ?? 0) + r) * stride) / scale
-            ])
+            const cx = (c + (bboxData[idx * 4 + 0] ?? 0)) * stride
+            const cy = (r + (bboxData[idx * 4 + 1] ?? 0)) * stride
+            const w = Math.exp(bboxData[idx * 4 + 2] ?? 0) * stride
+            const h = Math.exp(bboxData[idx * 4 + 3] ?? 0) * stride
+            const x = cx - w * 0.5
+            const y = cy - h * 0.5
+
+            const landmarks: [number, number][] = []
+            for (let n = 0; n < 5; n++) {
+              landmarks.push([
+                (((kpsData[idx * 10 + 2 * n] ?? 0) + c) * stride) / scale,
+                (((kpsData[idx * 10 + 2 * n + 1] ?? 0) + r) * stride) / scale
+              ])
+            }
+
+            rawFaces.push({
+              x: x / scale,
+              y: y / scale,
+              width: w / scale,
+              height: h / scale,
+              score,
+              landmarks
+            })
           }
-
-          rawFaces.push({
-            x: x / scale,
-            y: y / scale,
-            width: w / scale,
-            height: h / scale,
-            score,
-            landmarks
-          })
+        }
+      }
+    } finally {
+      inputTensor.dispose()
+      if (outputs) {
+        for (const t of Object.values(outputs)) {
+          t?.dispose()
         }
       }
     }

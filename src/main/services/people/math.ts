@@ -261,6 +261,19 @@ export function normalizeBboxToUnit(
   }
 }
 
+export function computeBboxIoU(a: NormalizedBbox, b: NormalizedBbox): number {
+  const x1 = Math.max(a.x, b.x)
+  const y1 = Math.max(a.y, b.y)
+  const x2 = Math.min(a.x + a.w, b.x + b.w)
+  const y2 = Math.min(a.y + a.h, b.y + b.h)
+  const interW = Math.max(0, x2 - x1)
+  const interH = Math.max(0, y2 - y1)
+  const interArea = interW * interH
+  if (interArea <= 0) return 0
+  const unionArea = a.w * a.h + b.w * b.h - interArea
+  return unionArea > 0 ? interArea / unionArea : 0
+}
+
 export function computeBirthdayWindow(
   birthday: BirthdaySpec | null | undefined
 ): { readonly minMs: number; readonly maxMs: number; readonly isApproximate: boolean } | null {
