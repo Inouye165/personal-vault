@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 /**
  * Builds an isolated PR preview, versioned release candidate (RC), or isolated
  * Windows auto-updater test bundle without publishing to any live feed.
@@ -75,7 +74,7 @@ function runStep(command, args, label) {
   }
 }
 
-function resolveModeConfig(args, baseVersion) {
+export function resolveModeConfig(args, baseVersion) {
   const mode = args.mode
   if (!['preview', 'rc', 'test-updater'].includes(mode)) {
     throw new Error('Missing or invalid --mode=preview|rc|test-updater')
@@ -142,15 +141,27 @@ function resolveModeConfig(args, baseVersion) {
   let publish
   let feedSummary
   if (feedProvider === 'github') {
+    const owner = (args['github-owner'] || process.env.PV_GITHUB_OWNER || 'Inouye165').trim()
+    const repo = (args['github-repo'] || process.env.PV_GITHUB_REPO || 'personal-vault').trim()
+    const githubPrivate = args['github-private'] === 'true' || process.env.PV_GITHUB_PRIVATE === '1'
+    if (!owner || !repo) {
+      throw new Error('RC build with --feed-provider=github requires non-empty owner and repo')
+    }
     publish = [
       {
         provider: 'github',
-        owner: 'Inouye165',
-        repo: 'personal-vault',
-        private: true
+        owner,
+        repo,
+        private: githubPrivate
       }
     ]
-    feedSummary = { provider: 'github', url: 'https://github.com/Inouye165/personal-vault' }
+    feedSummary = {
+      provider: 'github',
+      owner,
+      repo,
+      private: githubPrivate,
+      url: `https://github.com/${owner}/${repo}`
+    }
   } else if (feedProvider === 'generic') {
     if (!feedUrl || !/^https:\/\//i.test(feedUrl) || /updates\.invalid/i.test(feedUrl)) {
       throw new Error(
@@ -262,12 +273,40 @@ export async function buildReleaseBundle(args) {
     )
 
     const builtEntries = readdirSync(ebOutDir)
-    const exeName = builtEntries.find((f) => f.endsWith('.exe'))
+    const exeName = builtEntries.find(
+      (f) => f.endsWith('.exe') && !f.endsWith('.__uninstaller.exe')
+    )
     const blockmapName = builtEntries.find((f) => f.endsWith('.exe.blockmap'))
     if (!exeName || !blockmapName || !existsSync(join(ebOutDir, 'latest.yml'))) {
       throw new Error(
         `Missing expected NSIS outputs (.exe, .exe.blockmap, latest.yml) in ${ebOutDir}; got: ${builtEntries.join(', ')}`
       )
+    }
+
+    const appUpdateYmlPath = join(ebOutDir, 'win-unpacked', 'resources', 'app-update.yml')
+    if (existsSync(appUpdateYmlPath)) {
+      const appUpdateYml = readFileSync(appUpdateYmlPath, 'utf8')
+      if (/^token:/im.test(appUpdateYml) || /ghp_|github_pat_/i.test(appUpdateYml)) {
+        throw new Error('Refusing release bundle: embedded token detected in app-update.yml')
+      }
+      if (cfg.feedSummary.provider === 'github') {
+        const expectedOwner = cfg.feedSummary.owner ?? 'Inouye165'
+        const expectedRepo = cfg.feedSummary.repo ?? 'personal-vault'
+        if (
+          !/^provider:\s*github\b/m.test(appUpdateYml) ||
+          !new RegExp(`^owner:\\s*${expectedOwner}\\b`, 'm').test(appUpdateYml) ||
+          !new RegExp(`^repo:\\s*${expectedRepo}\\b`, 'm').test(appUpdateYml)
+        ) {
+          throw new Error(
+            `Unexpected GitHub feed configuration in app-update.yml:\n${appUpdateYml}`
+          )
+        }
+        if (!cfg.feedSummary.private && /^private:\s*true\b/im.test(appUpdateYml)) {
+          throw new Error(
+            'Refusing public GitHub release bundle with private: true in app-update.yml'
+          )
+        }
+      }
     }
 
     rmSync(cfg.outputDir, { recursive: true, force: true })
