@@ -97,7 +97,8 @@ const JOB_TABLES_WITH_INTERRUPTED_STATUS = [
   'document_semantic_jobs',
   'document_classification_jobs',
   'export_jobs',
-  'backup_jobs'
+  'backup_jobs',
+  'identity_index_jobs'
 ] as const
 
 export interface LocalRestoreTestHooks {

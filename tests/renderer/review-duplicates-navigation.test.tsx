@@ -390,7 +390,7 @@ describe('Review duplicates navigation, empty states, and preserved view state',
     Reflect.deleteProperty(window, 'api')
   })
 
-  it('keeps strictly 4 sidebar destinations in order without Duplicate files', async () => {
+  it('keeps 5 sidebar destinations in order without Duplicate files', async () => {
     const api = createMockApi()
     ;(window as unknown as { api: unknown }).api = api
 
@@ -401,7 +401,13 @@ describe('Review duplicates navigation, empty states, and preserved view state',
     const navLabels = Array.from(document.querySelectorAll('.sidebar .nav-item')).map((el) =>
       el.textContent?.trim()
     )
-    expect(navLabels).toEqual(['All Items', 'Photos', 'Documents', 'Backup & Restore'])
+    expect(navLabels).toEqual([
+      'All Items',
+      'Photos',
+      'People & Pets',
+      'Documents',
+      'Backup & Restore'
+    ])
     expect(screen.queryByRole('button', { name: 'Duplicate files' })).not.toBeInTheDocument()
   })
 

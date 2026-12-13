@@ -402,8 +402,10 @@ import {
   type GetDocumentClassificationFacetsResponseDto
 } from '../shared/validation/ipc-schemas.js'
 import type { VaultApi } from './index.d.js'
+import { createPeopleApi } from './people-api.js'
 
 const api: VaultApi = {
+  ...createPeopleApi(ipcRenderer),
   async getAppInfo(): Promise<AppInfo> {
     const raw = await ipcRenderer.invoke(IPC_CHANNELS.APP_GET_INFO)
     const result = validatePayload(AppInfoSchema, raw)

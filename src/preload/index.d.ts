@@ -197,8 +197,11 @@ import type {
   GetDocumentClassificationFacetsRequest,
   GetDocumentClassificationFacetsResponseDto
 } from '../shared/validation/ipc-schemas.js'
+import type { PeopleApi } from './people-api.js'
 
-export interface VaultApi {
+export type { PeopleApi }
+
+export interface VaultApi extends PeopleApi {
   getAppInfo: () => Promise<AppInfo>
   getVaultStatus: () => Promise<VaultStatus>
   setTab: (tab: NavigationTab) => Promise<boolean>

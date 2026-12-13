@@ -53,6 +53,7 @@ import { withProfileStartupCoordination } from './services/backup/catalog-recove
 import { createElectronUpdaterAdapter, UpdateCoordinator } from './services/updater'
 import { AppWorkerBudget } from './services/worker-budget'
 import { VideoMediaReconciler, VideoPlaybackCoordinator } from './services/video'
+import { PortraitCropService } from './services/people/portrait-cache'
 
 protocol.registerSchemesAsPrivileged([
   {
@@ -168,6 +169,7 @@ let updateCoordinator: UpdateCoordinator | null = null
 let videoPlaybackCoordinator: VideoPlaybackCoordinator | null = null
 let videoMediaReconciler: VideoMediaReconciler | null = null
 let disposeScanVideoReconcile: (() => void) | null = null
+let portraitCropService: PortraitCropService | null = null
 
 function createWindow(): BrowserWindow {
   logStartup('createWindow: initializing BrowserWindow')
@@ -777,6 +779,15 @@ if (testModeFatalError) {
       })
       videoMediaReconciler.initialize()
       logStartup('videoPlaybackCoordinator & videoMediaReconciler initialized')
+
+      portraitCropService = new PortraitCropService({
+        cacheDir: join(userDataDir, 'people-portraits'),
+        catalog,
+        assertPathAllowed: testModeConfig.enabled
+          ? (targetPath, purpose) => testModeConfig.assertPathAllowed(targetPath, purpose)
+          : undefined
+      })
+      logStartup('portraitCropService initialized')
       updateCoordinator = new UpdateCoordinator({
         adapter: createElectronUpdaterAdapter(),
         currentVersion: app.getVersion(),
@@ -796,6 +807,7 @@ if (testModeFatalError) {
           location
         }),
         catalog,
+        portraitCropService,
         coordinator,
         vaultCoordinator,
         thumbnailCoordinator,

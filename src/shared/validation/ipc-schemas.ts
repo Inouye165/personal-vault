@@ -16,7 +16,7 @@ export const AppInfoSchema = z.object({
 
 export type AppInfo = z.infer<typeof AppInfoSchema>
 
-export const NavigationTabSchema = z.enum(['all', 'photos', 'documents', 'backup'])
+export const NavigationTabSchema = z.enum(['all', 'photos', 'people', 'documents', 'backup'])
 
 export type NavigationTab = z.infer<typeof NavigationTabSchema>
 

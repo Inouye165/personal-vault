@@ -19,6 +19,8 @@ import {
   Pause,
   Play,
   Search,
+  Tag,
+  Users,
   Volume2,
   VolumeX,
   X,
@@ -33,6 +35,16 @@ import type {
   VideoContainerDto,
   VideoPlaybackResult
 } from '../../../shared/validation/ipc-schemas'
+import type {
+  IdentityObservationDto,
+  IdentitySummaryDto
+} from '../../../shared/validation/people-ipc-schemas'
+import {
+  clientPointToNormalized,
+  computeFitFrameSize,
+  normalizeDragRect,
+  type NormalizedViewerBbox
+} from '../utils/viewer-boxes'
 
 export function formatMediaDuration(durationMs: number | null | undefined): string | null {
   if (
@@ -111,6 +123,7 @@ export interface MediaViewerModalProps {
   readonly onClose: () => void
   readonly onOpenDetails: (item: PhotoItem) => void
   readonly onFindSimilar?: (item: PhotoItem) => void
+  readonly onPeopleUpdated?: () => void
   readonly ensureRangeLoaded?: (startIndex: number, endIndex: number) => void
   readonly restoreFocusTo?: () => HTMLElement | null
 }
@@ -126,6 +139,7 @@ interface MediaViewerItemContentProps {
   readonly onClose: () => void
   readonly onOpenDetails: (item: PhotoItem) => void
   readonly onFindSimilar?: (item: PhotoItem) => void
+  readonly onPeopleUpdated?: () => void
 }
 
 function MediaViewerItemContent({
@@ -138,10 +152,12 @@ function MediaViewerItemContent({
   onNavigateNext,
   onClose,
   onOpenDetails,
-  onFindSimilar
+  onFindSimilar,
+  onPeopleUpdated
 }: MediaViewerItemContentProps): ReactElement {
   const isVideo = item.mediaKind === 'video'
   const stageRef = useRef<HTMLDivElement>(null)
+  const frameRef = useRef<HTMLDivElement>(null)
   const videoContainerRef = useRef<HTMLDivElement>(null)
   const videoRef = useRef<HTMLVideoElement>(null)
   const dragRef = useRef<{
@@ -150,6 +166,10 @@ function MediaViewerItemContent({
     startY: number
     originX: number
     originY: number
+  } | null>(null)
+  const boxDragRef = useRef<{
+    active: boolean
+    startNorm: { readonly x: number; readonly y: number }
   } | null>(null)
 
   const hasOriginalPhotoApi = Boolean(window.api?.getOriginalPhoto)
@@ -169,6 +189,21 @@ function MediaViewerItemContent({
     width: 0,
     height: 0
   })
+
+  // People & Pets overlay + manual tagging state
+  const [showPeopleOverlay, setShowPeopleOverlay] = useState(false)
+  const [isTaggingMode, setIsTaggingMode] = useState(false)
+  const [photoObservations, setPhotoObservations] = useState<readonly IdentityObservationDto[]>([])
+  const [knownIdentities, setKnownIdentities] = useState<readonly IdentitySummaryDto[]>([])
+  const [draftBox, setDraftBox] = useState<NormalizedViewerBbox | null>(null)
+  const [pendingManualBox, setPendingManualBox] = useState<NormalizedViewerBbox | null>(null)
+  const [manualSpecies, setManualSpecies] = useState('human')
+  const [manualSelectedIdentityId, setManualSelectedIdentityId] = useState('')
+  const [manualNewName, setManualNewName] = useState('')
+  const [activeObs, setActiveObs] = useState<IdentityObservationDto | null>(null)
+  const [activeObsReassignId, setActiveObsReassignId] = useState('')
+  const [tagBusy, setTagBusy] = useState(false)
+  const [tagError, setTagError] = useState<string | null>(null)
 
   // Video state (initialized cleanly per keyed item)
   const [videoLoading, setVideoLoading] = useState(isVideo && hasVideoPlaybackApi)
@@ -201,13 +236,19 @@ function MediaViewerItemContent({
     }
   }, [])
 
-  // Track stage size for responsive Fit scale calculation
+  // Track stage content-box size for accurate Fit scale & overlay calculation
   useEffect(() => {
     const el = stageRef.current
     if (!el || typeof ResizeObserver === 'undefined') return
     const update = () => {
       const rect = el.getBoundingClientRect()
-      setStageSize({ width: rect.width, height: rect.height })
+      const cs = typeof getComputedStyle === 'function' ? getComputedStyle(el) : null
+      const padX = cs ? (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0) : 0
+      const padY = cs ? (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0) : 0
+      setStageSize({
+        width: Math.max(0, rect.width - padX),
+        height: Math.max(0, rect.height - padY)
+      })
     }
     update()
     const obs = new ResizeObserver(update)
@@ -274,6 +315,57 @@ function MediaViewerItemContent({
     }
   }, [item.id, isVideo])
 
+  // Load People & Pets observations and known identities for photo items
+  const reloadPeopleData = useCallback(async () => {
+    if (isVideo || !window.api?.getPhotoObservations) return
+    try {
+      const [obsRes, idRes] = await Promise.all([
+        window.api.getPhotoObservations(item.id),
+        window.api.listIdentities
+          ? window.api.listIdentities({ includeHidden: false, limit: 200 })
+          : Promise.resolve({
+              items: [],
+              totalCount: 0,
+              counts: { everyone: 0, people: 0, pets: 0, unnamed: 0, needsReview: 0 }
+            })
+      ])
+      setPhotoObservations(obsRes.observations)
+      setKnownIdentities(idRes.items)
+      if (obsRes.observations.length > 0) {
+        setShowPeopleOverlay(true)
+      }
+    } catch {
+      // Keep photo viewing clean if observations fail to load
+    }
+  }, [isVideo, item.id])
+
+  useEffect(() => {
+    let cancelled = false
+    if (isVideo || !window.api?.getPhotoObservations) return
+    Promise.all([
+      window.api.getPhotoObservations(item.id),
+      window.api.listIdentities
+        ? window.api.listIdentities({ includeHidden: false, limit: 200 })
+        : Promise.resolve({
+            items: [],
+            totalCount: 0,
+            counts: { everyone: 0, people: 0, pets: 0, unnamed: 0, needsReview: 0 }
+          })
+    ])
+      .then(([obsRes, idRes]) => {
+        if (cancelled) return
+        setPhotoObservations(obsRes.observations)
+        setKnownIdentities(idRes.items)
+        if (obsRes.observations.length > 0) {
+          setShowPeopleOverlay(true)
+        }
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [isVideo, item.id])
+
   const readyPhoto = photoResult?.status === 'ready' ? photoResult : null
   const fitRatio =
     readyPhoto && stageSize.width > 0 && stageSize.height > 0
@@ -330,7 +422,18 @@ function MediaViewerItemContent({
 
   const handleMouseDown = useCallback(
     (e: ReactMouseEvent<HTMLDivElement>) => {
-      if (isVideo || zoomMode !== 'zoom' || e.button !== 0) return
+      if (isVideo || e.button !== 0) return
+      if (isTaggingMode && readyPhoto && frameRef.current) {
+        e.preventDefault()
+        const rect = frameRef.current.getBoundingClientRect()
+        const startNorm = clientPointToNormalized(e.clientX, e.clientY, rect)
+        boxDragRef.current = { active: true, startNorm }
+        setDraftBox({ x: startNorm.x, y: startNorm.y, w: 0, h: 0 })
+        setPendingManualBox(null)
+        setActiveObs(null)
+        return
+      }
+      if (zoomMode !== 'zoom') return
       e.preventDefault()
       dragRef.current = {
         active: true,
@@ -341,11 +444,17 @@ function MediaViewerItemContent({
       }
       setIsDragging(true)
     },
-    [isVideo, zoomMode, pan.x, pan.y]
+    [isVideo, isTaggingMode, readyPhoto, zoomMode, pan.x, pan.y]
   )
 
   const handleMouseMove = useCallback(
     (e: ReactMouseEvent<HTMLDivElement>) => {
+      if (boxDragRef.current?.active && frameRef.current) {
+        const rect = frameRef.current.getBoundingClientRect()
+        const currentNorm = clientPointToNormalized(e.clientX, e.clientY, rect)
+        setDraftBox(normalizeDragRect(boxDragRef.current.startNorm, currentNorm))
+        return
+      }
       const drag = dragRef.current
       if (!drag?.active) return
       const dx = e.clientX - drag.startX
@@ -360,11 +469,112 @@ function MediaViewerItemContent({
     [readyPhoto, zoomScale]
   )
 
-  const handleMouseEnd = useCallback(() => {
-    if (!dragRef.current?.active) return
-    dragRef.current = null
-    setIsDragging(false)
-  }, [])
+  const handleMouseEnd = useCallback(
+    (e: ReactMouseEvent<HTMLDivElement>) => {
+      if (boxDragRef.current?.active) {
+        const startNorm = boxDragRef.current.startNorm
+        boxDragRef.current = null
+        let box = draftBox
+        if (frameRef.current) {
+          const endNorm = clientPointToNormalized(
+            e.clientX,
+            e.clientY,
+            frameRef.current.getBoundingClientRect()
+          )
+          box = normalizeDragRect(startNorm, endNorm)
+        }
+        setDraftBox(null)
+        if (box && box.w >= 0.015 && box.h >= 0.015) {
+          setPendingManualBox(box)
+          setShowPeopleOverlay(true)
+        }
+        return
+      }
+      if (!dragRef.current?.active) return
+      dragRef.current = null
+      setIsDragging(false)
+    },
+    [draftBox]
+  )
+
+  const handleSaveManualObservation = useCallback(async () => {
+    if (!pendingManualBox || !window.api?.createManualObservation) return
+    setTagBusy(true)
+    setTagError(null)
+    try {
+      const subjectKind = manualSpecies === 'human' ? 'human_face' : 'pet'
+      const newNameTrimmed = manualNewName.trim()
+      const res = await window.api.createManualObservation({
+        fileLocationId: item.id,
+        subjectKind,
+        species: manualSpecies,
+        bbox: pendingManualBox,
+        identityId: manualSelectedIdentityId || undefined,
+        newIdentity:
+          !manualSelectedIdentityId && newNameTrimmed
+            ? {
+                kind: manualSpecies === 'human' ? 'person' : 'pet',
+                species: manualSpecies,
+                displayName: newNameTrimmed
+              }
+            : undefined
+      })
+      if (!res.success) {
+        setTagError(res.error ?? 'Could not save tag.')
+        return
+      }
+      setPendingManualBox(null)
+      setManualSelectedIdentityId('')
+      setManualNewName('')
+      setIsTaggingMode(false)
+      setShowPeopleOverlay(true)
+      await reloadPeopleData()
+      onPeopleUpdated?.()
+    } catch (err: unknown) {
+      setTagError(err instanceof Error ? err.message : 'Could not save tag.')
+    } finally {
+      setTagBusy(false)
+    }
+  }, [
+    pendingManualBox,
+    manualSpecies,
+    manualSelectedIdentityId,
+    manualNewName,
+    item.id,
+    reloadPeopleData,
+    onPeopleUpdated
+  ])
+
+  const handleAssignActiveObs = useCallback(
+    async (action: 'confirm' | 'reject' | 'reassign', identityId?: string | null) => {
+      if (!activeObs || !window.api?.assignObservation) return
+      setTagBusy(true)
+      setTagError(null)
+      try {
+        const res = await window.api.assignObservation({
+          observationId: activeObs.id,
+          action,
+          identityId:
+            identityId !== undefined
+              ? identityId
+              : (activeObs.identityId ?? activeObs.suggestedIdentityId)
+        })
+        if (!res.success) {
+          setTagError(res.error ?? 'Could not update identification.')
+          return
+        }
+        setActiveObs(null)
+        setActiveObsReassignId('')
+        await reloadPeopleData()
+        onPeopleUpdated?.()
+      } catch (err: unknown) {
+        setTagError(err instanceof Error ? err.message : 'Could not update identification.')
+      } finally {
+        setTagBusy(false)
+      }
+    },
+    [activeObs, reloadPeopleData, onPeopleUpdated]
+  )
 
   const togglePlayPause = useCallback(() => {
     const videoEl = videoRef.current
@@ -652,6 +862,45 @@ function MediaViewerItemContent({
             </button>
           </div>
 
+          {!isVideo && Boolean(window.api?.getPhotoObservations) && (
+            <>
+              <button
+                type="button"
+                className={`btn btn-sm ${showPeopleOverlay ? 'btn-primary' : 'btn-secondary'}`}
+                data-testid="viewer-toggle-people-btn"
+                aria-pressed={showPeopleOverlay}
+                disabled={!readyPhoto}
+                onClick={() => setShowPeopleOverlay((v) => !v)}
+              >
+                <Users size={14} aria-hidden="true" />
+                <span>
+                  Show tags{photoObservations.length > 0 ? ` (${photoObservations.length})` : ''}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                className={`btn btn-sm ${isTaggingMode ? 'btn-primary' : 'btn-secondary'}`}
+                data-testid="viewer-manual-tag-btn"
+                aria-pressed={isTaggingMode}
+                disabled={!readyPhoto}
+                onClick={() => {
+                  const next = !isTaggingMode
+                  setIsTaggingMode(next)
+                  if (next) {
+                    setShowPeopleOverlay(true)
+                  } else {
+                    setDraftBox(null)
+                    setPendingManualBox(null)
+                  }
+                }}
+              >
+                <Tag size={14} aria-hidden="true" />
+                <span>{isTaggingMode ? 'Cancel draw' : 'Tag person or pet'}</span>
+              </button>
+            </>
+          )}
+
           {!isVideo && onFindSimilar && (
             <button
               type="button"
@@ -737,11 +986,17 @@ function MediaViewerItemContent({
           <div
             ref={stageRef}
             className={`media-viewer-stage ${
-              zoomMode === 'zoom' ? (isDragging ? 'is-dragging' : 'is-pannable') : 'is-fit'
+              isTaggingMode
+                ? 'is-tagging'
+                : zoomMode === 'zoom'
+                  ? isDragging
+                    ? 'is-dragging'
+                    : 'is-pannable'
+                  : 'is-fit'
             }`}
             data-testid="media-viewer-stage"
             onWheel={handleStageWheel}
-            onDoubleClick={handleStageDoubleClick}
+            onDoubleClick={isTaggingMode ? undefined : handleStageDoubleClick}
             onMouseDown={handleMouseDown}
             onMouseMove={handleMouseMove}
             onMouseUp={handleMouseEnd}
@@ -761,20 +1016,20 @@ function MediaViewerItemContent({
                 {photoError}
               </p>
             )}
-            {!photoLoading && readyPhoto && (
-              <img
-                src={readyPhoto.dataUrl}
-                alt={item.fileName}
-                draggable={false}
-                data-testid="photos-original-img"
-                data-zoom-mode={
-                  zoomMode === 'fit' ? 'fit' : Math.abs(zoomScale - 1) < 0.001 ? 'actual' : 'custom'
-                }
-                data-zoom-scale={zoomMode === 'fit' ? fitRatio.toFixed(2) : zoomScale.toFixed(2)}
-                className={`original-photo-img media-viewer-img ${
-                  zoomMode === 'fit' ? 'media-viewer-img-fit' : 'media-viewer-img-zoom'
-                }`}
-                style={
+            {!photoLoading &&
+              readyPhoto &&
+              (() => {
+                const fitFrame =
+                  zoomMode === 'fit'
+                    ? computeFitFrameSize(
+                        readyPhoto.width,
+                        readyPhoto.height,
+                        stageSize.width,
+                        stageSize.height
+                      )
+                    : null
+
+                const zoomImageStyle =
                   zoomMode === 'fit'
                     ? undefined
                     : {
@@ -785,8 +1040,131 @@ function MediaViewerItemContent({
                         transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoomScale})`,
                         transformOrigin: 'center center'
                       }
-                }
-              />
+
+                const activeOverlayScale = zoomMode === 'zoom' ? Math.max(0.2, zoomScale) : 1
+                const canRenderOverlayFrame = showPeopleOverlay || isTaggingMode
+
+                const frameStyle =
+                  zoomMode === 'fit'
+                    ? fitFrame
+                      ? { width: `${fitFrame.width}px`, height: `${fitFrame.height}px` }
+                      : { inset: 0 }
+                    : zoomImageStyle
+
+                return (
+                  <>
+                    <img
+                      src={readyPhoto.dataUrl}
+                      alt={item.fileName}
+                      draggable={false}
+                      data-testid="photos-original-img"
+                      data-zoom-mode={
+                        zoomMode === 'fit'
+                          ? 'fit'
+                          : Math.abs(zoomScale - 1) < 0.001
+                            ? 'actual'
+                            : 'custom'
+                      }
+                      data-zoom-scale={
+                        zoomMode === 'fit' ? fitRatio.toFixed(2) : zoomScale.toFixed(2)
+                      }
+                      className={`original-photo-img media-viewer-img ${
+                        zoomMode === 'fit' ? 'media-viewer-img-fit' : 'media-viewer-img-zoom'
+                      }`}
+                      style={zoomImageStyle}
+                    />
+
+                    {canRenderOverlayFrame && frameStyle && (
+                      <div
+                        ref={frameRef}
+                        className="media-viewer-overlay-frame"
+                        data-testid="viewer-transform-frame"
+                        style={frameStyle}
+                      >
+                        <div
+                          className="viewer-people-overlay-layer"
+                          data-testid="viewer-people-overlay-layer"
+                        >
+                          {photoObservations.map((obs) => {
+                            const label =
+                              obs.identityName ??
+                              obs.suggestedIdentityName ??
+                              (obs.subjectKind === 'human_face'
+                                ? 'Unnamed person'
+                                : `Unnamed ${obs.species}`)
+                            const stateClass =
+                              obs.assignmentState === 'confirmed'
+                                ? 'is-confirmed'
+                                : obs.assignmentState === 'needs_review'
+                                  ? 'is-review'
+                                  : obs.assignmentState === 'auto_matched'
+                                    ? 'is-matched'
+                                    : 'is-unknown'
+                            return (
+                              <button
+                                key={obs.id}
+                                type="button"
+                                data-testid={`viewer-obs-box-${obs.id}`}
+                                className={`viewer-obs-box ${stateClass} ${activeObs?.id === obs.id ? 'is-selected' : ''}`}
+                                style={{
+                                  left: `${obs.bbox.x * 100}%`,
+                                  top: `${obs.bbox.y * 100}%`,
+                                  width: `${obs.bbox.w * 100}%`,
+                                  height: `${obs.bbox.h * 100}%`,
+                                  borderWidth: `${Math.max(0.75, 2 / activeOverlayScale)}px`,
+                                  pointerEvents: isTaggingMode ? 'none' : 'auto'
+                                }}
+                                onClick={(e) => {
+                                  e.stopPropagation()
+                                  if (!isTaggingMode) {
+                                    setActiveObs(obs)
+                                    setActiveObsReassignId('')
+                                    setPendingManualBox(null)
+                                  }
+                                }}
+                              >
+                                <span
+                                  className="viewer-obs-label"
+                                  style={
+                                    activeOverlayScale !== 1
+                                      ? {
+                                          transform: `scale(${1 / activeOverlayScale})`,
+                                          transformOrigin: 'top left'
+                                        }
+                                      : undefined
+                                  }
+                                >
+                                  {label}
+                                  {obs.assignmentState === 'needs_review' ? ' ?' : ''}
+                                </span>
+                              </button>
+                            )
+                          })}
+
+                          {(draftBox ?? pendingManualBox) && (
+                            <div
+                              className="viewer-obs-box is-draft"
+                              data-testid="viewer-draft-box"
+                              style={{
+                                left: `${(draftBox ?? pendingManualBox)!.x * 100}%`,
+                                top: `${(draftBox ?? pendingManualBox)!.y * 100}%`,
+                                width: `${(draftBox ?? pendingManualBox)!.w * 100}%`,
+                                height: `${(draftBox ?? pendingManualBox)!.h * 100}%`,
+                                borderWidth: `${Math.max(0.75, 2 / activeOverlayScale)}px`
+                              }}
+                            />
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </>
+                )
+              })()}
+
+            {isTaggingMode && !pendingManualBox && (
+              <div className="viewer-tagging-hint" role="status">
+                Drag a box around a person or pet to tag them.
+              </div>
             )}
           </div>
         )}
@@ -1027,6 +1405,145 @@ function MediaViewerItemContent({
           </div>
         )}
       </div>
+
+      {!isVideo && (tagError || pendingManualBox || activeObs) && (
+        <div className="viewer-people-action-bar" data-testid="viewer-people-action-bar">
+          {tagError && (
+            <p className="error-text" role="alert">
+              {tagError}
+            </p>
+          )}
+
+          {pendingManualBox && (
+            <div className="viewer-manual-tag-panel" data-testid="viewer-manual-tag-panel">
+              <strong>Who is this?</strong>
+              <select
+                aria-label="Person or animal type"
+                value={manualSpecies}
+                onChange={(e) => setManualSpecies(e.target.value)}
+              >
+                <option value="human">Person</option>
+                <option value="dog">Dog</option>
+                <option value="cat">Cat</option>
+                <option value="rabbit">Rabbit</option>
+                <option value="animal">Other pet / animal</option>
+              </select>
+
+              <select
+                aria-label="Choose existing person or pet"
+                value={manualSelectedIdentityId}
+                onChange={(e) => setManualSelectedIdentityId(e.target.value)}
+              >
+                <option value="">Create a new profile…</option>
+                {knownIdentities.map((id) => (
+                  <option key={id.id} value={id.id}>
+                    {id.displayName ?? `Unnamed ${id.kind === 'person' ? 'person' : id.species}`}
+                  </option>
+                ))}
+              </select>
+
+              {!manualSelectedIdentityId && (
+                <input
+                  type="text"
+                  aria-label="Enter a name for new profile"
+                  placeholder="Enter a name (or leave blank)"
+                  value={manualNewName}
+                  onChange={(e) => setManualNewName(e.target.value)}
+                />
+              )}
+
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                data-testid="viewer-save-manual-tag-btn"
+                disabled={tagBusy}
+                onClick={() => void handleSaveManualObservation()}
+              >
+                Save tag
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => {
+                  setPendingManualBox(null)
+                  setIsTaggingMode(false)
+                }}
+              >
+                Cancel
+              </button>
+            </div>
+          )}
+
+          {activeObs && !pendingManualBox && (
+            <div className="viewer-obs-action-panel" data-testid="viewer-obs-action-panel">
+              <strong>
+                {activeObs.identityName ??
+                  activeObs.suggestedIdentityName ??
+                  (activeObs.subjectKind === 'human_face'
+                    ? 'Unnamed person'
+                    : `Unnamed ${activeObs.species}`)}
+              </strong>
+              {(activeObs.identityId || activeObs.suggestedIdentityId) &&
+                activeObs.assignmentState !== 'confirmed' && (
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    disabled={tagBusy}
+                    onClick={() => void handleAssignActiveObs('confirm')}
+                  >
+                    Yes, confirm
+                  </button>
+                )}
+              {(activeObs.identityId || activeObs.suggestedIdentityId) && (
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={tagBusy}
+                  onClick={() =>
+                    void handleAssignActiveObs(
+                      'reject',
+                      activeObs.identityId ?? activeObs.suggestedIdentityId
+                    )
+                  }
+                >
+                  {activeObs.identityKind === 'pet' ? 'Not this pet' : 'Someone else'}
+                </button>
+              )}
+              <select
+                aria-label="Assign to another profile"
+                value={activeObsReassignId}
+                onChange={(e) => setActiveObsReassignId(e.target.value)}
+              >
+                <option value="">Assign to profile…</option>
+                {knownIdentities.map((id) => (
+                  <option key={id.id} value={id.id}>
+                    {id.displayName ?? `Unnamed ${id.kind === 'person' ? 'person' : id.species}`}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                disabled={!activeObsReassignId || tagBusy}
+                onClick={() => {
+                  if (activeObsReassignId) {
+                    void handleAssignActiveObs('reassign', activeObsReassignId)
+                  }
+                }}
+              >
+                Apply
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => setActiveObs(null)}
+              >
+                Done
+              </button>
+            </div>
+          )}
+        </div>
+      )}
     </>
   )
 }
@@ -1041,6 +1558,7 @@ export function MediaViewerModal({
   onClose,
   onOpenDetails,
   onFindSimilar,
+  onPeopleUpdated,
   ensureRangeLoaded,
   restoreFocusTo
 }: MediaViewerModalProps): ReactElement | null {
@@ -1119,6 +1637,7 @@ export function MediaViewerModal({
           onClose={onClose}
           onOpenDetails={onOpenDetails}
           onFindSimilar={onFindSimilar}
+          onPeopleUpdated={onPeopleUpdated}
         />
       </div>
     </div>

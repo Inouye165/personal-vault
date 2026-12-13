@@ -7354,3 +7354,618 @@ select:focus-visible {
 .test-mode-text {
   font-weight: 500;
 }
+
+/* ==========================================================================
+   People & Pets & Viewer Identification Overlays
+   ========================================================================== */
+
+.people-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 20px;
+  max-width: 1280px;
+  margin: 0 auto;
+  width: 100%;
+}
+
+.people-intro-container {
+  display: flex;
+  justify-content: center;
+  padding: 32px 12px;
+}
+
+.people-intro-card {
+  background: var(--bg-card);
+  border: 1px solid var(--border-color);
+  border-radius: 14px;
+  padding: 28px;
+  max-width: 560px;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 14px;
+  box-shadow: var(--shadow-md);
+}
+
+.people-intro-note {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 13px;
+}
+
+.people-intro-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px;
+  margin-top: 6px;
+}
+
+.people-header,
+.people-detail-topbar,
+.people-toolbar,
+.people-gallery-controls,
+.people-section-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.people-header-title h2,
+.people-detail-title-row h2 {
+  margin: 0;
+}
+
+.people-header-actions,
+.people-detail-topbar-actions,
+.people-banner-actions,
+.people-toolbar-right,
+.people-gallery-filter-group,
+.people-gallery-split-controls,
+.people-quick-controls,
+.people-form-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.people-status-banner {
+  background: var(--bg-card);
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  padding: 12px 16px;
+}
+
+.people-banner-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.people-banner-warning {
+  border-left: 4px solid var(--warning-solid);
+  padding-left: 10px;
+}
+
+.people-filter-tabs {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.people-filter-tab {
+  background: var(--surface-2);
+  color: var(--text-main);
+  border: 1px solid var(--border-color);
+  border-radius: 999px;
+  padding: 6px 12px;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.people-filter-tab.is-active {
+  background: var(--accent-soft-bg);
+  color: var(--accent-soft-text);
+  border-color: var(--accent-soft-border);
+  font-weight: 600;
+}
+
+.people-search-box {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: var(--bg-input);
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  padding: 4px 10px;
+}
+
+.people-search-box input {
+  border: none;
+  background: transparent;
+  color: var(--text-main);
+  outline: none;
+  min-width: 150px;
+}
+
+.people-cards-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(175px, 1fr));
+  gap: 14px;
+}
+
+.people-card {
+  background: var(--bg-card);
+  border: 1px solid var(--border-color);
+  border-radius: 12px;
+  overflow: hidden;
+  transition:
+    border-color 0.15s ease,
+    transform 0.12s ease;
+}
+
+.people-card:hover {
+  border-color: var(--border-hover);
+}
+
+.people-card.is-merge-selected {
+  border: 2px solid var(--accent-primary);
+}
+
+.people-card-btn {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  background: transparent;
+  border: none;
+  padding: 0;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.people-card-btn:focus-visible,
+.people-filter-tab:focus-visible,
+.people-photo-open-btn:focus-visible,
+.viewer-obs-box:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 2px;
+}
+
+.people-card-portrait {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  background: var(--bg-thumb);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+
+.people-portrait-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.people-portrait-fallback {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 28px;
+  font-weight: 700;
+  color: var(--text-muted);
+  background: var(--surface-2);
+}
+
+.people-card-review-badge {
+  position: absolute;
+  bottom: 8px;
+  left: 8px;
+  background: var(--warning-bg);
+  color: var(--warning-text);
+  border: 1px solid var(--warning-border);
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+}
+
+.people-card-body {
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.people-card-name {
+  font-size: 14px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.people-card-meta,
+.people-card-sub {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.people-detail-header-card {
+  display: flex;
+  gap: 20px;
+  flex-wrap: wrap;
+  background: var(--bg-card);
+  border: 1px solid var(--border-color);
+  border-radius: 12px;
+  padding: 18px;
+}
+
+.people-detail-portrait-wrap {
+  width: 132px;
+  height: 132px;
+  border-radius: 12px;
+  overflow: hidden;
+  flex-shrink: 0;
+  background: var(--bg-thumb);
+}
+
+.people-detail-summary {
+  flex: 1;
+  min-width: 240px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.people-detail-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.people-kind-pill,
+.people-rel-chip,
+.people-muted-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  background: var(--surface-2);
+  border: 1px solid var(--border-color);
+  color: var(--text-main);
+}
+
+.people-relationship-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.people-chip-remove {
+  background: transparent;
+  border: none;
+  color: var(--text-muted);
+  cursor: pointer;
+  padding: 0;
+  display: inline-flex;
+}
+
+.people-editor-card,
+.people-review-section {
+  background: var(--bg-card);
+  border: 1px solid var(--border-color);
+  border-radius: 12px;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.people-form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 12px;
+}
+
+.people-form-grid label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+}
+
+.people-form-grid input,
+.people-form-grid select,
+.people-rel-add-row input,
+.people-rel-add-row select,
+.people-inline-merge select,
+.people-split-confirm-bar input,
+.people-date-popover input,
+.people-date-popover select {
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-input);
+  color: var(--text-main);
+}
+
+.people-rel-editor-divider {
+  border-top: 1px solid var(--border-color);
+  margin-top: 4px;
+}
+
+.people-rel-add-row,
+.people-inline-merge,
+.people-split-confirm-bar,
+.people-reassign-picker {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.people-delete-confirm,
+.people-merge-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--warning-bg);
+  border: 1px solid var(--warning-border);
+  font-size: 13px;
+}
+
+.people-review-grid,
+.people-photo-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  gap: 12px;
+}
+
+.people-review-card,
+.people-photo-card {
+  background: var(--bg-panel);
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.people-review-thumb-wrap {
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--bg-thumb);
+}
+
+.people-review-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.people-photo-open-btn {
+  border: none;
+  background: var(--bg-thumb);
+  padding: 0;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  border-radius: 8px;
+  overflow: hidden;
+  cursor: pointer;
+}
+
+.people-photo-thumb {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.people-photo-thumb-placeholder {
+  width: 100%;
+  height: 100%;
+  background: var(--surface-2);
+}
+
+.people-photo-card-footer,
+.people-photo-card-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 12px;
+}
+
+.people-state-dot {
+  font-weight: 600;
+}
+
+.people-state-confirmed {
+  color: var(--success-text);
+}
+
+.people-state-needs_review {
+  color: var(--warning-text);
+}
+
+.people-date-popover {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border-color);
+}
+
+.people-advanced-box {
+  margin-top: 8px;
+  width: 100%;
+  text-align: left;
+}
+
+.people-advanced-content {
+  margin-top: 10px;
+  padding: 12px 14px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.people-advanced-controls,
+.people-inline-label,
+.people-checkbox-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 13px;
+}
+
+.btn-link {
+  background: transparent;
+  border: none;
+  color: var(--accent-link);
+  cursor: pointer;
+  padding: 2px 4px;
+  font-size: 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.btn-link:hover {
+  text-decoration: underline;
+}
+
+/* Viewer overlays */
+.media-viewer-stage.is-tagging {
+  cursor: crosshair;
+}
+
+.media-viewer-overlay-frame {
+  position: absolute;
+  pointer-events: none;
+  flex-shrink: 0;
+}
+
+.viewer-people-overlay-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.viewer-obs-box {
+  position: absolute;
+  pointer-events: auto;
+  background: transparent;
+  border: 2px solid var(--accent-primary);
+  border-radius: 4px;
+  padding: 0;
+  cursor: pointer;
+}
+
+.viewer-obs-box.is-confirmed {
+  border-color: var(--success-solid);
+}
+
+.viewer-obs-box.is-review {
+  border-color: var(--warning-solid);
+}
+
+.viewer-obs-box.is-draft {
+  border: 2px dashed #ffffff;
+  background: rgba(37, 99, 235, 0.16);
+  pointer-events: none;
+}
+
+.viewer-obs-label {
+  position: absolute;
+  left: 0;
+  top: 100%;
+  margin-top: 2px;
+  background: var(--bg-overlay-pill);
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 6px;
+  border-radius: 4px;
+  white-space: nowrap;
+}
+
+.viewer-tagging-hint {
+  position: absolute;
+  bottom: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: var(--bg-overlay-pill);
+  color: #ffffff;
+  padding: 6px 12px;
+  border-radius: 999px;
+  font-size: 12px;
+  pointer-events: none;
+}
+
+.viewer-people-action-bar {
+  padding: 10px 16px;
+  background: var(--bg-surface);
+  border-top: 1px solid var(--border-color);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.viewer-manual-tag-panel,
+.viewer-obs-action-panel {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.viewer-manual-tag-panel input,
+.viewer-manual-tag-panel select,
+.viewer-obs-action-panel select {
+  padding: 5px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-input);
+  color: var(--text-main);
+}
+
+@media (max-width: 600px) {
+  .people-panel {
+    padding: 12px;
+  }
+  .people-cards-grid {
+    grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+  }
+  .people-photo-grid,
+  .people-review-grid {
+    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  }
+}

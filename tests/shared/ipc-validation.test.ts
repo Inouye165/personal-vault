@@ -56,7 +56,7 @@ describe('IPC Boundary Schemas and Runtime Validation', () => {
   })
 
   describe('NavigationTabSchema', () => {
-    const expectedTabs = ['all', 'photos', 'documents', 'backup'] as const
+    const expectedTabs = ['all', 'photos', 'people', 'documents', 'backup'] as const
 
     it('accepts every designated Personal Vault tab', () => {
       for (const tab of expectedTabs) {

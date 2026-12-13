@@ -1,0 +1,2576 @@
+import { randomUUID } from 'node:crypto'
+import type { DatabaseSync, SQLInputValue } from 'node:sqlite'
+import { bufferToFloat32, computeAgeBucket, float32ToBuffer } from './math'
+import type {
+  AssignObservationInput,
+  BirthdaySpec,
+  CreateAutoObservationInput,
+  CreateIdentityInput,
+  CreateManualObservationInput,
+  IdentityAssignmentState,
+  IdentityDetailDto,
+  IdentityFilter,
+  IdentityIndexJobRecord,
+  IdentityJobItemRecord,
+  IdentityKind,
+  IdentityObservationDto,
+  IdentityPhotoItemDto,
+  IdentityReferenceVector,
+  IdentitySortOrder,
+  IdentitySubjectKind,
+  IdentitySummaryDto,
+  MatchUpdateDecision,
+  NormalizedBbox,
+  PendingMatchObservation,
+  PeopleListIdentitiesResponse,
+  PeopleReviewQueueItem,
+  UpdateIdentityInput
+} from './types'
+
+function normalizeText(value: string): string {
+  return value.trim().replace(/\s+/g, ' ').toLowerCase()
+}
+
+const EFFECTIVE_DATE_EXPR =
+  "CASE WHEN uda.date_precision = 'unreliable_exif' THEN uda.date_from ELSE COALESCE(uda.date_from, tm.capture_calendar_date) END"
+
+const EFFECTIVE_DISPLAY_EXPR =
+  "CASE WHEN uda.date_precision = 'unreliable_exif' THEN COALESCE(uda.display_label, uda.date_from) ELSE COALESCE(uda.display_label, uda.date_from, tm.capture_calendar_date) END"
+
+function currentTechMetaJoin(fileLocationExpr: string): string {
+  return `LEFT JOIN photo_technical_metadata tm ON tm.id = (
+    SELECT t2.id FROM photo_technical_metadata t2
+    WHERE t2.file_location_id = ${fileLocationExpr} AND t2.is_current = 1
+    ORDER BY t2.parser_recipe_version DESC, t2.id DESC LIMIT 1
+  )`
+}
+
+function defaultSpeciesForKind(kind: IdentityKind): string {
+  return kind === 'person' ? 'human' : 'dog'
+}
+
+interface RawIdentityRow {
+  id: string
+  kind: string
+  species: string
+  display_name: string | null
+  normalized_name: string | null
+  is_named: number
+  birth_precision: string
+  birth_date_iso: string | null
+  birth_year: number | null
+  birth_window_days: number | null
+  death_date_iso: string | null
+  preferred_observation_id: string | null
+  preferred_file_location_id: number | null
+  preferred_bbox_x: number | null
+  preferred_bbox_y: number | null
+  preferred_bbox_w: number | null
+  preferred_bbox_h: number | null
+  recognition_enabled: number
+  is_hidden: number
+  is_ignored_unknown: number
+  photo_count: number
+  confirmed_count: number
+  needs_review_count: number
+  earliest_capture_date: string | null
+  latest_capture_date: string | null
+  created_at_ms: number
+  updated_at_ms: number
+}
+
+interface RawObservationRow {
+  id: string
+  file_location_id: number
+  discovery_observation_id: number
+  media_kind: string
+  subject_kind: string
+  species: string
+  bbox_x: number
+  bbox_y: number
+  bbox_w: number
+  bbox_h: number
+  detection_source: string
+  detection_confidence: number | null
+  quality_score: number | null
+  identity_id: string | null
+  identity_name: string | null
+  identity_kind: string | null
+  assignment_state: string
+  suggested_identity_id: string | null
+  suggested_identity_name: string | null
+  suggestion_score: number | null
+  suggestion_reason: string | null
+  cluster_id: string | null
+  created_at_ms: number
+  updated_at_ms: number
+}
+
+export class IdentityRepository {
+  public constructor(private readonly db: DatabaseSync) {}
+
+  private runInTransaction<T>(fn: () => T): T {
+    this.db.exec('BEGIN IMMEDIATE TRANSACTION;')
+    try {
+      const result = fn()
+      this.db.exec('COMMIT;')
+      return result
+    } catch (err) {
+      try {
+        this.db.exec('ROLLBACK;')
+      } catch {
+        // ignore rollback failure
+      }
+      throw err
+    }
+  }
+
+  private recordUndoAction(
+    actionKind: string,
+    summary: string,
+    snapshot: unknown,
+    now: number
+  ): void {
+    this.db
+      .prepare(
+        `INSERT INTO identity_action_history (id, action_kind, summary, snapshot_json, undone_at_ms, created_at_ms)
+         VALUES (?, ?, ?, ?, NULL, ?);`
+      )
+      .run(randomUUID(), actionKind, summary, JSON.stringify(snapshot), now)
+  }
+
+  private mapIdentitySummary(row: RawIdentityRow): IdentitySummaryDto {
+    const hasPreferredBox =
+      row.preferred_file_location_id !== null &&
+      row.preferred_bbox_x !== null &&
+      row.preferred_bbox_y !== null &&
+      row.preferred_bbox_w !== null &&
+      row.preferred_bbox_h !== null
+
+    return {
+      id: row.id,
+      kind: row.kind as IdentityKind,
+      species: row.species,
+      displayName: row.display_name,
+      isNamed: row.is_named === 1,
+      birthday: {
+        precision: row.birth_precision as BirthdaySpec['precision'],
+        isoDate: row.birth_date_iso,
+        year: row.birth_year,
+        windowDays: row.birth_window_days
+      },
+      deathDateIso: row.death_date_iso,
+      preferredObservationId: row.preferred_observation_id,
+      preferredFileLocationId: row.preferred_file_location_id,
+      preferredBbox: hasPreferredBox
+        ? {
+            x: Number(row.preferred_bbox_x),
+            y: Number(row.preferred_bbox_y),
+            w: Number(row.preferred_bbox_w),
+            h: Number(row.preferred_bbox_h)
+          }
+        : null,
+      recognitionEnabled: row.recognition_enabled === 1,
+      isHidden: row.is_hidden === 1,
+      isIgnoredUnknown: row.is_ignored_unknown === 1,
+      photoCount: Number(row.photo_count ?? 0),
+      confirmedCount: Number(row.confirmed_count ?? 0),
+      needsReviewCount: Number(row.needs_review_count ?? 0),
+      earliestCaptureDate: row.earliest_capture_date ?? null,
+      latestCaptureDate: row.latest_capture_date ?? null,
+      createdAtMs: Number(row.created_at_ms),
+      updatedAtMs: Number(row.updated_at_ms)
+    }
+  }
+
+  private mapObservationRow(row: RawObservationRow): IdentityObservationDto {
+    return {
+      id: row.id,
+      fileLocationId: Number(row.file_location_id),
+      discoveryObservationId: Number(row.discovery_observation_id),
+      mediaKind: row.media_kind === 'video' ? 'video' : 'photo',
+      subjectKind: row.subject_kind as IdentitySubjectKind,
+      species: row.species,
+      bbox: {
+        x: Number(row.bbox_x),
+        y: Number(row.bbox_y),
+        w: Number(row.bbox_w),
+        h: Number(row.bbox_h)
+      },
+      detectionSource: row.detection_source as 'auto_detector' | 'user_manual',
+      detectionConfidence:
+        row.detection_confidence !== null && row.detection_confidence !== undefined
+          ? Number(row.detection_confidence)
+          : null,
+      qualityScore:
+        row.quality_score !== null && row.quality_score !== undefined
+          ? Number(row.quality_score)
+          : null,
+      identityId: row.identity_id,
+      identityName: row.identity_name,
+      identityKind: (row.identity_kind as IdentityKind | null) ?? null,
+      assignmentState: row.assignment_state as IdentityAssignmentState,
+      suggestedIdentityId: row.suggested_identity_id,
+      suggestedIdentityName: row.suggested_identity_name,
+      suggestionScore:
+        row.suggestion_score !== null && row.suggestion_score !== undefined
+          ? Number(row.suggestion_score)
+          : null,
+      suggestionReason: row.suggestion_reason,
+      clusterId: row.cluster_id,
+      createdAtMs: Number(row.created_at_ms),
+      updatedAtMs: Number(row.updated_at_ms)
+    }
+  }
+
+  private getIdentitySummarySelectSql(): string {
+    return `
+      SELECT
+        i.*,
+        COALESCE(pref.file_location_id, rep.file_location_id) AS preferred_file_location_id,
+        COALESCE(pref.bbox_x, rep.bbox_x) AS preferred_bbox_x,
+        COALESCE(pref.bbox_y, rep.bbox_y) AS preferred_bbox_y,
+        COALESCE(pref.bbox_w, rep.bbox_w) AS preferred_bbox_w,
+        COALESCE(pref.bbox_h, rep.bbox_h) AS preferred_bbox_h,
+        COALESCE(stats.photo_count, 0) AS photo_count,
+        COALESCE(stats.confirmed_count, 0) AS confirmed_count,
+        COALESCE(rev_stats.needs_review_count, 0) AS needs_review_count,
+        stats.earliest_capture_date,
+        stats.latest_capture_date
+      FROM identities i
+      LEFT JOIN identity_observations pref
+        ON pref.id = i.preferred_observation_id AND pref.is_active = 1
+      LEFT JOIN identity_observations rep
+        ON rep.id = (
+          SELECT o2.id
+          FROM identity_observations o2
+          WHERE o2.identity_id = i.id AND o2.is_active = 1
+          ORDER BY
+            CASE o2.assignment_state WHEN 'confirmed' THEN 0 WHEN 'auto_matched' THEN 1 ELSE 2 END,
+            COALESCE(o2.quality_score, 0) DESC,
+            o2.created_at_ms ASC
+          LIMIT 1
+        )
+      LEFT JOIN (
+        SELECT
+          o.identity_id,
+          COUNT(DISTINCT o.file_location_id) AS photo_count,
+          SUM(CASE WHEN o.assignment_state = 'confirmed' THEN 1 ELSE 0 END) AS confirmed_count,
+          MIN(${EFFECTIVE_DATE_EXPR}) AS earliest_capture_date,
+          MAX(${EFFECTIVE_DATE_EXPR}) AS latest_capture_date
+        FROM identity_observations o
+        LEFT JOIN photo_user_date_annotations uda ON uda.file_location_id = o.file_location_id
+        ${currentTechMetaJoin('o.file_location_id')}
+        WHERE o.is_active = 1 AND o.identity_id IS NOT NULL
+        GROUP BY o.identity_id
+      ) stats ON stats.identity_id = i.id
+      LEFT JOIN (
+        SELECT
+          o.suggested_identity_id AS identity_id,
+          COUNT(*) AS needs_review_count
+        FROM identity_observations o
+        WHERE o.is_active = 1 AND o.assignment_state = 'needs_review' AND o.suggested_identity_id IS NOT NULL
+        GROUP BY o.suggested_identity_id
+      ) rev_stats ON rev_stats.identity_id = i.id
+    `
+  }
+
+  private syncReferenceRow(observationId: string, now: number): void {
+    const row = this.db
+      .prepare(
+        `
+        SELECT
+          o.id, o.identity_id, o.assignment_state, o.is_active,
+          i.kind, i.birth_precision, i.birth_date_iso, i.birth_year, i.birth_window_days,
+          ${EFFECTIVE_DATE_EXPR} AS effective_date
+        FROM identity_observations o
+        LEFT JOIN identities i ON i.id = o.identity_id
+        LEFT JOIN photo_user_date_annotations uda ON uda.file_location_id = o.file_location_id
+        ${currentTechMetaJoin('o.file_location_id')}
+        WHERE o.id = ?;
+      `
+      )
+      .get(observationId) as
+      | {
+          id: string
+          identity_id: string | null
+          assignment_state: string
+          is_active: number
+          kind: IdentityKind | null
+          birth_precision: BirthdaySpec['precision'] | null
+          birth_date_iso: string | null
+          birth_year: number | null
+          birth_window_days: number | null
+          effective_date: string | null
+        }
+      | undefined
+
+    this.db.prepare('DELETE FROM identity_references WHERE observation_id = ?;').run(observationId)
+
+    if (
+      !row ||
+      row.is_active !== 1 ||
+      row.assignment_state !== 'confirmed' ||
+      !row.identity_id ||
+      !row.kind
+    ) {
+      return
+    }
+
+    const birthday: BirthdaySpec = {
+      precision: row.birth_precision ?? 'unknown',
+      isoDate: row.birth_date_iso,
+      year: row.birth_year,
+      windowDays: row.birth_window_days
+    }
+    const { bucket, ageYears } = computeAgeBucket(row.kind, birthday, row.effective_date)
+    this.db
+      .prepare(
+        `INSERT INTO identity_references (observation_id, identity_id, age_bucket, age_at_photo_years, created_at_ms)
+         VALUES (?, ?, ?, ?, ?);`
+      )
+      .run(observationId, row.identity_id, bucket, ageYears, now)
+  }
+
+  private syncAllReferencesForIdentity(identityId: string, now: number): void {
+    const rows = this.db
+      .prepare(
+        `SELECT id FROM identity_observations WHERE identity_id = ? AND assignment_state = 'confirmed' AND is_active = 1;`
+      )
+      .all(identityId) as Array<{ id: string }>
+    for (const r of rows) {
+      this.syncReferenceRow(r.id, now)
+    }
+  }
+
+  public getIdentityDetail(identityId: string): IdentityDetailDto | null {
+    const row = this.db
+      .prepare(
+        `${this.getIdentitySummarySelectSql()} WHERE i.id = ? AND i.merged_into_identity_id IS NULL;`
+      )
+      .get(identityId) as RawIdentityRow | undefined
+    if (!row) return null
+
+    const aliases = this.db
+      .prepare('SELECT id, alias FROM identity_aliases WHERE identity_id = ? ORDER BY id ASC;')
+      .all(identityId) as Array<{ id: number; alias: string }>
+
+    const relationships = this.db
+      .prepare(
+        `SELECT r.id, r.related_to_identity_id, i2.display_name AS related_to_name, r.relationship_label
+         FROM identity_relationships r
+         LEFT JOIN identities i2 ON i2.id = r.related_to_identity_id
+         WHERE r.identity_id = ?
+         ORDER BY r.id ASC;`
+      )
+      .all(identityId) as Array<{
+      id: number
+      related_to_identity_id: string | null
+      related_to_name: string | null
+      relationship_label: string
+    }>
+
+    return {
+      ...this.mapIdentitySummary(row),
+      aliases: aliases.map((a) => ({ id: Number(a.id), alias: a.alias })),
+      relationships: relationships.map((r) => ({
+        id: Number(r.id),
+        relatedToIdentityId: r.related_to_identity_id,
+        relatedToName: r.related_to_name,
+        label: r.relationship_label
+      }))
+    }
+  }
+
+  public listIdentities(options?: {
+    readonly filter?: IdentityFilter
+    readonly query?: string
+    readonly includeHidden?: boolean
+    readonly offset?: number
+    readonly limit?: number
+  }): PeopleListIdentitiesResponse {
+    const filter = options?.filter ?? 'everyone'
+    const includeHidden = options?.includeHidden ?? false
+    const offset = Math.max(0, options?.offset ?? 0)
+    const limit = Math.min(200, Math.max(1, options?.limit ?? 100))
+    const query = options?.query?.trim() ? normalizeText(options.query) : ''
+
+    const baseSql = this.getIdentitySummarySelectSql()
+    const allRows = this.db
+      .prepare(
+        `${baseSql} WHERE i.merged_into_identity_id IS NULL ORDER BY i.is_named DESC, COALESCE(stats.photo_count, 0) DESC, i.updated_at_ms DESC;`
+      )
+      .all() as unknown as RawIdentityRow[]
+
+    const mapped = allRows.map((r) => this.mapIdentitySummary(r))
+    const visible = includeHidden
+      ? mapped
+      : mapped.filter((m) => !m.isHidden && !m.isIgnoredUnknown)
+
+    const counts = {
+      everyone: visible.length,
+      people: visible.filter((m) => m.kind === 'person').length,
+      pets: visible.filter((m) => m.kind === 'pet').length,
+      unnamed: visible.filter((m) => !m.isNamed).length,
+      needsReview: visible.filter((m) => m.needsReviewCount > 0).length
+    }
+
+    let filtered = visible.filter((m) => {
+      if (filter === 'people') return m.kind === 'person'
+      if (filter === 'pets') return m.kind === 'pet'
+      if (filter === 'unnamed') return !m.isNamed
+      if (filter === 'needs_review') return m.needsReviewCount > 0
+      return true
+    })
+
+    if (query) {
+      const aliasMatches = new Set(
+        (
+          this.db
+            .prepare(
+              'SELECT DISTINCT identity_id FROM identity_aliases WHERE normalized_alias LIKE ?;'
+            )
+            .all(`%${query}%`) as Array<{ identity_id: string }>
+        ).map((r) => r.identity_id)
+      )
+      filtered = filtered.filter(
+        (m) =>
+          (m.displayName && normalizeText(m.displayName).includes(query)) ||
+          m.species.toLowerCase().includes(query) ||
+          aliasMatches.has(m.id)
+      )
+    }
+
+    return {
+      items: filtered.slice(offset, offset + limit),
+      totalCount: filtered.length,
+      counts
+    }
+  }
+
+  private insertIdentityRow(input: CreateIdentityInput, now: number): string {
+    const id = randomUUID()
+    const species = (input.species?.trim() || defaultSpeciesForKind(input.kind)).toLowerCase()
+    const displayName = input.displayName?.trim() || null
+    const isNamed = input.isNamed ?? Boolean(displayName)
+    const normalizedName = displayName ? normalizeText(displayName) : null
+    const birthday = input.birthday ?? { precision: 'unknown' as const }
+
+    this.db
+      .prepare(
+        `INSERT INTO identities (
+          id, kind, species, display_name, normalized_name, is_named,
+          birth_precision, birth_date_iso, birth_year, birth_window_days, death_date_iso,
+          preferred_observation_id, recognition_enabled, is_hidden, is_ignored_unknown,
+          merged_into_identity_id, created_at_ms, updated_at_ms
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 1, 0, 0, NULL, ?, ?);`
+      )
+      .run(
+        id,
+        input.kind,
+        species,
+        displayName,
+        normalizedName,
+        isNamed ? 1 : 0,
+        birthday.precision,
+        birthday.isoDate ?? null,
+        birthday.year ?? null,
+        birthday.windowDays ?? null,
+        input.deathDateIso ?? null,
+        now,
+        now
+      )
+
+    if (input.aliases) {
+      for (const rawAlias of input.aliases) {
+        const alias = rawAlias.trim()
+        if (!alias) continue
+        this.db
+          .prepare(
+            `INSERT OR IGNORE INTO identity_aliases (identity_id, alias, normalized_alias, created_at_ms)
+             VALUES (?, ?, ?, ?);`
+          )
+          .run(id, alias, normalizeText(alias), now)
+      }
+    }
+
+    if (input.relationships) {
+      for (const rel of input.relationships) {
+        const label = rel.label.trim()
+        if (!label) continue
+        this.db
+          .prepare(
+            `INSERT INTO identity_relationships (
+              identity_id, related_to_identity_id, relationship_label, normalized_label, source, created_at_ms
+            ) VALUES (?, ?, ?, ?, 'user', ?);`
+          )
+          .run(id, rel.relatedToIdentityId ?? null, label, normalizeText(label), now)
+      }
+    }
+
+    return id
+  }
+
+  public createIdentity(input: CreateIdentityInput): IdentityDetailDto {
+    const now = Date.now()
+    let id = ''
+    this.runInTransaction(() => {
+      id = this.insertIdentityRow(input, now)
+    })
+
+    const created = this.getIdentityDetail(id)
+    if (!created) throw new Error('Failed to load created identity')
+    return created
+  }
+
+  public updateIdentity(input: UpdateIdentityInput): IdentityDetailDto {
+    const now = Date.now()
+    const before = this.getIdentityDetail(input.identityId)
+    if (!before) {
+      throw new Error(`Identity not found: ${input.identityId}`)
+    }
+
+    this.runInTransaction(() => {
+      const nextKind = input.kind ?? before.kind
+      const nextSpecies = (input.species?.trim() || before.species).toLowerCase()
+      const nextDisplayName =
+        input.displayName !== undefined ? input.displayName?.trim() || null : before.displayName
+      const nextIsNamed = nextDisplayName !== null
+      const nextNormalizedName = nextDisplayName ? normalizeText(nextDisplayName) : null
+      const nextBirthday = input.birthday ?? before.birthday
+      const nextDeath = input.deathDateIso !== undefined ? input.deathDateIso : before.deathDateIso
+      const nextPreferred =
+        input.preferredObservationId !== undefined
+          ? input.preferredObservationId
+          : before.preferredObservationId
+      if (input.preferredObservationId) {
+        const validPref = this.db
+          .prepare(
+            `SELECT 1 FROM identity_observations
+             WHERE id = ? AND is_active = 1 AND (identity_id = ? OR suggested_identity_id = ?);`
+          )
+          .get(input.preferredObservationId, input.identityId, input.identityId)
+        if (!validPref) {
+          throw new Error('Preferred portrait observation must belong to this profile.')
+        }
+      }
+      const nextRecEnabled =
+        input.recognitionEnabled !== undefined
+          ? input.recognitionEnabled
+          : before.recognitionEnabled
+      const nextHidden = input.isHidden !== undefined ? input.isHidden : before.isHidden
+      const nextIgnored =
+        input.isIgnoredUnknown !== undefined ? input.isIgnoredUnknown : before.isIgnoredUnknown
+
+      this.db
+        .prepare(
+          `UPDATE identities
+           SET kind = ?, species = ?, display_name = ?, normalized_name = ?, is_named = ?,
+               birth_precision = ?, birth_date_iso = ?, birth_year = ?, birth_window_days = ?,
+               death_date_iso = ?, preferred_observation_id = ?, recognition_enabled = ?,
+               is_hidden = ?, is_ignored_unknown = ?, updated_at_ms = ?
+           WHERE id = ?;`
+        )
+        .run(
+          nextKind,
+          nextSpecies,
+          nextDisplayName,
+          nextNormalizedName,
+          nextIsNamed ? 1 : 0,
+          nextBirthday.precision,
+          nextBirthday.isoDate ?? null,
+          nextBirthday.year ?? null,
+          nextBirthday.windowDays ?? null,
+          nextDeath ?? null,
+          nextPreferred ?? null,
+          nextRecEnabled ? 1 : 0,
+          nextHidden ? 1 : 0,
+          nextIgnored ? 1 : 0,
+          now,
+          input.identityId
+        )
+
+      if (input.aliases !== undefined) {
+        this.db.prepare('DELETE FROM identity_aliases WHERE identity_id = ?;').run(input.identityId)
+        for (const rawAlias of input.aliases) {
+          const alias = rawAlias.trim()
+          if (!alias) continue
+          this.db
+            .prepare(
+              `INSERT OR IGNORE INTO identity_aliases (identity_id, alias, normalized_alias, created_at_ms)
+               VALUES (?, ?, ?, ?);`
+            )
+            .run(input.identityId, alias, normalizeText(alias), now)
+        }
+      }
+
+      if (input.birthday !== undefined || input.kind !== undefined) {
+        this.syncAllReferencesForIdentity(input.identityId, now)
+      }
+
+      this.recordUndoAction(
+        'update_identity',
+        `Updated ${before.displayName || 'unnamed profile'}`,
+        { previous: before },
+        now
+      )
+    })
+
+    const updated = this.getIdentityDetail(input.identityId)
+    if (!updated) throw new Error('Identity disappeared after update')
+    return updated
+  }
+
+  public addRelationship(params: {
+    readonly identityId: string
+    readonly label: string
+    readonly relatedToIdentityId?: string | null
+  }): IdentityDetailDto {
+    const now = Date.now()
+    const label = params.label.trim()
+    if (!label) throw new Error('Relationship label is required')
+    this.runInTransaction(() => {
+      const info = this.db
+        .prepare(
+          `INSERT INTO identity_relationships (
+            identity_id, related_to_identity_id, relationship_label, normalized_label, source, created_at_ms
+          ) VALUES (?, ?, ?, ?, 'user', ?);`
+        )
+        .run(
+          params.identityId,
+          params.relatedToIdentityId ?? null,
+          label,
+          normalizeText(label),
+          now
+        )
+      this.db
+        .prepare('UPDATE identities SET updated_at_ms = ? WHERE id = ?;')
+        .run(now, params.identityId)
+      this.recordUndoAction(
+        'add_relationship',
+        `Added ${label} relationship`,
+        { relationshipId: Number(info.lastInsertRowid) },
+        now
+      )
+    })
+    const detail = this.getIdentityDetail(params.identityId)
+    if (!detail) throw new Error('Identity not found')
+    return detail
+  }
+
+  public removeRelationship(relationshipId: number): void {
+    const existing = this.db
+      .prepare('SELECT * FROM identity_relationships WHERE id = ?;')
+      .get(relationshipId) as
+      | {
+          id: number
+          identity_id: string
+          related_to_identity_id: string | null
+          relationship_label: string
+          normalized_label: string
+          source: string
+          created_at_ms: number
+        }
+      | undefined
+    if (!existing) return
+    const now = Date.now()
+    this.runInTransaction(() => {
+      this.db.prepare('DELETE FROM identity_relationships WHERE id = ?;').run(relationshipId)
+      this.recordUndoAction(
+        'remove_relationship',
+        `Removed ${existing.relationship_label} relationship`,
+        { relationship: existing },
+        now
+      )
+    })
+  }
+
+  public createManualObservation(input: CreateManualObservationInput): IdentityObservationDto {
+    const now = Date.now()
+    const fileRow = this.db
+      .prepare(
+        `SELECT f.id, d.id AS discovery_id, d.byte_size, d.filesystem_mtime_ms, h.sha256
+         FROM file_locations f
+         JOIN discovery_observations d ON d.file_location_id = f.id AND d.is_current = 1
+         LEFT JOIN hash_observations h ON h.discovery_observation_id = d.id AND h.is_active = 1
+         WHERE f.id = ?;`
+      )
+      .get(input.fileLocationId) as
+      | {
+          id: number
+          discovery_id: number
+          byte_size: number
+          filesystem_mtime_ms: number | null
+          sha256: string | null
+        }
+      | undefined
+
+    if (!fileRow) {
+      throw new Error(`Photo ${input.fileLocationId} not found in catalog`)
+    }
+
+    const obsId = randomUUID()
+    const subjectKind: IdentitySubjectKind =
+      input.subjectKind ?? (input.species.toLowerCase() === 'human' ? 'human_face' : 'pet')
+    const contentRevision = `rev:${fileRow.discovery_id}:${fileRow.byte_size}:${fileRow.filesystem_mtime_ms ?? 'none'}:${fileRow.sha256 ?? 'none'}`
+
+    this.runInTransaction(() => {
+      let targetIdentityId = input.identityId ?? null
+      let createdIdentityId: string | null = null
+      if (!targetIdentityId && input.newIdentity) {
+        createdIdentityId = this.insertIdentityRow(
+          {
+            kind: input.newIdentity.kind,
+            species: input.newIdentity.species ?? input.species,
+            displayName: input.newIdentity.displayName
+          },
+          now
+        )
+        targetIdentityId = createdIdentityId
+      }
+
+      this.db
+        .prepare(
+          `INSERT INTO identity_observations (
+            id, file_location_id, discovery_observation_id, content_sha256, content_revision,
+            media_kind, subject_kind, species, bbox_x, bbox_y, bbox_w, bbox_h,
+            detection_source, detection_confidence, quality_score,
+            identity_id, assignment_state, is_active, created_at_ms, updated_at_ms
+          ) VALUES (?, ?, ?, ?, ?, 'photo', ?, ?, ?, ?, ?, ?, 'user_manual', 1.0, 1.0, ?, ?, 1, ?, ?);`
+        )
+        .run(
+          obsId,
+          fileRow.id,
+          fileRow.discovery_id,
+          fileRow.sha256 ? fileRow.sha256.toLowerCase() : null,
+          contentRevision,
+          subjectKind,
+          input.species.toLowerCase(),
+          input.bbox.x,
+          input.bbox.y,
+          input.bbox.w,
+          input.bbox.h,
+          targetIdentityId,
+          targetIdentityId ? 'confirmed' : 'unknown',
+          now,
+          now
+        )
+
+      if (targetIdentityId) {
+        this.syncReferenceRow(obsId, now)
+      }
+
+      this.recordUndoAction(
+        'create_manual_observation',
+        'Tagged person or pet in photo',
+        { observationId: obsId, createdIdentityId },
+        now
+      )
+    })
+
+    const created = this.getObservationById(obsId)
+    if (!created) throw new Error('Failed to read created manual observation')
+    return created
+  }
+
+  public getObservationById(observationId: string): IdentityObservationDto | null {
+    const row = this.db
+      .prepare(
+        `
+        SELECT
+          o.*,
+          i.display_name AS identity_name,
+          i.kind AS identity_kind,
+          si.display_name AS suggested_identity_name
+        FROM identity_observations o
+        LEFT JOIN identities i ON i.id = o.identity_id
+        LEFT JOIN identities si ON si.id = o.suggested_identity_id
+        WHERE o.id = ? AND o.is_active = 1;
+      `
+      )
+      .get(observationId) as RawObservationRow | undefined
+    return row ? this.mapObservationRow(row) : null
+  }
+
+  public getPhotoObservations(fileLocationId: number): readonly IdentityObservationDto[] {
+    const rows = this.db
+      .prepare(
+        `
+        SELECT
+          o.*,
+          i.display_name AS identity_name,
+          i.kind AS identity_kind,
+          si.display_name AS suggested_identity_name
+        FROM identity_observations o
+        LEFT JOIN identities i ON i.id = o.identity_id
+        LEFT JOIN identities si ON si.id = o.suggested_identity_id
+        WHERE o.file_location_id = ? AND o.is_active = 1
+        ORDER BY o.bbox_x ASC, o.bbox_y ASC;
+      `
+      )
+      .all(fileLocationId) as unknown as RawObservationRow[]
+    return rows.map((r) => this.mapObservationRow(r))
+  }
+
+  public getRejectedIdentityIds(observationId: string): readonly string[] {
+    const rows = this.db
+      .prepare(
+        'SELECT identity_id FROM identity_observation_rejections WHERE observation_id = ? ORDER BY identity_id ASC;'
+      )
+      .all(observationId) as Array<{ identity_id: string }>
+    return rows.map((r) => r.identity_id)
+  }
+
+  public assignObservation(input: AssignObservationInput): IdentityObservationDto {
+    const now = Date.now()
+    const current = this.db
+      .prepare('SELECT * FROM identity_observations WHERE id = ? AND is_active = 1;')
+      .get(input.observationId) as Record<string, unknown> | undefined
+
+    if (!current) {
+      throw new Error(`Observation not found: ${input.observationId}`)
+    }
+
+    const prevSnapshot = {
+      observationId: input.observationId,
+      identityId: current.identity_id as string | null,
+      assignmentState: current.assignment_state as string,
+      suggestedIdentityId: current.suggested_identity_id as string | null,
+      suggestionScore: current.suggestion_score as number | null,
+      suggestionMargin: current.suggestion_margin as number | null,
+      suggestionReason: current.suggestion_reason as string | null,
+      rejectedIdentityId: null as string | null,
+      createdIdentityId: null as string | null
+    }
+
+    this.runInTransaction(() => {
+      if (input.action === 'confirm' || input.action === 'reassign') {
+        let targetId =
+          input.identityId ??
+          (current.suggested_identity_id as string | null) ??
+          (current.identity_id as string | null)
+        if (!targetId && input.newIdentity) {
+          const createdId = this.insertIdentityRow(
+            {
+              kind: input.newIdentity.kind,
+              species: input.newIdentity.species ?? String(current.species ?? 'pet'),
+              displayName: input.newIdentity.displayName
+            },
+            now
+          )
+          prevSnapshot.createdIdentityId = createdId
+          targetId = createdId
+        }
+        if (!targetId) {
+          throw new Error('Target identityId is required to confirm or reassign')
+        }
+        // If user explicitly confirms/reassigns an identity, clear any prior rejection for that identity
+        this.db
+          .prepare(
+            'DELETE FROM identity_observation_rejections WHERE observation_id = ? AND identity_id = ?;'
+          )
+          .run(input.observationId, targetId)
+
+        this.db
+          .prepare(
+            `UPDATE identity_observations
+             SET identity_id = ?, assignment_state = 'confirmed',
+                 suggested_identity_id = NULL, suggestion_score = NULL, suggestion_margin = NULL,
+                 suggestion_reason = 'Confirmed by you', updated_at_ms = ?
+             WHERE id = ?;`
+          )
+          .run(targetId, now, input.observationId)
+
+        this.syncReferenceRow(input.observationId, now)
+      } else if (input.action === 'reject') {
+        const rejectedId =
+          input.identityId ??
+          (current.suggested_identity_id as string | null) ??
+          (current.identity_id as string | null)
+        if (rejectedId) {
+          prevSnapshot.rejectedIdentityId = rejectedId
+          this.db
+            .prepare(
+              `INSERT OR IGNORE INTO identity_observation_rejections (observation_id, identity_id, rejected_at_ms)
+               VALUES (?, ?, ?);`
+            )
+            .run(input.observationId, rejectedId, now)
+        }
+        const clearAssigned = current.identity_id === rejectedId ? null : current.identity_id
+        this.db
+          .prepare(
+            `UPDATE identity_observations
+             SET identity_id = ?,
+                 assignment_state = CASE WHEN ? IS NULL THEN 'unknown' ELSE assignment_state END,
+                 suggested_identity_id = NULL,
+                 suggestion_score = NULL,
+                 suggestion_margin = NULL,
+                 suggestion_reason = NULL,
+                 updated_at_ms = ?
+             WHERE id = ?;`
+          )
+          .run(
+            clearAssigned as SQLInputValue,
+            clearAssigned as SQLInputValue,
+            now,
+            input.observationId
+          )
+        this.syncReferenceRow(input.observationId, now)
+      } else if (input.action === 'unassign') {
+        this.db
+          .prepare(
+            `UPDATE identity_observations
+             SET identity_id = NULL, assignment_state = 'unknown',
+                 suggested_identity_id = NULL, suggestion_score = NULL, suggestion_margin = NULL,
+                 suggestion_reason = NULL, updated_at_ms = ?
+             WHERE id = ?;`
+          )
+          .run(now, input.observationId)
+        this.syncReferenceRow(input.observationId, now)
+      } else if (input.action === 'unsure') {
+        this.db
+          .prepare(
+            `UPDATE identity_observations
+             SET identity_id = NULL, assignment_state = 'needs_review', updated_at_ms = ?
+             WHERE id = ?;`
+          )
+          .run(now, input.observationId)
+        this.syncReferenceRow(input.observationId, now)
+      }
+
+      this.recordUndoAction(
+        'assign_observation',
+        `Updated tag (${input.action})`,
+        prevSnapshot,
+        now
+      )
+    })
+
+    const updated = this.getObservationById(input.observationId)
+    if (!updated) throw new Error('Observation missing after update')
+    return updated
+  }
+
+  public bulkConfirmObservations(params: {
+    readonly observationIds: readonly string[]
+    readonly identityId: string
+  }): number {
+    const now = Date.now()
+    const snapshots: Array<{
+      observationId: string
+      identityId: string | null
+      assignmentState: string
+      suggestedIdentityId: string | null
+    }> = []
+
+    this.runInTransaction(() => {
+      for (const obsId of params.observationIds) {
+        const row = this.db
+          .prepare(
+            'SELECT id, identity_id, assignment_state, suggested_identity_id FROM identity_observations WHERE id = ? AND is_active = 1;'
+          )
+          .get(obsId) as
+          | {
+              id: string
+              identity_id: string | null
+              assignment_state: string
+              suggested_identity_id: string | null
+            }
+          | undefined
+        if (!row) continue
+        snapshots.push({
+          observationId: row.id,
+          identityId: row.identity_id,
+          assignmentState: row.assignment_state,
+          suggestedIdentityId: row.suggested_identity_id
+        })
+        this.db
+          .prepare(
+            'DELETE FROM identity_observation_rejections WHERE observation_id = ? AND identity_id = ?;'
+          )
+          .run(obsId, params.identityId)
+        this.db
+          .prepare(
+            `UPDATE identity_observations
+             SET identity_id = ?, assignment_state = 'confirmed',
+                 suggested_identity_id = NULL, suggestion_score = NULL, suggestion_margin = NULL,
+                 suggestion_reason = 'Confirmed by you', updated_at_ms = ?
+             WHERE id = ?;`
+          )
+          .run(params.identityId, now, obsId)
+        this.syncReferenceRow(obsId, now)
+      }
+
+      this.recordUndoAction(
+        'bulk_confirm',
+        `Confirmed ${snapshots.length} photos`,
+        { items: snapshots },
+        now
+      )
+    })
+
+    return snapshots.length
+  }
+
+  public mergeIdentities(params: {
+    readonly sourceIdentityId: string
+    readonly targetIdentityId: string
+  }): IdentityDetailDto {
+    if (params.sourceIdentityId === params.targetIdentityId) {
+      throw new Error('Cannot merge an identity into itself')
+    }
+    const now = Date.now()
+    const source = this.getIdentityDetail(params.sourceIdentityId)
+    const target = this.getIdentityDetail(params.targetIdentityId)
+    if (!source || !target) {
+      throw new Error('Source or target identity not found')
+    }
+
+    this.runInTransaction(() => {
+      const movedObs = this.db
+        .prepare(
+          'SELECT id, identity_id, assignment_state FROM identity_observations WHERE identity_id = ?;'
+        )
+        .all(params.sourceIdentityId) as Array<{
+        id: string
+        identity_id: string | null
+        assignment_state: string
+      }>
+
+      const movedSuggestions = this.db
+        .prepare('SELECT id FROM identity_observations WHERE suggested_identity_id = ?;')
+        .all(params.sourceIdentityId) as Array<{ id: string }>
+
+      // Reassign observations from source to target
+      this.db
+        .prepare(
+          'UPDATE identity_observations SET identity_id = ?, updated_at_ms = ? WHERE identity_id = ?;'
+        )
+        .run(params.targetIdentityId, now, params.sourceIdentityId)
+
+      this.db
+        .prepare(
+          'UPDATE identity_observations SET suggested_identity_id = ?, updated_at_ms = ? WHERE suggested_identity_id = ?;'
+        )
+        .run(params.targetIdentityId, now, params.sourceIdentityId)
+
+      // Move aliases (and if source had a distinct name, preserve it as alias on target)
+      const insertedAliases: string[] = []
+      const tryInsertAlias = (aliasText: string): void => {
+        const res = this.db
+          .prepare(
+            `INSERT OR IGNORE INTO identity_aliases (identity_id, alias, normalized_alias, created_at_ms)
+             VALUES (?, ?, ?, ?);`
+          )
+          .run(params.targetIdentityId, aliasText, normalizeText(aliasText), now)
+        if (Number(res.changes) > 0) {
+          insertedAliases.push(aliasText)
+        }
+      }
+      const sourceAliases = this.db
+        .prepare('SELECT alias FROM identity_aliases WHERE identity_id = ?;')
+        .all(params.sourceIdentityId) as Array<{ alias: string }>
+      for (const a of sourceAliases) {
+        tryInsertAlias(a.alias)
+      }
+      if (
+        source.displayName &&
+        target.displayName &&
+        normalizeText(source.displayName) !== normalizeText(target.displayName)
+      ) {
+        tryInsertAlias(source.displayName)
+      }
+
+      // Move rejections onto target without duplicates (never mark target's own confirmed observations as rejected)
+      const sourceRej = this.db
+        .prepare(
+          `SELECT r.observation_id, r.rejected_at_ms
+           FROM identity_observation_rejections r
+           LEFT JOIN identity_observations o ON o.id = r.observation_id
+           WHERE r.identity_id = ?
+             AND NOT (o.identity_id = ? AND o.assignment_state = 'confirmed');`
+        )
+        .all(params.sourceIdentityId, params.targetIdentityId) as Array<{
+        observation_id: string
+        rejected_at_ms: number
+      }>
+      const insertedRejectionObsIds: string[] = []
+      for (const r of sourceRej) {
+        const res = this.db
+          .prepare(
+            `INSERT OR IGNORE INTO identity_observation_rejections (observation_id, identity_id, rejected_at_ms)
+             VALUES (?, ?, ?);`
+          )
+          .run(r.observation_id, params.targetIdentityId, r.rejected_at_ms)
+        if (Number(res.changes) > 0) {
+          insertedRejectionObsIds.push(r.observation_id)
+        }
+      }
+
+      // Transfer references
+      this.db
+        .prepare('UPDATE identity_references SET identity_id = ? WHERE identity_id = ?;')
+        .run(params.targetIdentityId, params.sourceIdentityId)
+      this.syncAllReferencesForIdentity(params.targetIdentityId, now)
+
+      // Mark source as merged tombstone so Undo can restore cleanly
+      this.db
+        .prepare(
+          'UPDATE identities SET merged_into_identity_id = ?, updated_at_ms = ? WHERE id = ?;'
+        )
+        .run(params.targetIdentityId, now, params.sourceIdentityId)
+
+      this.db
+        .prepare('UPDATE identities SET updated_at_ms = ? WHERE id = ?;')
+        .run(now, params.targetIdentityId)
+
+      this.recordUndoAction(
+        'merge_identities',
+        `Merged ${source.displayName || 'unnamed group'} into ${target.displayName || 'unnamed group'}`,
+        {
+          sourceIdentityId: params.sourceIdentityId,
+          targetIdentityId: params.targetIdentityId,
+          movedObservationIds: movedObs.map((o) => o.id),
+          movedSuggestionIds: movedSuggestions.map((s) => s.id),
+          insertedAliases,
+          insertedRejectionObsIds
+        },
+        now
+      )
+    })
+
+    const updated = this.getIdentityDetail(params.targetIdentityId)
+    if (!updated) throw new Error('Target identity missing after merge')
+    return updated
+  }
+
+  public splitObservationsToNewIdentity(params: {
+    readonly observationIds: readonly string[]
+    readonly kind: IdentityKind
+    readonly species?: string
+    readonly displayName?: string | null
+  }): { readonly newIdentity: IdentityDetailDto; readonly movedCount: number } {
+    const now = Date.now()
+    const newId = randomUUID()
+    const species = (params.species?.trim() || defaultSpeciesForKind(params.kind)).toLowerCase()
+    const displayName = params.displayName?.trim() || null
+    const normalizedName = displayName ? normalizeText(displayName) : null
+
+    const priorStates: Array<{
+      observationId: string
+      identityId: string | null
+      assignmentState: string
+    }> = []
+
+    this.runInTransaction(() => {
+      this.db
+        .prepare(
+          `INSERT INTO identities (
+            id, kind, species, display_name, normalized_name, is_named,
+            birth_precision, recognition_enabled, is_hidden, is_ignored_unknown,
+            created_at_ms, updated_at_ms
+          ) VALUES (?, ?, ?, ?, ?, ?, 'unknown', 1, 0, 0, ?, ?);`
+        )
+        .run(
+          newId,
+          params.kind,
+          species,
+          displayName,
+          normalizedName,
+          displayName ? 1 : 0,
+          now,
+          now
+        )
+
+      for (const obsId of params.observationIds) {
+        const row = this.db
+          .prepare(
+            'SELECT id, identity_id, assignment_state FROM identity_observations WHERE id = ? AND is_active = 1;'
+          )
+          .get(obsId) as
+          { id: string; identity_id: string | null; assignment_state: string } | undefined
+        if (!row) continue
+        priorStates.push({
+          observationId: row.id,
+          identityId: row.identity_id,
+          assignmentState: row.assignment_state
+        })
+        this.db
+          .prepare(
+            `UPDATE identity_observations
+             SET identity_id = ?, assignment_state = 'confirmed',
+                 suggested_identity_id = NULL, suggestion_score = NULL, suggestion_margin = NULL,
+                 updated_at_ms = ?
+             WHERE id = ?;`
+          )
+          .run(newId, now, obsId)
+        this.syncReferenceRow(obsId, now)
+      }
+
+      this.recordUndoAction(
+        'split_observations',
+        `Separated ${priorStates.length} photo(s) into ${displayName || 'a new group'}`,
+        { newIdentityId: newId, priorStates },
+        now
+      )
+    })
+
+    const created = this.getIdentityDetail(newId)
+    if (!created) throw new Error('Failed to load split identity')
+    return { newIdentity: created, movedCount: priorStates.length }
+  }
+
+  public deleteIdentity(identityId: string): void {
+    const detail = this.getIdentityDetail(identityId)
+    if (!detail) return
+    const now = Date.now()
+    const obsSnapshots = this.db
+      .prepare(
+        `SELECT id, identity_id, assignment_state, suggested_identity_id,
+                suggestion_score, suggestion_margin, suggestion_reason
+         FROM identity_observations
+         WHERE identity_id = ? OR suggested_identity_id = ?;`
+      )
+      .all(identityId, identityId) as Array<Record<string, unknown>>
+    const rejectionRows = this.db
+      .prepare(
+        `SELECT observation_id, identity_id, rejected_at_ms
+         FROM identity_observation_rejections
+         WHERE identity_id = ?;`
+      )
+      .all(identityId) as Array<{
+      observation_id: string
+      identity_id: string
+      rejected_at_ms: number
+    }>
+    const relRows = this.db
+      .prepare(
+        `SELECT id, identity_id, related_to_identity_id, relationship_label, normalized_label, source, created_at_ms
+         FROM identity_relationships
+         WHERE identity_id = ? OR related_to_identity_id = ?;`
+      )
+      .all(identityId, identityId) as Array<Record<string, unknown>>
+
+    this.runInTransaction(() => {
+      this.recordUndoAction(
+        'delete_identity',
+        `Deleted ${detail.displayName ?? 'profile'}`,
+        {
+          identity: detail,
+          observations: obsSnapshots,
+          rejections: rejectionRows,
+          relationships: relRows
+        },
+        now
+      )
+      this.db
+        .prepare(
+          `UPDATE identity_observations
+           SET identity_id = CASE WHEN identity_id = ? THEN NULL ELSE identity_id END,
+               assignment_state = CASE
+                 WHEN identity_id = ? THEN 'unknown'
+                 WHEN suggested_identity_id = ? AND identity_id IS NULL THEN 'unknown'
+                 ELSE assignment_state
+               END,
+               suggested_identity_id = CASE WHEN suggested_identity_id = ? THEN NULL ELSE suggested_identity_id END,
+               suggestion_score = CASE WHEN suggested_identity_id = ? THEN NULL ELSE suggestion_score END,
+               suggestion_margin = CASE WHEN suggested_identity_id = ? THEN NULL ELSE suggestion_margin END,
+               suggestion_reason = CASE WHEN suggested_identity_id = ? THEN NULL ELSE suggestion_reason END,
+               updated_at_ms = ?
+           WHERE identity_id = ? OR suggested_identity_id = ?;`
+        )
+        .run(
+          identityId,
+          identityId,
+          identityId,
+          identityId,
+          identityId,
+          identityId,
+          identityId,
+          now,
+          identityId,
+          identityId
+        )
+      this.db.prepare('DELETE FROM identity_references WHERE identity_id = ?;').run(identityId)
+      this.db.prepare('DELETE FROM identities WHERE id = ?;').run(identityId)
+    })
+  }
+
+  public undoLastAction(): { readonly undone: boolean; readonly summary: string | null } {
+    const row = this.db
+      .prepare(
+        'SELECT * FROM identity_action_history WHERE undone_at_ms IS NULL ORDER BY created_at_ms DESC, rowid DESC LIMIT 1;'
+      )
+      .get() as
+      | {
+          id: string
+          action_kind: string
+          summary: string
+          snapshot_json: string
+        }
+      | undefined
+
+    if (!row) return { undone: false, summary: null }
+    const now = Date.now()
+    const snap = JSON.parse(row.snapshot_json) as Record<string, unknown>
+
+    this.runInTransaction(() => {
+      if (row.action_kind === 'create_manual_observation') {
+        const obsId = String(snap.observationId)
+        this.db.prepare('DELETE FROM identity_references WHERE observation_id = ?;').run(obsId)
+        this.db.prepare('DELETE FROM identity_observations WHERE id = ?;').run(obsId)
+        if (snap.createdIdentityId) {
+          this.db
+            .prepare('DELETE FROM identities WHERE id = ?;')
+            .run(String(snap.createdIdentityId))
+        }
+      } else if (row.action_kind === 'assign_observation') {
+        const obsId = String(snap.observationId)
+        if (snap.rejectedIdentityId) {
+          this.db
+            .prepare(
+              'DELETE FROM identity_observation_rejections WHERE observation_id = ? AND identity_id = ?;'
+            )
+            .run(obsId, String(snap.rejectedIdentityId))
+        }
+        this.db
+          .prepare(
+            `UPDATE identity_observations
+             SET identity_id = ?, assignment_state = ?, suggested_identity_id = ?,
+                 suggestion_score = ?, suggestion_margin = ?, suggestion_reason = ?, updated_at_ms = ?
+             WHERE id = ?;`
+          )
+          .run(
+            (snap.identityId as string | null) ?? null,
+            String(snap.assignmentState),
+            (snap.suggestedIdentityId as string | null) ?? null,
+            (snap.suggestionScore as number | null) ?? null,
+            (snap.suggestionMargin as number | null) ?? null,
+            (snap.suggestionReason as string | null) ?? null,
+            now,
+            obsId
+          )
+        this.syncReferenceRow(obsId, now)
+        if (snap.createdIdentityId) {
+          this.db
+            .prepare('DELETE FROM identities WHERE id = ?;')
+            .run(String(snap.createdIdentityId))
+        }
+      } else if (row.action_kind === 'add_relationship') {
+        this.db
+          .prepare('DELETE FROM identity_relationships WHERE id = ?;')
+          .run(Number(snap.relationshipId))
+      } else if (row.action_kind === 'remove_relationship') {
+        const rel = snap.relationship as {
+          id: number
+          identity_id: string
+          related_to_identity_id: string | null
+          relationship_label: string
+          normalized_label: string
+          source: string
+          created_at_ms: number
+        }
+        const identityExists = Boolean(
+          this.db.prepare('SELECT 1 FROM identities WHERE id = ?;').get(rel.identity_id)
+        )
+        if (identityExists) {
+          const relatedExists = rel.related_to_identity_id
+            ? Boolean(
+                this.db
+                  .prepare('SELECT 1 FROM identities WHERE id = ?;')
+                  .get(rel.related_to_identity_id)
+              )
+            : false
+          this.db
+            .prepare(
+              `INSERT OR IGNORE INTO identity_relationships (
+                 id, identity_id, related_to_identity_id, relationship_label, normalized_label, source, created_at_ms
+               ) VALUES (?, ?, ?, ?, ?, ?, ?);`
+            )
+            .run(
+              rel.id,
+              rel.identity_id,
+              relatedExists ? rel.related_to_identity_id : null,
+              rel.relationship_label,
+              rel.normalized_label,
+              rel.source ?? 'user',
+              rel.created_at_ms ?? now
+            )
+        }
+      } else if (row.action_kind === 'bulk_confirm') {
+        const items = (snap.items as Array<Record<string, unknown>>) ?? []
+        for (const it of items) {
+          const obsId = String(it.observationId)
+          this.db
+            .prepare(
+              `UPDATE identity_observations
+               SET identity_id = ?, assignment_state = ?, suggested_identity_id = ?, updated_at_ms = ?
+               WHERE id = ?;`
+            )
+            .run(
+              (it.identityId as string | null) ?? null,
+              String(it.assignmentState),
+              (it.suggestedIdentityId as string | null) ?? null,
+              now,
+              obsId
+            )
+          this.syncReferenceRow(obsId, now)
+        }
+      } else if (row.action_kind === 'merge_identities') {
+        const sourceId = String(snap.sourceIdentityId)
+        const targetId = String(snap.targetIdentityId ?? '')
+        const obsIds = (snap.movedObservationIds as string[]) ?? []
+        const sugIds = (snap.movedSuggestionIds as string[]) ?? []
+        const insertedAliases = (snap.insertedAliases as string[]) ?? []
+        const insertedRejObsIds = (snap.insertedRejectionObsIds as string[]) ?? []
+        this.db
+          .prepare(
+            'UPDATE identities SET merged_into_identity_id = NULL, updated_at_ms = ? WHERE id = ?;'
+          )
+          .run(now, sourceId)
+        for (const obsId of obsIds) {
+          this.db
+            .prepare(
+              'UPDATE identity_observations SET identity_id = ?, updated_at_ms = ? WHERE id = ?;'
+            )
+            .run(sourceId, now, obsId)
+          this.syncReferenceRow(obsId, now)
+        }
+        for (const obsId of sugIds) {
+          this.db
+            .prepare(
+              'UPDATE identity_observations SET suggested_identity_id = ?, updated_at_ms = ? WHERE id = ?;'
+            )
+            .run(sourceId, now, obsId)
+        }
+        if (targetId) {
+          for (const aliasText of insertedAliases) {
+            this.db
+              .prepare(
+                'DELETE FROM identity_aliases WHERE identity_id = ? AND normalized_alias = ?;'
+              )
+              .run(targetId, normalizeText(aliasText))
+          }
+          for (const rejObsId of insertedRejObsIds) {
+            this.db
+              .prepare(
+                'DELETE FROM identity_observation_rejections WHERE observation_id = ? AND identity_id = ?;'
+              )
+              .run(rejObsId, targetId)
+          }
+        }
+      } else if (row.action_kind === 'split_observations') {
+        const newId = String(snap.newIdentityId)
+        const priors = (snap.priorStates as Array<Record<string, unknown>>) ?? []
+        for (const p of priors) {
+          const obsId = String(p.observationId)
+          this.db
+            .prepare(
+              'UPDATE identity_observations SET identity_id = ?, assignment_state = ?, updated_at_ms = ? WHERE id = ?;'
+            )
+            .run((p.identityId as string | null) ?? null, String(p.assignmentState), now, obsId)
+          this.syncReferenceRow(obsId, now)
+        }
+        this.db.prepare('DELETE FROM identities WHERE id = ?;').run(newId)
+      } else if (row.action_kind === 'update_identity') {
+        const prev = snap.previous as IdentityDetailDto
+        this.db
+          .prepare(
+            `UPDATE identities
+             SET kind = ?, species = ?, display_name = ?, normalized_name = ?, is_named = ?,
+                 birth_precision = ?, birth_date_iso = ?, birth_year = ?, birth_window_days = ?,
+                 death_date_iso = ?, preferred_observation_id = ?, recognition_enabled = ?,
+                 is_hidden = ?, is_ignored_unknown = ?, updated_at_ms = ?
+             WHERE id = ?;`
+          )
+          .run(
+            prev.kind,
+            prev.species,
+            prev.displayName,
+            prev.displayName ? normalizeText(prev.displayName) : null,
+            prev.isNamed ? 1 : 0,
+            prev.birthday.precision,
+            prev.birthday.isoDate ?? null,
+            prev.birthday.year ?? null,
+            prev.birthday.windowDays ?? null,
+            prev.deathDateIso ?? null,
+            prev.preferredObservationId ?? null,
+            prev.recognitionEnabled ? 1 : 0,
+            prev.isHidden ? 1 : 0,
+            prev.isIgnoredUnknown ? 1 : 0,
+            now,
+            prev.id
+          )
+        this.db.prepare('DELETE FROM identity_aliases WHERE identity_id = ?;').run(prev.id)
+        for (const aliasObj of prev.aliases ?? []) {
+          this.db
+            .prepare(
+              `INSERT OR IGNORE INTO identity_aliases (identity_id, alias, normalized_alias, created_at_ms)
+               VALUES (?, ?, ?, ?);`
+            )
+            .run(prev.id, aliasObj.alias, normalizeText(aliasObj.alias), now)
+        }
+        this.syncAllReferencesForIdentity(prev.id, now)
+      } else if (row.action_kind === 'delete_identity') {
+        const deleted = snap.identity as IdentityDetailDto
+        const obsList = (snap.observations as Array<Record<string, unknown>>) ?? []
+        const rejections =
+          (snap.rejections as Array<{
+            observation_id: string
+            identity_id: string
+            rejected_at_ms: number
+          }>) ?? []
+        const relSnapshots = (snap.relationships as Array<Record<string, unknown>>) ?? []
+
+        this.db
+          .prepare(
+            `INSERT INTO identities (
+               id, kind, species, display_name, normalized_name, is_named,
+               birth_precision, birth_date_iso, birth_year, birth_window_days,
+               death_date_iso, preferred_observation_id, recognition_enabled,
+               is_hidden, is_ignored_unknown, created_at_ms, updated_at_ms
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`
+          )
+          .run(
+            deleted.id,
+            deleted.kind,
+            deleted.species,
+            deleted.displayName,
+            deleted.displayName ? normalizeText(deleted.displayName) : null,
+            deleted.isNamed ? 1 : 0,
+            deleted.birthday.precision,
+            deleted.birthday.isoDate ?? null,
+            deleted.birthday.year ?? null,
+            deleted.birthday.windowDays ?? null,
+            deleted.deathDateIso ?? null,
+            deleted.preferredObservationId ?? null,
+            deleted.recognitionEnabled ? 1 : 0,
+            deleted.isHidden ? 1 : 0,
+            deleted.isIgnoredUnknown ? 1 : 0,
+            deleted.createdAtMs ?? now,
+            now
+          )
+
+        for (const aliasObj of deleted.aliases ?? []) {
+          this.db
+            .prepare(
+              `INSERT OR IGNORE INTO identity_aliases (identity_id, alias, normalized_alias, created_at_ms)
+               VALUES (?, ?, ?, ?);`
+            )
+            .run(deleted.id, aliasObj.alias, normalizeText(aliasObj.alias), now)
+        }
+
+        if (relSnapshots.length > 0) {
+          for (const rel of relSnapshots) {
+            const srcId = String(rel.identity_id)
+            const dstId = rel.related_to_identity_id ? String(rel.related_to_identity_id) : null
+            const srcExists = Boolean(
+              this.db.prepare('SELECT 1 FROM identities WHERE id = ?;').get(srcId)
+            )
+            if (!srcExists) continue
+            const dstExists = dstId
+              ? Boolean(this.db.prepare('SELECT 1 FROM identities WHERE id = ?;').get(dstId))
+              : false
+            this.db
+              .prepare(
+                `INSERT OR IGNORE INTO identity_relationships (
+                   id, identity_id, related_to_identity_id, relationship_label, normalized_label, source, created_at_ms
+                 ) VALUES (?, ?, ?, ?, ?, ?, ?);`
+              )
+              .run(
+                Number(rel.id),
+                srcId,
+                dstExists ? dstId : null,
+                String(rel.relationship_label),
+                String(rel.normalized_label ?? normalizeText(String(rel.relationship_label))),
+                String(rel.source ?? 'user'),
+                Number(rel.created_at_ms ?? now)
+              )
+          }
+        } else {
+          for (const rel of deleted.relationships ?? []) {
+            const linkedExists = rel.relatedToIdentityId
+              ? Boolean(
+                  this.db
+                    .prepare('SELECT 1 FROM identities WHERE id = ?;')
+                    .get(rel.relatedToIdentityId)
+                )
+              : false
+            this.db
+              .prepare(
+                `INSERT INTO identity_relationships (
+                   identity_id, related_to_identity_id, relationship_label, normalized_label, source, created_at_ms
+                 ) VALUES (?, ?, ?, ?, 'user', ?);`
+              )
+              .run(
+                deleted.id,
+                linkedExists ? rel.relatedToIdentityId : null,
+                rel.label,
+                normalizeText(rel.label),
+                now
+              )
+          }
+        }
+
+        for (const obs of obsList) {
+          this.db
+            .prepare(
+              `UPDATE identity_observations
+               SET identity_id = ?, assignment_state = ?, suggested_identity_id = ?,
+                   suggestion_score = ?, suggestion_margin = ?, suggestion_reason = ?, updated_at_ms = ?
+               WHERE id = ?;`
+            )
+            .run(
+              (obs.identity_id as string | null) ?? null,
+              String(obs.assignment_state),
+              (obs.suggested_identity_id as string | null) ?? null,
+              (obs.suggestion_score as number | null) ?? null,
+              (obs.suggestion_margin as number | null) ?? null,
+              (obs.suggestion_reason as string | null) ?? null,
+              now,
+              String(obs.id)
+            )
+        }
+
+        for (const rej of rejections) {
+          this.db
+            .prepare(
+              `INSERT OR IGNORE INTO identity_observation_rejections (observation_id, identity_id, rejected_at_ms)
+               VALUES (?, ?, ?);`
+            )
+            .run(rej.observation_id, rej.identity_id, rej.rejected_at_ms)
+        }
+
+        this.syncAllReferencesForIdentity(deleted.id, now)
+      }
+
+      this.db
+        .prepare('UPDATE identity_action_history SET undone_at_ms = ? WHERE id = ?;')
+        .run(now, row.id)
+    })
+
+    return { undone: true, summary: row.summary }
+  }
+
+  public getIdentityPhotos(params: {
+    readonly identityId: string
+    readonly sortOrder?: IdentitySortOrder
+    readonly confirmedOnly?: boolean
+    readonly offset?: number
+    readonly limit?: number
+  }): {
+    readonly datedPhotos: readonly IdentityPhotoItemDto[]
+    readonly unknownDatePhotos: readonly IdentityPhotoItemDto[]
+    readonly totalDatedCount: number
+    readonly totalUnknownDateCount: number
+  } {
+    const sortDir = params.sortOrder === 'newest_first' ? 'DESC' : 'ASC'
+    const offset = Math.max(0, params.offset ?? 0)
+    const limit = Math.min(200, Math.max(1, params.limit ?? 100))
+    const confirmedFilter = params.confirmedOnly ? "AND o.assignment_state = 'confirmed'" : ''
+
+    const baseWhere = `
+      FROM identity_observations o
+      JOIN file_locations f ON f.id = o.file_location_id
+      JOIN discovery_observations d ON d.file_location_id = f.id AND d.is_current = 1
+      LEFT JOIN hash_observations h ON h.discovery_observation_id = d.id AND h.is_active = 1
+      LEFT JOIN photo_user_date_annotations uda ON uda.file_location_id = f.id
+      ${currentTechMetaJoin('f.id')}
+      LEFT JOIN identities si ON si.id = o.suggested_identity_id
+      WHERE o.is_active = 1
+        AND (o.identity_id = ? OR o.suggested_identity_id = ?)
+        ${confirmedFilter}
+    `
+
+    const selectCols = `
+      SELECT
+        f.id AS file_location_id,
+        o.id AS observation_id,
+        f.file_name,
+        f.original_path,
+        d.byte_size,
+        d.filesystem_mtime_ms,
+        h.sha256,
+        ${EFFECTIVE_DATE_EXPR} AS capture_date,
+        ${EFFECTIVE_DISPLAY_EXPR} AS capture_date_display,
+        CASE
+          WHEN uda.file_location_id IS NOT NULL AND uda.date_precision != 'unreliable_exif' THEN 'user'
+          WHEN tm.capture_calendar_date IS NOT NULL AND (uda.date_precision IS NULL OR uda.date_precision != 'unreliable_exif') THEN 'exif'
+          ELSE 'unknown'
+        END AS date_source,
+        o.assignment_state,
+        o.bbox_x, o.bbox_y, o.bbox_w, o.bbox_h,
+        o.species,
+        o.identity_id,
+        o.suggested_identity_id,
+        si.display_name AS suggested_identity_name,
+        o.suggestion_score
+    `
+
+    const mapPhotoRow = (r: Record<string, unknown>): IdentityPhotoItemDto => ({
+      fileLocationId: Number(r.file_location_id),
+      observationId: String(r.observation_id),
+      fileName: String(r.file_name),
+      originalPath: String(r.original_path),
+      byteSize: Number(r.byte_size),
+      filesystemMtimeMs:
+        r.filesystem_mtime_ms !== null && r.filesystem_mtime_ms !== undefined
+          ? Number(r.filesystem_mtime_ms)
+          : null,
+      sha256: r.sha256 ? String(r.sha256) : null,
+      captureDate: r.capture_date ? String(r.capture_date) : null,
+      captureDateDisplay: r.capture_date_display ? String(r.capture_date_display) : null,
+      dateSource: r.date_source as 'exif' | 'user' | 'unknown',
+      assignmentState: r.assignment_state as IdentityAssignmentState,
+      bbox: {
+        x: Number(r.bbox_x),
+        y: Number(r.bbox_y),
+        w: Number(r.bbox_w),
+        h: Number(r.bbox_h)
+      },
+      species: String(r.species),
+      identityId: r.identity_id ? String(r.identity_id) : null,
+      suggestedIdentityId: r.suggested_identity_id ? String(r.suggested_identity_id) : null,
+      suggestedIdentityName: r.suggested_identity_name ? String(r.suggested_identity_name) : null,
+      suggestionScore:
+        r.suggestion_score !== null && r.suggestion_score !== undefined
+          ? Number(r.suggestion_score)
+          : null
+    })
+
+    const datedCountRow = this.db
+      .prepare(
+        `SELECT COUNT(*) AS cnt ${baseWhere} AND COALESCE(uda.date_from, CASE WHEN uda.date_precision = 'unreliable_exif' THEN NULL ELSE tm.capture_calendar_date END) IS NOT NULL;`
+      )
+      .get(params.identityId, params.identityId) as { cnt: number }
+
+    const unknownCountRow = this.db
+      .prepare(
+        `SELECT COUNT(*) AS cnt ${baseWhere} AND COALESCE(uda.date_from, CASE WHEN uda.date_precision = 'unreliable_exif' THEN NULL ELSE tm.capture_calendar_date END) IS NULL;`
+      )
+      .get(params.identityId, params.identityId) as { cnt: number }
+
+    const datedRows = this.db
+      .prepare(
+        `${selectCols} ${baseWhere}
+         AND COALESCE(uda.date_from, CASE WHEN uda.date_precision = 'unreliable_exif' THEN NULL ELSE tm.capture_calendar_date END) IS NOT NULL
+         ORDER BY capture_date ${sortDir}, f.id ASC
+         LIMIT ? OFFSET ?;`
+      )
+      .all(params.identityId, params.identityId, limit, offset) as Array<Record<string, unknown>>
+
+    const unknownRows = this.db
+      .prepare(
+        `${selectCols} ${baseWhere}
+         AND COALESCE(uda.date_from, CASE WHEN uda.date_precision = 'unreliable_exif' THEN NULL ELSE tm.capture_calendar_date END) IS NULL
+         ORDER BY f.id ASC
+         LIMIT ? OFFSET ?;`
+      )
+      .all(params.identityId, params.identityId, limit, offset) as Array<Record<string, unknown>>
+
+    return {
+      datedPhotos: datedRows.map(mapPhotoRow),
+      unknownDatePhotos: unknownRows.map(mapPhotoRow),
+      totalDatedCount: Number(datedCountRow?.cnt ?? 0),
+      totalUnknownDateCount: Number(unknownCountRow?.cnt ?? 0)
+    }
+  }
+
+  public getReviewQueue(params?: {
+    readonly identityId?: string
+    readonly kind?: IdentityKind
+    readonly offset?: number
+    readonly limit?: number
+  }): { readonly items: readonly PeopleReviewQueueItem[]; readonly totalCount: number } {
+    const offset = Math.max(0, params?.offset ?? 0)
+    const limit = Math.min(100, Math.max(1, params?.limit ?? 50))
+    const conditions: string[] = ["o.is_active = 1 AND o.assignment_state = 'needs_review'"]
+    const args: SQLInputValue[] = []
+
+    if (params?.identityId) {
+      conditions.push('(o.suggested_identity_id = ? OR o.identity_id = ?)')
+      args.push(params.identityId, params.identityId)
+    }
+    if (params?.kind) {
+      conditions.push(
+        "(si.kind = ? OR (o.subject_kind = 'human_face' AND ? = 'person') OR (o.subject_kind = 'pet' AND ? = 'pet'))"
+      )
+      args.push(params.kind, params.kind, params.kind)
+    }
+    const whereSql = conditions.join(' AND ')
+    const countRow = this.db
+      .prepare(
+        `SELECT COUNT(*) AS cnt
+         FROM identity_observations o
+         LEFT JOIN identities si ON si.id = o.suggested_identity_id
+         WHERE ${whereSql};`
+      )
+      .get(...args) as { cnt: number }
+
+    const rows = this.db
+      .prepare(
+        `
+        SELECT
+          o.*,
+          i.display_name AS identity_name,
+          i.kind AS identity_kind,
+          si.display_name AS suggested_identity_name,
+          f.file_name,
+          f.original_path,
+          ${EFFECTIVE_DISPLAY_EXPR} AS capture_date_display
+        FROM identity_observations o
+        JOIN file_locations f ON f.id = o.file_location_id
+        LEFT JOIN identities i ON i.id = o.identity_id
+        LEFT JOIN identities si ON si.id = o.suggested_identity_id
+        LEFT JOIN photo_user_date_annotations uda ON uda.file_location_id = f.id
+        ${currentTechMetaJoin('f.id')}
+        WHERE ${whereSql}
+        ORDER BY COALESCE(o.suggestion_score, 0) DESC, o.created_at_ms ASC
+        LIMIT ? OFFSET ?;
+      `
+      )
+      .all(...args, limit, offset) as Array<Record<string, unknown>>
+
+    return {
+      items: rows.map((r) => ({
+        observation: this.mapObservationRow(r as unknown as RawObservationRow),
+        fileName: String(r.file_name),
+        originalPath: String(r.original_path),
+        captureDateDisplay: r.capture_date_display ? String(r.capture_date_display) : null
+      })),
+      totalCount: Number(countRow?.cnt ?? 0)
+    }
+  }
+
+  public setPhotoUserDateAnnotation(params: {
+    readonly fileLocationId: number
+    readonly datePrecision: 'exact' | 'month' | 'year' | 'range' | 'unreliable_exif'
+    readonly dateFrom?: string | null
+    readonly dateTo?: string | null
+    readonly displayLabel?: string | null
+    readonly note?: string | null
+  }): void {
+    const now = Date.now()
+    this.runInTransaction(() => {
+      this.db
+        .prepare(
+          `INSERT INTO photo_user_date_annotations (
+            file_location_id, date_precision, date_from, date_to, display_label, note, created_at_ms, updated_at_ms
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(file_location_id) DO UPDATE SET
+            date_precision = excluded.date_precision,
+            date_from = excluded.date_from,
+            date_to = excluded.date_to,
+            display_label = excluded.display_label,
+            note = excluded.note,
+            updated_at_ms = excluded.updated_at_ms;`
+        )
+        .run(
+          params.fileLocationId,
+          params.datePrecision,
+          params.dateFrom ?? null,
+          params.dateTo ?? null,
+          params.displayLabel ?? null,
+          params.note ?? null,
+          now,
+          now
+        )
+
+      const obsRows = this.db
+        .prepare(
+          "SELECT id FROM identity_observations WHERE file_location_id = ? AND assignment_state = 'confirmed' AND is_active = 1;"
+        )
+        .all(params.fileLocationId) as Array<{ id: string }>
+      for (const r of obsRows) {
+        this.syncReferenceRow(r.id, now)
+      }
+    })
+  }
+
+  // =========================================================================
+  // Stage 3 & Stage 4: Automatic Recognition Persistence, Reuse & Jobs
+  // =========================================================================
+
+  public getCoverageCounts(params?: {
+    readonly humanModelVersion?: string | null
+    readonly petModelVersion?: string | null
+  }): { readonly analyzedCount: number; readonly totalEligible: number } {
+    const totalRow = this.db
+      .prepare(
+        "SELECT COUNT(*) AS cnt FROM file_locations WHERE category = 'photo' AND media_kind = 'photo';"
+      )
+      .get() as { cnt: number }
+
+    const humanVer = params?.humanModelVersion ?? null
+    const petVer = params?.petModelVersion ?? null
+
+    const analyzedRow = this.db
+      .prepare(
+        `SELECT COUNT(*) AS cnt
+         FROM identity_photo_coverage c
+         JOIN discovery_observations d ON d.file_location_id = c.file_location_id AND d.is_current = 1
+         WHERE c.discovery_observation_id = d.id
+           AND c.status IN ('analyzed', 'no_subjects')
+           AND (? IS NULL OR c.human_model_version = ?)
+           AND (? IS NULL OR c.pet_model_version = ?);`
+      )
+      .get(humanVer, humanVer, petVer, petVer) as { cnt: number }
+
+    return {
+      analyzedCount: Number(analyzedRow?.cnt ?? 0),
+      totalEligible: Number(totalRow?.cnt ?? 0)
+    }
+  }
+
+  public findReusableObservationsBySha256(params: {
+    readonly contentSha256: string
+    readonly excludeFileLocationId: number
+    readonly humanModelVersion?: string | null
+    readonly petModelVersion?: string | null
+  }): {
+    readonly coverageStatus: string
+    readonly observations: readonly {
+      readonly subjectKind: 'human_face' | 'pet'
+      readonly species: string
+      readonly bbox: NormalizedBbox
+      readonly landmarksJson: string | null
+      readonly detectorModelId: string | null
+      readonly detectorVersion: string | null
+      readonly detectionConfidence: number | null
+      readonly qualityScore: number | null
+      readonly embedding: {
+        readonly modelId: string
+        readonly modelCommit: string
+        readonly modelManifestSha256: string
+        readonly preprocessingVersion: string
+        readonly dimensions: number
+        readonly vector: Float32Array
+      } | null
+    }[]
+  } | null {
+    const sha = params.contentSha256.toLowerCase()
+    const cov = this.db
+      .prepare(
+        `SELECT c.file_location_id, c.status, c.human_model_version, c.pet_model_version
+         FROM identity_photo_coverage c
+         WHERE c.content_sha256 = ?
+           AND c.file_location_id != ?
+           AND c.status IN ('analyzed', 'no_subjects')
+           AND (? IS NULL OR c.human_model_version = ?)
+           AND (? IS NULL OR c.pet_model_version = ?)
+         ORDER BY c.analyzed_at_ms DESC
+         LIMIT 1;`
+      )
+      .get(
+        sha,
+        params.excludeFileLocationId,
+        params.humanModelVersion ?? null,
+        params.humanModelVersion ?? null,
+        params.petModelVersion ?? null,
+        params.petModelVersion ?? null
+      ) as { file_location_id: number; status: string } | undefined
+
+    if (!cov) return null
+
+    const obsRows = this.db
+      .prepare(
+        `SELECT * FROM identity_observations
+         WHERE file_location_id = ? AND is_active = 1 AND detection_source = 'auto_detector';`
+      )
+      .all(cov.file_location_id) as Array<Record<string, unknown>>
+
+    const observations = obsRows.map((o) => {
+      const embRow = this.db
+        .prepare(
+          'SELECT * FROM identity_embeddings WHERE observation_id = ? ORDER BY created_at_ms DESC LIMIT 1;'
+        )
+        .get(String(o.id)) as Record<string, unknown> | undefined
+
+      return {
+        subjectKind: o.subject_kind as 'human_face' | 'pet',
+        species: String(o.species),
+        bbox: {
+          x: Number(o.bbox_x),
+          y: Number(o.bbox_y),
+          w: Number(o.bbox_w),
+          h: Number(o.bbox_h)
+        },
+        landmarksJson: o.landmarks_json ? String(o.landmarks_json) : null,
+        detectorModelId: o.detector_model_id ? String(o.detector_model_id) : null,
+        detectorVersion: o.detector_version ? String(o.detector_version) : null,
+        detectionConfidence:
+          o.detection_confidence !== null && o.detection_confidence !== undefined
+            ? Number(o.detection_confidence)
+            : null,
+        qualityScore:
+          o.quality_score !== null && o.quality_score !== undefined
+            ? Number(o.quality_score)
+            : null,
+        embedding: embRow
+          ? {
+              modelId: String(embRow.model_id),
+              modelCommit: String(embRow.model_commit),
+              modelManifestSha256: String(embRow.model_manifest_sha256),
+              preprocessingVersion: String(embRow.preprocessing_version),
+              dimensions: Number(embRow.dimensions),
+              vector: bufferToFloat32(embRow.vector_blob as Uint8Array)
+            }
+          : null
+      }
+    })
+
+    return { coverageStatus: cov.status, observations }
+  }
+
+  public saveAutoObservationsForPhoto(params: {
+    readonly fileLocationId: number
+    readonly discoveryObservationId: number
+    readonly contentSha256: string | null
+    readonly contentRevision: string
+    readonly humanModelVersion: string | null
+    readonly petModelVersion: string | null
+    readonly status: 'analyzed' | 'no_subjects' | 'unsupported' | 'error'
+    readonly errorCode?: string | null
+    readonly errorMessage?: string | null
+    readonly observations: readonly CreateAutoObservationInput[]
+  }): readonly string[] {
+    const now = Date.now()
+    const createdIds: string[] = []
+    const sha = params.contentSha256 ? params.contentSha256.toLowerCase() : null
+
+    this.runInTransaction(() => {
+      // Deactivate old unconfirmed auto-detected observations for this file when re-analyzing
+      this.db
+        .prepare(
+          `UPDATE identity_observations
+           SET is_active = 0, updated_at_ms = ?
+           WHERE file_location_id = ? AND detection_source = 'auto_detector' AND assignment_state != 'confirmed' AND is_active = 1;`
+        )
+        .run(now, params.fileLocationId)
+
+      for (const obs of params.observations) {
+        const obsId = randomUUID()
+        createdIds.push(obsId)
+        this.db
+          .prepare(
+            `INSERT INTO identity_observations (
+              id, file_location_id, discovery_observation_id, content_sha256, content_revision,
+              media_kind, subject_kind, species, bbox_x, bbox_y, bbox_w, bbox_h, landmarks_json,
+              detection_source, detector_model_id, detector_version, detection_confidence, quality_score,
+              identity_id, assignment_state, is_active, created_at_ms, updated_at_ms
+            ) VALUES (?, ?, ?, ?, ?, 'photo', ?, ?, ?, ?, ?, ?, ?, 'auto_detector', ?, ?, ?, ?, NULL, 'unknown', 1, ?, ?);`
+          )
+          .run(
+            obsId,
+            obs.fileLocationId,
+            obs.discoveryObservationId,
+            obs.contentSha256 ? obs.contentSha256.toLowerCase() : null,
+            obs.contentRevision,
+            obs.subjectKind,
+            obs.species.toLowerCase(),
+            obs.bbox.x,
+            obs.bbox.y,
+            obs.bbox.w,
+            obs.bbox.h,
+            obs.landmarks ? JSON.stringify(obs.landmarks) : null,
+            obs.detectorModelId,
+            obs.detectorVersion,
+            obs.detectionConfidence,
+            obs.qualityScore,
+            now,
+            now
+          )
+
+        if (obs.embedding) {
+          this.db
+            .prepare(
+              `INSERT INTO identity_embeddings (
+                observation_id, content_sha256, model_id, model_commit,
+                model_manifest_sha256, preprocessing_version, dimensions, vector_blob, created_at_ms
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);`
+            )
+            .run(
+              obsId,
+              sha,
+              obs.embedding.modelId,
+              obs.embedding.modelCommit,
+              obs.embedding.modelManifestSha256,
+              obs.embedding.preprocessingVersion,
+              obs.embedding.vector.length,
+              float32ToBuffer(obs.embedding.vector),
+              now
+            )
+        }
+      }
+
+      this.db
+        .prepare(
+          `INSERT INTO identity_photo_coverage (
+            file_location_id, discovery_observation_id, content_sha256, content_revision,
+            human_model_version, pet_model_version, status, subject_count,
+            error_code, error_message, analyzed_at_ms
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(file_location_id) DO UPDATE SET
+            discovery_observation_id = excluded.discovery_observation_id,
+            content_sha256 = excluded.content_sha256,
+            content_revision = excluded.content_revision,
+            human_model_version = COALESCE(excluded.human_model_version, identity_photo_coverage.human_model_version),
+            pet_model_version = COALESCE(excluded.pet_model_version, identity_photo_coverage.pet_model_version),
+            status = excluded.status,
+            subject_count = excluded.subject_count,
+            error_code = excluded.error_code,
+            error_message = excluded.error_message,
+            analyzed_at_ms = excluded.analyzed_at_ms;`
+        )
+        .run(
+          params.fileLocationId,
+          params.discoveryObservationId,
+          sha,
+          params.contentRevision,
+          params.humanModelVersion,
+          params.petModelVersion,
+          params.status,
+          params.observations.length,
+          params.errorCode ?? null,
+          params.errorMessage ?? null,
+          now
+        )
+    })
+
+    return createdIds
+  }
+
+  public getConfirmedReferenceVectors(params?: {
+    readonly subjectKind?: 'human_face' | 'pet'
+    readonly modelId?: string
+  }): readonly IdentityReferenceVector[] {
+    const conditions = [
+      'o.is_active = 1',
+      "o.assignment_state = 'confirmed'",
+      'i.merged_into_identity_id IS NULL',
+      'i.recognition_enabled = 1'
+    ]
+    const args: SQLInputValue[] = []
+    if (params?.subjectKind) {
+      conditions.push('o.subject_kind = ?')
+      args.push(params.subjectKind)
+    }
+    if (params?.modelId) {
+      conditions.push('e.model_id = ?')
+      args.push(params.modelId)
+    }
+
+    const rows = this.db
+      .prepare(
+        `SELECT
+           r.observation_id,
+           r.identity_id,
+           r.age_bucket,
+           i.kind,
+           o.species,
+           e.vector_blob,
+           ${EFFECTIVE_DATE_EXPR} AS effective_date
+         FROM identity_references r
+         JOIN identity_observations o ON o.id = r.observation_id
+         JOIN identities i ON i.id = r.identity_id
+         JOIN identity_embeddings e ON e.observation_id = o.id
+         LEFT JOIN photo_user_date_annotations uda ON uda.file_location_id = o.file_location_id
+         ${currentTechMetaJoin('o.file_location_id')}
+         WHERE ${conditions.join(' AND ')};`
+      )
+      .all(...args) as Array<Record<string, unknown>>
+
+    return rows.map((r) => ({
+      observationId: String(r.observation_id),
+      identityId: String(r.identity_id),
+      kind: r.kind as IdentityKind,
+      species: String(r.species),
+      ageBucket: String(r.age_bucket),
+      vector: bufferToFloat32(r.vector_blob as Uint8Array),
+      captureTimeMs: r.effective_date
+        ? Date.parse(`${String(r.effective_date)}T12:00:00.000Z`)
+        : null
+    }))
+  }
+
+  public getObservationsPendingMatching(params?: {
+    readonly subjectKind?: 'human_face' | 'pet'
+    readonly modelId?: string
+  }): readonly PendingMatchObservation[] {
+    const conditions = [
+      'o.is_active = 1',
+      "o.assignment_state IN ('unknown', 'needs_review', 'auto_matched')"
+    ]
+    const args: SQLInputValue[] = []
+    if (params?.subjectKind) {
+      conditions.push('o.subject_kind = ?')
+      args.push(params.subjectKind)
+    }
+    if (params?.modelId) {
+      conditions.push('e.model_id = ?')
+      args.push(params.modelId)
+    }
+
+    const rows = this.db
+      .prepare(
+        `SELECT
+           o.id AS observation_id,
+           o.file_location_id,
+           o.subject_kind,
+           o.species,
+           o.assignment_state,
+           o.identity_id,
+           o.cluster_id,
+           e.vector_blob,
+           ${EFFECTIVE_DATE_EXPR} AS effective_date,
+           CASE
+             WHEN uda.date_precision = 'unreliable_exif' AND uda.date_from IS NULL THEN 0
+             WHEN uda.file_location_id IS NOT NULL THEN 1
+             WHEN tm.capture_calendar_date IS NOT NULL THEN 1
+             ELSE 0
+           END AS date_reliable
+         FROM identity_observations o
+         JOIN identity_embeddings e ON e.observation_id = o.id
+         LEFT JOIN photo_user_date_annotations uda ON uda.file_location_id = o.file_location_id
+         ${currentTechMetaJoin('o.file_location_id')}
+         WHERE ${conditions.join(' AND ')};`
+      )
+      .all(...args) as Array<Record<string, unknown>>
+
+    return rows.map((r) => {
+      const obsId = String(r.observation_id)
+      return {
+        observationId: obsId,
+        fileLocationId: Number(r.file_location_id),
+        subjectKind: r.subject_kind as IdentitySubjectKind,
+        species: String(r.species),
+        assignmentState: r.assignment_state as IdentityAssignmentState,
+        identityId: r.identity_id ? String(r.identity_id) : null,
+        clusterId: r.cluster_id ? String(r.cluster_id) : null,
+        vector: bufferToFloat32(r.vector_blob as Uint8Array),
+        captureDateIso: r.effective_date ? String(r.effective_date) : null,
+        dateReliable: Number(r.date_reliable) === 1,
+        rejectedIdentityIds: this.getRejectedIdentityIds(obsId)
+      }
+    })
+  }
+
+  public applyMatchDecisions(decisions: readonly MatchUpdateDecision[]): number {
+    if (decisions.length === 0) return 0
+    const now = Date.now()
+    let updated = 0
+    this.runInTransaction(() => {
+      const stmt = this.db.prepare(
+        `UPDATE identity_observations
+         SET identity_id = ?,
+             assignment_state = ?,
+             suggested_identity_id = ?,
+             suggestion_score = ?,
+             suggestion_margin = ?,
+             suggestion_reason = ?,
+             cluster_id = COALESCE(?, cluster_id),
+             updated_at_ms = ?
+         WHERE id = ? AND assignment_state != 'confirmed';`
+      )
+      for (const d of decisions) {
+        const res = stmt.run(
+          d.identityId,
+          d.assignmentState,
+          d.suggestedIdentityId,
+          d.suggestionScore,
+          d.suggestionMargin,
+          d.suggestionReason,
+          d.clusterId ?? null,
+          now,
+          d.observationId
+        )
+        updated += Number(res.changes ?? 0)
+      }
+    })
+    return updated
+  }
+
+  public saveEmbeddingForManualObservation(params: {
+    readonly observationId: string
+    readonly contentSha256: string | null
+    readonly modelId: string
+    readonly modelCommit: string
+    readonly modelManifestSha256: string
+    readonly preprocessingVersion: string
+    readonly vector: Float32Array
+  }): void {
+    const now = Date.now()
+    this.db
+      .prepare(
+        `INSERT INTO identity_embeddings (
+          observation_id, content_sha256, model_id, model_commit,
+          model_manifest_sha256, preprocessing_version, dimensions, vector_blob, created_at_ms
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(observation_id, model_id, model_manifest_sha256, preprocessing_version) DO UPDATE SET
+          vector_blob = excluded.vector_blob,
+          dimensions = excluded.dimensions;`
+      )
+      .run(
+        params.observationId,
+        params.contentSha256 ? params.contentSha256.toLowerCase() : null,
+        params.modelId,
+        params.modelCommit,
+        params.modelManifestSha256,
+        params.preprocessingVersion,
+        params.vector.length,
+        float32ToBuffer(params.vector),
+        now
+      )
+  }
+
+  // =========================================================================
+  // Recognition Jobs (Snapshot Scope, Pause/Resume/Cancel, Crash Recovery)
+  // =========================================================================
+
+  public createRecognitionJob(params: {
+    readonly scopeMode: 'all' | 'human' | 'pet' | 'incremental'
+    readonly humanModelVersion: string | null
+    readonly petModelVersion: string | null
+  }): IdentityIndexJobRecord {
+    const now = Date.now()
+    const jobId = randomUUID()
+    const batchSize = 500
+
+    this.runInTransaction(() => {
+      this.db
+        .prepare(
+          `INSERT INTO identity_index_jobs (
+            id, status, scope_mode, human_model_version, pet_model_version,
+            total_photos, processed_photos, reused_photos, analyzed_photos,
+            unsupported_photos, failed_photos, detected_faces, detected_pets,
+            started_at_ms, updated_at_ms, completed_at_ms
+          ) VALUES (?, 'running', ?, ?, ?, 0, 0, 0, 0, 0, 0, 0, 0, ?, ?, NULL);`
+        )
+        .run(jobId, params.scopeMode, params.humanModelVersion, params.petModelVersion, now, now)
+
+      const onlyMissing = params.scopeMode === 'incremental'
+      const missingClause = onlyMissing
+        ? `AND NOT EXISTS (
+             SELECT 1 FROM identity_photo_coverage c
+             WHERE c.file_location_id = f.id
+               AND c.discovery_observation_id = d.id
+               AND c.status IN ('analyzed', 'no_subjects')
+               AND (? IS NULL OR c.human_model_version = ?)
+               AND (? IS NULL OR c.pet_model_version = ?)
+           )`
+        : ''
+
+      const selectStmt = this.db.prepare(
+        `SELECT f.id AS file_location_id, f.original_path, d.id AS discovery_id, d.byte_size, d.filesystem_mtime_ms
+         FROM file_locations f
+         JOIN discovery_observations d ON d.file_location_id = f.id AND d.is_current = 1
+         WHERE f.category = 'photo' AND f.media_kind = 'photo' AND f.id > ?
+         ${missingClause}
+         ORDER BY f.id ASC LIMIT ?;`
+      )
+
+      const insertStmt = this.db.prepare(
+        `INSERT INTO identity_index_job_items (
+          job_id, file_location_id, original_path, discovery_observation_id,
+          expected_byte_size, expected_mtime_ms, status, updated_at_ms
+        ) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?);`
+      )
+
+      let lastId = 0
+      let total = 0
+      while (true) {
+        const rows = (
+          onlyMissing
+            ? selectStmt.all(
+                lastId,
+                params.humanModelVersion,
+                params.humanModelVersion,
+                params.petModelVersion,
+                params.petModelVersion,
+                batchSize
+              )
+            : selectStmt.all(lastId, batchSize)
+        ) as Array<{
+          file_location_id: number
+          original_path: string
+          discovery_id: number
+          byte_size: number
+          filesystem_mtime_ms: number | null
+        }>
+
+        if (rows.length === 0) break
+        for (const r of rows) {
+          insertStmt.run(
+            jobId,
+            r.file_location_id,
+            r.original_path,
+            r.discovery_id,
+            r.byte_size,
+            r.filesystem_mtime_ms,
+            now
+          )
+          lastId = r.file_location_id
+          total++
+        }
+        if (rows.length < batchSize) break
+      }
+
+      const initialStatus = total === 0 ? 'completed' : 'running'
+      this.db
+        .prepare(
+          `UPDATE identity_index_jobs
+           SET total_photos = ?, status = ?, completed_at_ms = ?, updated_at_ms = ?
+           WHERE id = ?;`
+        )
+        .run(total, initialStatus, total === 0 ? now : null, now, jobId)
+    })
+
+    const job = this.getRecognitionJob(jobId)
+    if (!job) throw new Error('Failed to create recognition job')
+    return job
+  }
+
+  private mapJobRow(r: Record<string, unknown>): IdentityIndexJobRecord {
+    return {
+      id: String(r.id),
+      status: r.status as IdentityIndexJobRecord['status'],
+      scopeMode: r.scope_mode as IdentityIndexJobRecord['scopeMode'],
+      humanModelVersion: r.human_model_version ? String(r.human_model_version) : null,
+      petModelVersion: r.pet_model_version ? String(r.pet_model_version) : null,
+      totalPhotos: Number(r.total_photos),
+      processedPhotos: Number(r.processed_photos),
+      reusedPhotos: Number(r.reused_photos),
+      analyzedPhotos: Number(r.analyzed_photos),
+      unsupportedPhotos: Number(r.unsupported_photos),
+      failedPhotos: Number(r.failed_photos),
+      detectedFaces: Number(r.detected_faces),
+      detectedPets: Number(r.detected_pets),
+      errorMessage: r.error_message ? String(r.error_message) : null,
+      startedAtMs: Number(r.started_at_ms),
+      updatedAtMs: Number(r.updated_at_ms),
+      completedAtMs:
+        r.completed_at_ms !== null && r.completed_at_ms !== undefined
+          ? Number(r.completed_at_ms)
+          : null
+    }
+  }
+
+  public getRecognitionJob(jobId: string): IdentityIndexJobRecord | null {
+    const row = this.db.prepare('SELECT * FROM identity_index_jobs WHERE id = ?;').get(jobId) as
+      Record<string, unknown> | undefined
+    return row ? this.mapJobRow(row) : null
+  }
+
+  public getLatestRecognitionJob(): IdentityIndexJobRecord | null {
+    const row = this.db
+      .prepare('SELECT * FROM identity_index_jobs ORDER BY started_at_ms DESC, rowid DESC LIMIT 1;')
+      .get() as Record<string, unknown> | undefined
+    return row ? this.mapJobRow(row) : null
+  }
+
+  public markRunningRecognitionJobsAsInterrupted(): number {
+    const now = Date.now()
+    const res = this.db
+      .prepare(
+        "UPDATE identity_index_jobs SET status = 'interrupted', updated_at_ms = ? WHERE status = 'running';"
+      )
+      .run(now)
+    return Number(res.changes ?? 0)
+  }
+
+  public getPendingRecognitionJobItems(
+    jobId: string,
+    limit = 16
+  ): readonly IdentityJobItemRecord[] {
+    const rows = this.db
+      .prepare(
+        "SELECT * FROM identity_index_job_items WHERE job_id = ? AND status = 'pending' ORDER BY id ASC LIMIT ?;"
+      )
+      .all(jobId, limit) as Array<Record<string, unknown>>
+    return rows.map((r) => ({
+      id: Number(r.id),
+      jobId: String(r.job_id),
+      fileLocationId: Number(r.file_location_id),
+      originalPath: String(r.original_path),
+      discoveryObservationId: Number(r.discovery_observation_id),
+      expectedByteSize: Number(r.expected_byte_size),
+      expectedMtimeMs:
+        r.expected_mtime_ms !== null && r.expected_mtime_ms !== undefined
+          ? Number(r.expected_mtime_ms)
+          : null,
+      status: r.status as IdentityJobItemRecord['status']
+    }))
+  }
+
+  public markRecognitionJobItemDone(params: {
+    readonly jobId: string
+    readonly itemId: number
+    readonly status: 'processed' | 'reused' | 'unsupported' | 'failed'
+    readonly facesDetected: number
+    readonly petsDetected: number
+    readonly errorCode?: string | null
+    readonly errorMessage?: string | null
+  }): void {
+    const now = Date.now()
+    this.runInTransaction(() => {
+      this.db
+        .prepare(
+          `UPDATE identity_index_job_items
+           SET status = ?, error_code = ?, error_message = ?, updated_at_ms = ?
+           WHERE id = ? AND job_id = ?;`
+        )
+        .run(
+          params.status,
+          params.errorCode ?? null,
+          params.errorMessage ?? null,
+          now,
+          params.itemId,
+          params.jobId
+        )
+
+      this.db
+        .prepare(
+          `UPDATE identity_index_jobs
+           SET processed_photos = processed_photos + 1,
+               reused_photos = reused_photos + CASE WHEN ? = 'reused' THEN 1 ELSE 0 END,
+               analyzed_photos = analyzed_photos + CASE WHEN ? = 'processed' THEN 1 ELSE 0 END,
+               unsupported_photos = unsupported_photos + CASE WHEN ? = 'unsupported' THEN 1 ELSE 0 END,
+               failed_photos = failed_photos + CASE WHEN ? = 'failed' THEN 1 ELSE 0 END,
+               detected_faces = detected_faces + ?,
+               detected_pets = detected_pets + ?,
+               updated_at_ms = ?
+           WHERE id = ?;`
+        )
+        .run(
+          params.status,
+          params.status,
+          params.status,
+          params.status,
+          params.facesDetected,
+          params.petsDetected,
+          now,
+          params.jobId
+        )
+    })
+  }
+
+  public updateRecognitionJobStatus(
+    jobId: string,
+    status: IdentityIndexJobRecord['status'],
+    errorMessage?: string | null
+  ): void {
+    const now = Date.now()
+    const completedAt =
+      status === 'completed' || status === 'cancelled' || status === 'failed' ? now : null
+    this.db
+      .prepare(
+        `UPDATE identity_index_jobs
+         SET status = ?,
+             error_message = COALESCE(?, error_message),
+             completed_at_ms = COALESCE(?, completed_at_ms),
+             updated_at_ms = ?
+         WHERE id = ?;`
+      )
+      .run(status, errorMessage ?? null, completedAt, now, jobId)
+  }
+}

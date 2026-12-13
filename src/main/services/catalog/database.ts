@@ -21,6 +21,7 @@ import { DocumentSemanticRepository } from './document-semantic-repository'
 import { DocumentClassificationRepository } from './document-classification-repository'
 import { ExportRepository } from './export-repository'
 import { BackupRepository } from './backup-repository'
+import { IdentityRepository } from '../people/identity-repository'
 import {
   UserPhotoMetadataRepository,
   type SetPhotoUserPlaceInput,
@@ -434,6 +435,7 @@ export class CatalogDatabase {
   private readonly exportRepository: ExportRepository
   private readonly backupRepository: BackupRepository
   private readonly userPhotoMetadataRepository: UserPhotoMetadataRepository
+  private readonly peopleRepository: IdentityRepository
 
   private constructor(
     db: DatabaseSync,
@@ -483,6 +485,7 @@ export class CatalogDatabase {
     this.userPhotoMetadataRepository = new UserPhotoMetadataRepository({
       getDb: () => this.getRawDb()
     })
+    this.peopleRepository = new IdentityRepository(this.db)
   }
 
   public bumpDocumentClassificationMutationSeq(): number {
@@ -510,6 +513,11 @@ export class CatalogDatabase {
   public getBackupRepository(): BackupRepository {
     this.assertOpen()
     return this.backupRepository
+  }
+
+  public getPeopleRepository(): IdentityRepository {
+    this.assertOpen()
+    return this.peopleRepository
   }
 
   public bumpDocumentSemanticMutationSeq(): number {

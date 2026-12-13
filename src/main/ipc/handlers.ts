@@ -218,11 +218,21 @@ import { registerDocumentIpcHandlers } from './document-handlers'
 import { registerExportIpcHandlers } from './export-handlers'
 import { registerBackupIpcHandlers } from './backup-handlers'
 import { registerUpdateIpcHandlers } from './update-handlers'
+import {
+  registerPeopleIpcHandlers,
+  type PeopleModelManagerLike,
+  type PeopleRecognitionCoordinatorLike
+} from './people-handlers'
+import type { PortraitCropService } from '../services/people/portrait-cache'
 import type { TestModeConfig } from '../test-mode'
 
 export interface IpcHandlerOptions {
   readonly validateSender: SenderValidator
   readonly catalog?: CatalogDatabase
+  readonly portraitCropService?: PortraitCropService
+  readonly peopleModelManager?: PeopleModelManagerLike
+  readonly peopleRecognitionCoordinator?: PeopleRecognitionCoordinatorLike
+  readonly selectPeopleModelFolder?: () => Promise<string | null>
   readonly coordinator?: ScanJobCoordinator
   readonly vaultCoordinator?: VaultImportCoordinator
   readonly thumbnailCoordinator?: ThumbnailCoordinator
@@ -268,6 +278,10 @@ export interface IpcHandlerOptions {
 export function registerIpcHandlers({
   validateSender,
   catalog,
+  portraitCropService,
+  peopleModelManager,
+  peopleRecognitionCoordinator,
+  selectPeopleModelFolder,
   coordinator,
   vaultCoordinator,
   thumbnailCoordinator,
@@ -2606,6 +2620,31 @@ export function registerIpcHandlers({
     handle,
     updateCoordinator,
     getCurrentVersion: () => app.getVersion(),
+    getMainWindow
+  })
+
+  registerPeopleIpcHandlers({
+    handle,
+    getCatalog: () => (catalog && !catalog.isClosed() ? catalog : null),
+    getPortraitService: () => portraitCropService ?? null,
+    getModelManager: () => peopleModelManager ?? null,
+    getRecognitionCoordinator: () => peopleRecognitionCoordinator ?? null,
+    selectModelFolder:
+      selectPeopleModelFolder ??
+      (async () => {
+        const win = getMainWindow?.() ?? null
+        const opts = {
+          title: 'Select People & Pets Model Folder',
+          properties: ['openDirectory'] as ['openDirectory']
+        }
+        const res = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts)
+        const chosen =
+          res.canceled || res.filePaths.length === 0 ? null : (res.filePaths[0] ?? null)
+        if (chosen && testModeConfig?.enabled) {
+          testModeConfig.assertPathAllowed(chosen, 'People & Pets model import folder')
+        }
+        return chosen
+      }),
     getMainWindow
   })
 }

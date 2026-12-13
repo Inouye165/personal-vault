@@ -8,6 +8,7 @@ export interface ViewDefinition {
 export const VIEWS: readonly ViewDefinition[] = [
   { id: 'all', label: 'All Items' },
   { id: 'photos', label: 'Photos' },
+  { id: 'people', label: 'People & Pets' },
   { id: 'documents', label: 'Documents' },
   { id: 'backup', label: 'Backup & Restore' }
 ]

@@ -5,6 +5,7 @@ import { DocumentsPanel } from './components/DocumentsPanel'
 import { EmptyState } from './components/EmptyState'
 import { Header } from './components/Header'
 import { LibraryPhotoPickerModal } from './components/LibraryPhotoPickerModal'
+import { PeoplePetsPanel } from './components/PeoplePetsPanel'
 import { PhotosPanel } from './components/PhotosPanel'
 import { ScanCompletionCard } from './components/ScanCompletionCard'
 import { CompactSearchPrepBanner } from './components/ScanSearchPreparation'
@@ -255,8 +256,17 @@ export function App() {
             </div>
           )}
           {state.phase === 'ready' && currentTab === 'backup' && <BackupRestorePanel />}
+          {state.phase === 'ready' && currentTab === 'people' && (
+            <PeoplePetsPanel
+              sourceCount={state.vaultStatus.sourceCount}
+              onSelectFolders={() => {
+                void scanJobs.selectRoots()
+              }}
+            />
+          )}
           {state.phase === 'ready' &&
             currentTab !== 'backup' &&
+            currentTab !== 'people' &&
             state.vaultStatus.sourceCount === 0 &&
             !(
               currentTab === 'all' &&
