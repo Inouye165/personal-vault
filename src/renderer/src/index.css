@@ -7323,3 +7323,34 @@ select:focus-visible {
     gap: 10px;
   }
 }
+
+.test-mode-banner {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 20px;
+  background-color: #7c2d12;
+  color: #fef3c7;
+  border-bottom: 2px solid #f59e0b;
+  font-size: 13px;
+  line-height: 1.4;
+  flex-shrink: 0;
+}
+
+.test-mode-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 4px;
+  background-color: #f59e0b;
+  color: #1c1917;
+  font-weight: 700;
+  font-size: 11px;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+.test-mode-text {
+  font-weight: 500;
+}

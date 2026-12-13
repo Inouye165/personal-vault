@@ -218,6 +218,7 @@ import { registerDocumentIpcHandlers } from './document-handlers'
 import { registerExportIpcHandlers } from './export-handlers'
 import { registerBackupIpcHandlers } from './backup-handlers'
 import { registerUpdateIpcHandlers } from './update-handlers'
+import type { TestModeConfig } from '../test-mode'
 
 export interface IpcHandlerOptions {
   readonly validateSender: SenderValidator
@@ -247,6 +248,7 @@ export interface IpcHandlerOptions {
   readonly googleDriveAuth?: GoogleDriveAuthService
   readonly updateCoordinator?: UpdateCoordinator
   readonly userDataDir?: string
+  readonly testModeConfig?: TestModeConfig
   readonly getMainWindow?: () => BrowserWindow | null
   readonly selectDocSemanticModelDirectory?: () => Promise<string | null>
   readonly selectDirectories?: () => Promise<{ cancelled: boolean; filePaths: string[] }>
@@ -291,6 +293,7 @@ export function registerIpcHandlers({
   googleDriveAuth,
   updateCoordinator,
   userDataDir,
+  testModeConfig,
   getMainWindow,
   selectDirectories,
   selectDocSemanticModelDirectory,
@@ -338,10 +341,19 @@ export function registerIpcHandlers({
 
   handle(IPC_CHANNELS.APP_GET_INFO, (): AppInfo => {
     const result = validatePayload(AppInfoSchema, {
-      name: 'Personal Vault',
+      name: testModeConfig?.enabled ? testModeConfig.appName : 'Personal Vault',
       version: app.getVersion(),
       platform: process.platform,
-      isPackaged: app.isPackaged
+      isPackaged: app.isPackaged,
+      ...(testModeConfig?.enabled
+        ? {
+            testMode: {
+              enabled: true,
+              rootDir: testModeConfig.rootDir,
+              label: testModeConfig.label
+            }
+          }
+        : {})
     })
     if (!result.success) throw new Error(`Invalid AppInfo in main process: ${result.error}`)
     return result.data
@@ -411,6 +423,18 @@ export function registerIpcHandlers({
     }
     if (!coordinator) {
       return formatActionResponse({ success: false, error: 'ScanJobCoordinator not available' })
+    }
+    if (testModeConfig?.enabled) {
+      try {
+        for (const root of parsed.data.roots) {
+          testModeConfig.assertPathAllowed(root, 'scan source folder')
+        }
+      } catch (err) {
+        return formatActionResponse({
+          success: false,
+          error: err instanceof Error ? err.message : String(err)
+        })
+      }
     }
     if (catalog && !catalog.isClosed()) {
       const activeVault = catalog.getActiveVault()
@@ -678,6 +702,9 @@ export function registerIpcHandlers({
     const parsed = validatePayload(InitializeVaultRequestSchema, raw)
     if (!parsed.success) {
       throw new Error(`Invalid initializeVault request: ${parsed.error}`)
+    }
+    if (testModeConfig?.enabled) {
+      testModeConfig.assertPathAllowed(parsed.data.vaultPath, 'vault folder')
     }
     if (catalog && !catalog.isClosed()) {
       const sourceRoots = catalog.listSources().items.map((s) => s.rootPath)
@@ -2499,6 +2526,7 @@ export function registerIpcHandlers({
   registerExportIpcHandlers({
     handle,
     exportCoordinator,
+    testModeConfig,
     getMainWindow,
     selectDestinationDirectory: selectExportDestinationDirectory
   })
@@ -2509,6 +2537,7 @@ export function registerIpcHandlers({
     googleDriveAuth,
     catalog,
     userDataDir,
+    testModeConfig,
     getMainWindow,
     selectBackupDirectory
   })

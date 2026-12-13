@@ -9,6 +9,7 @@ import { PhotosPanel } from './components/PhotosPanel'
 import { ScanCompletionCard } from './components/ScanCompletionCard'
 import { CompactSearchPrepBanner } from './components/ScanSearchPreparation'
 import { Sidebar } from './components/Sidebar'
+import { TestModeBanner } from './components/TestModeBanner'
 import { UnifiedSearchPanel } from './components/UnifiedSearchPanel'
 import { UpdateBanner } from './components/UpdateBanner'
 import { BackupRestorePanel } from './components/BackupRestorePanel'
@@ -189,6 +190,7 @@ export function App() {
         restoreFocusTo={() => mobileNavTriggerRef.current}
       />
       <main className="main-wrapper">
+        <TestModeBanner testMode={state.phase === 'ready' ? state.appInfo.testMode : undefined} />
         <Header
           searchQuery={searchQuery}
           onSearchChange={setSearchQuery}

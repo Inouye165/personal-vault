@@ -1,6 +1,7 @@
 import { app, BrowserWindow, dialog, protocol, safeStorage } from 'electron'
-import { appendFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
+import { resolveTestModeConfig, type TestModeConfig } from './test-mode'
 import { registerIpcHandlers } from './ipc/handlers'
 import { createSenderValidator } from './ipc/sender'
 import { resolveAppLocation, secureWebContents } from './navigation'
@@ -64,6 +65,41 @@ protocol.registerSchemesAsPrivileged([
     }
   }
 ])
+
+let testModeConfig: TestModeConfig = { enabled: false }
+let testModeFatalError = false
+try {
+  const productionUserDataDir = join(app.getPath('appData'), 'personal-vault')
+  testModeConfig = resolveTestModeConfig({
+    argv: process.argv,
+    env: process.env,
+    resourcesPath: process.resourcesPath,
+    productionUserDataDir,
+    homeDir: app.getPath('home')
+  })
+} catch (err) {
+  testModeFatalError = true
+  const detail = err instanceof Error ? err.message : String(err)
+  console.error(`[TEST MODE FATAL] ${detail}`)
+  if (
+    process.env.PV_SUPPRESS_ERROR_DIALOG !== '1' &&
+    shouldShowStartupErrorDialog({ env: process.env, argv: process.argv })
+  ) {
+    dialog.showErrorBox('Personal Vault TEST MODE — Configuration Error', detail)
+  }
+  app.exit(1)
+}
+
+if (testModeConfig.enabled) {
+  process.env.PV_TEST_MODE = '1'
+  process.env.PV_DISABLE_AUTO_UPDATE = '1'
+  mkdirSync(testModeConfig.userDataDir, { recursive: true })
+  app.setName(testModeConfig.appName)
+  app.setPath('userData', testModeConfig.userDataDir)
+  if (process.platform === 'win32') {
+    app.setAppUserModelId('com.personalvault.testmode')
+  }
+}
 
 function getStartupLogPath(): string {
   return join(app.getPath('userData'), 'startup.log')
@@ -138,7 +174,7 @@ function createWindow(): BrowserWindow {
     minHeight: 480,
     show: false,
     autoHideMenuBar: true,
-    title: 'Personal Vault',
+    title: testModeConfig.enabled ? 'Personal Vault — TEST MODE' : 'Personal Vault',
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
       sandbox: true,
@@ -201,7 +237,9 @@ function createWindow(): BrowserWindow {
 }
 
 // Ensure a single instance of Personal Vault per user-data directory.
-if (!app.requestSingleInstanceLock()) {
+if (testModeFatalError) {
+  // Handled by fail-closed TEST MODE startup abort above.
+} else if (!app.requestSingleInstanceLock()) {
   logStartup('Failed to acquire single instance lock -> calling app.quit()')
   app.quit()
 } else {
@@ -755,6 +793,7 @@ if (!app.requestSingleInstanceLock()) {
         googleDriveAuth,
         updateCoordinator,
         userDataDir,
+        testModeConfig,
         getMainWindow: () => mainWindow
       })
       logStartup('registerIpcHandlers completed')

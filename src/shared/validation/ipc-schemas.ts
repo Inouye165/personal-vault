@@ -4,7 +4,14 @@ export const AppInfoSchema = z.object({
   name: z.string().min(1),
   version: z.string().min(1),
   platform: z.string().min(1),
-  isPackaged: z.boolean()
+  isPackaged: z.boolean(),
+  testMode: z
+    .object({
+      enabled: z.boolean(),
+      rootDir: z.string().min(1),
+      label: z.string().min(1)
+    })
+    .optional()
 })
 
 export type AppInfo = z.infer<typeof AppInfoSchema>
