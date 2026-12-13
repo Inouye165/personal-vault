@@ -73,7 +73,8 @@ jobs:
           $releaseTags = gh release list --limit 200 --json tagName --jq '.[].tagName'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if ($releaseTags) { $allTags += $releaseTags }
-          $allTags | Where-Object { $_ -and $_.Trim().Length -gt 0 } | Sort-Object -Unique | Set-Content -Path $tagsFile -Encoding utf8
+          $uniqueTags = @($allTags | Where-Object { $_ -and $_.Trim().Length -gt 0 } | Sort-Object -Unique)
+          Set-Content -Path $tagsFile -Value $uniqueTags -Encoding utf8
           node scripts/compute-release-version.mjs --existing-tags-file="$tagsFile" --override-version="$env:OVERRIDE_VERSION" --github-output="$env:GITHUB_OUTPUT"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
