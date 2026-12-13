@@ -383,3 +383,17 @@ Track remaining audit and independent PR #23 review findings below without expan
 - [ ] **AUD-19**: Normalize repository-wide Prettier CRLF/LF baseline formatting (487 baseline files flagged by bare `npm run format:check` without `--end-of-line auto`).
 - [x] **AUD-24 (Moved to Batch A — Resolved)**: Legacy E2E verifier scripts (`verify-electron-documents-setup.mjs`, `verify-electron-photo-review.mjs`, `verify-electron-metadata.mjs`, `verify-electron-photos.mjs`) and `App.tsx`/`index.css` Photos scroll containment resolved above.
 - [ ] **AUD-25 (Platform Behavior Clarification)**: Confirm Windows `.pdf` action in `DocumentGalleryPreviewCoordinator` (`Open in LibreOffice Draw` vs `shell.openPath` fallback).
+
+---
+
+## People & Pets Milestone Tracker (`feat/people-and-pets`)
+
+- [x] **Stage 1 — Architecture, Research, Model Licensing & Evaluation Corrections** (`507852f`, `1f66eb0`)
+- [x] **Stage 2 — Identity Foundation, Schema Migration 26, Manual Regions, Portraits & Gallery UI** (`56be3a0`)
+- [x] **Stage 3 — Automatic Human Recognition (YuNet + SFace, Conservative Clustering & Worker Budget)** (`bb2e514`)
+- [x] **Stage 4 — Automatic Pet Recognition (RT-DETR R50vd + DINOv2 ViT-S/14, Multi-Pet & Manual Species)** (`c86084e`)
+- [ ] **Stage 5 — Age-Aware Identity Recognition & Reference Selection Refinement** (Deferred pending Stage 1–4 trial approval)
+- [ ] **Stage 6 — Natural-Language Search & Filter Integration** (Deferred)
+- [ ] **Stage 7 — Life Story Timelines & Watch-Them-Grow Selection** (Deferred)
+- [ ] **Stage 8 — Backup & Restore Integration, Scale & Hardening** (Deferred)
+- [ ] **Stage 9 — Final Independent Acceptance & Production Release Preparation** (Deferred)
