@@ -402,30 +402,46 @@ export async function decodeThumbnail(params: DecodeInputParams): Promise<Decode
     return { status: 'unsupported', reason: unsupportedPhotoReason(format) }
   }
 
-  // Shared bounded decode (Sharp + libheif-js WASM for HEIC) and WebP resize
-  try {
-    const { image } = await openSharpFromImageBuffer(
-      photoshopPreview ?? verified.fileBuffer,
-      maxInputPixels
-    )
-
+  // Shared bounded decode (Sharp + libheif-js WASM for HEIC) and WebP resize.
+  // Retry non-HEIC images with failOn: 'none' when strict parsing rejects recoverable
+  // trailing chunk/EOI anomalies (without touching original files).
+  const sourcePayload = photoshopPreview ?? verified.fileBuffer
+  const attemptEncode = async (lenient: boolean) => {
+    const { image, isHeic } = await openSharpFromImageBuffer(sourcePayload, maxInputPixels, {
+      lenient
+    })
     const pipeline = image.resize({
       width: maxDimension,
       height: maxDimension,
       fit: 'inside',
       withoutEnlargement: true
     })
-
     const { data, info } = await pipeline
       .webp({ quality: 80 })
       .toBuffer({ resolveWithObject: true })
+    if (data.length === 0 || info.width <= 0 || info.height <= 0) {
+      throw new Error('Decoded thumbnail output was empty')
+    }
+    return { data, info, isHeic }
+  }
+
+  try {
+    let encoded: Awaited<ReturnType<typeof attemptEncode>>
+    try {
+      encoded = await attemptEncode(false)
+    } catch (strictErr) {
+      if (strictErr instanceof HeicDecodeError) {
+        throw strictErr
+      }
+      encoded = await attemptEncode(true)
+    }
 
     return {
       status: 'ready',
-      buffer: data,
+      buffer: encoded.data,
       mimeType: 'image/webp',
-      width: info.width,
-      height: info.height
+      width: encoded.info.width,
+      height: encoded.info.height
     }
   } catch (err: unknown) {
     return {

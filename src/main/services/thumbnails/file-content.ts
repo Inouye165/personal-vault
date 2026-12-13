@@ -197,8 +197,13 @@ export function identifyNonPhotoImage(buffer: Buffer): string | null {
     return 'Photoshop document'
   }
 
-  if (/^\s*<\?xml(?:\s|\?)/.test(buffer.toString('utf8', 0, 128))) {
-    return 'XML document'
+  const textHead = buffer.toString('utf8', 0, Math.min(buffer.length, 256))
+  if (/^\s*<svg[\s>]/i.test(textHead)) {
+    return 'SVG vector graphic'
+  }
+
+  if (/^\s*<\?xml(?:\s|\?)/i.test(textHead)) {
+    return /<svg[\s>]/i.test(textHead) ? 'SVG vector graphic' : 'XML document'
   }
 
   const videoHeader = detectVideoContainerFromHeader(buffer)

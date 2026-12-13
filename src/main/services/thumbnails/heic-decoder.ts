@@ -161,7 +161,8 @@ export async function decodeHeicToRgba(
  */
 export async function openSharpFromImageBuffer(
   fileBuffer: Buffer,
-  maxInputPixels: number
+  maxInputPixels: number,
+  options?: { readonly lenient?: boolean }
 ): Promise<{ readonly image: Sharp; readonly isHeic: boolean }> {
   if (isHeicBuffer(fileBuffer)) {
     const decoded = await decodeHeicToRgba(fileBuffer, maxInputPixels)
@@ -175,7 +176,10 @@ export async function openSharpFromImageBuffer(
   }
 
   return {
-    image: sharp(fileBuffer, { limitInputPixels: maxInputPixels }).rotate(),
+    image: sharp(fileBuffer, {
+      limitInputPixels: maxInputPixels,
+      ...(options?.lenient ? { failOn: 'none' } : {})
+    }).rotate(),
     isHeic: false
   }
 }
