@@ -53,7 +53,12 @@ import { withProfileStartupCoordination } from './services/backup/catalog-recove
 import { createElectronUpdaterAdapter, UpdateCoordinator } from './services/updater'
 import { AppWorkerBudget } from './services/worker-budget'
 import { VideoMediaReconciler, VideoPlaybackCoordinator } from './services/video'
-import { PortraitCropService } from './services/people/portrait-cache'
+import {
+  PEOPLE_APPROVED_DOWNLOAD_HOSTS,
+  PeopleModelManager,
+  PeopleRecognitionCoordinator,
+  PortraitCropService
+} from './services/people'
 
 protocol.registerSchemesAsPrivileged([
   {
@@ -170,6 +175,10 @@ let videoPlaybackCoordinator: VideoPlaybackCoordinator | null = null
 let videoMediaReconciler: VideoMediaReconciler | null = null
 let disposeScanVideoReconcile: (() => void) | null = null
 let portraitCropService: PortraitCropService | null = null
+let peopleModelManager: PeopleModelManager | null = null
+let peopleRecognitionCoordinator: PeopleRecognitionCoordinator | null = null
+let disposeScanPeopleAuto: (() => void) | null = null
+let disposeImportPeopleAuto: (() => void) | null = null
 
 function createWindow(): BrowserWindow {
   logStartup('createWindow: initializing BrowserWindow')
@@ -180,7 +189,7 @@ function createWindow(): BrowserWindow {
     minHeight: 480,
     show: false,
     autoHideMenuBar: true,
-    title: testModeConfig.enabled ? 'Personal Vault — TEST MODE' : 'Personal Vault',
+    title: testModeConfig.enabled ? 'Personal Vault TEST — People & Pets' : 'Personal Vault',
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
       sandbox: true,
@@ -296,6 +305,24 @@ if (testModeFatalError) {
         if (disposeScanVideoReconcile) {
           disposeScanVideoReconcile()
           disposeScanVideoReconcile = null
+        }
+        if (disposeScanPeopleAuto) {
+          disposeScanPeopleAuto()
+          disposeScanPeopleAuto = null
+        }
+        if (disposeImportPeopleAuto) {
+          disposeImportPeopleAuto()
+          disposeImportPeopleAuto = null
+        }
+        if (peopleRecognitionCoordinator) {
+          logStartup('shutting down people recognition coordinator')
+          await peopleRecognitionCoordinator.shutdown()
+          logStartup('people recognition coordinator shutdown done')
+        }
+        if (peopleModelManager) {
+          logStartup('shutting down people model manager')
+          peopleModelManager.shutdown()
+          logStartup('people model manager shutdown done')
         }
         if (videoMediaReconciler) {
           logStartup('shutting down video media reconciler')
@@ -494,6 +521,9 @@ if (testModeFatalError) {
             return true
           }
           if ((await documentGalleryPreviewCoordinator?.releaseIdleWorker()) ?? false) {
+            return true
+          }
+          if ((await peopleRecognitionCoordinator?.releaseIdleWorker()) ?? false) {
             return true
           }
           return false
@@ -788,6 +818,56 @@ if (testModeFatalError) {
           : undefined
       })
       logStartup('portraitCropService initialized')
+
+      const peopleModelsDir = join(userDataDir, 'people-models')
+      const customPeopleModelUrl =
+        allowLoopbackForTests && process.env.PV_PEOPLE_MODEL_BASE_URL
+          ? process.env.PV_PEOPLE_MODEL_BASE_URL
+          : undefined
+      const peopleAllowedHosts = allowLoopbackForTests
+        ? [...PEOPLE_APPROVED_DOWNLOAD_HOSTS, '127.0.0.1', 'localhost']
+        : PEOPLE_APPROVED_DOWNLOAD_HOSTS
+
+      peopleModelManager = new PeopleModelManager({
+        modelsRootDir: peopleModelsDir,
+        settingsPath: join(userDataDir, 'people-settings.json'),
+        autoDetectDirs: [join(userDataDir, 'models', 'people')],
+        baseDownloadUrl: customPeopleModelUrl,
+        allowedHosts: peopleAllowedHosts,
+        allowLoopbackHttpForTests: allowLoopbackForTests,
+        assertPathAllowed: testModeConfig.enabled
+          ? (targetPath, purpose) => testModeConfig.assertPathAllowed(targetPath, purpose)
+          : undefined
+      })
+      await peopleModelManager.initialize()
+      logStartup('peopleModelManager initialized')
+
+      peopleRecognitionCoordinator = new PeopleRecognitionCoordinator({
+        catalog,
+        modelManager: peopleModelManager,
+        workerBudget: appWorkerBudget,
+        tryReleaseExternalIdleWorker: () => tryReleaseExternalIdleWorker(),
+        assertPathAllowed: testModeConfig.enabled
+          ? (targetPath, purpose) => testModeConfig.assertPathAllowed(targetPath, purpose)
+          : undefined,
+        shouldYield: () =>
+          Boolean(thumbnailCoordinator?.hasInteractiveWorkPending()) ||
+          Boolean(semanticSearchCoordinator?.hasActiveSearch()),
+        log: logStartup
+      })
+      peopleRecognitionCoordinator.initialize()
+
+      disposeScanPeopleAuto = coordinator.onProgress((progress) => {
+        if (progress.status === 'completed' && process.env.PV_DISABLE_AUTO_PEOPLE_INDEX !== '1') {
+          void peopleRecognitionCoordinator?.triggerAutoIncrementalIfOptedIn()
+        }
+      })
+      disposeImportPeopleAuto = vaultCoordinator.onProgress((progress) => {
+        if (progress.status === 'completed' && process.env.PV_DISABLE_AUTO_PEOPLE_INDEX !== '1') {
+          void peopleRecognitionCoordinator?.triggerAutoIncrementalIfOptedIn()
+        }
+      })
+      logStartup('peopleRecognitionCoordinator initialized')
       updateCoordinator = new UpdateCoordinator({
         adapter: createElectronUpdaterAdapter(),
         currentVersion: app.getVersion(),
@@ -808,6 +888,8 @@ if (testModeFatalError) {
         }),
         catalog,
         portraitCropService,
+        peopleModelManager,
+        peopleRecognitionCoordinator,
         coordinator,
         vaultCoordinator,
         thumbnailCoordinator,

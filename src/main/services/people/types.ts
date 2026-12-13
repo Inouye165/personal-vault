@@ -167,3 +167,46 @@ export interface IdentityIndexJobRecord {
   readonly updatedAtMs: number
   readonly completedAtMs: number | null
 }
+
+export interface WorkerDetectedSubject {
+  readonly subjectKind: 'human_face' | 'pet'
+  readonly species: string
+  readonly bbox: NormalizedBbox
+  readonly landmarks?: readonly [number, number][] | null
+  readonly detectorModelId?: string
+  readonly detectorVersion?: string
+  readonly modelId?: string
+  readonly modelCommit?: string
+  readonly modelManifestSha256?: string
+  readonly preprocessingVersion?: string
+  readonly confidence: number
+  readonly qualityScore: number | null
+  readonly vector: Float32Array
+}
+
+export interface WorkerAnalyzeRequest {
+  readonly filePath: string
+  readonly expectedByteSize: number
+  readonly expectedMtimeMs: number | null
+  readonly expectedSha256: string | null
+  readonly approvedRoots: readonly string[]
+  readonly yunetPath: string | null
+  readonly sfacePath: string | null
+  readonly rtdetrPath: string | null
+  readonly dinov2Path: string | null
+  readonly executionProvider: 'auto' | 'dml' | 'cpu'
+  readonly manualBox?: {
+    readonly subjectKind: 'human_face' | 'pet'
+    readonly species: string
+    readonly bbox: NormalizedBbox
+  } | null
+}
+
+export interface WorkerAnalyzeResult {
+  readonly status: 'ok' | 'unsupported' | 'error'
+  readonly executionProviderUsed: string | null
+  readonly computedSha256?: string | null
+  readonly subjects: readonly WorkerDetectedSubject[]
+  readonly errorCode?: string
+  readonly errorMessage?: string
+}

@@ -49,6 +49,19 @@ function defaultSpeciesForKind(kind: IdentityKind): string {
   return kind === 'person' ? 'human' : 'dog'
 }
 
+function computeBboxIoU(a: NormalizedBbox, b: NormalizedBbox): number {
+  const x1 = Math.max(a.x, b.x)
+  const y1 = Math.max(a.y, b.y)
+  const x2 = Math.min(a.x + a.w, b.x + b.w)
+  const y2 = Math.min(a.y + a.h, b.y + b.h)
+  const interW = Math.max(0, x2 - x1)
+  const interH = Math.max(0, y2 - y1)
+  const interArea = interW * interH
+  if (interArea <= 0) return 0
+  const unionArea = a.w * a.h + b.w * b.h - interArea
+  return unionArea > 0 ? interArea / unionArea : 0
+}
+
 interface RawIdentityRow {
   id: string
   kind: string
@@ -810,6 +823,47 @@ export class IdentityRepository {
       )
       .all(fileLocationId) as unknown as RawObservationRow[]
     return rows.map((r) => this.mapObservationRow(r))
+  }
+
+  public getAllIdentityMatchingMetadata(): readonly {
+    readonly id: string
+    readonly kind: IdentityKind
+    readonly isNamed: boolean
+    readonly isHidden: boolean
+    readonly isIgnoredUnknown: boolean
+    readonly recognitionEnabled: boolean
+    readonly birthday: BirthdaySpec
+  }[] {
+    const rows = this.db
+      .prepare(
+        `SELECT id, kind, is_named, is_hidden, is_ignored_unknown, recognition_enabled,
+                birth_precision, birth_date_iso, birth_year, birth_window_days
+         FROM identities
+         WHERE merged_into_identity_id IS NULL
+         ORDER BY created_at_ms ASC, id ASC;`
+      )
+      .all() as Array<Record<string, unknown>>
+
+    return rows.map((r) => ({
+      id: String(r.id),
+      kind: r.kind as IdentityKind,
+      isNamed: Number(r.is_named ?? 0) === 1,
+      isHidden: Number(r.is_hidden ?? 0) === 1,
+      isIgnoredUnknown: Number(r.is_ignored_unknown ?? 0) === 1,
+      recognitionEnabled: Number(r.recognition_enabled ?? 1) === 1,
+      birthday: {
+        precision: (r.birth_precision as BirthdaySpec['precision']) ?? 'unknown',
+        isoDate:
+          r.birth_date_iso !== null && r.birth_date_iso !== undefined
+            ? String(r.birth_date_iso)
+            : null,
+        year: r.birth_year !== null && r.birth_year !== undefined ? Number(r.birth_year) : null,
+        windowDays:
+          r.birth_window_days !== null && r.birth_window_days !== undefined
+            ? Number(r.birth_window_days)
+            : null
+      }
+    }))
   }
 
   public getRejectedIdentityIds(observationId: string): readonly string[] {
@@ -2039,16 +2093,55 @@ export class IdentityRepository {
     const sha = params.contentSha256 ? params.contentSha256.toLowerCase() : null
 
     this.runInTransaction(() => {
-      // Deactivate old unconfirmed auto-detected observations for this file when re-analyzing
-      this.db
+      // Deactivate old unconfirmed auto-detected observations only for the analyzed modality
+      const modalitiesToReset: ('human_face' | 'pet')[] = []
+      if (params.humanModelVersion !== null) modalitiesToReset.push('human_face')
+      if (params.petModelVersion !== null) modalitiesToReset.push('pet')
+
+      if (modalitiesToReset.length > 0) {
+        const placeholders = modalitiesToReset.map(() => '?').join(', ')
+        this.db
+          .prepare(
+            `UPDATE identity_observations
+             SET is_active = 0, updated_at_ms = ?
+             WHERE file_location_id = ?
+               AND detection_source = 'auto_detector'
+               AND assignment_state != 'confirmed'
+               AND is_active = 1
+               AND subject_kind IN (${placeholders});`
+          )
+          .run(now, params.fileLocationId, ...modalitiesToReset)
+      }
+
+      const existingConfirmed = this.db
         .prepare(
-          `UPDATE identity_observations
-           SET is_active = 0, updated_at_ms = ?
-           WHERE file_location_id = ? AND detection_source = 'auto_detector' AND assignment_state != 'confirmed' AND is_active = 1;`
+          `SELECT subject_kind, bbox_x, bbox_y, bbox_w, bbox_h
+           FROM identity_observations
+           WHERE file_location_id = ? AND is_active = 1 AND assignment_state = 'confirmed';`
         )
-        .run(now, params.fileLocationId)
+        .all(params.fileLocationId) as Array<{
+        subject_kind: string
+        bbox_x: number
+        bbox_y: number
+        bbox_w: number
+        bbox_h: number
+      }>
 
       for (const obs of params.observations) {
+        const overlapsConfirmed = existingConfirmed.some(
+          (c) =>
+            c.subject_kind === obs.subjectKind &&
+            computeBboxIoU(obs.bbox, {
+              x: Number(c.bbox_x),
+              y: Number(c.bbox_y),
+              w: Number(c.bbox_w),
+              h: Number(c.bbox_h)
+            }) >= 0.45
+        )
+        if (overlapsConfirmed) {
+          continue
+        }
+
         const obsId = randomUUID()
         createdIds.push(obsId)
         this.db
@@ -2103,6 +2196,15 @@ export class IdentityRepository {
         }
       }
 
+      const activeRow = this.db
+        .prepare(
+          'SELECT COUNT(*) AS cnt FROM identity_observations WHERE file_location_id = ? AND is_active = 1;'
+        )
+        .get(params.fileLocationId) as { cnt: number }
+      const activeCount = Number(activeRow?.cnt ?? 0)
+      const effectiveStatus =
+        params.status === 'no_subjects' && activeCount > 0 ? 'analyzed' : params.status
+
       this.db
         .prepare(
           `INSERT INTO identity_photo_coverage (
@@ -2129,8 +2231,8 @@ export class IdentityRepository {
           params.contentRevision,
           params.humanModelVersion,
           params.petModelVersion,
-          params.status,
-          params.observations.length,
+          effectiveStatus,
+          activeCount,
           params.errorCode ?? null,
           params.errorMessage ?? null,
           now

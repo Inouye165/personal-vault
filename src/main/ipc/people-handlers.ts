@@ -45,7 +45,10 @@ export interface PeopleModelManagerLike {
 
 export interface PeopleRecognitionCoordinatorLike {
   getProgress: () => unknown
-  start: (req: unknown) => Promise<unknown>
+  start: (req?: {
+    readonly scopeMode?: 'all' | 'human' | 'pet' | 'incremental'
+    readonly preferGpu?: boolean
+  }) => Promise<unknown>
   pause: () => Promise<unknown>
   resume: () => Promise<unknown>
   cancel: () => Promise<unknown>
@@ -441,7 +444,7 @@ export function registerPeopleIpcHandlers(deps: RegisterPeopleIpcDeps): void {
         state: 'unprovisioned',
         humanReady: false,
         petReady: false,
-        totalBytes: 164906400,
+        totalBytes: 172906400,
         downloadedBytes: 0,
         installDir: null,
         executionProvider: 'auto',
@@ -490,7 +493,7 @@ export function registerPeopleIpcHandlers(deps: RegisterPeopleIpcDeps): void {
       state: 'unprovisioned',
       humanReady: false,
       petReady: false,
-      totalBytes: 164906400,
+      totalBytes: 172906400,
       downloadedBytes: 0,
       installDir: null,
       executionProvider: 'auto',

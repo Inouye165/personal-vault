@@ -148,15 +148,10 @@ export function computeSimilarityTransform2x3(
     return [1, 0, 0, 0, 1, 0]
   }
 
-  const detA = a00 * a11 - a01 * a10
-  const dSign: [number, number] = [1, detA < 0 ? -1 : 1]
   const { U, s, Vt } = svd2x2(a00, a01, a10, a11)
-
   const detU = U[0][0] * U[1][1] - U[0][1] * U[1][0]
   const detVt = Vt[0][0] * Vt[1][1] - Vt[0][1] * Vt[1][0]
-  if (detU * detVt < 0 && detA >= 0) {
-    dSign[1] = -dSign[1]
-  }
+  const dSign: [number, number] = [1, detU * detVt < 0 ? -1 : 1]
 
   const r00 = U[0][0] * dSign[0] * Vt[0][0] + U[0][1] * dSign[1] * Vt[1][0]
   const r01 = U[0][0] * dSign[0] * Vt[0][1] + U[0][1] * dSign[1] * Vt[1][1]
