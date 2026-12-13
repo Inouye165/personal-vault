@@ -6,7 +6,7 @@ Personal Vault checks its configured update feed at startup. **Check for updates
 
 Every merge (push) to `main` triggers [`.github/workflows/release-windows.yml`](../.github/workflows/release-windows.yml) on `windows-latest`:
 
-1. Installs dependencies (`npm ci`), verifies the pinned Microsoft-signed `vc_redist.x64.exe` (`npm run fetch:vcredist`), and runs `npm run build`, `npm run typecheck`, `npm run lint`, and the offline Vitest suite (excluding the two tests that depend on gitignored local CLIP `.model-cache` weights).
+1. Installs dependencies (`npm ci`), verifies the pinned Microsoft-signed `vc_redist.x64.exe` (`npm run fetch:vcredist`), and runs `npm run build`, `npm run typecheck`, `npm run lint`, and the release pipeline/audit tests (`release-pipeline.test.ts`, `release-audit.test.ts`). Full-suite CI gating is deferred while `windows-latest` `RUNNER~1` short-path and shared-VM timing quirks are fixed in a follow-up.
 2. Computes the next strictly increasing SemVer tag (`v0.1.1`, `v0.1.2`, ...) via `scripts/compute-release-version.mjs` from existing tags/releases and `package.json`. Manual `workflow_dispatch` also accepts an optional explicit `version` override.
 3. Builds an RC bundle configured for public GitHub Releases (`--feed-provider=github`, `private: false` by default so installed apps do not need a `GH_TOKEN`) via `scripts/build-release.mjs` and fails closed if `app-update.yml` contains any embedded credentials.
 4. Verifies `latest.yml`, `.exe`, `.exe.blockmap`, `SHA256SUMS.txt`, and `build-manifest.json` via `npm run verify:release-bundle`.
