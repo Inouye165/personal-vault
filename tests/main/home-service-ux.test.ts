@@ -104,12 +104,16 @@ describe('HomeService consumer UX refinements', () => {
     const photo1 = catalog.getFileLocationById(id1)!
     const disc1 = catalog
       .getRawDb()
-      .prepare('SELECT id, byte_size, filesystem_mtime_ms FROM discovery_observations WHERE file_location_id = ?')
+      .prepare(
+        'SELECT id, byte_size, filesystem_mtime_ms FROM discovery_observations WHERE file_location_id = ?'
+      )
       .get(id1) as { id: number; byte_size: number; filesystem_mtime_ms: number | null }
     const photo2 = catalog.getFileLocationById(id2)!
     const disc2 = catalog
       .getRawDb()
-      .prepare('SELECT id, byte_size, filesystem_mtime_ms FROM discovery_observations WHERE file_location_id = ?')
+      .prepare(
+        'SELECT id, byte_size, filesystem_mtime_ms FROM discovery_observations WHERE file_location_id = ?'
+      )
       .get(id2) as { id: number; byte_size: number; filesystem_mtime_ms: number | null }
     catalog.addCollectionMember({
       collectionId: col.id,

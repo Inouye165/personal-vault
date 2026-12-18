@@ -374,7 +374,7 @@ describe('Photos Onboarding UX — Add photos & Enable photo search', () => {
     // Metadata search bar is usable immediately while technical missing-model banner is absent
     expect(screen.getByRole('search')).toBeInTheDocument()
     expect(
-      screen.getByPlaceholderText(/search photos by description, place, date/i)
+      screen.getByPlaceholderText(/search photos by (?:description|filename), place, date/i)
     ).toBeInTheDocument()
     expect(screen.queryByTestId('search-model-missing-notice')).not.toBeInTheDocument()
     expect(screen.queryByTestId('enable-photo-search-btn')).not.toBeInTheDocument()
@@ -382,7 +382,7 @@ describe('Photos Onboarding UX — Add photos & Enable photo search', () => {
     // One Turn on photo search panel explains the one-time download before it starts
     const panel = screen.getByTestId('turn-on-photo-search-panel')
     expect(panel).toHaveTextContent(/turn on photo search/i)
-    expect(panel).toHaveTextContent(/one-time ~149 mib download/i)
+    expect(panel).toHaveTextContent(/one-time download of about 149 MB/i)
     expect(harness.api.downloadSemanticModel).not.toHaveBeenCalled()
 
     // Browsing photos stays usable while setup panel is visible

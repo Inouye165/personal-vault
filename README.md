@@ -16,7 +16,7 @@ Personal Vault guarantees strict source file preservation: discovered originals 
 
 ## Setup & Installation
 
-For the Windows desktop setup guide, see the [Windows user guide](docs/windows-user-guide.md). For performance verification, see the [Stage 8C-2 benchmark](docs/stage-8c2-windows-baseline.md). For the candidate real-library trial checklist, see the [Stage 8D trial checklist](docs/stage-8d-trial-checklist.md).
+For the Windows desktop setup guide, see the [Windows user guide](docs/windows-user-guide.md). For consumer usability standards, see [Consumer Experience Guidelines](docs/consumer-experience-guidelines.md). For performance verification, see the [Stage 8C-2 benchmark](docs/stage-8c2-windows-baseline.md). For the candidate real-library trial checklist, see the [Stage 8D trial checklist](docs/stage-8d-trial-checklist.md).
 
 Clone or open the repository at its checkout root (e.g., `D:\workspace\personal-vault`), then install dependencies:
 

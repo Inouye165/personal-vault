@@ -90,10 +90,10 @@ describe('Stage 6D: PhotosSearchBar UI Component', () => {
 
     expect(screen.getByTestId('turn-on-photo-search-panel')).toBeInTheDocument()
     expect(screen.getByText(/turn on photo search/i)).toBeInTheDocument()
-    expect(screen.getByText(/one-time ~149 mib download/i)).toBeInTheDocument()
+    expect(screen.getByText(/one-time download of about 149 MB/i)).toBeInTheDocument()
     expect(screen.getByRole('search')).toBeInTheDocument()
     expect(
-      screen.getByPlaceholderText(/search photos by description, place, date/i)
+      screen.getByPlaceholderText(/search photos by (?:description|filename), place, date/i)
     ).toBeInTheDocument()
     expect(screen.queryByTestId('search-model-missing-notice')).not.toBeInTheDocument()
 

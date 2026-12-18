@@ -39,7 +39,11 @@ function makeItem(id: number, name: string, mediaKind: 'photo' | 'video' = 'phot
 
 describe('Redesigned Home components', () => {
   it('renders one unified Your photos grid with no duplicate Recently added section or unknown capture date label', () => {
-    const items = [makeItem(1, 'dog.jpg'), makeItem(2, 'beach.jpg'), makeItem(3, 'clip.mp4', 'video')]
+    const items = [
+      makeItem(1, 'dog.jpg'),
+      makeItem(2, 'beach.jpg'),
+      makeItem(3, 'clip.mp4', 'video')
+    ]
     render(
       <HomeRecentMediaGrid
         recentMedia={{
@@ -58,7 +62,7 @@ describe('Redesigned Home components', () => {
       />
     )
 
-    expect(screen.getByRole('heading', { name: 'Your photos' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Your photos & videos' })).toBeInTheDocument()
     expect(screen.queryByRole('heading', { name: 'Recently added' })).not.toBeInTheDocument()
     expect(screen.queryByText(/unknown capture date/i)).not.toBeInTheDocument()
     expect(screen.getByTestId('video-thumbnail-3')).toBeInTheDocument()

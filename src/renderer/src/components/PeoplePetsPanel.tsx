@@ -873,13 +873,19 @@ export function PeoplePetsPanel({
               {!showStartNaming && sourceCount > 0 && recognitionProgress?.status !== 'running' && (
                 <button
                   type="button"
-                  className="btn btn-primary btn-sm"
+                  className={
+                    identities.length > 0 ? 'btn btn-secondary btn-sm' : 'btn btn-primary btn-sm'
+                  }
                   data-testid="people-scan-photos-btn"
                   onClick={() => void handleGetStarted()}
                 >
                   <Sparkles size={14} aria-hidden="true" />
                   <span>
-                    {modelStatus?.state === 'ready' ? 'Look for people & pets' : 'Get started'}
+                    {identities.length > 0
+                      ? 'Find more people & pets'
+                      : modelStatus?.state === 'ready'
+                        ? 'Look for people & pets'
+                        : 'Get started'}
                   </span>
                 </button>
               )}

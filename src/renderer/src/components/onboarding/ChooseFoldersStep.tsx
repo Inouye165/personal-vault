@@ -134,7 +134,7 @@ export function ChooseFoldersStep({
           <div className="onboarding-test-helper-actions">
             <button
               type="button"
-              className="btn btn-primary btn-sm"
+              className="btn btn-secondary btn-sm"
               data-testid="onboarding-use-sample-folder-btn"
               onClick={() => void handleUseSampleFolder()}
             >

@@ -127,6 +127,7 @@ export function HomeRecentMediaGrid({
   })()
 
   const displayItems = items && items.length > 0 ? items : fallbackMerged
+  const hasVideos = displayItems.some((it) => it.mediaKind === 'video')
   const showSortToggle = Boolean(onChangeSort && (hasReliableDates || datedItems.length > 0))
 
   return (
@@ -138,7 +139,7 @@ export function HomeRecentMediaGrid({
       <div className="home-section-header">
         <div className="home-section-title-group">
           <h2 className="home-section-heading" id="home-recent-media-heading">
-            Your photos
+            {hasVideos ? 'Your photos & videos' : 'Your photos'}
           </h2>
         </div>
 

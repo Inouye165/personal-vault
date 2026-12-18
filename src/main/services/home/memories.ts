@@ -286,7 +286,7 @@ function summarizeMatchingPhotos(
       ${joinSql}
       WHERE ${whereSql}
       ORDER BY ${orderSql}
-      LIMIT 32;
+      LIMIT 128;
     `
     )
     .all(...params) as Array<{ id: number }>

@@ -2,6 +2,8 @@
 
 This roadmap documents the staged implementation plan for Personal Vault (`personal-vault`).
 
+> **Stage 4C (Consumer Experience & Usability Redesign)** completed on `feat/people-and-pets` (PR `#30`): guided 5-step onboarding, full-width Home redesign with real video thumbnails, `Albums` UI rename, 6-category Settings, unified 8-state feature status & plain-language error recovery, app-internal discovery exclusions, safe TEST MODE sample/external import, permanent UX standards (`AGENTS.md`, `docs/consumer-experience-guidelines.md`), independent UX & engineering reviews completed and remediated, awaiting Ron's hands-on desktop trial before merge. Stage 5 recognition remains deferred.
+
 ---
 
 ## Stage 1: Engineering Foundation and Desktop Shell

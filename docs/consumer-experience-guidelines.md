@@ -24,15 +24,15 @@ Every screen should make seven questions immediately answerable:
 
 Use everyday phrasing throughout ordinary views. Keep technical terminology in **Settings → Advanced** or collapsed **Details** disclosures.
 
-| Ordinary label | Technical equivalent (Advanced/Details only) |
-| --- | --- |
-| Find photos by description | CLIP, semantic index, embeddings, vector search |
-| Recognize people and pets | YuNet, SFace, RT-DETR, DINOv2, inference provider |
-| Search inside documents | BGE, document embeddings, chunk ranking |
-| Read text in scanned documents | OCR, Tesseract, traineddata |
-| Albums | Collections (database/IPC term retained internally) |
-| Search files | Model files / weights |
-| Prepare library | Indexing / worker pool |
+| Ordinary label                 | Technical equivalent (Advanced/Details only)        |
+| ------------------------------ | --------------------------------------------------- |
+| Find photos by description     | CLIP, semantic index, embeddings, vector search     |
+| Recognize people and pets      | YuNet, SFace, RT-DETR, DINOv2, inference provider   |
+| Search inside documents        | BGE, document embeddings, chunk ranking             |
+| Read text in scanned documents | OCR, Tesseract, traineddata                         |
+| Albums                         | Collections (database/IPC term retained internally) |
+| Search files                   | Model files / weights                               |
+| Prepare library                | Indexing / worker pool                              |
 
 Always use correct singular and plural wording via the shared `formatCount` helper (e.g., `1 video`, `2 videos`, `1 photo`, `2 photos`, `1 document`, `1 item`).
 

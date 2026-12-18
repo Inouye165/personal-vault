@@ -524,6 +524,7 @@ export class HomeService {
         `
         SELECT COUNT(*) as cnt
         FROM file_locations f
+        JOIN discovery_observations d ON d.file_location_id = f.id AND d.is_current = 1
         LEFT JOIN photo_user_date_annotations uda ON uda.file_location_id = f.id
         ${buildHomeTechMetaJoin('tm', 'f.id')}
         WHERE f.category = 'photo'

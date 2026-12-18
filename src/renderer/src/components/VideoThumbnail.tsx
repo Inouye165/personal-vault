@@ -5,17 +5,29 @@ import { formatMediaDuration } from './MediaViewerModal'
 const MAX_CACHE_ENTRIES = 120
 const MAX_CONCURRENT_EXTRACTIONS = 2
 const EXTRACTION_TIMEOUT_MS = 8000
+const FAILURE_TTL_MS = 60_000
 
 const frameCache = new Map<number, string>()
-const failedIds = new Set<number>()
-const queue: Array<() => Promise<void>> = []
+const failedAtMs = new Map<number, number>()
+const inFlightRequests = new Map<number, Promise<string | null>>()
+const subscriberCounts = new Map<number, number>()
+const queue: Array<{ readonly locationId: number; readonly run: () => Promise<void> }> = []
 let activeCount = 0
+
+function touchCache(locationId: number): string | null {
+  const existing = frameCache.get(locationId)
+  if (!existing) return null
+  frameCache.delete(locationId)
+  frameCache.set(locationId, existing)
+  return existing
+}
 
 function rememberFrame(locationId: number, dataUrl: string): void {
   if (frameCache.has(locationId)) {
     frameCache.delete(locationId)
   }
   frameCache.set(locationId, dataUrl)
+  failedAtMs.delete(locationId)
   while (frameCache.size > MAX_CACHE_ENTRIES) {
     const oldest = frameCache.keys().next().value
     if (oldest === undefined) break
@@ -23,11 +35,25 @@ function rememberFrame(locationId: number, dataUrl: string): void {
   }
 }
 
+function isRecentlyFailed(locationId: number): boolean {
+  const ts = failedAtMs.get(locationId)
+  if (ts === undefined) return false
+  if (Date.now() - ts >= FAILURE_TTL_MS) {
+    failedAtMs.delete(locationId)
+    return false
+  }
+  return true
+}
+
 function drainQueue(): void {
   while (activeCount < MAX_CONCURRENT_EXTRACTIONS && queue.length > 0) {
-    const task = queue.shift()!
+    const item = queue.shift()!
+    if ((subscriberCounts.get(item.locationId) ?? 0) <= 0) {
+      inFlightRequests.delete(item.locationId)
+      continue
+    }
     activeCount++
-    void task().finally(() => {
+    void item.run().finally(() => {
       activeCount--
       drainQueue()
     })
@@ -44,24 +70,36 @@ function canCaptureVideoFrame(): boolean {
   }
 }
 
-async function extractVideoPosterDataUrl(locationId: number): Promise<string | null> {
-  if (frameCache.has(locationId)) return frameCache.get(locationId)!
-  if (failedIds.has(locationId)) return null
+function extractVideoPosterDataUrl(locationId: number): Promise<string | null> {
+  const cached = touchCache(locationId)
+  if (cached) return Promise.resolve(cached)
+  if (isRecentlyFailed(locationId)) return Promise.resolve(null)
+  const existingInFlight = inFlightRequests.get(locationId)
+  if (existingInFlight) return existingInFlight
+
   if (
     typeof window === 'undefined' ||
     typeof document === 'undefined' ||
     typeof window.api?.prepareVideoPlayback !== 'function' ||
     !canCaptureVideoFrame()
   ) {
-    return null
+    return Promise.resolve(null)
   }
 
-  return new Promise<string | null>((resolve) => {
-    const job = async () => {
-      if (frameCache.has(locationId)) {
-        resolve(frameCache.get(locationId)!)
+  const promise = new Promise<string | null>((resolve) => {
+    const run = async () => {
+      const hit = touchCache(locationId)
+      if (hit) {
+        inFlightRequests.delete(locationId)
+        resolve(hit)
         return
       }
+      if (isRecentlyFailed(locationId) || (subscriberCounts.get(locationId) ?? 0) <= 0) {
+        inFlightRequests.delete(locationId)
+        resolve(null)
+        return
+      }
+
       let token: string | null = null
       let video: HTMLVideoElement | null = null
       let timer: ReturnType<typeof setTimeout> | null = null
@@ -76,7 +114,7 @@ async function extractVideoPosterDataUrl(locationId: number): Promise<string | n
           try {
             video.load()
           } catch {
-            // ignore jsdom/unimplemented load
+            // ignore unimplemented load in test environments
           }
           video = null
         }
@@ -86,8 +124,9 @@ async function extractVideoPosterDataUrl(locationId: number): Promise<string | n
         if (url) {
           rememberFrame(locationId, url)
         } else {
-          failedIds.add(locationId)
+          failedAtMs.set(locationId, Date.now())
         }
+        inFlightRequests.delete(locationId)
         resolve(url)
       }
 
@@ -162,9 +201,12 @@ async function extractVideoPosterDataUrl(locationId: number): Promise<string | n
       }
     }
 
-    queue.push(job)
+    queue.push({ locationId, run })
     drainQueue()
   })
+
+  inFlightRequests.set(locationId, promise)
+  return promise
 }
 
 export interface VideoThumbnailProps {
@@ -180,18 +222,26 @@ export function VideoThumbnail({
   durationMs = null,
   className = ''
 }: VideoThumbnailProps): ReactElement {
-  const [posterUrl, setPosterUrl] = useState<string | null>(
-    () => frameCache.get(locationId) ?? null
-  )
+  const [posterUrl, setPosterUrl] = useState<string | null>(() => touchCache(locationId))
   const durationLabel = formatMediaDuration(durationMs)
 
   useEffect(() => {
-    if (frameCache.has(locationId)) {
-      const cached = frameCache.get(locationId)!
-      queueMicrotask(() => setPosterUrl(cached))
-      return
-    }
+    const cached = touchCache(locationId)
     let cancelled = false
+    if (cached) {
+      queueMicrotask(() => {
+        if (!cancelled) setPosterUrl(cached)
+      })
+      return () => {
+        cancelled = true
+      }
+    }
+
+    queueMicrotask(() => {
+      if (!cancelled) setPosterUrl(null)
+    })
+
+    subscriberCounts.set(locationId, (subscriberCounts.get(locationId) ?? 0) + 1)
     void extractVideoPosterDataUrl(locationId).then((url) => {
       if (!cancelled && url) {
         setPosterUrl(url)
@@ -199,6 +249,9 @@ export function VideoThumbnail({
     })
     return () => {
       cancelled = true
+      const next = (subscriberCounts.get(locationId) ?? 1) - 1
+      if (next <= 0) subscriberCounts.delete(locationId)
+      else subscriberCounts.set(locationId, next)
     }
   }, [locationId])
 

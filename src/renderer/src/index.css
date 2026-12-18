@@ -4724,7 +4724,7 @@ select:focus-visible {
 
 .documents-list.documents-list--gallery {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 11rem), 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 13rem), 1fr));
   gap: 0.875rem;
 }
 
@@ -4746,7 +4746,11 @@ select:focus-visible {
 
 .documents-list--gallery .documents-row-title,
 .documents-detail-header h3 {
-  overflow-wrap: break-word;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
 }
 
 .documents-row-caption {
@@ -7828,6 +7832,7 @@ select:focus-visible {
   width: 100%;
   height: 100%;
   object-fit: cover;
+  object-position: center 20%;
   display: block;
 }
 

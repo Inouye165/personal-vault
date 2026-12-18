@@ -32,8 +32,7 @@ export function SetupCompleteStep({
   )
   const failedFeatures = featureReadiness.featureList.filter(
     (f) =>
-      f.enabled &&
-      (f.status === 'failed_action_required' || f.status === 'temporarily_unavailable')
+      f.enabled && (f.status === 'failed_action_required' || f.status === 'temporarily_unavailable')
   )
 
   return (
@@ -63,15 +62,19 @@ export function SetupCompleteStep({
               {joinReadableList(failedFeatures.map((f) => f.shortLabel))}{' '}
               {failedFeatures.length === 1 ? "isn't" : "aren't"} available yet.
             </span>
-            <button
-              type="button"
-              className="onboarding-inline-retry"
-              onClick={onRetryFailed}
-            >
+            <button type="button" className="onboarding-inline-retry" onClick={onRetryFailed}>
               Try again
             </button>
           </div>
         </div>
+      )}
+
+      {activeFeatures.length === 0 && failedFeatures.length === 0 && (
+        <p className="onboarding-microcopy" style={{ textAlign: 'center' }}>
+          {featureReadiness.featureList.some((f) => f.enabled)
+            ? 'Your optional smart search helpers are ready to use.'
+            : 'Optional smart search helpers were skipped — you can turn them on anytime in Settings.'}
+        </p>
       )}
 
       <p className="onboarding-reassurance">

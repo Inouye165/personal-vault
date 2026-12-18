@@ -291,7 +291,7 @@
 
 .home-person-tile {
   flex: 0 0 auto;
-  width: 96px;
+  width: 112px;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -341,10 +341,14 @@
 .home-person-name {
   font-size: 0.86rem;
   font-weight: 500;
-  max-width: 92px;
+  max-width: 108px;
+  line-height: 1.25;
+  text-align: center;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
 }
 
 .home-person-count {
@@ -883,7 +887,8 @@
 
 @media (max-width: 1080px) {
   .home-search-form {
-    flex: 1 1 260px;
+    flex: 0 0 auto;
+    width: 100%;
     min-width: 0;
   }
 

@@ -216,7 +216,13 @@ function collectSupportedFilesReadOnly(canonicalRoot: string): {
           skippedCount++
           continue
         }
-        const st = statSync(realFile)
+        let st: ReturnType<typeof statSync>
+        try {
+          st = statSync(realFile)
+        } catch {
+          skippedCount++
+          continue
+        }
         if (supported.length + 1 > MAX_EXTERNAL_IMPORT_FILES) {
           return {
             supported,
@@ -327,12 +333,35 @@ export async function copyExternalTestFolder(
 
   const userTestBase = join(options.testModeConfig.rootDir, 'sources', 'user-test-files')
   mkdirSync(userTestBase, { recursive: true })
+  const canonicalRoot = realpathSync.native(options.testModeConfig.rootDir)
+  const canonicalBase = realpathSync.native(userTestBase)
+  if (!isSameOrInside(canonicalBase, canonicalRoot)) {
+    return {
+      success: false,
+      destinationDir: null,
+      copiedCount: 0,
+      skippedCount: 0,
+      verifiedHashesCount: 0,
+      error: 'Test destination folder escapes the isolated test environment.'
+    }
+  }
   const baseName = sanitizeFolderName(basename(check.canonicalDir))
-  let destDir = join(userTestBase, baseName)
+  let destDir = join(canonicalBase, baseName)
   if (existsSync(destDir)) {
-    destDir = join(userTestBase, `${baseName}-${Date.now()}`)
+    destDir = join(canonicalBase, `${baseName}-${Date.now()}`)
   }
   mkdirSync(destDir, { recursive: true })
+  const canonicalDest = realpathSync.native(destDir)
+  if (!isSameOrInside(canonicalDest, canonicalRoot)) {
+    return {
+      success: false,
+      destinationDir: null,
+      copiedCount: 0,
+      skippedCount: 0,
+      verifiedHashesCount: 0,
+      error: 'Test copy folder escapes the isolated test environment.'
+    }
+  }
 
   let copiedCount = 0
   let verifiedHashesCount = 0

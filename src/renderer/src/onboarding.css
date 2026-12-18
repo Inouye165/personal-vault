@@ -380,6 +380,40 @@
   height: 10px;
   border-radius: 999px;
   overflow: hidden;
+  appearance: none;
+  -webkit-appearance: none;
+  background: var(--border-color);
+  border: none;
+}
+
+.onboarding-progress-bar::-webkit-progress-bar {
+  background: var(--border-color);
+  border-radius: 999px;
+}
+
+.onboarding-progress-bar::-webkit-progress-value {
+  background: var(--accent-primary);
+  border-radius: 999px;
+}
+
+.onboarding-progress-bar:indeterminate {
+  background: linear-gradient(
+    90deg,
+    var(--border-color) 0%,
+    var(--accent-primary) 50%,
+    var(--border-color) 100%
+  );
+  background-size: 200% 100%;
+  animation: pv-indeterminate-sweep 1.4s ease-in-out infinite;
+}
+
+@keyframes pv-indeterminate-sweep {
+  0% {
+    background-position: 100% 0;
+  }
+  100% {
+    background-position: -100% 0;
+  }
 }
 
 .onboarding-checklist,

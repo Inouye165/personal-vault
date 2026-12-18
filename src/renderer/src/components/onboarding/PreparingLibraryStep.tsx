@@ -47,7 +47,9 @@ export function PreparingLibraryStep({
   const isPaused = scanJob?.status === 'paused' || scanJob?.status === 'interrupted'
   const isScanComplete = scanJob?.status === 'completed'
   const isScanFailed = scanJob?.status === 'failed' || scanJob?.status === 'cancelled'
-  const hasKnownTotal = Boolean(scanJob && scanJob.totalFilesToHash > 0 && scanJob.phase === 'hashing')
+  const hasKnownTotal = Boolean(
+    scanJob && scanJob.totalFilesToHash > 0 && scanJob.phase === 'hashing'
+  )
   const percent =
     hasKnownTotal && scanJob
       ? Math.min(100, Math.round((scanJob.hashedCount / scanJob.totalFilesToHash) * 100))
@@ -132,19 +134,23 @@ export function PreparingLibraryStep({
               <span>{formatCount(counts.documents, 'document')} found</span>
             </li>
           )}
-          {counts.photos === 0 && counts.videos === 0 && counts.documents === 0 && totalFound > 0 && (
-            <li>
-              <CheckCircle2 size={16} className="onboarding-ok-icon" aria-hidden="true" />
-              <span>{formatCount(totalFound, 'file')} found</span>
-            </li>
-          )}
+          {counts.photos === 0 &&
+            counts.videos === 0 &&
+            counts.documents === 0 &&
+            totalFound > 0 && (
+              <li>
+                <CheckCircle2 size={16} className="onboarding-ok-icon" aria-hidden="true" />
+                <span>{formatCount(totalFound, 'file')} found</span>
+              </li>
+            )}
         </ul>
 
         {activeFeatureRows.length > 0 && (
           <ul className="onboarding-feature-progress-list" aria-label="Optional feature progress">
             {activeFeatureRows.map((feat) => {
               const isWorking = feat.status === 'downloading' || feat.status === 'preparing'
-              const isReady = feat.status === 'available' || feat.status === 'completed_with_skipped'
+              const isReady =
+                feat.status === 'available' || feat.status === 'completed_with_skipped'
               const isFailed =
                 feat.status === 'failed_action_required' ||
                 feat.status === 'temporarily_unavailable'
@@ -164,7 +170,8 @@ export function PreparingLibraryStep({
                       ? `${feat.shortLabel} is ready`
                       : isFailed
                         ? `${feat.shortLabel} isn't ready yet — you can retry later`
-                        : (feat.progressLabel ?? `Waiting to prepare ${feat.shortLabel.toLowerCase()}…`)}
+                        : (feat.progressLabel ??
+                          `Waiting to prepare ${feat.shortLabel.toLowerCase()}…`)}
                   </span>
                 </li>
               )
@@ -200,12 +207,22 @@ export function PreparingLibraryStep({
           className="btn btn-primary"
           data-testid="onboarding-start-browsing-btn"
           disabled={!canStartBrowsing && !isScanComplete}
+          title={
+            !canStartBrowsing && !isScanComplete
+              ? 'Available as soon as the first files are found'
+              : undefined
+          }
           onClick={onStartBrowsing}
         >
           <span>Start browsing</span>
           <ArrowRight size={16} aria-hidden="true" />
         </button>
       </div>
+      {!canStartBrowsing && !isScanComplete && !isScanFailed && (
+        <p className="onboarding-microcopy" style={{ textAlign: 'right', marginTop: '-6px' }}>
+          You can start browsing as soon as the first files are found.
+        </p>
+      )}
     </div>
   )
 }

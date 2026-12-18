@@ -418,10 +418,27 @@ export function registerIpcHandlers({
         roots.push(join(homeDir, sub))
       }
     }
+    if (typeof app?.getPath === 'function') {
+      for (const name of ['pictures', 'documents', 'videos', 'desktop', 'downloads'] as const) {
+        try {
+          const p = app.getPath(name)
+          if (p) roots.push(p)
+        } catch {
+          // ignore unavailable known folder
+        }
+      }
+    }
+    for (const envVar of [
+      process.env.OneDrive,
+      process.env.OneDriveCommercial,
+      process.env.OneDriveConsumer
+    ]) {
+      if (envVar) roots.push(envVar)
+    }
     if (process.env.LOCALAPPDATA) {
       roots.push(join(process.env.LOCALAPPDATA, 'Programs', 'Personal Vault'))
     }
-    return roots
+    return Array.from(new Set(roots))
   }
 
   handle(IPC_CHANNELS.APP_GET_INFO, (): AppInfo => {
@@ -2843,6 +2860,14 @@ export function registerIpcHandlers({
         error: 'Library catalog is unavailable.'
       })
     }
+    const activeScan = coordinator?.getActiveJob()
+    if (activeScan && (activeScan.status === 'running' || activeScan.status === 'paused')) {
+      return RemoveSourceResponseSchema.parse({
+        success: false,
+        removedSourceId: null,
+        error: 'Wait for the current folder scan to finish or cancel it before removing a folder.'
+      })
+    }
     try {
       const removed = catalog.removeSource(parsed.data.sourceId)
       return RemoveSourceResponseSchema.parse({
@@ -2991,6 +3016,14 @@ export function registerIpcHandlers({
         })
       }
       const sourcesDir = join(testModeConfig.rootDir, 'sources')
+      try {
+        testModeConfig.assertPathAllowed(sourcesDir, 'open test sources folder')
+      } catch (err) {
+        return TestModeOpenSourcesResponseSchema.parse({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Test sources folder is unavailable.'
+        })
+      }
       const openErr = await shell.openPath(sourcesDir)
       if (openErr) {
         return TestModeOpenSourcesResponseSchema.parse({ ok: false, error: openErr })

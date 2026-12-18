@@ -38,7 +38,8 @@ export function summarizeConsolidatedFeatureIssue(
     message = `${first.shortLabel} isn't available yet. ${first.error?.userMessage ?? ''}`.trim()
   } else {
     const firstError = failed.find((f) => f.error)?.error
-    message = `${joinReadableList(names).replace(/^./, (c) => c.toUpperCase())} aren't available yet. ${firstError?.userMessage ?? ''}`.trim()
+    message =
+      `${joinReadableList(names).replace(/^./, (c) => c.toUpperCase())} aren't available yet. ${firstError?.userMessage ?? ''}`.trim()
   }
 
   return {
@@ -66,9 +67,7 @@ export function FeatureStatusBanner({
   const [dismissedKey, setDismissedKey] = useState<string | null>(null)
   const [showDetails, setShowDetails] = useState(false)
 
-  const activeItems = items.filter(
-    (i) => i.status === 'downloading' || i.status === 'preparing'
-  )
+  const activeItems = items.filter((i) => i.status === 'downloading' || i.status === 'preparing')
   const issue = summarizeConsolidatedFeatureIssue(items)
 
   if (activeItems.length === 0 && !issue) {

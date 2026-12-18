@@ -256,7 +256,9 @@ describe('OnboardingFlow 5-step guided setup', () => {
     )
 
     expect(screen.getByRole('heading', { name: 'Your library is ready' })).toBeInTheDocument()
-    expect(screen.getByText(/26 photos, 1 video and 3 documents are ready to browse/i)).toBeInTheDocument()
+    expect(
+      screen.getByText(/26 photos, 1 video and 3 documents are ready to browse/i)
+    ).toBeInTheDocument()
     expect(screen.getByText(/isn't available yet/i)).toBeInTheDocument()
   })
 })

@@ -201,7 +201,15 @@ export function useFeatureReadiness(options?: {
     if (dsProg) setDocSemProgress(dsProg)
   }, [])
 
+  const mountedRef = useRef(true)
+  const inFlightRef = useRef<{
+    photoSearch: boolean
+    peoplePets: boolean
+    documentSearch: boolean
+  }>({ photoSearch: false, peoplePets: false, documentSearch: false })
+
   useEffect(() => {
+    mountedRef.current = true
     let active = true
     const api = window.api
     if (!api) return
@@ -222,6 +230,7 @@ export function useFeatureReadiness(options?: {
     ]
     return () => {
       active = false
+      mountedRef.current = false
       for (const unsub of unsubs) unsub?.()
       for (const t of Object.values(retryTimersRef.current)) {
         if (t) clearTimeout(t)
@@ -230,7 +239,24 @@ export function useFeatureReadiness(options?: {
     }
   }, [docController, refreshStatuses])
 
+  const isFeatureEnabledInPrefs = useCallback((id: FeatureId): boolean => {
+    const p = prefsRef.current
+    if (id === 'photoSearch') return p.photoSearchEnabled
+    if (id === 'peoplePets') return p.peoplePetsEnabled
+    if (id === 'documentSearch') return p.documentSearchEnabled
+    return p.scannedOcrEnabled
+  }, [])
+
+  const clearRetryTimer = useCallback((id: FeatureId) => {
+    const existing = retryTimersRef.current[id]
+    if (existing) {
+      clearTimeout(existing)
+      delete retryTimersRef.current[id]
+    }
+  }, [])
+
   const setFeatureError = useCallback((id: FeatureId, err: string | null) => {
+    if (!mountedRef.current) return
     setTriggerErrors((prev) => {
       if (err === null) {
         if (!(id in prev)) return prev
@@ -244,21 +270,23 @@ export function useFeatureReadiness(options?: {
 
   const scheduleTransientRetry = useCallback(
     (id: FeatureId, rawError: string, runner: () => Promise<void>) => {
+      if (!mountedRef.current || !isFeatureEnabledInPrefs(id)) return
       const classified = classifyFeatureError(rawError)
       if (!classified.isTransient) return
       const attempts = retryCountsRef.current[id]
       if (attempts >= MAX_TRANSIENT_RETRIES) return
       retryCountsRef.current[id] = attempts + 1
-      const existing = retryTimersRef.current[id]
-      if (existing) clearTimeout(existing)
+      clearRetryTimer(id)
       retryTimersRef.current[id] = setTimeout(
         () => {
+          delete retryTimersRef.current[id]
+          if (!mountedRef.current || !isFeatureEnabledInPrefs(id)) return
           void runner()
         },
         RETRY_BASE_DELAY_MS * Math.pow(2, attempts)
       )
     },
-    []
+    [clearRetryTimer, isFeatureEnabledInPrefs]
   )
 
   const runPhotoSearchSetupRef = useRef<(() => Promise<void>) | null>(null)
@@ -269,10 +297,12 @@ export function useFeatureReadiness(options?: {
 
   const runPhotoSearchSetup = useCallback(async () => {
     const api = window.api
-    if (!api) return
+    if (!api || inFlightRef.current.photoSearch || !isFeatureEnabledInPrefs('photoSearch')) return
+    inFlightRef.current.photoSearch = true
     setFeatureError('photoSearch', null)
     try {
       const current = await api.getSemanticModelStatus?.()
+      if (!mountedRef.current || !isFeatureEnabledInPrefs('photoSearch')) return
       if (current) setPhotoModel(current)
       const model =
         current?.state === 'ready'
@@ -284,6 +314,7 @@ export function useFeatureReadiness(options?: {
                 (s) => s?.state !== 'installing'
               )
             : null
+      if (!mountedRef.current || !isFeatureEnabledInPrefs('photoSearch')) return
       if (model) setPhotoModel(model)
       if (model?.state !== 'ready') {
         const msg = model?.error ?? 'Model directory does not exist'
@@ -297,8 +328,10 @@ export function useFeatureReadiness(options?: {
       const page = await api
         .getPhotosPage?.({ offset: 0, limit: 1, mediaKindFilter: 'photo' })
         .catch(() => ({ totalCount: 0 }))
+      if (!mountedRef.current || !isFeatureEnabledInPrefs('photoSearch')) return
       if ((page?.totalCount ?? 0) > 0 && typeof api.getSemanticIndexProgress === 'function') {
         const prog = await api.getSemanticIndexProgress()
+        if (!mountedRef.current) return
         setPhotoIndex(prog)
         if (prog.status === 'paused' || prog.status === 'interrupted') {
           await api.resumeSemanticIndexing?.()
@@ -311,27 +344,35 @@ export function useFeatureReadiness(options?: {
       }
       await refreshStatuses()
     } catch (err) {
+      if (!mountedRef.current || !isFeatureEnabledInPrefs('photoSearch')) return
       const msg = err instanceof Error ? err.message : String(err)
       setFeatureError('photoSearch', msg)
       scheduleTransientRetry('photoSearch', msg, async () => {
         await runPhotoSearchSetupRef.current?.()
       })
+    } finally {
+      inFlightRef.current.photoSearch = false
     }
-  }, [refreshStatuses, scheduleTransientRetry, setFeatureError])
+  }, [isFeatureEnabledInPrefs, refreshStatuses, scheduleTransientRetry, setFeatureError])
 
   const runPeoplePetsSetup = useCallback(async () => {
     const api = window.api
-    if (!api) return
+    if (!api || inFlightRef.current.peoplePets || !isFeatureEnabledInPrefs('peoplePets')) return
+    inFlightRef.current.peoplePets = true
     setFeatureError('peoplePets', null)
     try {
       const current = await api.getPeopleModelStatus?.()
+      if (!mountedRef.current || !isFeatureEnabledInPrefs('peoplePets')) return
       if (current) setPeopleModel(current)
       const ready = Boolean(current?.state === 'ready' && current.humanReady && current.petReady)
+      const busy = current?.state === 'downloading' || current?.state === 'verifying'
+      if (busy) return
       const model = ready
         ? current
         : typeof api.downloadPeopleModels === 'function'
           ? await api.downloadPeopleModels()
           : null
+      if (!mountedRef.current || !isFeatureEnabledInPrefs('peoplePets')) return
       if (model) setPeopleModel(model)
       if (!model || model.state !== 'ready' || !model.humanReady || !model.petReady) {
         const msg = model?.error ?? 'Model directory does not exist'
@@ -344,30 +385,41 @@ export function useFeatureReadiness(options?: {
       retryCountsRef.current.peoplePets = 0
       if (typeof api.startPeopleIndexing === 'function') {
         await api.startPeopleIndexing({ scopeMode: 'all' }).catch((err) => {
+          if (!mountedRef.current || !isFeatureEnabledInPrefs('peoplePets')) return
           const msg = err instanceof Error ? err.message : String(err)
           setFeatureError('peoplePets', msg)
         })
       }
       await refreshStatuses()
     } catch (err) {
+      if (!mountedRef.current || !isFeatureEnabledInPrefs('peoplePets')) return
       const msg = err instanceof Error ? err.message : String(err)
       setFeatureError('peoplePets', msg)
       scheduleTransientRetry('peoplePets', msg, async () => {
         await runPeoplePetsSetupRef.current?.()
       })
+    } finally {
+      inFlightRef.current.peoplePets = false
     }
-  }, [refreshStatuses, scheduleTransientRetry, setFeatureError])
+  }, [isFeatureEnabledInPrefs, refreshStatuses, scheduleTransientRetry, setFeatureError])
 
   const runDocumentSetup = useCallback(
     async (includeOcr: boolean, isRetry = false) => {
       const api = window.api
-      if (!api) return
+      if (!api || inFlightRef.current.documentSearch) return
+      if (
+        !isFeatureEnabledInPrefs('documentSearch') &&
+        !(includeOcr && isFeatureEnabledInPrefs('scannedOcr'))
+      ) {
+        return
+      }
+      inFlightRef.current.documentSearch = true
       setFeatureError('documentSearch', null)
       if (includeOcr) setFeatureError('scannedOcr', null)
       try {
         const page = await api.getDocumentsPage?.({ offset: 0, limit: 1 }).catch(() => null)
+        if (!mountedRef.current) return
         if (!page || page.totalCount === 0) {
-          // Still check/report model readiness calmly without failing empty libraries
           await refreshStatuses()
           return
         }
@@ -377,14 +429,28 @@ export function useFeatureReadiness(options?: {
         })
         await refreshStatuses()
       } catch (err) {
+        if (!mountedRef.current) return
         const msg = err instanceof Error ? err.message : String(err)
-        setFeatureError('documentSearch', msg)
-        scheduleTransientRetry('documentSearch', msg, async () => {
-          await runDocumentSetupRef.current?.(includeOcr, true)
-        })
+        if (isFeatureEnabledInPrefs('documentSearch')) {
+          setFeatureError('documentSearch', msg)
+          scheduleTransientRetry('documentSearch', msg, async () => {
+            await runDocumentSetupRef.current?.(includeOcr, true)
+          })
+        }
+        if (includeOcr && isFeatureEnabledInPrefs('scannedOcr')) {
+          setFeatureError('scannedOcr', msg)
+        }
+      } finally {
+        inFlightRef.current.documentSearch = false
       }
     },
-    [docController, refreshStatuses, scheduleTransientRetry, setFeatureError]
+    [
+      docController,
+      isFeatureEnabledInPrefs,
+      refreshStatuses,
+      scheduleTransientRetry,
+      setFeatureError
+    ]
   )
 
   useEffect(() => {
@@ -426,6 +492,7 @@ export function useFeatureReadiness(options?: {
 
   const enableFeature = useCallback(
     async (id: FeatureId) => {
+      clearRetryTimer(id)
       retryCountsRef.current[id] = 0
       if (id === 'photoSearch') {
         persistPrefs((p) => ({ ...p, photoSearchEnabled: true }))
@@ -441,7 +508,7 @@ export function useFeatureReadiness(options?: {
         await runDocumentSetup(true)
       }
     },
-    [persistPrefs, runDocumentSetup, runPeoplePetsSetup, runPhotoSearchSetup]
+    [clearRetryTimer, persistPrefs, runDocumentSetup, runPeoplePetsSetup, runPhotoSearchSetup]
   )
 
   const disableFeature = useCallback(
@@ -467,6 +534,7 @@ export function useFeatureReadiness(options?: {
 
   const retryFeature = useCallback(
     async (id: FeatureId) => {
+      clearRetryTimer(id)
       retryCountsRef.current[id] = 0
       if (id === 'photoSearch') await runPhotoSearchSetup()
       else if (id === 'peoplePets') await runPeoplePetsSetup()
@@ -474,7 +542,7 @@ export function useFeatureReadiness(options?: {
         await runDocumentSetup(prefsRef.current.scannedOcrEnabled, true)
       else if (id === 'scannedOcr') await runDocumentSetup(true, true)
     },
-    [runDocumentSetup, runPeoplePetsSetup, runPhotoSearchSetup]
+    [clearRetryTimer, runDocumentSetup, runPeoplePetsSetup, runPhotoSearchSetup]
   )
 
   // Automatically trigger incremental preparation for enabled features after new folder scans complete
@@ -1004,8 +1072,24 @@ export function useFeatureReadiness(options?: {
           (f.status === 'failed_action_required' || f.status === 'temporarily_unavailable')
       )
       .map((f) => f.id)
-    await Promise.allSettled(failedIds.map((id) => retryFeature(id)))
-  }, [featureList, retryFeature])
+    const tasks: Array<Promise<void>> = []
+    let docRetryScheduled = false
+    for (const id of failedIds) {
+      if (id === 'documentSearch' || id === 'scannedOcr') {
+        if (docRetryScheduled) continue
+        docRetryScheduled = true
+        const includeOcr = failedIds.includes('scannedOcr') || prefsRef.current.scannedOcrEnabled
+        clearRetryTimer('documentSearch')
+        clearRetryTimer('scannedOcr')
+        retryCountsRef.current.documentSearch = 0
+        retryCountsRef.current.scannedOcr = 0
+        tasks.push(runDocumentSetup(includeOcr, true))
+      } else {
+        tasks.push(retryFeature(id))
+      }
+    }
+    await Promise.allSettled(tasks)
+  }, [clearRetryTimer, featureList, retryFeature, runDocumentSetup])
 
   const remainingDownloadBytesFor = useCallback(
     (selection: {
