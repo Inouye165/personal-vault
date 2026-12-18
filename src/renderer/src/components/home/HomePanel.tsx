@@ -1,4 +1,9 @@
-import type { ReactElement } from 'react'
+import { useCallback, useState, type ReactElement } from 'react'
+import { AlertTriangle, FolderPlus, Loader2, ShieldAlert } from 'lucide-react'
+import type {
+  HomeMemoryCardDto,
+  HomeSuggestionDto
+} from '../../../../shared/validation/home-ipc-schemas'
 import type {
   NavigationTab,
   PhotoItem,
@@ -6,9 +11,19 @@ import type {
 } from '../../../../shared/validation/ipc-schemas'
 import type { ScanSearchPreparationState } from '../../hooks/useScanSearchPreparation'
 import type { AppPreferencesState } from '../../hooks/useAppPreferences'
-import type { ScanJobsPanelProps } from '../ScanJobsPanel'
-import { AllItemsLibraryPanel } from '../AllItemsLibraryPanel'
 import type { UnifiedViewMode } from '../../hooks/useUnifiedSearch'
+import { useHomeData } from '../../hooks/useHomeData'
+import { type ScanJobsPanelProps } from '../ScanJobsPanel'
+import { CompactSearchPrepBanner } from '../ScanSearchPreparation'
+import { MediaViewerModal } from '../MediaViewerModal'
+import { HomeSearchBar } from './HomeSearchBar'
+import { HomePeopleRow } from './HomePeopleRow'
+import { HomeRecentMediaGrid } from './HomeRecentMediaGrid'
+import { HomeMemoriesSection } from './HomeMemoriesSection'
+import { MemoryGalleryView } from './MemoryGalleryView'
+import { HomeRecentDocumentsSection } from './HomeRecentDocumentsSection'
+import { HomeSuggestionsSection } from './HomeSuggestionsSection'
+import { HomeBackupStatusBar } from './HomeBackupStatusBar'
 
 export interface HomePanelProps {
   readonly vaultStatus: VaultStatus
@@ -27,8 +42,8 @@ export interface HomePanelProps {
   readonly onBrowseAllFiles: () => void
   readonly onFindSimilarPhoto: (photo: PhotoItem) => void
   readonly onDismissPrepBanner: () => void
-  readonly viewMode: UnifiedViewMode
-  readonly onSetViewMode: (mode: UnifiedViewMode) => void
+  readonly viewMode?: UnifiedViewMode
+  readonly onSetViewMode?: (mode: UnifiedViewMode) => void
   readonly isBackgroundHidden?: boolean
   readonly peopleDataVersion?: number
   readonly favoritesDataVersion?: number
@@ -37,33 +52,287 @@ export interface HomePanelProps {
   readonly onFavoriteUpdated?: () => void
 }
 
-/**
- * Increment 1 shell placeholder delegating to AllItemsLibraryPanel until
- * Increment 3 replaces it with the full modular Home landing page.
- */
 export function HomePanel({
   vaultStatus,
   scanJobs,
   queuedSearchMessage,
   searchPrep,
-  viewMode,
-  onSetViewMode,
-  isBackgroundHidden,
+  preferences,
+  searchQuery,
+  onSearchChange,
+  onSearchSubmit,
+  onPickPhotoFromComputer,
+  onOpenLibraryPhotoPicker,
+  onNavigateTab,
+  onOpenIdentityGallery,
+  onOpenBackupRestore,
+  onBrowseAllFiles,
   onFindSimilarPhoto,
-  onDismissPrepBanner
+  onDismissPrepBanner,
+  isBackgroundHidden = false,
+  peopleDataVersion,
+  favoritesDataVersion,
+  collectionsDataVersion,
+  onPeopleUpdated,
+  onFavoriteUpdated
 }: HomePanelProps): ReactElement {
+  const { overview, secondary, loadingOverview, error, refreshAll, dismissMemory } = useHomeData({
+    sourceCount: vaultStatus.sourceCount,
+    itemCount: vaultStatus.itemCount,
+    peopleDataVersion,
+    favoritesDataVersion,
+    collectionsDataVersion
+  })
+
+  const [activeMemory, setActiveMemory] = useState<HomeMemoryCardDto | null>(null)
+  const [viewerState, setViewerState] = useState<{
+    readonly items: readonly PhotoItem[]
+    readonly index: number
+  } | null>(null)
+
+  const handleToggleFavorite = useCallback(
+    async (item: PhotoItem) => {
+      if (typeof window.api?.setPhotoFavorite !== 'function') return
+      const next = !item.isFavorite
+      try {
+        await window.api.setPhotoFavorite({ fileLocationId: item.id, isFavorite: next })
+        onFavoriteUpdated?.()
+        setViewerState((prev) =>
+          prev
+            ? {
+                ...prev,
+                items: prev.items.map((p) => (p.id === item.id ? { ...p, isFavorite: next } : p))
+              }
+            : prev
+        )
+        refreshAll()
+      } catch {
+        // leave current state unchanged on failure
+      }
+    },
+    [onFavoriteUpdated, refreshAll]
+  )
+
+  const handleSuggestionAction = (suggestion: HomeSuggestionDto) => {
+    switch (suggestion.kind) {
+      case 'unavailable_source':
+        scanJobs.onSelectRoots()
+        break
+      case 'backup_attention':
+      case 'backup_unprotected':
+        onOpenBackupRestore()
+        break
+      case 'review_people_matches':
+      case 'name_discovered_people':
+      case 'unprocessed_media':
+        onNavigateTab('people')
+        break
+      case 'finish_search_setup':
+        onNavigateTab('photos')
+        break
+    }
+  }
+
+  const isActiveScan = scanJobs.job?.status === 'running'
+
+  if (!loadingOverview && overview?.libraryState === 'empty' && !isActiveScan) {
+    return (
+      <section className="home-empty-welcome" data-testid="home-panel">
+        <div className="home-empty-card">
+          <h2 className="home-empty-title">Welcome to Personal Vault</h2>
+          <p className="home-empty-subtitle">
+            Browse your photographs, videos, people, pets, and documents privately on your computer.
+            Your original files stay unchanged.
+          </p>
+          <div className="home-empty-actions">
+            <button
+              type="button"
+              className="btn btn-primary"
+              data-testid="home-empty-add-btn"
+              onClick={() => scanJobs.onSelectRoots()}
+            >
+              <FolderPlus size={16} aria-hidden="true" />
+              <span>Add photos and documents</span>
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              data-testid="home-empty-restore-btn"
+              onClick={onOpenBackupRestore}
+            >
+              Restore from an existing backup
+            </button>
+          </div>
+        </div>
+      </section>
+    )
+  }
+
   return (
-    <div className="home-panel-shell" data-testid="home-panel">
-      <AllItemsLibraryPanel
-        vaultStatus={vaultStatus}
-        scanJobs={scanJobs}
-        queuedSearchMessage={queuedSearchMessage}
-        searchPrep={searchPrep}
-        viewMode={viewMode}
-        onSetViewMode={onSetViewMode}
-        isBackgroundHidden={isBackgroundHidden}
-        onFindSimilarPhoto={onFindSimilarPhoto}
-        onDismissPrepBanner={onDismissPrepBanner}
+    <div className="home-page" data-testid="home-panel">
+      {!activeMemory ? (
+        <>
+          <HomeSearchBar
+            searchQuery={searchQuery}
+            onSearchChange={onSearchChange}
+            onSearchSubmit={onSearchSubmit}
+            onClearSearch={() => onSearchChange('')}
+            onSelectIdentity={onOpenIdentityGallery}
+            onPickPhotoFromComputer={onPickPhotoFromComputer}
+            onOpenLibraryPhotoPicker={onOpenLibraryPhotoPicker}
+            onBrowseAllFiles={onBrowseAllFiles}
+          />
+
+          {queuedSearchMessage && (
+            <div className="notice home-inline-notice" role="status">
+              <span>{queuedSearchMessage}</span>
+            </div>
+          )}
+
+          <CompactSearchPrepBanner searchPrep={searchPrep} onDismiss={onDismissPrepBanner} />
+
+          {isActiveScan && scanJobs.job && (
+            <div className="home-state-strip" role="status" data-testid="home-scanning-strip">
+              <Loader2 size={15} className="spin" aria-hidden="true" />
+              <span>
+                Scanning your folders ({scanJobs.job.discoveredCount} items found so far). You can
+                keep browsing while scanning finishes.
+              </span>
+            </div>
+          )}
+
+          {overview?.libraryState === 'recovered' && (
+            <div
+              className="home-state-strip home-state-strip--recovered"
+              role="status"
+              data-testid="home-recovered-strip"
+            >
+              <ShieldAlert size={16} aria-hidden="true" />
+              <span>
+                This catalog was restored from a vault or backup. Review recovery status before
+                adding new destinations.
+              </span>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={onOpenBackupRestore}
+              >
+                Open Backup &amp; Restore
+              </button>
+            </div>
+          )}
+
+          {overview && overview.unavailableSources.length > 0 && (
+            <div
+              className="home-state-strip home-state-strip--warn"
+              role="status"
+              data-testid="home-unavailable-sources-strip"
+            >
+              <AlertTriangle size={16} aria-hidden="true" />
+              <span>
+                {overview.unavailableSources.length}{' '}
+                {overview.unavailableSources.length === 1 ? 'folder is' : 'folders are'} offline
+                right now. Cataloged items remain available to browse.
+              </span>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => scanJobs.onSelectRoots()}
+              >
+                Reconnect folder
+              </button>
+            </div>
+          )}
+
+          {error && (
+            <div className="notice notice-error" role="alert">
+              <span>{error}</span>
+            </div>
+          )}
+
+          {loadingOverview && !overview ? (
+            <div className="home-loading-state" role="status">
+              <Loader2 size={18} className="spin" aria-hidden="true" />
+              <span>Loading your library…</span>
+            </div>
+          ) : (
+            overview && (
+              <>
+                <HomePeopleRow
+                  peopleRow={overview.peopleRow}
+                  onSelectIdentity={onOpenIdentityGallery}
+                  onSeeAllPeople={() => onNavigateTab('people')}
+                />
+
+                <HomeRecentMediaGrid
+                  recentMedia={overview.recentMedia}
+                  onOpenPhotoViewer={(items, index) => setViewerState({ items, index })}
+                  onToggleFavorite={(item) => void handleToggleFavorite(item)}
+                  onSeeAllPhotos={() => onNavigateTab('photos')}
+                />
+
+                {secondary && (
+                  <>
+                    <HomeMemoriesSection
+                      memories={secondary.memories}
+                      showMemories={preferences.showMemoriesOnHome}
+                      onOpenMemory={(mem) => setActiveMemory(mem)}
+                      onDismissMemory={(key) => void dismissMemory(key)}
+                    />
+
+                    <HomeRecentDocumentsSection
+                      documents={secondary.recentDocuments}
+                      totalDocumentCount={secondary.totalDocumentCount}
+                      showSection={preferences.showRecentDocumentsOnHome}
+                      showPreviews={preferences.showDocumentPreviewsOnHome}
+                      onSeeAllDocuments={() => onNavigateTab('documents')}
+                    />
+                  </>
+                )}
+
+                <HomeSuggestionsSection
+                  suggestions={overview.suggestions}
+                  dismissedSuggestionIds={preferences.dismissedSuggestions}
+                  onAction={handleSuggestionAction}
+                  onDismiss={preferences.dismissSuggestion}
+                />
+
+                <HomeBackupStatusBar
+                  backupStatus={overview.backupStatus}
+                  onOpenBackupRestore={onOpenBackupRestore}
+                />
+              </>
+            )
+          )}
+        </>
+      ) : (
+        <MemoryGalleryView
+          memory={activeMemory}
+          onBack={() => setActiveMemory(null)}
+          onOpenPhotoViewer={(items, index) => setViewerState({ items, index })}
+          onToggleFavorite={(item) => void handleToggleFavorite(item)}
+        />
+      )}
+
+      <MediaViewerModal
+        open={Boolean(viewerState) && !isBackgroundHidden}
+        items={viewerState?.items ?? []}
+        getItemAtIndex={(idx) => viewerState?.items[idx]}
+        totalCount={viewerState?.items.length ?? 0}
+        currentIndex={viewerState?.index ?? null}
+        onNavigate={(nextIndex) =>
+          setViewerState((prev) => (prev ? { ...prev, index: nextIndex } : prev))
+        }
+        onClose={() => setViewerState(null)}
+        onOpenDetails={() => {
+          setViewerState(null)
+          onBrowseAllFiles()
+        }}
+        onFindSimilar={onFindSimilarPhoto}
+        onPeopleUpdated={() => {
+          onPeopleUpdated?.()
+          refreshAll()
+        }}
       />
     </div>
   )

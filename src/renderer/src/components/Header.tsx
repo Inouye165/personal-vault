@@ -11,6 +11,7 @@ import type { BridgeState } from '../hooks/useVaultApi'
 import type { ThemeMode } from '../hooks/useTheme'
 import type { NavigationTab } from '../../../shared/validation/ipc-schemas'
 import { SearchByPhotoButton } from './SearchByPhotoButton'
+import { PeopleNameLookupDropdown } from './home/PeopleNameLookupDropdown'
 
 interface HeaderProps {
   searchQuery: string
@@ -32,6 +33,7 @@ interface HeaderProps {
   navToggleRef?: RefObject<HTMLButtonElement | null>
   theme?: ThemeMode
   onSelectTheme?: (theme: ThemeMode) => void
+  onSelectIdentity?: (identityId: string) => void
 }
 
 function statusLabel(state: BridgeState): string {
@@ -66,11 +68,14 @@ export function Header({
   onToggleNav,
   navToggleRef,
   theme = 'light',
-  onSelectTheme
+  onSelectTheme,
+  onSelectIdentity
 }: HeaderProps) {
   const internalInputRef = useRef<HTMLInputElement | null>(null)
   const resolvedInputRef = searchInputRef ?? internalInputRef
   const [isAppMenuOpen, setIsAppMenuOpen] = useState(false)
+  const [isSearchFocused, setIsSearchFocused] = useState(false)
+  const searchFormRef = useRef<HTMLFormElement>(null)
   const appMenuWrapperRef = useRef<HTMLDivElement>(null)
   const internalAppMenuBtnRef = useRef<HTMLButtonElement>(null)
   const resolvedAppMenuBtnRef = externalAppMenuBtnRef ?? internalAppMenuBtnRef
@@ -150,8 +155,19 @@ export function Header({
     }
   }
 
+  useEffect(() => {
+    const handleOutside = (event: MouseEvent) => {
+      if (searchFormRef.current && !searchFormRef.current.contains(event.target as Node)) {
+        setIsSearchFocused(false)
+      }
+    }
+    document.addEventListener('mousedown', handleOutside)
+    return () => document.removeEventListener('mousedown', handleOutside)
+  }, [])
+
   const triggerSubmit = () => {
     if (!searchAvailable) return
+    setIsSearchFocused(false)
     const trimmed = searchQuery.trim()
     if (trimmed) {
       onSearchSubmit?.(trimmed)
@@ -194,7 +210,13 @@ export function Header({
       </button>
 
       {!hideGlobalSearch && (
-        <form className="header-search-form" role="search" onSubmit={handleSubmit}>
+        <form
+          ref={searchFormRef}
+          className="header-search-form"
+          role="search"
+          onSubmit={handleSubmit}
+          style={{ position: 'relative' }}
+        >
           <div className="search-box">
             <Search size={16} className="header-search-icon" aria-hidden="true" />
             <input
@@ -204,7 +226,11 @@ export function Header({
               placeholder="Search photos, people, pets and documents"
               value={searchQuery}
               maxLength={500}
-              onChange={(event) => onSearchChange(event.target.value)}
+              onFocus={() => setIsSearchFocused(true)}
+              onChange={(event) => {
+                onSearchChange(event.target.value)
+                setIsSearchFocused(true)
+              }}
               onKeyDown={handleKeyDown}
               aria-label="Search photos, people, pets and documents"
               aria-describedby="search-help"
@@ -235,6 +261,18 @@ export function Header({
                 : 'Search is unavailable until a source has been connected.'}
             </span>
           </div>
+          {onSelectIdentity && (
+            <PeopleNameLookupDropdown
+              query={searchQuery}
+              isOpen={searchAvailable && isSearchFocused}
+              onSelectIdentity={(id) => {
+                setIsSearchFocused(false)
+                onSelectIdentity(id)
+              }}
+              onClose={() => setIsSearchFocused(false)}
+              testId="header-people-lookup-dropdown"
+            />
+          )}
         </form>
       )}
 

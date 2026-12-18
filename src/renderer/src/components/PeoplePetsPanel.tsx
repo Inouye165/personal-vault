@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactElement } from 'react'
 import {
   AlertTriangle,
+  ArrowLeft,
   ChevronDown,
   ChevronUp,
   FolderOpen,
@@ -36,6 +37,10 @@ import {
 export interface PeoplePetsPanelProps {
   readonly sourceCount: number
   readonly onSelectFolders?: () => void
+  readonly requestedIdentityId?: string | null
+  readonly requestedIdentitySeq?: number
+  readonly backToOriginLabel?: string | null
+  readonly onBackToOrigin?: () => void
 }
 
 interface PendingDuplicateResolution {
@@ -47,7 +52,11 @@ interface PendingDuplicateResolution {
 
 export function PeoplePetsPanel({
   sourceCount,
-  onSelectFolders
+  onSelectFolders,
+  requestedIdentityId = null,
+  requestedIdentitySeq = 0,
+  backToOriginLabel = null,
+  onBackToOrigin
 }: PeoplePetsPanelProps): ReactElement {
   const {
     identities,
@@ -126,6 +135,14 @@ export function PeoplePetsPanel({
   // Selection for Merge
   const [mergeMode, setMergeMode] = useState(false)
   const [mergeSelectedIds, setMergeSelectedIds] = useState<readonly string[]>([])
+
+  useEffect(() => {
+    if (!requestedIdentityId) return
+    void selectIdentity(requestedIdentityId)
+    if (typeof window.api?.markIdentityViewed === 'function') {
+      void window.api.markIdentityViewed(requestedIdentityId)
+    }
+  }, [requestedIdentityId, requestedIdentitySeq, selectIdentity])
 
   useEffect(() => {
     if (!showManageMenu) return
@@ -626,6 +643,19 @@ export function PeoplePetsPanel({
   if (selectedIdentity) {
     return (
       <section className="people-panel" aria-label="People and Pets">
+        {backToOriginLabel && onBackToOrigin && (
+          <div className="subview-back-bar">
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              data-testid="people-back-to-origin-btn"
+              onClick={onBackToOrigin}
+            >
+              <ArrowLeft size={14} aria-hidden="true" />
+              <span>{backToOriginLabel}</span>
+            </button>
+          </div>
+        )}
         {renderStatusNotices()}
         {renderProgressAndSetupBanner()}
         <IdentityDetailView

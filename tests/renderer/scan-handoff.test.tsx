@@ -616,6 +616,10 @@ describe('Post-scan handoff redesign', () => {
     expect(h.api.dismissScanJob).toHaveBeenCalledWith(1)
     expect(screen.queryByTestId('scan-completion-card')).not.toBeInTheDocument()
 
+    await act(async () => {
+      fireEvent.click(await screen.findByTestId('home-browse-all-files-btn'))
+    })
+
     const libraryView = await screen.findByTestId('all-items-library-view')
     expect(within(libraryView).getByText('mountain_lake.jpg')).toBeInTheDocument()
     expect(within(libraryView).getByText('lease_agreement.txt')).toBeInTheDocument()
@@ -1168,6 +1172,10 @@ describe('Post-scan handoff redesign', () => {
     h.setVaultStatus({ sourceCount: 1, itemCount: 2, isReady: true })
     window.api = h.api
     await mountApp()
+
+    await act(async () => {
+      fireEvent.click(await screen.findByTestId('home-browse-all-files-btn'))
+    })
 
     const libraryView = await screen.findByTestId('all-items-library-view')
     expect(within(libraryView).getByTestId('all-items-library-counts')).toHaveTextContent(

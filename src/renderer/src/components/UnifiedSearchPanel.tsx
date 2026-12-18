@@ -17,6 +17,7 @@ import type {
   PhotoItem,
   UnifiedSearchModality
 } from '../../../shared/validation/ipc-schemas'
+import type { PeopleLookupMatchDto } from '../../../shared/validation/people-ipc-schemas'
 import type { UnifiedModalityPhase, UseUnifiedSearchResult } from '../hooks/useUnifiedSearch'
 import { useFocusTrap } from '../hooks/useFocusTrap'
 import { useMediaQuery } from '../hooks/useMediaQuery'
@@ -29,12 +30,14 @@ import {
   getPhotoTypeLabel
 } from './LibraryItemCards'
 import { MediaViewerModal } from './MediaViewerModal'
+import { PortraitCropImage } from './people/PeopleMedia'
 
 export interface UnifiedSearchPanelProps {
   readonly search: UseUnifiedSearchResult
   readonly isMobileViewport: boolean
   readonly isBackgroundHidden?: boolean
   readonly onNavigateTab: (tab: NavigationTab) => void
+  readonly onSelectIdentity?: (identityId: string) => void
   readonly onFindSimilarPhoto?: (photo: PhotoItem) => void
   readonly onEnablePhotoSearch?: () => void
   readonly onEnableDocumentSearch?: () => void
@@ -180,6 +183,7 @@ export function UnifiedSearchPanel({
   isMobileViewport,
   isBackgroundHidden = false,
   onNavigateTab,
+  onSelectIdentity,
   onFindSimilarPhoto,
   onEnablePhotoSearch,
   onEnableDocumentSearch
@@ -191,6 +195,15 @@ export function UnifiedSearchPanel({
     readonly fileLocationId: number
     readonly text: string | null
   } | null>(null)
+  const [lookupResult, setLookupResult] = useState<{
+    readonly query: string
+    readonly items: readonly PeopleLookupMatchDto[]
+  } | null>(null)
+  const submittedTrimmed = search.submittedQuery.trim()
+  const matchedPeople =
+    search.hasActiveSearch && submittedTrimmed && lookupResult?.query === submittedTrimmed
+      ? lookupResult.items
+      : []
   const [viewerPhotoId, setViewerPhotoId] = useState<number | null>(null)
   const [openingDoc, setOpeningDoc] = useState(false)
   const [openDocError, setOpenDocError] = useState<string | null>(null)
@@ -265,6 +278,25 @@ export function UnifiedSearchPanel({
       active = false
     }
   }, [selectedDocItem])
+
+  useEffect(() => {
+    const q = search.submittedQuery.trim()
+    if (!search.hasActiveSearch || !q || typeof window.api?.lookupNamedIdentities !== 'function') {
+      return
+    }
+    let active = true
+    void window.api
+      .lookupNamedIdentities({ query: q, limit: 8 })
+      .then((res) => {
+        if (active) setLookupResult({ query: q, items: res.items })
+      })
+      .catch(() => {
+        if (active) setLookupResult({ query: q, items: [] })
+      })
+    return () => {
+      active = false
+    }
+  }, [search.hasActiveSearch, search.submittedQuery])
 
   // Move focus cleanly to first newly appended card if Show more button unmounts
   useEffect(() => {
@@ -728,7 +760,41 @@ export function UnifiedSearchPanel({
 
       <div className={`unified-workspace${isDetailVisible ? ' has-drawer' : ''}`}>
         <div className="unified-results-main">
-          {showEmptyResults ? (
+          {matchedPeople.length > 0 && onSelectIdentity && (
+            <div className="unified-people-strip" data-testid="unified-people-strip">
+              <span className="unified-people-strip-label">People &amp; Pets:</span>
+              {matchedPeople.map((person) => {
+                const label = person.displayName || 'Named profile'
+                const subtitle = person.matchedAlias
+                  ? `aka ${person.matchedAlias}`
+                  : `${person.photoCount}`
+                return (
+                  <button
+                    key={person.id}
+                    type="button"
+                    className="unified-people-pill"
+                    data-testid={`unified-person-pill-${person.id}`}
+                    onClick={() => onSelectIdentity(person.id)}
+                  >
+                    <span className="unified-people-pill-avatar">
+                      <PortraitCropImage
+                        fileLocationId={person.preferredFileLocationId}
+                        bbox={person.preferredBbox}
+                        alt={label}
+                        fallbackLabel={label}
+                        kind={person.kind}
+                        sizePx={56}
+                      />
+                    </span>
+                    <span>
+                      <strong>{label}</strong> <small>({subtitle})</small>
+                    </span>
+                  </button>
+                )
+              })}
+            </div>
+          )}
+          {showEmptyResults && matchedPeople.length === 0 ? (
             <>
               <div className="empty-state-card" data-testid="unified-empty-results">
                 <h3 className="empty-title">No matching items</h3>

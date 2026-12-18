@@ -36,6 +36,11 @@ export function App() {
   } | null>(null)
   const [backupOrigin, setBackupOrigin] = useState<NavigationTab>('settings')
   const [allFilesOrigin, setAllFilesOrigin] = useState<NavigationTab>('home')
+  const [requestedIdentity, setRequestedIdentity] = useState<{
+    readonly id: string
+    readonly seq: number
+    readonly origin: 'home' | 'search'
+  } | null>(null)
   const [peopleDataVersion, setPeopleDataVersion] = useState(0)
   const [favoritesDataVersion, setFavoritesDataVersion] = useState(0)
   const [collectionsDataVersion] = useState(0)
@@ -105,9 +110,21 @@ export function App() {
     [selectTab]
   )
 
-  const handleOpenIdentityGallery = useCallback(() => {
-    selectTab('people')
-  }, [selectTab])
+  const handleOpenIdentityGallery = useCallback(
+    (identityId?: string, origin: 'home' | 'search' = 'home') => {
+      if (identityId) {
+        setRequestedIdentity((prev) => ({
+          id: identityId,
+          seq: (prev?.seq ?? 0) + 1,
+          origin
+        }))
+      } else {
+        setRequestedIdentity(null)
+      }
+      selectTab('people')
+    },
+    [selectTab]
+  )
 
   const prevDuplicateOpenRef = useRef(isDuplicateReviewOpen)
   useEffect(() => {
@@ -278,6 +295,7 @@ export function App() {
           navToggleRef={mobileNavTriggerRef}
           theme={theme}
           onSelectTheme={setTheme}
+          onSelectIdentity={(id) => handleOpenIdentityGallery(id, 'home')}
         />
         <UpdateBanner
           state={updater.updateState}
@@ -319,6 +337,23 @@ export function App() {
           {state.phase === 'ready' && currentTab === 'people' && (
             <PeoplePetsPanel
               sourceCount={state.vaultStatus.sourceCount}
+              requestedIdentityId={requestedIdentity?.id ?? null}
+              requestedIdentitySeq={requestedIdentity?.seq ?? 0}
+              backToOriginLabel={
+                requestedIdentity
+                  ? requestedIdentity.origin === 'search'
+                    ? 'Back to Search'
+                    : 'Back to Home'
+                  : null
+              }
+              onBackToOrigin={
+                requestedIdentity
+                  ? () => {
+                      setRequestedIdentity(null)
+                      selectTab('home')
+                    }
+                  : undefined
+              }
               onSelectFolders={() => {
                 void scanJobs.selectRoots()
               }}
@@ -423,6 +458,7 @@ export function App() {
                       isMobileViewport={isMobileViewport}
                       isBackgroundHidden={isDuplicateReviewOpen}
                       onNavigateTab={(tab) => selectTab(tab)}
+                      onSelectIdentity={(id) => handleOpenIdentityGallery(id, 'search')}
                       onFindSimilarPhoto={handleFindSimilarPhoto}
                       onEnablePhotoSearch={() => scanJobs.enableSearchPreparation({ photos: true })}
                       onEnableDocumentSearch={() =>
@@ -484,7 +520,7 @@ export function App() {
                       setIsLibraryPhotoPickerOpen(true)
                     }}
                     onNavigateTab={(tab) => selectTab(tab)}
-                    onOpenIdentityGallery={() => handleOpenIdentityGallery()}
+                    onOpenIdentityGallery={(id) => handleOpenIdentityGallery(id, 'home')}
                     onOpenBackupRestore={() => handleOpenBackupRestore('home')}
                     onBrowseAllFiles={() => handleOpenAllFiles('home')}
                     onFindSimilarPhoto={handleFindSimilarPhoto}
