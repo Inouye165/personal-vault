@@ -8,17 +8,20 @@ export interface LibraryPhotoPickerModalProps {
   readonly onClose: () => void
   readonly onSelectPhoto: (photo: PhotoItem) => void
   readonly restoreFocusTo?: () => HTMLElement | null
+  readonly title?: string
+  readonly mediaKindFilter?: 'all' | 'photo' | 'video'
 }
 
 /**
- * Accessible modal letting the user pick an existing library photo as a reference
- * for "Search with a photo".
+ * Accessible modal letting the user pick an existing library photo.
  */
 export function LibraryPhotoPickerModal({
   open,
   onClose,
   onSelectPhoto,
-  restoreFocusTo
+  restoreFocusTo,
+  title = 'Choose a library photo',
+  mediaKindFilter = 'photo'
 }: LibraryPhotoPickerModalProps): ReactElement | null {
   const modalRef = useRef<HTMLDivElement>(null)
   const [filterText, setFilterText] = useState('')
@@ -48,7 +51,7 @@ export function LibraryPhotoPickerModal({
         const res = await window.api.getPhotosPage({
           offset: 0,
           limit: 40,
-          mediaKindFilter: 'photo',
+          mediaKindFilter,
           filenameQuery: trimmed.length > 0 ? trimmed : undefined
         })
         if (cancelled) return
@@ -100,7 +103,7 @@ export function LibraryPhotoPickerModal({
       cancelled = true
       window.clearTimeout(timer)
     }
-  }, [open, filterText])
+  }, [open, filterText, mediaKindFilter])
 
   if (!open) return null
 
@@ -115,14 +118,14 @@ export function LibraryPhotoPickerModal({
         className="library-photo-picker-modal"
         role="dialog"
         aria-modal="true"
-        aria-label="Pick a photo from your library"
+        aria-label={title}
         data-testid="library-photo-picker-modal"
         tabIndex={-1}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="library-photo-picker-header">
           <div>
-            <h2>Pick a photo from your library</h2>
+            <h2>{title}</h2>
             <p className="text-sm text-muted">Choose a photo to find others that look like it.</p>
           </div>
           <button

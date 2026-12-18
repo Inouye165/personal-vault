@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactElement } from 'react'
-import { FileImage, FileSpreadsheet, FileText, Image as ImageIcon, Play } from 'lucide-react'
+import { FileImage, FileSpreadsheet, FileText, Heart, Image as ImageIcon, Play } from 'lucide-react'
 import type { PhotoItem, ThumbnailResult } from '../../../shared/validation/ipc-schemas'
 import type { DocumentExtractionStatus } from '../../../shared/validation/document-schemas'
 import {
@@ -70,6 +70,7 @@ export interface LibraryPhotoCardProps {
   readonly onOpenViewer: () => void
   readonly onOpenDetails: (triggerEl: HTMLButtonElement) => void
   readonly onFindSimilar?: () => void
+  readonly onToggleFavorite?: () => void
 }
 
 export function LibraryPhotoCard({
@@ -79,7 +80,8 @@ export function LibraryPhotoCard({
   testIdPrefix = 'unified',
   onOpenViewer,
   onOpenDetails,
-  onFindSimilar
+  onFindSimilar,
+  onToggleFavorite
 }: LibraryPhotoCardProps): ReactElement {
   const [thumb, setThumb] = useState<ThumbnailResult | null>(null)
   const isVideo = photo.mediaKind === 'video'
@@ -140,6 +142,21 @@ export function LibraryPhotoCard({
             <span className="unified-card-meta">{metaLine}</span>
           </span>
         </button>
+        {onToggleFavorite && (
+          <button
+            type="button"
+            className={`photo-card-fav-btn${photo.isFavorite ? ' is-favorite' : ''}`}
+            data-testid={`${testIdPrefix}-photo-fav-${photo.id}`}
+            aria-pressed={Boolean(photo.isFavorite)}
+            aria-label={photo.isFavorite ? 'Remove from Favorites' : 'Add to Favorites'}
+            onClick={(e) => {
+              e.stopPropagation()
+              onToggleFavorite()
+            }}
+          >
+            <Heart size={14} fill={photo.isFavorite ? 'currentColor' : 'none'} aria-hidden="true" />
+          </button>
+        )}
         <PhotoCardActionsMenu
           fileName={photo.fileName}
           isVideo={isVideo}
@@ -188,6 +205,21 @@ export function LibraryPhotoCard({
           </div>
         )}
       </button>
+      {onToggleFavorite && (
+        <button
+          type="button"
+          className={`photo-card-fav-btn photo-card-fav-btn--overlay${photo.isFavorite ? ' is-favorite' : ''}`}
+          data-testid={`${testIdPrefix}-photo-fav-${photo.id}`}
+          aria-pressed={Boolean(photo.isFavorite)}
+          aria-label={photo.isFavorite ? 'Remove from Favorites' : 'Add to Favorites'}
+          onClick={(e) => {
+            e.stopPropagation()
+            onToggleFavorite()
+          }}
+        >
+          <Heart size={14} fill={photo.isFavorite ? 'currentColor' : 'none'} aria-hidden="true" />
+        </button>
+      )}
       <div className="photo-card-info unified-card-footer">
         <div className="photo-card-meta-text">
           <span className="photo-filename unified-card-filename" title={photo.fileName}>

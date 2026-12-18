@@ -33,7 +33,8 @@ import {
   ArrowLeft,
   Play,
   Film,
-  ExternalLink
+  ExternalLink,
+  Heart
 } from 'lucide-react'
 import {
   usePhotos,
@@ -205,6 +206,7 @@ interface PhotoCardCellProps {
   onOpenViewer: (index: number, photo: PhotoItem) => void
   onSelectDetails: (id: number) => void
   onFindSimilar?: (photo: PhotoItem) => void
+  onToggleFavorite?: (photo: PhotoItem) => void
   onKeyDown: (e: KeyboardEvent<HTMLElement>, photo: PhotoItem, index: number) => void
 }
 
@@ -220,6 +222,7 @@ function PhotoCardCell({
   onOpenViewer,
   onSelectDetails,
   onFindSimilar,
+  onToggleFavorite,
   onKeyDown
 }: PhotoCardCellProps): ReactElement {
   const isVideo = photo.mediaKind === 'video'
@@ -343,6 +346,21 @@ function PhotoCardCell({
           )}
         </div>
       </button>
+      {onToggleFavorite && typeof window.api?.setPhotoFavorite === 'function' && (
+        <button
+          type="button"
+          className={`photo-card-fav-btn photo-card-fav-btn--overlay${photo.isFavorite ? ' is-favorite' : ''}`}
+          data-testid={`photo-fav-btn-${photo.id}`}
+          aria-pressed={Boolean(photo.isFavorite)}
+          aria-label={photo.isFavorite ? 'Remove from Favorites' : 'Add to Favorites'}
+          onClick={(e) => {
+            e.stopPropagation()
+            onToggleFavorite(photo)
+          }}
+        >
+          <Heart size={14} fill={photo.isFavorite ? 'currentColor' : 'none'} aria-hidden="true" />
+        </button>
+      )}
       <div className="photo-card-info">
         <div className="photo-card-meta-text">
           <span className="photo-filename" title={photo.fileName}>
@@ -1699,6 +1717,18 @@ export function PhotosPanel({
                         onOpenViewer={openViewerFromGrid}
                         onSelectDetails={selectPhoto}
                         onFindSimilar={onFindSimilarPhoto}
+                        onToggleFavorite={(targetPhoto) => {
+                          if (typeof window.api?.setPhotoFavorite !== 'function') return
+                          void window.api
+                            .setPhotoFavorite({
+                              fileLocationId: targetPhoto.id,
+                              isFavorite: !targetPhoto.isFavorite
+                            })
+                            .then(() => {
+                              void refresh()
+                              onFavoriteUpdated?.()
+                            })
+                        }}
                         onKeyDown={handleKeyDown}
                       />
                     )

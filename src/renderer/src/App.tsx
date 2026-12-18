@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { AllItemsLibraryPanel } from './components/AllItemsLibraryPanel'
 import { BackupRestorePanel } from './components/BackupRestorePanel'
+import { CollectionsPanel } from './components/CollectionsPanel'
 import { DocumentsPanel } from './components/DocumentsPanel'
 import { DuplicateReviewPanel } from './components/DuplicateReviewPanel'
 import { EmptyState } from './components/EmptyState'
+import { FavoritesPanel } from './components/FavoritesPanel'
 import { Header } from './components/Header'
 import { HomePanel } from './components/home/HomePanel'
 import { LibraryPhotoPickerModal } from './components/LibraryPhotoPickerModal'
@@ -43,7 +45,7 @@ export function App() {
   } | null>(null)
   const [peopleDataVersion, setPeopleDataVersion] = useState(0)
   const [favoritesDataVersion, setFavoritesDataVersion] = useState(0)
-  const [collectionsDataVersion] = useState(0)
+  const [collectionsDataVersion, setCollectionsDataVersion] = useState(0)
   const [flagSyncToken, setFlagSyncToken] = useState(0)
   const [photoSimilarityTarget, setPhotoSimilarityTarget] = useState<PhotoSimilarityTarget | null>(
     null
@@ -241,6 +243,10 @@ export function App() {
     setFavoritesDataVersion((v) => v + 1)
   }, [])
 
+  const handleCollectionsUpdated = useCallback(() => {
+    setCollectionsDataVersion((v) => v + 1)
+  }, [])
+
   const showUnifiedSearchView =
     (currentTab === 'home' || currentTab === 'all') &&
     unifiedSearch.hasActiveSearch &&
@@ -425,26 +431,24 @@ export function App() {
           {state.phase === 'ready' &&
             state.vaultStatus.sourceCount > 0 &&
             currentTab === 'favorites' && (
-              <section className="empty-state-container" data-testid="favorites-panel">
-                <div className="empty-state-card">
-                  <h2 className="empty-title">Favorites</h2>
-                  <p className="empty-description">
-                    Favorite photographs and videos will appear here.
-                  </p>
-                </div>
-              </section>
+              <FavoritesPanel
+                favoritesDataVersion={favoritesDataVersion}
+                onNavigatePhotos={() => selectTab('photos')}
+                onFindSimilarPhoto={handleFindSimilarPhoto}
+                onPeopleUpdated={handlePeopleUpdated}
+                onFavoriteUpdated={handleFavoriteUpdated}
+              />
             )}
           {state.phase === 'ready' &&
             state.vaultStatus.sourceCount > 0 &&
             currentTab === 'collections' && (
-              <section className="empty-state-container" data-testid="collections-panel">
-                <div className="empty-state-card">
-                  <h2 className="empty-title">Collections</h2>
-                  <p className="empty-description">
-                    Organize your photographs into named collections here.
-                  </p>
-                </div>
-              </section>
+              <CollectionsPanel
+                collectionsDataVersion={collectionsDataVersion}
+                onCollectionsUpdated={handleCollectionsUpdated}
+                onPeopleUpdated={handlePeopleUpdated}
+                onFavoriteUpdated={handleFavoriteUpdated}
+                onFindSimilarPhoto={handleFindSimilarPhoto}
+              />
             )}
           {state.phase === 'ready' &&
             (currentTab === 'home' || currentTab === 'all') &&
