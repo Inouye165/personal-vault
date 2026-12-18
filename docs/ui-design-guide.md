@@ -66,11 +66,14 @@ Use **Review duplicates**, **Exact duplicates**, and **Bursts & similar photos**
 
 ## Navigation rules
 
-- The sidebar has strictly four destinations in this order: All Items, Photos, Documents, Backup & Restore. Do not add, rename, or repurpose a sidebar item without explicit approval from the product owner.
-- Cleanup workflows open from the screen where they apply: **Review duplicates** lives in the **All Items** `…` menu, and **Review bursts and similar photos** lives in the **Photos** `…` menu. Both open the shared **Review duplicates** screen on the matching tab with a clear **Back** action that restores the originating view, search, filters, and keyboard focus.
-- Actions on items ("find similar", "add to backup", "move to trash") are not pages. They live on the item (viewer or "..." menu) and on the search box, and they show their results in the standard Gallery.
+- Primary navigation has two calm groups plus bottom Settings:
+  - **Primary**: Home, Photos, People & Pets, Documents
+  - **Secondary**: Favorites, Albums (backed by the existing collections database)
+  - **Bottom**: Settings (housing Backup & Restore, connected folders, feature readiness, privacy, and Advanced)
+- Secondary utilities such as **Browse all files** live in the App `…` menu and Settings rather than competing with Home search. Cleanup workflows (**Review exact duplicates**, **Review bursts and similar photos**) remain accessible from the applicable screen menu and Settings with a clear **Back** action restoring the originating view and focus.
+- Actions on items ("find similar", "add to Favorites", "add to Album") live on the item (viewer or `…` menu) and show results in the standard Gallery.
 - A sidebar label must match the page it opens. If you change one, change the other and report it.
-- Features that start from an item (similar photos, related documents) must be reachable from that item, with a visible way back.
+- See [Consumer Experience Guidelines](consumer-experience-guidelines.md) for the complete Stage 4C+ usability standard.
 
 ## 6. Setup, downloads, and long jobs
 

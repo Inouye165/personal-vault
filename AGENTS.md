@@ -9,12 +9,20 @@ Work from the active repository checkout. Use an isolated checkout for new work 
 
 ## User experience
 
-- For tasks that change the UI or user-facing wording, read [UI Design Guide](docs/ui-design-guide.md) before making changes.
+- For tasks that change the UI or user-facing wording, read [UI Design Guide](docs/ui-design-guide.md) and [Consumer Experience Guidelines](docs/consumer-experience-guidelines.md) before making changes.
 
-- Write for someone using Personal Vault for the first time. Use plain language that tells them what they can do, what is happening, and what to do next.
-- Give each setup or recovery state one clear action where the user encounters it. Keep implementation terms in advanced settings or details. Distinguish optional setup, work in progress, and a failure that needs attention.
-- Show controls when they are usable. If a control must stay visible while unavailable, explain why and offer the next action. Keep already-available work accessible during setup.
-- Make status and recovery clear through text as well as visual styling. Check keyboard use, focus, and readability at narrow and normal window widths.
+- Write for first-time, nontechnical users. Use plain language that explains what they can do, what is happening, and what to do next.
+- Prioritize personal content over administration.
+- Give each task or setup state one clear primary action where the user encounters it.
+- Automate routine technical work once authorized; keep implementation terms inside advanced settings or details.
+- Explain optional features in terms of user benefits. Never make optional setup look like a critical failure, and never conceal genuine failures or data-protection risks.
+- Keep already-available content accessible during background work, and show accurate progress and completion feedback.
+- Preserve user choices across restarts.
+- Avoid redundant buttons, repeated messages, and duplicate navigation paths.
+- Clearly distinguish originals, managed vault copies, and backups.
+- Show controls when they are usable; if a control must remain visible while unavailable, explain why and offer the next action.
+- Communicate status and recovery through text as well as visual styling. Verify keyboard use, focus, contrast, and readability at ordinary desktop and laptop dimensions.
+- Evaluate every new feature for usability regressions before merging.
 
 ## Source files and privacy
 
