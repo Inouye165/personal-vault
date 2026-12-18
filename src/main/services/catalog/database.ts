@@ -732,6 +732,62 @@ export class CatalogDatabase {
     }
   }
 
+  public listSourcesWithCounts(): Array<{
+    id: number
+    rootPath: string
+    sourceKind: string
+    itemCount: number
+    createdAtMs: number
+    updatedAtMs: number
+  }> {
+    this.assertOpen()
+    const rows = this.db
+      .prepare(
+        `
+        SELECT
+          s.id,
+          s.root_path,
+          s.source_kind,
+          s.created_at_ms,
+          s.updated_at_ms,
+          COUNT(f.id) as item_count
+        FROM sources s
+        LEFT JOIN file_locations f ON f.source_id = s.id
+        GROUP BY s.id
+        ORDER BY s.id ASC;
+      `
+      )
+      .all() as Array<{
+      id: number
+      root_path: string
+      source_kind: string
+      created_at_ms: number
+      updated_at_ms: number
+      item_count: number
+    }>
+    return rows.map((r) => ({
+      id: Number(r.id),
+      rootPath: r.root_path,
+      sourceKind: r.source_kind ?? 'user',
+      itemCount: Number(r.item_count ?? 0),
+      createdAtMs: Number(r.created_at_ms),
+      updatedAtMs: Number(r.updated_at_ms)
+    }))
+  }
+
+  /**
+   * Removes a source root and its cascading catalog records from the SQLite catalog.
+   * Never modifies, moves, or deletes any original file on disk.
+   */
+  public removeSource(sourceId: number): boolean {
+    this.assertOpen()
+    if (!Number.isSafeInteger(sourceId) || sourceId <= 0) {
+      throw new RangeError(`sourceId must be a positive integer, got ${sourceId}`)
+    }
+    const result = this.db.prepare('DELETE FROM sources WHERE id = ?;').run(sourceId)
+    return Number(result.changes ?? 0) > 0
+  }
+
   /**
    * Persists a batch of discovered file candidates transactionally.
    * Includes source root registration in the transaction so failures roll back cleanly.

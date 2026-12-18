@@ -220,6 +220,22 @@ import {
   CameraLabelsListResponseSchema,
   UpsertCameraLabelRequestSchema,
   CameraLabelSchema,
+  ListSourcesResponseSchema,
+  RemoveSourceRequestSchema,
+  RemoveSourceResponseSchema,
+  TestModeSampleFolderResponseSchema,
+  TestModePreviewImportResponseSchema,
+  TestModeCopyImportRequestSchema,
+  TestModeCopyImportResponseSchema,
+  TestModeOpenSourcesResponseSchema,
+  type ListSourcesResponse,
+  type RemoveSourceRequest,
+  type RemoveSourceResponse,
+  type TestModeSampleFolderResponse,
+  type TestModePreviewImportResponse,
+  type TestModeCopyImportRequest,
+  type TestModeCopyImportResponse,
+  type TestModeOpenSourcesResponse,
   GetDocumentsPageRequestSchema,
   GetDocumentsPageResponseSchema,
   GetDocumentDetailRequestSchema,
@@ -2765,6 +2781,70 @@ const api: VaultApi = {
     const result = validatePayload(HomeActionSuccessResponseSchema, raw)
     if (!result.success) {
       throw new Error(`Invalid homeRestoreMemories response from main: ${result.error}`)
+    }
+    return result.data
+  },
+
+  async listSources(): Promise<ListSourcesResponse> {
+    const raw = await ipcRenderer.invoke(IPC_CHANNELS.SOURCES_LIST)
+    const result = validatePayload(ListSourcesResponseSchema, raw)
+    if (!result.success) {
+      throw new Error(`Invalid listSources response from main: ${result.error}`)
+    }
+    return result.data
+  },
+
+  async removeSource(request: RemoveSourceRequest): Promise<RemoveSourceResponse> {
+    const parsed = validatePayload(RemoveSourceRequestSchema, request)
+    if (!parsed.success) {
+      throw new Error(`Invalid removeSource request: ${parsed.error}`)
+    }
+    const raw = await ipcRenderer.invoke(IPC_CHANNELS.SOURCES_REMOVE, parsed.data)
+    const result = validatePayload(RemoveSourceResponseSchema, raw)
+    if (!result.success) {
+      throw new Error(`Invalid removeSource response from main: ${result.error}`)
+    }
+    return result.data
+  },
+
+  async getTestModeSampleFolder(): Promise<TestModeSampleFolderResponse> {
+    const raw = await ipcRenderer.invoke(IPC_CHANNELS.TEST_MODE_GET_SAMPLE_FOLDER)
+    const result = validatePayload(TestModeSampleFolderResponseSchema, raw)
+    if (!result.success) {
+      throw new Error(`Invalid getTestModeSampleFolder response from main: ${result.error}`)
+    }
+    return result.data
+  },
+
+  async previewTestModeExternalImport(): Promise<TestModePreviewImportResponse> {
+    const raw = await ipcRenderer.invoke(IPC_CHANNELS.TEST_MODE_PREVIEW_EXTERNAL_IMPORT)
+    const result = validatePayload(TestModePreviewImportResponseSchema, raw)
+    if (!result.success) {
+      throw new Error(`Invalid previewTestModeExternalImport response from main: ${result.error}`)
+    }
+    return result.data
+  },
+
+  async copyTestModeExternalImport(
+    request: TestModeCopyImportRequest
+  ): Promise<TestModeCopyImportResponse> {
+    const parsed = validatePayload(TestModeCopyImportRequestSchema, request)
+    if (!parsed.success) {
+      throw new Error(`Invalid copyTestModeExternalImport request: ${parsed.error}`)
+    }
+    const raw = await ipcRenderer.invoke(IPC_CHANNELS.TEST_MODE_COPY_EXTERNAL_IMPORT, parsed.data)
+    const result = validatePayload(TestModeCopyImportResponseSchema, raw)
+    if (!result.success) {
+      throw new Error(`Invalid copyTestModeExternalImport response from main: ${result.error}`)
+    }
+    return result.data
+  },
+
+  async openTestModeSourcesFolder(): Promise<TestModeOpenSourcesResponse> {
+    const raw = await ipcRenderer.invoke(IPC_CHANNELS.TEST_MODE_OPEN_SOURCES_FOLDER)
+    const result = validatePayload(TestModeOpenSourcesResponseSchema, raw)
+    if (!result.success) {
+      throw new Error(`Invalid openTestModeSourcesFolder response from main: ${result.error}`)
     }
     return result.data
   }

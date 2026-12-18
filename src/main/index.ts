@@ -13,6 +13,7 @@ import {
 import { setupSecurityPolicies } from './security'
 import { CatalogDatabase } from './services/catalog'
 import { ScanJobCoordinator } from './services/jobs'
+import { resolveAppInternalExcludedPaths } from './services/discovery/app-exclusions'
 import { VaultImportCoordinator } from './services/vault'
 import { ThumbnailCoordinator, ThumbnailPrepCoordinator } from './services/thumbnails'
 import { SimilarityCoordinator } from './services/similarity'
@@ -489,7 +490,27 @@ if (testModeFatalError) {
       })
       catalog = openedCatalog
 
-      coordinator = new ScanJobCoordinator({ catalog })
+      coordinator = new ScanJobCoordinator({
+        catalog,
+        getExcludedPaths: () =>
+          resolveAppInternalExcludedPaths({
+            userDataDir: app.getPath('userData'),
+            appPath: app.getAppPath(),
+            execPath: process.execPath,
+            resourcesPath: process.resourcesPath,
+            testModeConfig,
+            activeVaultPath:
+              catalog && !catalog.isClosed() ? (catalog.getActiveVault()?.vaultPath ?? null) : null,
+            backupDestinations:
+              catalog && !catalog.isClosed()
+                ? catalog
+                    .getBackupRepository()
+                    .listDestinations({ enabledOnly: false })
+                    .map((d) => d.targetPath)
+                    .filter((p): p is string => typeof p === 'string' && p.length > 0)
+                : []
+          })
+      })
       await coordinator.initialize()
       logStartup('coordinator.initialize completed')
 

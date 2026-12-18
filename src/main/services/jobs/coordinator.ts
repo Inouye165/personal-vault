@@ -69,6 +69,7 @@ export class ScanJobCoordinator {
   private readonly discoveryFsAdapter?: ReadOnlyFsAdapter
   private readonly hashingFsAdapter?: ReadOnlyHashingFsAdapter
   private readonly batchSize: number
+  private readonly getExcludedPaths?: () => readonly string[]
   private readonly progressListeners = new Set<ScanJobProgressCallback>()
   private activeJob: ActiveJobState | null = null
   private isStarting = false
@@ -78,6 +79,7 @@ export class ScanJobCoordinator {
     this.discoveryFsAdapter = options.discoveryFsAdapter
     this.hashingFsAdapter = options.hashingFsAdapter
     this.batchSize = validateBatchSize(options.batchSize)
+    this.getExcludedPaths = options.getExcludedPaths
   }
 
   public async initialize(): Promise<number> {
@@ -434,10 +436,12 @@ export class ScanJobCoordinator {
       }
 
       const effectiveRoots = getEffectiveRoots(state.roots)
+      const excludedPaths = this.getExcludedPaths ? this.getExcludedPaths() : undefined
       const discoveryGenerator = scanSourceRoots({
         roots: effectiveRoots,
         signal: state.abortController.signal,
-        fsAdapter: this.discoveryFsAdapter
+        fsAdapter: this.discoveryFsAdapter,
+        ...(excludedPaths && excludedPaths.length > 0 ? { policy: { excludedPaths } } : {})
       })
 
       for await (const event of discoveryGenerator) {

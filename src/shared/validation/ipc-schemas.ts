@@ -9,7 +9,8 @@ export const AppInfoSchema = z.object({
     .object({
       enabled: z.boolean(),
       rootDir: z.string().min(1),
-      label: z.string().min(1)
+      label: z.string().min(1),
+      sampleFolderPath: z.string().min(1).nullable().optional()
     })
     .optional()
 })
@@ -2178,6 +2179,91 @@ export const UnifiedSearchCancelResponseSchema = z
   })
   .strict()
 export type UnifiedSearchCancelResponse = z.infer<typeof UnifiedSearchCancelResponseSchema>
+
+export const ConnectedSourceSummarySchema = z
+  .object({
+    id: z.number().int().positive(),
+    rootPath: z.string().min(1),
+    folderName: z.string().min(1),
+    itemCount: z.number().int().nonnegative(),
+    isAvailable: z.boolean(),
+    sourceKind: z.string().min(1)
+  })
+  .strict()
+export type ConnectedSourceSummary = z.infer<typeof ConnectedSourceSummarySchema>
+
+export const ListSourcesResponseSchema = z
+  .object({
+    sources: z.array(ConnectedSourceSummarySchema)
+  })
+  .strict()
+export type ListSourcesResponse = z.infer<typeof ListSourcesResponseSchema>
+
+export const RemoveSourceRequestSchema = z
+  .object({
+    sourceId: z.number().int().positive()
+  })
+  .strict()
+export type RemoveSourceRequest = z.infer<typeof RemoveSourceRequestSchema>
+
+export const RemoveSourceResponseSchema = z
+  .object({
+    success: z.boolean(),
+    removedSourceId: z.number().int().positive().nullable(),
+    error: z.string().optional()
+  })
+  .strict()
+export type RemoveSourceResponse = z.infer<typeof RemoveSourceResponseSchema>
+
+export const TestModeSampleFolderResponseSchema = z
+  .object({
+    available: z.boolean(),
+    sampleDir: z.string().min(1).nullable(),
+    fileCount: z.number().int().nonnegative()
+  })
+  .strict()
+export type TestModeSampleFolderResponse = z.infer<typeof TestModeSampleFolderResponseSchema>
+
+export const TestModePreviewImportResponseSchema = z
+  .object({
+    cancelled: z.boolean(),
+    sourcePath: z.string().min(1).nullable(),
+    folderName: z.string().min(1).nullable(),
+    supportedCount: z.number().int().nonnegative(),
+    skippedCount: z.number().int().nonnegative(),
+    totalBytes: z.number().int().nonnegative(),
+    error: z.string().optional()
+  })
+  .strict()
+export type TestModePreviewImportResponse = z.infer<typeof TestModePreviewImportResponseSchema>
+
+export const TestModeCopyImportRequestSchema = z
+  .object({
+    sourcePath: z.string().min(1),
+    confirmed: z.boolean()
+  })
+  .strict()
+export type TestModeCopyImportRequest = z.infer<typeof TestModeCopyImportRequestSchema>
+
+export const TestModeCopyImportResponseSchema = z
+  .object({
+    success: z.boolean(),
+    destinationDir: z.string().min(1).nullable(),
+    copiedCount: z.number().int().nonnegative(),
+    skippedCount: z.number().int().nonnegative(),
+    verifiedHashesCount: z.number().int().nonnegative(),
+    error: z.string().optional()
+  })
+  .strict()
+export type TestModeCopyImportResponse = z.infer<typeof TestModeCopyImportResponseSchema>
+
+export const TestModeOpenSourcesResponseSchema = z
+  .object({
+    ok: z.boolean(),
+    error: z.string().optional()
+  })
+  .strict()
+export type TestModeOpenSourcesResponse = z.infer<typeof TestModeOpenSourcesResponseSchema>
 
 export function validatePayload<T>(
   schema: z.ZodSchema<T>,

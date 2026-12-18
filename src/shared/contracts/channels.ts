@@ -221,7 +221,13 @@ export const IPC_CHANNELS = {
   HOME_GET_SECONDARY: 'home:get-secondary',
   HOME_DISMISS_MEMORY: 'home:dismiss-memory',
   HOME_RESTORE_MEMORIES: 'home:restore-memories',
-  HOME_GET_MEMORY_PHOTOS: 'home:get-memory-photos'
+  HOME_GET_MEMORY_PHOTOS: 'home:get-memory-photos',
+  SOURCES_LIST: 'sources:list',
+  SOURCES_REMOVE: 'sources:remove',
+  TEST_MODE_GET_SAMPLE_FOLDER: 'test-mode:get-sample-folder',
+  TEST_MODE_PREVIEW_EXTERNAL_IMPORT: 'test-mode:preview-external-import',
+  TEST_MODE_COPY_EXTERNAL_IMPORT: 'test-mode:copy-external-import',
+  TEST_MODE_OPEN_SOURCES_FOLDER: 'test-mode:open-sources-folder'
 } as const
 
 export type IpcChannel = (typeof IPC_CHANNELS)[keyof typeof IPC_CHANNELS]

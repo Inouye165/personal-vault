@@ -209,7 +209,15 @@ import type {
   ResetDocumentClassificationOverrideRequest,
   DocumentClassificationOverrideAckDto,
   GetDocumentClassificationFacetsRequest,
-  GetDocumentClassificationFacetsResponseDto
+  GetDocumentClassificationFacetsResponseDto,
+  ListSourcesResponse,
+  RemoveSourceRequest,
+  RemoveSourceResponse,
+  TestModeSampleFolderResponse,
+  TestModePreviewImportResponse,
+  TestModeCopyImportRequest,
+  TestModeCopyImportResponse,
+  TestModeOpenSourcesResponse
 } from '../shared/validation/ipc-schemas.js'
 import type { PeopleApi } from './people-api.js'
 
@@ -487,6 +495,14 @@ export interface VaultApi extends PeopleApi {
   homeGetMemoryPhotos: (request: HomeGetMemoryPhotosRequest) => Promise<HomeGetMemoryPhotosResponse>
   homeDismissMemory: (request: HomeDismissMemoryRequest) => Promise<HomeActionSuccessResponse>
   homeRestoreMemories: () => Promise<HomeActionSuccessResponse>
+  listSources: () => Promise<ListSourcesResponse>
+  removeSource: (request: RemoveSourceRequest) => Promise<RemoveSourceResponse>
+  getTestModeSampleFolder: () => Promise<TestModeSampleFolderResponse>
+  previewTestModeExternalImport: () => Promise<TestModePreviewImportResponse>
+  copyTestModeExternalImport: (
+    request: TestModeCopyImportRequest
+  ) => Promise<TestModeCopyImportResponse>
+  openTestModeSourcesFolder: () => Promise<TestModeOpenSourcesResponse>
 }
 
 declare global {
