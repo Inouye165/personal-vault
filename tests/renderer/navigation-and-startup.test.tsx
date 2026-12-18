@@ -213,7 +213,7 @@ describe('Navigation model, Settings, and Startup preferences', () => {
       'People & Pets',
       'Documents',
       'Favorites',
-      'Collections'
+      'Albums'
     ])
 
     const bottomNav = screen.getByTestId('sidebar-bottom-nav')
@@ -297,6 +297,10 @@ describe('Navigation model, Settings, and Startup preferences', () => {
 
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
+    })
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('settings-cat-backup'))
     })
 
     const openBackupBtn = screen.getByTestId('settings-open-backup-btn')

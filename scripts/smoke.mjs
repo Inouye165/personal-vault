@@ -487,16 +487,28 @@ async function main() {
     dom = await evaluate(cdp, DOM_PROBE)
     if (dom.alert !== null) fail(`UI shows an error: ${dom.alert}`)
     if (dom.status !== null) fail(`UI is still loading: ${dom.status}`)
-    if (dom.title !== 'Personal Vault') fail(`h1 was ${dom.title}`)
     if (!/welcome to personal vault/i.test(dom.emptyHeading ?? ''))
       fail(`empty heading was ${dom.emptyHeading}`)
+    // Click "Explore first" on the clean Welcome screen to enter the full app shell and verify navigation
+    const clickedExplore = await evaluate(
+      cdp,
+      `(() => {
+        const btn = document.querySelector('[data-testid="onboarding-explore-first-btn"]');
+        if (btn) { btn.click(); return true; }
+        return false;
+      })()`
+    )
+    if (clickedExplore) {
+      await sleep(250)
+      dom = await evaluate(cdp, DOM_PROBE)
+    }
+    if (dom.title !== 'Personal Vault') fail(`h1 was ${dom.title}`)
     if (
       JSON.stringify(dom.navigation) !==
-      JSON.stringify(['Home', 'Photos', 'People & Pets', 'Documents', 'Favorites', 'Collections'])
+      JSON.stringify(['Home', 'Photos', 'People & Pets', 'Documents', 'Favorites', 'Albums'])
     ) {
       fail(`navigation was ${JSON.stringify(dom.navigation)}`)
     }
-    if (dom.searchDisabled !== true) fail('search is not disabled')
 
     const probeStart = events.length
     const hostile = await evaluate(cdp, HOSTILE_PROBE)

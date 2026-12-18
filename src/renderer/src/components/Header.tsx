@@ -1,4 +1,15 @@
-import { Check, Copy, Images, Menu, Moon, MoreHorizontal, Search, Sun, X } from 'lucide-react'
+import {
+  Check,
+  Copy,
+  FolderOpen,
+  Images,
+  Menu,
+  Moon,
+  MoreHorizontal,
+  Search,
+  Sun,
+  X
+} from 'lucide-react'
 import {
   useEffect,
   useRef,
@@ -27,6 +38,7 @@ interface HeaderProps {
   isDuplicateReviewOpen?: boolean
   onOpenReviewDuplicates?: () => void
   onOpenReviewBursts?: () => void
+  onBrowseAllFiles?: () => void
   appMenuBtnRef?: RefObject<HTMLButtonElement | null>
   isNavOpen?: boolean
   onToggleNav?: () => void
@@ -63,6 +75,7 @@ export function Header({
   isDuplicateReviewOpen = false,
   onOpenReviewDuplicates,
   onOpenReviewBursts,
+  onBrowseAllFiles,
   appMenuBtnRef: externalAppMenuBtnRef,
   isNavOpen = false,
   onToggleNav,
@@ -83,6 +96,7 @@ export function Header({
     currentTab === 'photos' ||
     currentTab === 'documents' ||
     isDuplicateReviewOpen ||
+    (state.phase === 'ready' && state.vaultStatus.sourceCount === 0) ||
     (currentTab === 'home' &&
       state.phase === 'ready' &&
       state.vaultStatus.sourceCount > 0 &&
@@ -349,6 +363,26 @@ export function Header({
                     <span className="app-menu-item-label">
                       <Images size={15} aria-hidden="true" />
                       <span>Review bursts and similar photos</span>
+                    </span>
+                  </button>
+                  <div className="app-menu-divider" role="separator" />
+                </>
+              )}
+              {state.phase === 'ready' && state.vaultStatus.sourceCount > 0 && onBrowseAllFiles && (
+                <>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    data-testid="menu-browse-all-files"
+                    className="app-menu-item"
+                    onClick={() => {
+                      setIsAppMenuOpen(false)
+                      onBrowseAllFiles()
+                    }}
+                  >
+                    <span className="app-menu-item-label">
+                      <FolderOpen size={15} aria-hidden="true" />
+                      <span>Browse all files</span>
                     </span>
                   </button>
                   <div className="app-menu-divider" role="separator" />

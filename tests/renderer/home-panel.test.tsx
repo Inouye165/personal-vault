@@ -64,6 +64,7 @@ function makeOverview(overrides: Partial<HomeOverviewResponse> = {}): HomeOvervi
       recognitionModelReady: true
     },
     recentMedia: {
+      items: [],
       datedItems: [
         {
           id: 101,
@@ -113,6 +114,8 @@ function makeOverview(overrides: Partial<HomeOverviewResponse> = {}): HomeOvervi
         }
       ],
       recentlyAddedItems: [],
+      mediaSort: 'recently_added',
+      hasReliableDates: true,
       totalMediaCount: 2,
       unknownCaptureDateCount: 0
     },
@@ -226,13 +229,6 @@ describe('HomePanel and People Lookup', () => {
         onClearRoots: vi.fn(),
         onClearJob: vi.fn()
       } as unknown as React.ComponentProps<typeof HomePanel>['scanJobs'],
-      searchPrep: {
-        photos: { kind: 'ready' },
-        documents: { kind: 'ready' },
-        anyActive: false,
-        allReady: true,
-        dismissed: true
-      } as unknown as React.ComponentProps<typeof HomePanel>['searchPrep'],
       preferences: {
         startupPage: 'home',
         lastVisitedTab: 'home',
@@ -258,7 +254,6 @@ describe('HomePanel and People Lookup', () => {
       onOpenBackupRestore: vi.fn(),
       onBrowseAllFiles: vi.fn(),
       onFindSimilarPhoto: vi.fn(),
-      onDismissPrepBanner: vi.fn(),
       viewMode: 'gallery',
       onSetViewMode: vi.fn(),
       ...overrides
@@ -266,14 +261,14 @@ describe('HomePanel and People Lookup', () => {
     return { ...render(<HomePanel {...props} />), props }
   }
 
-  it('renders search, People & Pets portraits, recent photos/videos with duration, memories, recent documents, backup status, and Browse all files', async () => {
+  it('renders search, People & Pets portraits, recent photos/videos with duration, memories, recent documents, and backup status', async () => {
     const { props } = renderHome()
 
     await waitFor(() => {
       expect(screen.getByTestId('home-people-row')).toBeTruthy()
     })
 
-    const searchInput = screen.getByPlaceholderText('Search photos, people, pets and documents')
+    const searchInput = screen.getByPlaceholderText('Search your library')
     expect(searchInput).toBeTruthy()
     expect(screen.getByText('Dobby')).toBeTruthy()
     expect(screen.getByText('0:12')).toBeTruthy()
@@ -300,9 +295,8 @@ describe('HomePanel and People Lookup', () => {
       })
     })
 
-    // Browse all files opens All Items
-    fireEvent.click(screen.getByTestId('home-browse-all-files-btn'))
-    expect(props.onBrowseAllFiles).toHaveBeenCalled()
+    // Browse all files was moved out of the Home search bar into the App menu
+    expect(screen.queryByTestId('home-browse-all-files-btn')).toBeNull()
   })
 
   it('offers deterministic identity disambiguation when searching duplicate names without replacing search submit', async () => {
@@ -324,6 +318,8 @@ describe('HomePanel and People Lookup', () => {
       searchQuery: 'Dobby',
       onOpenIdentityGallery
     })
+
+    fireEvent.focus(screen.getByTestId('home-search-input'))
 
     await waitFor(() => {
       expect(screen.getByTestId('people-lookup-dropdown')).toBeTruthy()
@@ -348,8 +344,11 @@ describe('HomePanel and People Lookup', () => {
           recognitionModelReady: true
         },
         recentMedia: {
+          items: makeOverview().recentMedia.datedItems.slice(0, 1),
           datedItems: [],
           recentlyAddedItems: makeOverview().recentMedia.datedItems.slice(0, 1),
+          mediaSort: 'recently_added',
+          hasReliableDates: false,
           totalMediaCount: 1,
           unknownCaptureDateCount: 1
         },
@@ -409,11 +408,11 @@ describe('HomePanel and People Lookup', () => {
     })
 
     await waitFor(() => {
-      expect(screen.getByText('We found people and pets in your photos.')).toBeTruthy()
+      expect(screen.getByText('Recognize anyone?')).toBeTruthy()
     })
 
     expect(screen.getByTestId('home-add-names-btn')).toBeTruthy()
-    expect(screen.getByText('Recently added')).toBeTruthy()
+    expect(screen.getByText('Your photos')).toBeTruthy()
     expect(screen.queryByTestId('home-memories-section')).toBeNull()
     expect(screen.queryByTestId('home-recent-documents-section')).toBeNull()
 

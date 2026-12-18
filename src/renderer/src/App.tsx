@@ -9,6 +9,7 @@ import { FavoritesPanel } from './components/FavoritesPanel'
 import { Header } from './components/Header'
 import { HomePanel } from './components/home/HomePanel'
 import { LibraryPhotoPickerModal } from './components/LibraryPhotoPickerModal'
+import { OnboardingFlow } from './components/onboarding/OnboardingFlow'
 import { PeoplePetsPanel } from './components/PeoplePetsPanel'
 import { PhotosPanel } from './components/PhotosPanel'
 import { ScanCompletionCard } from './components/ScanCompletionCard'
@@ -20,6 +21,7 @@ import { UnifiedSearchPanel } from './components/UnifiedSearchPanel'
 import { UpdateBanner } from './components/UpdateBanner'
 import { useAppPreferences, resolveInitialNavigationTab } from './hooks/useAppPreferences'
 import { useAppUpdater } from './hooks/useAppUpdater'
+import { useFeatureReadiness } from './hooks/useFeatureReadiness'
 import { useMediaQuery } from './hooks/useMediaQuery'
 import { useScanJobs } from './hooks/useScanJobs'
 import { useScanSearchPreparation } from './hooks/useScanSearchPreparation'
@@ -53,6 +55,9 @@ export function App() {
   const [isLibraryPhotoPickerOpen, setIsLibraryPhotoPickerOpen] = useState(false)
   const [photoSearchError, setPhotoSearchError] = useState<string | null>(null)
   const [isMobileNavOpen, setIsMobileNavOpen] = useState(false)
+  const [onboardingSessionActive, setOnboardingSessionActive] = useState(false)
+  const contentScrollRef = useRef<HTMLDivElement>(null)
+  const scrollPositionsRef = useRef<Partial<Record<NavigationTab, number>>>({})
   const isMobileViewport = useMediaQuery('(max-width: 767px)')
   const mobileNavTriggerRef = useRef<HTMLButtonElement>(null)
   const appMenuBtnRef = useRef<HTMLButtonElement>(null)
@@ -64,6 +69,11 @@ export function App() {
   const preferences = useAppPreferences()
   const updater = useAppUpdater()
   const scanJobs = useScanJobs()
+  const completedScanJobId = scanJobs.job?.status === 'completed' ? scanJobs.job.jobId : null
+  const featureReadiness = useFeatureReadiness({
+    sourceCount: state.phase === 'ready' ? state.vaultStatus.sourceCount : 0,
+    completedScanJobId
+  })
   const searchPrep = useScanSearchPreparation(scanJobs.searchPreparation)
   const queuedSearchMessage =
     scanJobs.searchPreparation?.phase === 'waiting' ? searchPrep.summary.headline : null
@@ -88,14 +98,22 @@ export function App() {
 
   const selectTab = useCallback(
     (tab: NavigationTab) => {
+      if (contentScrollRef.current) {
+        scrollPositionsRef.current[currentTab] = contentScrollRef.current.scrollTop
+      }
       restoreMenuFocusRef.current = false
       setDuplicateReview(null)
       setCurrentTab(tab)
       setIsMobileNavOpen(false)
       preferences.recordVisitedTab(tab)
       void notifyTab(tab)
+      requestAnimationFrame(() => {
+        if (contentScrollRef.current) {
+          contentScrollRef.current.scrollTop = scrollPositionsRef.current[tab] ?? 0
+        }
+      })
     },
-    [notifyTab, preferences]
+    [currentTab, notifyTab, preferences]
   )
 
   const handleOpenBackupRestore = useCallback(
@@ -262,6 +280,65 @@ export function App() {
     }
   }, [showUnifiedSearchView])
 
+  const showGuidedOnboarding =
+    state.phase === 'ready' &&
+    currentTab !== 'backup' &&
+    (onboardingSessionActive ||
+      (state.vaultStatus.sourceCount === 0 &&
+        scanJobs.job === null &&
+        featureReadiness.preferences.onboardingStatus === 'pending'))
+
+  if (showGuidedOnboarding) {
+    return (
+      <div className="app-container app-container--onboarding">
+        <main className="main-wrapper">
+          <TestModeBanner testMode={state.appInfo.testMode} />
+          <div className="content-area content-area--onboarding">
+            <OnboardingFlow
+              isTestMode={isTestMode}
+              sampleFolderPath={state.appInfo.testMode?.sampleFolderPath ?? null}
+              selectedRoots={scanJobs.selectedRoots}
+              scanJob={scanJobs.job}
+              scanActionError={scanJobs.actionError}
+              featureReadiness={featureReadiness}
+              onSelectRoots={scanJobs.selectRoots}
+              onAddExplicitRoot={scanJobs.addExplicitRoot}
+              onRemoveRoot={scanJobs.removeRoot}
+              onStartScan={async (selection) => {
+                setOnboardingSessionActive(true)
+                const started = await scanJobs.startOnboardingScan()
+                if (started) {
+                  void featureReadiness.startAuthorizedFeatures(selection)
+                }
+                return started
+              }}
+              onPauseScan={() => void scanJobs.pauseScan()}
+              onResumeScan={() => void scanJobs.resumeScan()}
+              onCancelScan={() => void scanJobs.cancelScan()}
+              onRestoreBackup={() => {
+                setOnboardingSessionActive(false)
+                handleOpenBackupRestore('home')
+              }}
+              onExploreFirst={() => {
+                setOnboardingSessionActive(false)
+                featureReadiness.setOnboardingStatus('skipped')
+              }}
+              onCompleteOnboarding={() => {
+                setOnboardingSessionActive(false)
+                featureReadiness.setOnboardingStatus('completed')
+                if (scanJobs.job?.status === 'completed') {
+                  void scanJobs.dismissJob(scanJobs.job.jobId)
+                }
+                void refreshStatus()
+                selectTab('home')
+              }}
+            />
+          </div>
+        </main>
+      </div>
+    )
+  }
+
   return (
     <div className="app-container">
       <Sidebar
@@ -307,6 +384,7 @@ export function App() {
           isDuplicateReviewOpen={isDuplicateReviewOpen}
           onOpenReviewDuplicates={() => setDuplicateReview({ tab: 'exact', origin: 'all' })}
           onOpenReviewBursts={() => setDuplicateReview({ tab: 'similar', origin: 'photos' })}
+          onBrowseAllFiles={() => handleOpenAllFiles(currentTab)}
           appMenuBtnRef={appMenuBtnRef}
           isNavOpen={isMobileNavOpen}
           onToggleNav={() => setIsMobileNavOpen((prev) => !prev)}
@@ -322,7 +400,7 @@ export function App() {
           onCheckForUpdates={() => void updater.checkForUpdates()}
           onDismissError={() => void updater.dismissUpdateError()}
         />
-        <div className="content-area">
+        <div ref={contentScrollRef} className="content-area">
           {state.phase === 'loading' && (
             <div className="notice" role="status">
               Connecting to Personal Vault…
@@ -343,7 +421,9 @@ export function App() {
           {state.phase === 'ready' && currentTab === 'settings' && !isDuplicateReviewOpen && (
             <SettingsPanel
               sourceCount={state.vaultStatus.sourceCount}
+              isTestMode={isTestMode}
               preferences={preferences}
+              featureReadiness={featureReadiness}
               theme={theme}
               onSelectTheme={setTheme}
               onOpenBackupRestore={() => handleOpenBackupRestore('settings')}
@@ -352,6 +432,9 @@ export function App() {
                 setDuplicateReview({ tab: 'exact', origin: 'settings' })
               }
               onOpenReviewBursts={() => setDuplicateReview({ tab: 'similar', origin: 'settings' })}
+              onAddFolder={() => void scanJobs.selectRoots()}
+              onSourcesChanged={() => void refreshStatus()}
+              onOpenPeoplePets={() => selectTab('people')}
               onRestoreHiddenMemories={
                 typeof window.api?.homeRestoreMemories === 'function'
                   ? async () => {
@@ -539,7 +622,7 @@ export function App() {
                     vaultStatus={state.vaultStatus}
                     scanJobs={scanPanelProps}
                     queuedSearchMessage={queuedSearchMessage}
-                    searchPrep={searchPrep}
+                    featureReadiness={featureReadiness}
                     preferences={preferences}
                     searchQuery={searchQuery}
                     searchInputRef={homeSearchInputRef}
@@ -558,7 +641,6 @@ export function App() {
                     onOpenBackupRestore={() => handleOpenBackupRestore('home')}
                     onBrowseAllFiles={() => handleOpenAllFiles('home')}
                     onFindSimilarPhoto={handleFindSimilarPhoto}
-                    onDismissPrepBanner={scanJobs.dismissSearchPreparation}
                     viewMode={unifiedSearch.viewMode}
                     onSetViewMode={unifiedSearch.setViewMode}
                     isBackgroundHidden={isDuplicateReviewOpen}

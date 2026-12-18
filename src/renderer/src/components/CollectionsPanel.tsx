@@ -13,6 +13,7 @@ import type { CollectionItem, PhotoItem } from '../../../shared/validation/ipc-s
 import { computePhotoRevision } from '../hooks/usePhotoReview'
 import { LibraryPhotoPickerModal } from './LibraryPhotoPickerModal'
 import { MediaViewerModal } from './MediaViewerModal'
+import { VideoThumbnail } from './VideoThumbnail'
 
 export interface CollectionsPanelProps {
   readonly collectionsDataVersion?: number
@@ -99,7 +100,13 @@ function CollectionPhotoCard({
         onClick={onOpenViewer}
         aria-label={`Open ${item.fileName}`}
       >
-        {src ? (
+        {item.mediaKind === 'video' ? (
+          <VideoThumbnail
+            locationId={item.id}
+            fileName={item.fileName}
+            durationMs={item.videoDurationMs}
+          />
+        ) : src ? (
           <img
             src={src}
             alt={item.fileName}
@@ -130,7 +137,7 @@ function CollectionPhotoCard({
         type="button"
         className="collection-member-remove-btn"
         data-testid={`collection-remove-member-${item.id}`}
-        aria-label={`Remove ${item.fileName} from collection`}
+        aria-label={`Remove ${item.fileName} from album`}
         onClick={(e) => {
           e.stopPropagation()
           onRemove()
@@ -202,7 +209,7 @@ export function CollectionsPanel({
       })
       .catch((err) => {
         if (cancelled) return
-        setErrorMsg(err instanceof Error ? err.message : 'Unable to load collections.')
+        setErrorMsg(err instanceof Error ? err.message : 'Unable to load albums.')
         setLoadingList(false)
       })
     return () => {
@@ -225,7 +232,7 @@ export function CollectionsPanel({
       setCollectionPhotos(res.items)
     } catch (err) {
       if (reqId !== photosReqIdRef.current) return
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to load photos for collection.')
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to load photos for album.')
     } finally {
       if (reqId === photosReqIdRef.current) {
         setLoadingPhotos(false)
@@ -252,7 +259,7 @@ export function CollectionsPanel({
       setCollections((prev) => [...prev, res.collection])
       onCollectionsUpdated?.()
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Could not create collection.')
+      setErrorMsg(err instanceof Error ? err.message : 'Could not create album.')
     }
   }
 
@@ -273,7 +280,7 @@ export function CollectionsPanel({
       setRenaming(false)
       onCollectionsUpdated?.()
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Could not rename collection.')
+      setErrorMsg(err instanceof Error ? err.message : 'Could not rename album.')
     }
   }
 
@@ -288,7 +295,7 @@ export function CollectionsPanel({
       setConfirmingDelete(false)
       onCollectionsUpdated?.()
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Could not delete collection.')
+      setErrorMsg(err instanceof Error ? err.message : 'Could not delete album.')
     }
   }
 
@@ -305,7 +312,7 @@ export function CollectionsPanel({
       await Promise.all([reloadCollections(), loadCollectionPhotos(selectedCollection.id)])
       onCollectionsUpdated?.()
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Could not add photograph to collection.')
+      setErrorMsg(err instanceof Error ? err.message : 'Could not add photograph to album.')
     }
   }
 
@@ -341,7 +348,7 @@ export function CollectionsPanel({
       <section
         className="collections-panel"
         data-testid="collections-panel"
-        aria-label={`Collection: ${selectedCollection.name}`}
+        aria-label={`Album: ${selectedCollection.name}`}
       >
         <div className="subview-back-bar">
           <button
@@ -354,7 +361,7 @@ export function CollectionsPanel({
             }}
           >
             <ArrowLeft size={14} aria-hidden="true" />
-            <span>All collections</span>
+            <span>All albums</span>
           </button>
         </div>
 
@@ -367,7 +374,7 @@ export function CollectionsPanel({
                   data-testid="collection-rename-input"
                   value={renameText}
                   maxLength={80}
-                  aria-label="Collection name"
+                  aria-label="Album name"
                   onChange={(e) => setRenameText(e.target.value)}
                 />
                 <button
@@ -424,7 +431,7 @@ export function CollectionsPanel({
               onClick={() => setConfirmingDelete(true)}
             >
               <Trash2 size={14} aria-hidden="true" />
-              <span>Delete collection</span>
+              <span>Delete album</span>
             </button>
           </div>
         </header>
@@ -433,9 +440,7 @@ export function CollectionsPanel({
           <div className="notice home-suggestion-row" role="alert">
             <div>
               <strong>Delete &ldquo;{selectedCollection.name}&rdquo;?</strong>
-              <p>
-                Only the collection is removed. Your photographs and original files stay untouched.
-              </p>
+              <p>Only the album is removed. Your photographs and original files stay untouched.</p>
             </div>
             <div className="home-suggestion-actions">
               <button
@@ -444,7 +449,7 @@ export function CollectionsPanel({
                 data-testid="collection-delete-confirm-btn"
                 onClick={() => void handleDelete()}
               >
-                Delete collection
+                Delete album
               </button>
               <button
                 type="button"
@@ -467,7 +472,7 @@ export function CollectionsPanel({
           <p className="home-section-meta">Loading items…</p>
         ) : collectionPhotos.length === 0 ? (
           <div className="empty-state-card" data-testid="collection-empty-detail">
-            <h3 className="empty-title">No photographs in this collection yet</h3>
+            <h3 className="empty-title">No photographs in this album yet</h3>
             <p className="empty-description">
               Add photographs from your library without duplicating original files.
             </p>
@@ -524,12 +529,12 @@ export function CollectionsPanel({
   }
 
   return (
-    <section className="collections-panel" data-testid="collections-panel" aria-label="Collections">
+    <section className="collections-panel" data-testid="collections-panel" aria-label="Albums">
       <header className="collections-header">
         <div>
-          <h2 className="favorites-title">Collections</h2>
+          <h2 className="favorites-title">Albums</h2>
           <p className="favorites-subtitle">
-            Group photographs into albums without duplicating or moving your original files.
+            Group photos and videos into albums without duplicating or moving your original files.
           </p>
         </div>
 
@@ -540,7 +545,7 @@ export function CollectionsPanel({
           onClick={() => setShowCreateForm((v) => !v)}
         >
           <FolderPlus size={15} aria-hidden="true" />
-          <span>New collection</span>
+          <span>New album</span>
         </button>
       </header>
 
@@ -549,8 +554,8 @@ export function CollectionsPanel({
           <input
             type="text"
             data-testid="collections-create-name-input"
-            placeholder="Collection name (e.g., Summer 2025)"
-            aria-label="New collection name"
+            placeholder="Album name (e.g., Summer 2025)"
+            aria-label="New album name"
             maxLength={80}
             value={newName}
             onChange={(e) => setNewName(e.target.value)}
@@ -583,15 +588,15 @@ export function CollectionsPanel({
       )}
 
       {loadingList ? (
-        <p className="home-section-meta">Loading collections…</p>
+        <p className="home-section-meta">Loading albums…</p>
       ) : collections.length === 0 ? (
         <div className="empty-state-card" data-testid="collections-empty-state">
           <div className="empty-icon-wrap" aria-hidden="true">
             <FolderPlus size={26} />
           </div>
-          <h3 className="empty-title">No collections yet</h3>
+          <h3 className="empty-title">No albums yet</h3>
           <p className="empty-description">
-            Create a collection to organize photos by event, trip, or theme while keeping every
+            Create an album to organize photos by event, trip, or theme while keeping every
             photograph in its original folder.
           </p>
           <button
@@ -599,7 +604,7 @@ export function CollectionsPanel({
             className="btn btn-primary btn-sm"
             onClick={() => setShowCreateForm(true)}
           >
-            Create a collection
+            Create an album
           </button>
         </div>
       ) : (

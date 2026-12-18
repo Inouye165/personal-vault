@@ -16,12 +16,7 @@ export type FeatureStatusKind =
   | 'completed_with_skipped'
 
 export type FeatureErrorCategory =
-  | 'network'
-  | 'containment'
-  | 'integrity'
-  | 'missing_model'
-  | 'permission'
-  | 'generic'
+  'network' | 'containment' | 'integrity' | 'missing_model' | 'permission' | 'generic'
 
 export interface ClassifiedFeatureError {
   readonly kind: FeatureErrorCategory
@@ -108,7 +103,7 @@ export function classifyFeatureError(rawError: string | null | undefined): Class
     return {
       kind: 'integrity',
       userMessage:
-        "The downloaded search files didn't pass verification and were safely ignored. Your photos and documents are unaffected. Try again to replace them.",
+        "The downloaded search files appear damaged and didn't pass verification. Your photos and documents are safe. Try again to replace them.",
       technicalDetail,
       isTransient: false
     }

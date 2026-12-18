@@ -142,6 +142,17 @@ describe('Stage 2D — Scan Job UI Integration', () => {
     }) as unknown as VaultApi
 
   beforeEach(() => {
+    window.localStorage.clear()
+    window.localStorage.setItem(
+      'pv.consumer.features.v1',
+      JSON.stringify({
+        onboardingStatus: 'skipped',
+        photoSearchEnabled: false,
+        peoplePetsEnabled: false,
+        documentSearchEnabled: false,
+        scannedOcrEnabled: false
+      })
+    )
     progressCallback = null
     window.api = mockApi()
   })

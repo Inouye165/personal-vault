@@ -34,13 +34,24 @@ function drainQueue(): void {
   }
 }
 
+function canCaptureVideoFrame(): boolean {
+  if (typeof document === 'undefined') return false
+  try {
+    const probe = document.createElement('canvas')
+    return typeof probe.getContext === 'function' && probe.getContext('2d') !== null
+  } catch {
+    return false
+  }
+}
+
 async function extractVideoPosterDataUrl(locationId: number): Promise<string | null> {
   if (frameCache.has(locationId)) return frameCache.get(locationId)!
   if (failedIds.has(locationId)) return null
   if (
     typeof window === 'undefined' ||
     typeof document === 'undefined' ||
-    typeof window.api?.prepareVideoPlayback !== 'function'
+    typeof window.api?.prepareVideoPlayback !== 'function' ||
+    !canCaptureVideoFrame()
   ) {
     return null
   }
@@ -169,7 +180,9 @@ export function VideoThumbnail({
   durationMs = null,
   className = ''
 }: VideoThumbnailProps): ReactElement {
-  const [posterUrl, setPosterUrl] = useState<string | null>(() => frameCache.get(locationId) ?? null)
+  const [posterUrl, setPosterUrl] = useState<string | null>(
+    () => frameCache.get(locationId) ?? null
+  )
   const durationLabel = formatMediaDuration(durationMs)
 
   useEffect(() => {

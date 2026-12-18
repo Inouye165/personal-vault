@@ -90,14 +90,12 @@ export class HomeService {
   private readonly catalog: CatalogDatabase
   private readonly isPeopleModelReady: () => boolean
   private readonly isPeopleRecognitionEnabled: () => boolean
-  private readonly isSearchModelReady: () => boolean
   private readonly formatShortDate: (ms: number) => string
 
   public constructor(deps: HomeServiceDeps) {
     this.catalog = deps.catalog
     this.isPeopleModelReady = deps.isPeopleModelReady ?? (() => false)
     this.isPeopleRecognitionEnabled = deps.isPeopleRecognitionEnabled ?? (() => false)
-    this.isSearchModelReady = deps.isSearchModelReady ?? (() => false)
     this.formatShortDate = deps.formatShortDate ?? defaultShortDate
   }
 

@@ -124,6 +124,16 @@ const emptyHeading = () =>
 
 beforeEach(() => {
   window.localStorage.clear()
+  window.localStorage.setItem(
+    'pv.consumer.features.v1',
+    JSON.stringify({
+      onboardingStatus: 'skipped',
+      photoSearchEnabled: false,
+      peoplePetsEnabled: false,
+      documentSearchEnabled: false,
+      scannedOcrEnabled: false
+    })
+  )
   window.api = healthyApi()
 })
 
@@ -141,7 +151,7 @@ describe('shell: confirmed empty state', () => {
       'People & Pets',
       'Documents',
       'Favorites',
-      'Collections',
+      'Albums',
       'Settings'
     ]) {
       expect(screen.getByRole('button', { name })).toBeInTheDocument()
@@ -163,11 +173,9 @@ describe('shell: confirmed empty state', () => {
     expect(screen.queryByText(/\b\d[\d,]*\s+(items|photos|documents)\b/i)).not.toBeInTheDocument()
   })
 
-  it('disables search and explains why', async () => {
+  it('hides the empty global search box until a folder has been connected', async () => {
     await mount()
-    const search = screen.getByRole('searchbox', { name: /search/i })
-    expect(search).toBeDisabled()
-    expect(search).toHaveAccessibleDescription(/unavailable until a source/i)
+    expect(screen.queryByRole('searchbox', { name: /search/i })).not.toBeInTheDocument()
   })
 
   it('switches views, names the current view, and tells the main process', async () => {

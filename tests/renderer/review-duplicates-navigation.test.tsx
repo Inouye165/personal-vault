@@ -407,7 +407,7 @@ describe('Review duplicates navigation, empty states, and preserved view state',
       'People & Pets',
       'Documents',
       'Favorites',
-      'Collections'
+      'Albums'
     ])
     const bottomLabels = Array.from(
       document.querySelectorAll('.sidebar .sidebar-bottom-nav .nav-item')

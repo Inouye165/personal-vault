@@ -69,9 +69,17 @@ describe('Settings Backup Truthfulness, Restore Memories, and Duplicate Review T
       )
     })
 
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('settings-cat-backup'))
+    })
+
     const card = screen.getByTestId('settings-backup-card')
     expect(card.querySelector('.settings-backup-status--success')).toBeNull()
     expect(card.textContent).toMatch(/check backup status/i)
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('settings-cat-general'))
+    })
 
     await act(async () => {
       fireEvent.click(screen.getByTestId('settings-restore-memories-btn'))

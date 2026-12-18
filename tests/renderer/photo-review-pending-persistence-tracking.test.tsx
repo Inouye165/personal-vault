@@ -218,7 +218,7 @@ describe('Pending Persistence Tracking & Safe Reconciliation (Finding 1)', () =>
     fireEvent.click(screen.getByRole('button', { name: /Details for photo1\.jpg/i }))
 
     // Create collection
-    const input = screen.getByPlaceholderText(/New collection name…/i)
+    const input = screen.getByPlaceholderText(/New album name…/i)
     fireEvent.change(input, { target: { value: 'Landscapes' } })
     fireEvent.submit(input.closest('form')!)
 
@@ -229,11 +229,11 @@ describe('Pending Persistence Tracking & Safe Reconciliation (Finding 1)', () =>
 
     // Trigger rename
     const renameBtn = await screen.findByRole('button', {
-      name: /Rename collection Landscapes/i
+      name: /Rename album Landscapes/i
     })
     fireEvent.click(renameBtn)
 
-    const renameInput = screen.getByLabelText(/New name for collection Landscapes/i)
+    const renameInput = screen.getByLabelText(/New name for album Landscapes/i)
     fireEvent.change(renameInput, { target: { value: 'Nature Landscapes' } })
     fireEvent.submit(renameInput.closest('form')!)
 

@@ -30,7 +30,7 @@ export interface HomePanelProps {
   readonly vaultStatus: VaultStatus
   readonly scanJobs: ScanJobsPanelProps
   readonly queuedSearchMessage?: string | null
-  readonly featureReadiness: FeatureReadinessState
+  readonly featureReadiness?: FeatureReadinessState
   readonly preferences: AppPreferencesState
   readonly searchQuery: string
   readonly searchInputRef?: RefObject<HTMLInputElement | null>
@@ -137,16 +137,16 @@ export function HomePanel({
   }
 
   const smartSearchAvailable =
-    featureReadiness.features.photoSearch.status === 'available' ||
-    featureReadiness.features.documentSearch.status === 'available'
+    featureReadiness?.features.photoSearch.status === 'available' ||
+    featureReadiness?.features.documentSearch.status === 'available'
   const searchHintText = smartSearchAvailable
     ? 'Try a name, a place or a description.'
     : 'Search by filename, date or name.'
 
   const isActiveScan = scanJobs.job?.status === 'running'
   const isPeopleRunning =
-    featureReadiness.features.peoplePets.status === 'preparing' ||
-    featureReadiness.features.peoplePets.status === 'downloading'
+    featureReadiness?.features.peoplePets.status === 'preparing' ||
+    featureReadiness?.features.peoplePets.status === 'downloading'
 
   if (!loadingOverview && overview?.libraryState === 'empty' && !isActiveScan) {
     return (
@@ -204,11 +204,13 @@ export function HomePanel({
             </div>
           )}
 
-          <FeatureStatusBanner
-            items={featureReadiness.featureList}
-            onRetryAll={() => void featureReadiness.retryAllFailed()}
-            testId="home-feature-status-banner"
-          />
+          {featureReadiness && (
+            <FeatureStatusBanner
+              items={featureReadiness.featureList}
+              onRetryAll={() => void featureReadiness.retryAllFailed()}
+              testId="home-feature-status-banner"
+            />
+          )}
 
           {isActiveScan && scanJobs.job && (
             <div className="home-state-strip" role="status" data-testid="home-scanning-strip">
@@ -282,7 +284,7 @@ export function HomePanel({
                     ...overview.peopleRow,
                     recognitionEnabled:
                       overview.peopleRow.recognitionEnabled ||
-                      featureReadiness.preferences.peoplePetsEnabled
+                      Boolean(featureReadiness?.preferences.peoplePetsEnabled)
                   }}
                   isRecognitionRunning={isPeopleRunning}
                   onSelectIdentity={onOpenIdentityGallery}

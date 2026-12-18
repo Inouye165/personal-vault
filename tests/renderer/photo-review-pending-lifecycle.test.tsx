@@ -332,11 +332,11 @@ describe('Pending Persistence Lifecycle & Multi-Operation Reconciliation', () =>
 
     // 1. First rename of collection 10 returns persistencePending
     const renameBtn1 = await screen.findByRole('button', {
-      name: /Rename collection Summer Trips/i
+      name: /Rename album Summer Trips/i
     })
     fireEvent.click(renameBtn1)
 
-    const renameInput1 = screen.getByLabelText(/New name for collection Summer Trips/i)
+    const renameInput1 = screen.getByLabelText(/New name for album Summer Trips/i)
     fireEvent.change(renameInput1, { target: { value: 'Summer 2024' } })
     fireEvent.submit(renameInput1.closest('form')!)
 
@@ -358,11 +358,11 @@ describe('Pending Persistence Lifecycle & Multi-Operation Reconciliation', () =>
 
     // 3. A second rename of that same collection returns persistencePending
     const renameBtn2 = await screen.findByRole('button', {
-      name: /Rename collection Summer 2024/i
+      name: /Rename album Summer 2024/i
     })
     fireEvent.click(renameBtn2)
 
-    const renameInput2 = screen.getByLabelText(/New name for collection Summer 2024/i)
+    const renameInput2 = screen.getByLabelText(/New name for album Summer 2024/i)
     fireEvent.change(renameInput2, { target: { value: 'Summer 2025' } })
     fireEvent.submit(renameInput2.closest('form')!)
 

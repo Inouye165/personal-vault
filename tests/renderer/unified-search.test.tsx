@@ -470,19 +470,38 @@ describe('All Items Library Search Redesign & Regressions', () => {
     window.matchMedia = originalMatchMedia
   })
 
-  it('preserves sourceCount === 0 disabled search and submits on Enter only when sourceCount > 0', async () => {
+  it('hides empty global search when sourceCount === 0 and submits on Enter only when sourceCount > 0', async () => {
+    window.localStorage.setItem(
+      'pv.consumer.features.v1',
+      JSON.stringify({
+        onboardingStatus: 'skipped',
+        photoSearchEnabled: false,
+        peoplePetsEnabled: false,
+        documentSearchEnabled: false,
+        scannedOcrEnabled: false
+      })
+    )
     const emptyApi = installMockApi({
       getVaultStatus: vi.fn(async () => ({ sourceCount: 0, itemCount: 0, isReady: true }))
     })
-    const first = await mountApp()
-    expect(screen.getByRole('searchbox', { name: /search/i })).toBeDisabled()
+    let first!: ReturnType<typeof render>
+    await act(async () => {
+      first = render(<App />)
+    })
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Home' })).toBeInTheDocument()
+    })
+    expect(screen.queryByRole('searchbox', { name: /search/i })).not.toBeInTheDocument()
     expect(emptyApi.searchUnifiedPhotos).not.toHaveBeenCalled()
     first.unmount()
 
     const populatedApi = installMockApi()
     await mountApp()
     await act(async () => {
-      fireEvent.click(screen.getByTestId('home-browse-all-files-btn'))
+      fireEvent.click(screen.getByTestId('app-menu-btn'))
+    })
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('menu-browse-all-files'))
     })
     expect(screen.getByTestId('all-items-library-view')).toBeInTheDocument()
     expect(screen.getByRole('heading', { name: 'Your library' })).toBeInTheDocument()

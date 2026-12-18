@@ -186,17 +186,17 @@ describe('PhotosPanel Concurrency & Complete Collection Controls (Findings 4 & 5
     await waitFor(() => expect(screen.getByText('Vacation')).toBeInTheDocument())
 
     // Must have accessible rename button for collection
-    const renameBtn = screen.getByRole('button', { name: /Rename collection Vacation/i })
+    const renameBtn = screen.getByRole('button', { name: /Rename album Vacation/i })
     expect(renameBtn).toBeInTheDocument()
 
     fireEvent.click(renameBtn)
 
     // Should expose rename input and save button
-    const renameInput = screen.getByRole('textbox', { name: /New name for collection Vacation/i })
+    const renameInput = screen.getByRole('textbox', { name: /New name for album Vacation/i })
     expect(renameInput).toBeInTheDocument()
 
     fireEvent.change(renameInput, { target: { value: 'Summer Trips' } })
-    const saveRenameBtn = screen.getByRole('button', { name: /Save collection name/i })
+    const saveRenameBtn = screen.getByRole('button', { name: /Save album name/i })
     fireEvent.click(saveRenameBtn)
 
     await waitFor(() => {

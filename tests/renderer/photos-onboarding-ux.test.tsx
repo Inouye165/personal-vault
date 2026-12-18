@@ -332,6 +332,16 @@ describe('Photos Onboarding UX — Add photos & Enable photo search', () => {
   })
 
   it('shows Add photos CTA on Photographs even when no sources are connected yet', async () => {
+    window.localStorage.setItem(
+      'pv.consumer.features.v1',
+      JSON.stringify({
+        onboardingStatus: 'skipped',
+        photoSearchEnabled: false,
+        peoplePetsEnabled: false,
+        documentSearchEnabled: false,
+        scannedOcrEnabled: false
+      })
+    )
     setupMockAppApi({
       initialSourceCount: 0,
       initialPhotos: [],

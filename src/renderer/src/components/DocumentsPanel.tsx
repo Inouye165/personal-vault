@@ -22,6 +22,7 @@ import { formatApproxMb, formatDownloadProgress } from '../hooks/document-search
 import { useDocuments } from '../hooks/useDocuments'
 import { useFocusTrap } from '../hooks/useFocusTrap'
 import { useMediaQuery } from '../hooks/useMediaQuery'
+import { classifyFeatureError } from '../utils/feature-status'
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`
@@ -718,8 +719,7 @@ export function DocumentsPanel({ scanJobs }: { readonly scanJobs?: ScanJobsPanel
               <div className="documents-setup-status-row">
                 <div>
                   <p className="documents-setup-error-summary">
-                    {setup.failure?.summary ??
-                      'Personal Vault couldn’t finish preparing your documents.'}{' '}
+                    {setup.failure?.summary ?? classifyFeatureError(rawBackendError).userMessage}{' '}
                     Completed work was saved.
                   </p>
                 </div>

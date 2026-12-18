@@ -20,6 +20,7 @@ import {
   Calendar,
   Camera
 } from 'lucide-react'
+import { classifyFeatureError } from '../utils/feature-status'
 import type {
   InterpretedSearchFilters,
   SearchClarificationOption,
@@ -700,12 +701,12 @@ export function PhotosSearchBar({
         >
           <div className="search-onboarding-header">
             <AlertCircle size={16} className="notice-icon" aria-hidden="true" />
-            <strong>Couldn&apos;t turn on photo search</strong>
+            <strong>Searching by description isn&apos;t available yet</strong>
           </div>
           <p className="search-onboarding-copy">
             {isModelCorrupt
-              ? "The downloaded search files appear damaged and couldn't be verified. Try downloading again — your photos remain safe and browsable."
-              : "Photo search couldn't finish setting up right now. Check your connection and try again — your photos remain safe and browsable."}
+              ? classifyFeatureError('corrupt model integrity mismatch').userMessage
+              : `Personal Vault couldn't finish setting up photo search. ${classifyFeatureError(setupError).userMessage}`}
           </p>
           {setupError && (
             <details className="search-error-details">

@@ -427,7 +427,7 @@ describe('PhotosPanel responsive layout, virtualization, filters & accessibility
     }
   })
 
-  it('Details -> Semantic Index -> Escape closes only Semantic Index, then second Escape closes Details', async () => {
+  it('keeps Semantic Index out of the ordinary Photos toolbar and closes Details cleanly on Escape', async () => {
     const photos = [makePhoto(1)]
     installMockApi(photos)
 
@@ -438,25 +438,9 @@ describe('PhotosPanel responsive layout, virtualization, filters & accessibility
     cell.focus()
     fireEvent.click(cell)
     expect(screen.getByRole('heading', { name: /photograph details/i })).toBeInTheDocument()
+    expect(screen.queryByTestId('photos-toggle-semantic-index')).not.toBeInTheDocument()
 
-    const semanticToggle = screen.getByTestId('photos-toggle-semantic-index')
-    await act(async () => {
-      fireEvent.click(semanticToggle)
-    })
-    expect(screen.getByRole('dialog', { name: /local semantic index/i })).toBeInTheDocument()
-
-    // First Escape closes only Semantic Index
-    fireEvent.keyDown(document, { key: 'Escape' })
-    await waitFor(() => {
-      expect(
-        screen.queryByRole('dialog', { name: /local semantic index/i })
-      ).not.toBeInTheDocument()
-    })
-    expect(screen.getByRole('heading', { name: /photograph details/i })).toBeInTheDocument()
-    expect(cell).toHaveAttribute('aria-pressed', 'true')
-    expect(document.activeElement).toBe(semanticToggle)
-
-    // Second Escape closes Details and restores focus to photo cell
+    // Escape closes Details and restores focus to photo cell
     fireEvent.keyDown(document, { key: 'Escape' })
     await waitFor(() => {
       expect(screen.queryByRole('heading', { name: /photograph details/i })).not.toBeInTheDocument()

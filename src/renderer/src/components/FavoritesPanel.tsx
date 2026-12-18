@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState, type ReactElement } from 'react'
-import { Film, Heart, Image as ImageIcon, Play } from 'lucide-react'
+import { Heart, Image as ImageIcon } from 'lucide-react'
 import type { PhotoItem, ThumbnailResult } from '../../../shared/validation/ipc-schemas'
-import { MediaViewerModal, formatMediaDuration } from './MediaViewerModal'
+import { MediaViewerModal } from './MediaViewerModal'
+import { VideoThumbnail } from './VideoThumbnail'
 
 export interface FavoritesPanelProps {
   readonly favoritesDataVersion?: number
@@ -22,7 +23,6 @@ function FavoriteGridCard({
 }): ReactElement {
   const isVideo = item.mediaKind === 'video'
   const [thumb, setThumb] = useState<ThumbnailResult | null>(null)
-  const durationText = isVideo ? formatMediaDuration(item.videoDurationMs) : null
 
   useEffect(() => {
     if (isVideo) return
@@ -51,9 +51,15 @@ function FavoriteGridCard({
         className="home-media-open-btn"
         data-testid={`favorite-open-${item.id}`}
         onClick={onOpenViewer}
-        aria-label={`Open ${item.fileName}`}
+        aria-label={isVideo ? `Play video ${item.fileName}` : `Open ${item.fileName}`}
       >
-        {thumb?.status === 'ready' && thumb.dataUrl ? (
+        {isVideo ? (
+          <VideoThumbnail
+            locationId={item.id}
+            fileName={item.fileName}
+            durationMs={item.videoDurationMs}
+          />
+        ) : thumb?.status === 'ready' && thumb.dataUrl ? (
           <img
             src={thumb.dataUrl}
             alt={item.fileName}
@@ -63,19 +69,9 @@ function FavoriteGridCard({
           />
         ) : (
           <div className="home-media-placeholder">
-            {isVideo ? (
-              <Film size={24} aria-hidden="true" />
-            ) : (
-              <ImageIcon size={24} aria-hidden="true" />
-            )}
+            <ImageIcon size={24} aria-hidden="true" />
             <span>{item.fileName}</span>
           </div>
-        )}
-        {isVideo && (
-          <span className="home-video-badge">
-            <Play size={11} aria-hidden="true" />
-            <span>{durationText ?? 'Video'}</span>
-          </span>
         )}
       </button>
       <button

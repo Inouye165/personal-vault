@@ -14,7 +14,7 @@ import { useRef, type ReactNode } from 'react'
 import type { NavigationTab } from '../../../shared/validation/ipc-schemas'
 import type { UpdateStateDto } from '../../../shared/validation/update-ipc-schemas'
 import { useFocusTrap } from '../hooks/useFocusTrap'
-import { BOTTOM_VIEWS, PRIMARY_VIEWS } from '../views'
+import { BOTTOM_VIEWS, PRIMARY_VIEWS, SECONDARY_VIEWS } from '../views'
 
 interface SidebarProps {
   currentTab: NavigationTab
@@ -100,6 +100,23 @@ export function Sidebar({
 
         <nav className="nav-section" aria-label="Views">
           {PRIMARY_VIEWS.map((view) => {
+            const isActive = currentTab === view.id
+            return (
+              <button
+                key={view.id}
+                type="button"
+                className={`nav-item ${isActive ? 'active' : ''}`}
+                data-testid={`nav-${view.id}`}
+                onClick={() => onSelectTab(view.id)}
+                aria-current={isActive ? 'page' : undefined}
+              >
+                {ICONS[view.id]}
+                <span>{view.label}</span>
+              </button>
+            )
+          })}
+          <div className="sidebar-nav-divider" role="separator" />
+          {SECONDARY_VIEWS.map((view) => {
             const isActive = currentTab === view.id
             return (
               <button

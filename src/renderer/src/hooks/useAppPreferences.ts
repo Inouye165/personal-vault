@@ -31,7 +31,7 @@ export const STARTUP_PAGE_OPTIONS: readonly {
   { value: 'people', label: 'People & Pets' },
   { value: 'documents', label: 'Documents' },
   { value: 'favorites', label: 'Favorites' },
-  { value: 'collections', label: 'Collections' },
+  { value: 'collections', label: 'Albums' },
   { value: 'last_visited', label: 'Last page I visited' }
 ]
 

@@ -17,7 +17,7 @@ import type {
   SemanticModelStatusResponse
 } from '../../../shared/validation/ipc-schemas'
 import type {
-  PeopleIndexProgressDto,
+  PeopleRecognitionProgressDto,
   PeopleModelStatusDto
 } from '../../../shared/validation/people-ipc-schemas'
 import {
@@ -124,7 +124,7 @@ export function useFeatureReadiness(options?: {
   const [photoModel, setPhotoModel] = useState<SemanticModelStatusResponse | null>(null)
   const [photoIndex, setPhotoIndex] = useState<SemanticIndexProgressResponse | null>(null)
   const [peopleModel, setPeopleModel] = useState<PeopleModelStatusDto | null>(null)
-  const [peopleIndex, setPeopleIndex] = useState<PeopleIndexProgressDto | null>(null)
+  const [peopleIndex, setPeopleIndex] = useState<PeopleRecognitionProgressDto | null>(null)
   const [docModel, setDocModel] = useState<DocSemanticModelStatusDto | null>(null)
   const [ocrModel, setOcrModel] = useState<OcrModelStatusDto | null>(null)
   const [extProgress, setExtProgress] = useState<DocumentExtractionProgressDto | null>(null)
@@ -261,6 +261,12 @@ export function useFeatureReadiness(options?: {
     []
   )
 
+  const runPhotoSearchSetupRef = useRef<(() => Promise<void>) | null>(null)
+  const runPeoplePetsSetupRef = useRef<(() => Promise<void>) | null>(null)
+  const runDocumentSetupRef = useRef<
+    ((includeOcr: boolean, isRetry?: boolean) => Promise<void>) | null
+  >(null)
+
   const runPhotoSearchSetup = useCallback(async () => {
     const api = window.api
     if (!api) return
@@ -282,7 +288,9 @@ export function useFeatureReadiness(options?: {
       if (model?.state !== 'ready') {
         const msg = model?.error ?? 'Model directory does not exist'
         setFeatureError('photoSearch', msg)
-        scheduleTransientRetry('photoSearch', msg, runPhotoSearchSetup)
+        scheduleTransientRetry('photoSearch', msg, async () => {
+          await runPhotoSearchSetupRef.current?.()
+        })
         return
       }
       retryCountsRef.current.photoSearch = 0
@@ -305,7 +313,9 @@ export function useFeatureReadiness(options?: {
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
       setFeatureError('photoSearch', msg)
-      scheduleTransientRetry('photoSearch', msg, runPhotoSearchSetup)
+      scheduleTransientRetry('photoSearch', msg, async () => {
+        await runPhotoSearchSetupRef.current?.()
+      })
     }
   }, [refreshStatuses, scheduleTransientRetry, setFeatureError])
 
@@ -326,12 +336,14 @@ export function useFeatureReadiness(options?: {
       if (!model || model.state !== 'ready' || !model.humanReady || !model.petReady) {
         const msg = model?.error ?? 'Model directory does not exist'
         setFeatureError('peoplePets', msg)
-        scheduleTransientRetry('peoplePets', msg, runPeoplePetsSetup)
+        scheduleTransientRetry('peoplePets', msg, async () => {
+          await runPeoplePetsSetupRef.current?.()
+        })
         return
       }
       retryCountsRef.current.peoplePets = 0
       if (typeof api.startPeopleIndexing === 'function') {
-        await api.startPeopleIndexing({ mode: 'all' }).catch((err) => {
+        await api.startPeopleIndexing({ scopeMode: 'all' }).catch((err) => {
           const msg = err instanceof Error ? err.message : String(err)
           setFeatureError('peoplePets', msg)
         })
@@ -340,7 +352,9 @@ export function useFeatureReadiness(options?: {
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
       setFeatureError('peoplePets', msg)
-      scheduleTransientRetry('peoplePets', msg, runPeoplePetsSetup)
+      scheduleTransientRetry('peoplePets', msg, async () => {
+        await runPeoplePetsSetupRef.current?.()
+      })
     }
   }, [refreshStatuses, scheduleTransientRetry, setFeatureError])
 
@@ -365,11 +379,19 @@ export function useFeatureReadiness(options?: {
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err)
         setFeatureError('documentSearch', msg)
-        scheduleTransientRetry('documentSearch', msg, () => runDocumentSetup(includeOcr, true))
+        scheduleTransientRetry('documentSearch', msg, async () => {
+          await runDocumentSetupRef.current?.(includeOcr, true)
+        })
       }
     },
     [docController, refreshStatuses, scheduleTransientRetry, setFeatureError]
   )
+
+  useEffect(() => {
+    runPhotoSearchSetupRef.current = runPhotoSearchSetup
+    runPeoplePetsSetupRef.current = runPeoplePetsSetup
+    runDocumentSetupRef.current = runDocumentSetup
+  }, [runPhotoSearchSetup, runPeoplePetsSetup, runDocumentSetup])
 
   const startAuthorizedFeatures = useCallback(
     async (selection?: {
@@ -626,12 +648,10 @@ export function useFeatureReadiness(options?: {
         requiredBytes: peInstalled ? 0 : peReqBytes,
         downloadedBytes: peInstalled ? peReqBytes : 0,
         progressLabel:
-          total > 0
-            ? `Finding people and pets (${done} of ${total})…`
-            : 'Finding people and pets…',
+          total > 0 ? `Finding people and pets (${done} of ${total})…` : 'Finding people and pets…',
         progressValue: total > 0 ? done : null,
         progressMax: total > 0 ? total : null,
-        skippedCount: peopleIndex.skippedPhotos,
+        skippedCount: peopleIndex.unsupportedPhotos + peopleIndex.failedPhotos,
         error: null
       }
     } else if (!preferences.peoplePetsEnabled) {
@@ -663,16 +683,17 @@ export function useFeatureReadiness(options?: {
         progressLabel: null,
         progressValue: null,
         progressMax: null,
-        skippedCount: peopleIndex?.skippedPhotos ?? 0,
+        skippedCount: (peopleIndex?.unsupportedPhotos ?? 0) + (peopleIndex?.failedPhotos ?? 0),
         error: classifyFeatureError(peErrRaw)
       }
     } else if (peInstalled) {
+      const peSkipped = (peopleIndex?.unsupportedPhotos ?? 0) + (peopleIndex?.failedPhotos ?? 0)
       peoplePets = {
         id: 'peoplePets',
         label: 'Recognize people and pets',
         shortLabel: 'People & Pets',
         status:
-          (peopleIndex?.errorPhotos ?? 0) > 0 && (peopleIndex?.processedPhotos ?? 0) > 0
+          peSkipped > 0 && (peopleIndex?.processedPhotos ?? 0) > 0
             ? 'completed_with_skipped'
             : 'available',
         enabled: true,
@@ -682,7 +703,7 @@ export function useFeatureReadiness(options?: {
         progressLabel: null,
         progressValue: null,
         progressMax: null,
-        skippedCount: peopleIndex?.errorPhotos ?? 0,
+        skippedCount: peSkipped,
         error: null
       }
     } else {
@@ -970,9 +991,7 @@ export function useFeatureReadiness(options?: {
   ])
 
   const featureList = useMemo(() => Object.values(features), [features])
-  const anyActive = featureList.some(
-    (f) => f.status === 'downloading' || f.status === 'preparing'
-  )
+  const anyActive = featureList.some((f) => f.status === 'downloading' || f.status === 'preparing')
   const anyFailed = featureList.some(
     (f) => f.status === 'failed_action_required' || f.status === 'temporarily_unavailable'
   )

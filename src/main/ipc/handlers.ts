@@ -392,9 +392,12 @@ export function registerIpcHandlers({
             .map((d) => d.targetPath)
             .filter((p): p is string => typeof p === 'string' && p.length > 0)
         : []
+    const resolvedUserDataDir =
+      userDataDir ?? (typeof app?.getPath === 'function' ? app.getPath('userData') : '')
+    const resolvedAppPath = typeof app?.getAppPath === 'function' ? app.getAppPath() : ''
     return {
-      userDataDir: userDataDir ?? app.getPath('userData'),
-      appPath: app.getAppPath(),
+      userDataDir: resolvedUserDataDir,
+      appPath: resolvedAppPath,
       execPath: process.execPath,
       resourcesPath: process.resourcesPath,
       testModeConfig,
@@ -404,8 +407,12 @@ export function registerIpcHandlers({
   }
 
   const buildTestModeForbiddenRoots = (): string[] => {
-    const roots = [join(app.getPath('appData'), 'personal-vault'), 'D:\\pv-stage-8d-trial']
-    const homeDir = app.getPath('home')
+    const appDataDir = typeof app?.getPath === 'function' ? app.getPath('appData') : ''
+    const roots: string[] = ['D:\\pv-stage-8d-trial']
+    if (appDataDir) {
+      roots.unshift(join(appDataDir, 'personal-vault'))
+    }
+    const homeDir = typeof app?.getPath === 'function' ? app.getPath('home') : ''
     if (homeDir) {
       for (const sub of ['OneDrive', 'Pictures', 'Documents', 'Videos', 'Desktop', 'Downloads']) {
         roots.push(join(homeDir, sub))
