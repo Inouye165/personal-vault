@@ -289,8 +289,12 @@ async function main() {
     console.log(`[verify:recovery:${mode}] Phase 3: Recover catalog through Backup & Restore UI`)
     const uiRecoveryText = await app1.cdp.evalAsync(`(async () => {
       const navButtons = Array.from(document.querySelectorAll('#main-sidebar button'));
-      const backupBtn = navButtons.find((b) => /Backup/i.test(b.textContent || ''));
-      if (!backupBtn) throw new Error('Backup & Restore nav button not found');
+      const settingsBtn = document.querySelector('[data-testid="nav-settings"]') || navButtons.find((b) => /Settings/i.test(b.textContent || ''));
+      if (!settingsBtn) throw new Error('Settings nav button not found');
+      settingsBtn.click();
+      await new Promise((r) => setTimeout(r, 100));
+      const backupBtn = document.querySelector('[data-testid="settings-open-backup-btn"]');
+      if (!backupBtn) throw new Error('Open Backup & Restore button not found in Settings');
       backupBtn.click();
 
       let section = null;

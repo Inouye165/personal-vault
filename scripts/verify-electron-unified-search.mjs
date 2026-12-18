@@ -789,11 +789,19 @@ async function main() {
       throw new Error('Doc semantic indexing timed out');
     })()`)
 
-    // Navigate to All Items while CLIP is STILL missing -> verify partial availability + filename photo match + 0 auto-downloads
+    // Navigate to All Items (Home -> Browse all files) while CLIP is STILL missing -> verify partial availability + filename photo match + 0 auto-downloads
     await cdp.evaluate(`(() => {
-      const btn = Array.from(document.querySelectorAll('.nav-item')).find((b) => b.textContent?.includes('All Items'));
-      btn?.click();
+      const homeBtn = document.querySelector('[data-testid="nav-home"]') || Array.from(document.querySelectorAll('.nav-item')).find((b) => b.textContent?.includes('Home'));
+      homeBtn?.click();
     })()`)
+    await waitForCondition(
+      cdp.evaluate,
+      `Boolean(document.querySelector('[data-testid="home-browse-all-files-btn"]'))`,
+      'Home Browse all files button before first search'
+    )
+    await cdp.evaluate(
+      `document.querySelector('[data-testid="home-browse-all-files-btn"]')?.click()`
+    )
     await waitForCondition(
       cdp.evaluate,
       `Boolean(document.querySelector('header input[type="search"]:not(:disabled)'))`,
@@ -884,8 +892,16 @@ async function main() {
         if (p?.status === 'completed') break;
         await new Promise((r) => setTimeout(r, 100));
       }
-      const btn = Array.from(document.querySelectorAll('.nav-item')).find((b) => b.textContent?.includes('All Items'));
-      btn?.click();
+      const homeBtn = document.querySelector('[data-testid="nav-home"]') || Array.from(document.querySelectorAll('.nav-item')).find((b) => b.textContent?.includes('Home'));
+      homeBtn?.click();
+      for (let i = 0; i < 40; i++) {
+        const browseBtn = document.querySelector('[data-testid="home-browse-all-files-btn"]');
+        if (browseBtn) {
+          browseBtn.click();
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 100));
+      }
     })()`)
     await waitForCondition(
       cdp.evaluate,
@@ -1472,9 +1488,17 @@ async function main() {
     }
     writeFileSync(join(barrierDir, 'barriers.json'), '{}', 'utf8')
     await cdp.evaluate(`(() => {
-      const btn = Array.from(document.querySelectorAll('.nav-item')).find((b) => b.textContent?.includes('All Items'));
-      btn?.click();
+      const homeBtn = document.querySelector('[data-testid="nav-home"]') || Array.from(document.querySelectorAll('.nav-item')).find((b) => b.textContent?.includes('Home'));
+      homeBtn?.click();
     })()`)
+    await waitForCondition(
+      cdp.evaluate,
+      `Boolean(document.querySelector('[data-testid="home-browse-all-files-btn"]'))`,
+      'Home Browse all files button on return from Photos tab'
+    )
+    await cdp.evaluate(
+      `document.querySelector('[data-testid="home-browse-all-files-btn"]')?.click()`
+    )
     await waitForCondition(
       cdp.evaluate,
       `Boolean(document.querySelector('header input[type="search"]:not(:disabled)'))`,

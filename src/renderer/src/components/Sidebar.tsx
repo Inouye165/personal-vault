@@ -106,6 +106,7 @@ export function Sidebar({
                 key={view.id}
                 type="button"
                 className={`nav-item ${isActive ? 'active' : ''}`}
+                data-testid={`nav-${view.id}`}
                 onClick={() => onSelectTab(view.id)}
                 aria-current={isActive ? 'page' : undefined}
               >
@@ -125,6 +126,7 @@ export function Sidebar({
                 key={view.id}
                 type="button"
                 className={`nav-item ${isActive ? 'active' : ''}`}
+                data-testid={`nav-${view.id}`}
                 onClick={() => onSelectTab(view.id)}
                 aria-current={isActive ? 'page' : undefined}
               >
