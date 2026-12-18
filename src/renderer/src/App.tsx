@@ -1,23 +1,26 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { AllItemsLibraryPanel } from './components/AllItemsLibraryPanel'
-import { DuplicateReviewPanel } from './components/DuplicateReviewPanel'
+import { BackupRestorePanel } from './components/BackupRestorePanel'
 import { DocumentsPanel } from './components/DocumentsPanel'
+import { DuplicateReviewPanel } from './components/DuplicateReviewPanel'
 import { EmptyState } from './components/EmptyState'
 import { Header } from './components/Header'
+import { HomePanel } from './components/home/HomePanel'
 import { LibraryPhotoPickerModal } from './components/LibraryPhotoPickerModal'
 import { PeoplePetsPanel } from './components/PeoplePetsPanel'
 import { PhotosPanel } from './components/PhotosPanel'
 import { ScanCompletionCard } from './components/ScanCompletionCard'
 import { CompactSearchPrepBanner } from './components/ScanSearchPreparation'
+import { SettingsPanel } from './components/SettingsPanel'
 import { Sidebar } from './components/Sidebar'
 import { TestModeBanner } from './components/TestModeBanner'
 import { UnifiedSearchPanel } from './components/UnifiedSearchPanel'
 import { UpdateBanner } from './components/UpdateBanner'
-import { BackupRestorePanel } from './components/BackupRestorePanel'
+import { useAppPreferences, resolveInitialNavigationTab } from './hooks/useAppPreferences'
 import { useAppUpdater } from './hooks/useAppUpdater'
+import { useMediaQuery } from './hooks/useMediaQuery'
 import { useScanJobs } from './hooks/useScanJobs'
 import { useScanSearchPreparation } from './hooks/useScanSearchPreparation'
-import { useMediaQuery } from './hooks/useMediaQuery'
 import { useTheme } from './hooks/useTheme'
 import { useUnifiedSearch } from './hooks/useUnifiedSearch'
 import { useVaultApi } from './hooks/useVaultApi'
@@ -25,12 +28,17 @@ import type { NavigationTab, PhotoItem } from '../../shared/validation/ipc-schem
 import type { PhotoSimilarityTarget } from './types/photo-similarity'
 
 export function App() {
-  const [currentTab, setCurrentTab] = useState<NavigationTab>('all')
+  const [currentTab, setCurrentTab] = useState<NavigationTab>(() => resolveInitialNavigationTab())
   const [searchQuery, setSearchQuery] = useState('')
   const [duplicateReview, setDuplicateReview] = useState<{
     readonly tab: 'exact' | 'similar'
     readonly origin: 'all' | 'photos'
   } | null>(null)
+  const [backupOrigin, setBackupOrigin] = useState<NavigationTab>('settings')
+  const [allFilesOrigin, setAllFilesOrigin] = useState<NavigationTab>('home')
+  const [peopleDataVersion, setPeopleDataVersion] = useState(0)
+  const [favoritesDataVersion, setFavoritesDataVersion] = useState(0)
+  const [collectionsDataVersion] = useState(0)
   const [flagSyncToken, setFlagSyncToken] = useState(0)
   const [photoSimilarityTarget, setPhotoSimilarityTarget] = useState<PhotoSimilarityTarget | null>(
     null
@@ -44,18 +52,19 @@ export function App() {
   const headerSearchInputRef = useRef<HTMLInputElement>(null)
   const { state, notifyTab, refreshStatus } = useVaultApi()
   const { theme, setTheme } = useTheme()
+  const preferences = useAppPreferences()
   const updater = useAppUpdater()
   const scanJobs = useScanJobs()
   const searchPrep = useScanSearchPreparation(scanJobs.searchPreparation)
   const queuedSearchMessage =
     scanJobs.searchPreparation?.phase === 'waiting' ? searchPrep.summary.headline : null
   const isDuplicateReviewOpen = duplicateReview !== null
-  const isAllSurfaceActive =
+  const isUnifiedSurfaceActive =
     state.phase === 'ready' &&
     state.vaultStatus.sourceCount > 0 &&
-    currentTab === 'all' &&
+    (currentTab === 'all' || currentTab === 'home') &&
     !isDuplicateReviewOpen
-  const unifiedSearch = useUnifiedSearch({ isSurfaceActive: isAllSurfaceActive })
+  const unifiedSearch = useUnifiedSearch({ isSurfaceActive: isUnifiedSurfaceActive })
   const isTestMode = state.phase === 'ready' && Boolean(state.appInfo.testMode?.enabled)
 
   useEffect(() => {
@@ -68,13 +77,37 @@ export function App() {
 
   const restoreMenuFocusRef = useRef(false)
 
-  const selectTab = (tab: NavigationTab) => {
-    restoreMenuFocusRef.current = false
-    setDuplicateReview(null)
-    setCurrentTab(tab)
-    setIsMobileNavOpen(false)
-    void notifyTab(tab)
-  }
+  const selectTab = useCallback(
+    (tab: NavigationTab) => {
+      restoreMenuFocusRef.current = false
+      setDuplicateReview(null)
+      setCurrentTab(tab)
+      setIsMobileNavOpen(false)
+      preferences.recordVisitedTab(tab)
+      void notifyTab(tab)
+    },
+    [notifyTab, preferences]
+  )
+
+  const handleOpenBackupRestore = useCallback(
+    (origin: NavigationTab) => {
+      setBackupOrigin(origin)
+      selectTab('backup')
+    },
+    [selectTab]
+  )
+
+  const handleOpenAllFiles = useCallback(
+    (origin: NavigationTab) => {
+      setAllFilesOrigin(origin)
+      selectTab('all')
+    },
+    [selectTab]
+  )
+
+  const handleOpenIdentityGallery = useCallback(() => {
+    selectTab('people')
+  }, [selectTab])
 
   const prevDuplicateOpenRef = useRef(isDuplicateReviewOpen)
   useEffect(() => {
@@ -97,11 +130,9 @@ export function App() {
       setPhotoSearchError(null)
       setIsLibraryPhotoPickerOpen(false)
       setPhotoSimilarityTarget({ kind: 'library', photo })
-      setCurrentTab('photos')
-      setIsMobileNavOpen(false)
-      void notifyTab('photos')
+      selectTab('photos')
     },
-    [notifyTab]
+    [selectTab]
   )
 
   const handlePickPhotoFromComputer = useCallback(async () => {
@@ -120,15 +151,13 @@ export function App() {
         fileName: picked.fileName,
         previewDataUrl: picked.previewDataUrl
       })
-      setCurrentTab('photos')
-      setIsMobileNavOpen(false)
-      void notifyTab('photos')
+      selectTab('photos')
     } catch (err) {
       setPhotoSearchError(
         err instanceof Error ? err.message : 'Could not open that photo for search.'
       )
     }
-  }, [notifyTab])
+  }, [selectTab])
 
   // Close mobile drawer only when viewport transitions from mobile to desktop
   const prevMobileRef = useRef(isMobileViewport)
@@ -187,11 +216,25 @@ export function App() {
     onClearJob: scanJobs.clearJob
   }
 
+  const handlePeopleUpdated = useCallback(() => {
+    setPeopleDataVersion((v) => v + 1)
+  }, [])
+
+  const handleFavoriteUpdated = useCallback(() => {
+    setFavoritesDataVersion((v) => v + 1)
+  }, [])
+
+  const showUnifiedSearchView =
+    (currentTab === 'home' || currentTab === 'all') &&
+    unifiedSearch.hasActiveSearch &&
+    state.phase === 'ready' &&
+    state.vaultStatus.sourceCount > 0
+
   return (
     <div className="app-container">
       <Sidebar
         currentTab={currentTab}
-        onSelectTab={selectTab}
+        onSelectTab={(tab) => selectTab(tab)}
         appVersion={state.phase === 'ready' ? state.appInfo.version : undefined}
         isTestMode={isTestMode}
         updateState={updater.updateState}
@@ -208,8 +251,8 @@ export function App() {
           onSearchChange={setSearchQuery}
           onSearchSubmit={(query) => {
             setDuplicateReview(null)
-            if (currentTab !== 'all') {
-              selectTab('all')
+            if (currentTab !== 'home' && currentTab !== 'all') {
+              selectTab('home')
             }
             unifiedSearch.submitSearch(query)
           }}
@@ -255,7 +298,24 @@ export function App() {
               <p>{state.message}</p>
             </div>
           )}
-          {state.phase === 'ready' && currentTab === 'backup' && <BackupRestorePanel />}
+          {state.phase === 'ready' && currentTab === 'backup' && (
+            <BackupRestorePanel
+              onBack={() => selectTab(backupOrigin)}
+              backLabel={backupOrigin === 'home' ? 'Back to Home' : 'Back to Settings'}
+            />
+          )}
+          {state.phase === 'ready' && currentTab === 'settings' && (
+            <SettingsPanel
+              sourceCount={state.vaultStatus.sourceCount}
+              preferences={preferences}
+              theme={theme}
+              onSelectTheme={setTheme}
+              onOpenBackupRestore={() => handleOpenBackupRestore('settings')}
+              onBrowseAllFiles={() => handleOpenAllFiles('settings')}
+              onOpenReviewDuplicates={() => setDuplicateReview({ tab: 'exact', origin: 'all' })}
+              onOpenReviewBursts={() => setDuplicateReview({ tab: 'similar', origin: 'photos' })}
+            />
+          )}
           {state.phase === 'ready' && currentTab === 'people' && (
             <PeoplePetsPanel
               sourceCount={state.vaultStatus.sourceCount}
@@ -266,10 +326,11 @@ export function App() {
           )}
           {state.phase === 'ready' &&
             currentTab !== 'backup' &&
+            currentTab !== 'settings' &&
             currentTab !== 'people' &&
             state.vaultStatus.sourceCount === 0 &&
             !(
-              currentTab === 'all' &&
+              (currentTab === 'home' || currentTab === 'all') &&
               !isDuplicateReviewOpen &&
               scanJobs.job?.status === 'completed'
             ) && (
@@ -277,6 +338,7 @@ export function App() {
                 currentTab={currentTab}
                 scanJobsProps={scanPanelProps}
                 queuedSearchMessage={queuedSearchMessage}
+                onOpenRestoreBackup={() => handleOpenBackupRestore('home')}
               />
             )}
           {photoSearchError && !isDuplicateReviewOpen && (
@@ -323,10 +385,34 @@ export function App() {
             state.vaultStatus.sourceCount > 0 &&
             currentTab === 'documents' && <DocumentsPanel scanJobs={scanPanelProps} />}
           {state.phase === 'ready' &&
-            currentTab === 'all' &&
+            state.vaultStatus.sourceCount > 0 &&
+            currentTab === 'favorites' && (
+              <section className="empty-state-container" data-testid="favorites-panel">
+                <div className="empty-state-card">
+                  <h2 className="empty-title">Favorites</h2>
+                  <p className="empty-description">
+                    Favorite photographs and videos will appear here.
+                  </p>
+                </div>
+              </section>
+            )}
+          {state.phase === 'ready' &&
+            state.vaultStatus.sourceCount > 0 &&
+            currentTab === 'collections' && (
+              <section className="empty-state-container" data-testid="collections-panel">
+                <div className="empty-state-card">
+                  <h2 className="empty-title">Collections</h2>
+                  <p className="empty-description">
+                    Organize your photographs into named collections here.
+                  </p>
+                </div>
+              </section>
+            )}
+          {state.phase === 'ready' &&
+            (currentTab === 'home' || currentTab === 'all') &&
             (state.vaultStatus.sourceCount > 0 || scanJobs.job?.status === 'completed') && (
               <div className="origin-view-preserve" hidden={isDuplicateReviewOpen}>
-                {unifiedSearch.hasActiveSearch && state.vaultStatus.sourceCount > 0 ? (
+                {showUnifiedSearchView ? (
                   <>
                     <CompactSearchPrepBanner
                       searchPrep={searchPrep}
@@ -336,7 +422,7 @@ export function App() {
                       search={unifiedSearch}
                       isMobileViewport={isMobileViewport}
                       isBackgroundHidden={isDuplicateReviewOpen}
-                      onNavigateTab={selectTab}
+                      onNavigateTab={(tab) => selectTab(tab)}
                       onFindSimilarPhoto={handleFindSimilarPhoto}
                       onEnablePhotoSearch={() => scanJobs.enableSearchPreparation({ photos: true })}
                       onEnableDocumentSearch={() =>
@@ -365,7 +451,7 @@ export function App() {
                       }}
                     />
                   </div>
-                ) : (
+                ) : currentTab === 'all' ? (
                   <AllItemsLibraryPanel
                     vaultStatus={state.vaultStatus}
                     scanJobs={scanPanelProps}
@@ -376,6 +462,41 @@ export function App() {
                     isBackgroundHidden={isDuplicateReviewOpen}
                     onFindSimilarPhoto={handleFindSimilarPhoto}
                     onDismissPrepBanner={scanJobs.dismissSearchPreparation}
+                    onBack={() => selectTab(allFilesOrigin)}
+                    backLabel={allFilesOrigin === 'settings' ? 'Back to Settings' : 'Back to Home'}
+                  />
+                ) : (
+                  <HomePanel
+                    vaultStatus={state.vaultStatus}
+                    scanJobs={scanPanelProps}
+                    queuedSearchMessage={queuedSearchMessage}
+                    searchPrep={searchPrep}
+                    preferences={preferences}
+                    searchQuery={searchQuery}
+                    onSearchChange={setSearchQuery}
+                    onSearchSubmit={(query) => {
+                      setDuplicateReview(null)
+                      unifiedSearch.submitSearch(query)
+                    }}
+                    onPickPhotoFromComputer={() => void handlePickPhotoFromComputer()}
+                    onOpenLibraryPhotoPicker={() => {
+                      setPhotoSearchError(null)
+                      setIsLibraryPhotoPickerOpen(true)
+                    }}
+                    onNavigateTab={(tab) => selectTab(tab)}
+                    onOpenIdentityGallery={() => handleOpenIdentityGallery()}
+                    onOpenBackupRestore={() => handleOpenBackupRestore('home')}
+                    onBrowseAllFiles={() => handleOpenAllFiles('home')}
+                    onFindSimilarPhoto={handleFindSimilarPhoto}
+                    onDismissPrepBanner={scanJobs.dismissSearchPreparation}
+                    viewMode={unifiedSearch.viewMode}
+                    onSetViewMode={unifiedSearch.setViewMode}
+                    isBackgroundHidden={isDuplicateReviewOpen}
+                    peopleDataVersion={peopleDataVersion}
+                    favoritesDataVersion={favoritesDataVersion}
+                    collectionsDataVersion={collectionsDataVersion}
+                    onPeopleUpdated={handlePeopleUpdated}
+                    onFavoriteUpdated={handleFavoriteUpdated}
                   />
                 )}
               </div>

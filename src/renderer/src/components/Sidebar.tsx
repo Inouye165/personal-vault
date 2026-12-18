@@ -1,9 +1,20 @@
-import { FileText, HardDrive, Image, Layers, ShieldCheck, Users, X } from 'lucide-react'
+import {
+  FileText,
+  FolderKanban,
+  Heart,
+  Home,
+  Image,
+  Layers,
+  Settings,
+  ShieldCheck,
+  Users,
+  X
+} from 'lucide-react'
 import { useRef, type ReactNode } from 'react'
 import type { NavigationTab } from '../../../shared/validation/ipc-schemas'
 import type { UpdateStateDto } from '../../../shared/validation/update-ipc-schemas'
 import { useFocusTrap } from '../hooks/useFocusTrap'
-import { VIEWS } from '../views'
+import { BOTTOM_VIEWS, PRIMARY_VIEWS } from '../views'
 
 interface SidebarProps {
   currentTab: NavigationTab
@@ -19,11 +30,15 @@ interface SidebarProps {
 }
 
 const ICONS: Record<NavigationTab, ReactNode> = {
-  all: <Layers size={18} aria-hidden="true" />,
+  home: <Home size={18} aria-hidden="true" />,
   photos: <Image size={18} aria-hidden="true" />,
   people: <Users size={18} aria-hidden="true" />,
   documents: <FileText size={18} aria-hidden="true" />,
-  backup: <HardDrive size={18} aria-hidden="true" />
+  favorites: <Heart size={18} aria-hidden="true" />,
+  collections: <FolderKanban size={18} aria-hidden="true" />,
+  settings: <Settings size={18} aria-hidden="true" />,
+  all: <Layers size={18} aria-hidden="true" />,
+  backup: <Settings size={18} aria-hidden="true" />
 }
 
 export function Sidebar({
@@ -84,7 +99,7 @@ export function Sidebar({
         </div>
 
         <nav className="nav-section" aria-label="Views">
-          {VIEWS.map((view) => {
+          {PRIMARY_VIEWS.map((view) => {
             const isActive = currentTab === view.id
             return (
               <button
@@ -100,6 +115,25 @@ export function Sidebar({
             )
           })}
         </nav>
+
+        <div className="sidebar-bottom-nav" data-testid="sidebar-bottom-nav">
+          {BOTTOM_VIEWS.map((view) => {
+            const isActive =
+              currentTab === view.id || (view.id === 'settings' && currentTab === 'backup')
+            return (
+              <button
+                key={view.id}
+                type="button"
+                className={`nav-item ${isActive ? 'active' : ''}`}
+                onClick={() => onSelectTab(view.id)}
+                aria-current={isActive ? 'page' : undefined}
+              >
+                {ICONS[view.id]}
+                <span>{view.label}</span>
+              </button>
+            )
+          })}
+        </div>
 
         {(appVersion || (!isTestMode && updateState?.configured)) && (
           <div className="sidebar-footer">

@@ -390,7 +390,7 @@ describe('Review duplicates navigation, empty states, and preserved view state',
     Reflect.deleteProperty(window, 'api')
   })
 
-  it('keeps 5 sidebar destinations in order without Duplicate files', async () => {
+  it('keeps 6 primary sidebar destinations in order plus Settings at bottom without Duplicate files', async () => {
     const api = createMockApi()
     ;(window as unknown as { api: unknown }).api = api
 
@@ -398,20 +398,27 @@ describe('Review duplicates navigation, empty states, and preserved view state',
       render(<App />)
     })
 
-    const navLabels = Array.from(document.querySelectorAll('.sidebar .nav-item')).map((el) =>
-      el.textContent?.trim()
-    )
-    expect(navLabels).toEqual([
-      'All Items',
+    const primaryLabels = Array.from(
+      document.querySelectorAll('.sidebar .nav-section .nav-item')
+    ).map((el) => el.textContent?.trim())
+    expect(primaryLabels).toEqual([
+      'Home',
       'Photos',
       'People & Pets',
       'Documents',
-      'Backup & Restore'
+      'Favorites',
+      'Collections'
     ])
+    const bottomLabels = Array.from(
+      document.querySelectorAll('.sidebar .sidebar-bottom-nav .nav-item')
+    ).map((el) => el.textContent?.trim())
+    expect(bottomLabels).toEqual(['Settings'])
     expect(screen.queryByRole('button', { name: 'Duplicate files' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'All Items' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Backup & Restore' })).not.toBeInTheDocument()
   })
 
-  it('opens Review duplicates from All Items "..." menu, preserves active search & restores focus on Back', async () => {
+  it('opens Review duplicates from Home "..." menu, preserves active search & restores focus on Back', async () => {
     const api = createMockApi()
     ;(window as unknown as { api: unknown }).api = api
 
@@ -419,7 +426,10 @@ describe('Review duplicates navigation, empty states, and preserved view state',
       render(<App />)
     })
 
-    // Run a search on All Items so we can assert Back restores it
+    // Navigate to Browse all files from Settings or run a search via Favorites header searchbar to verify unified search + Back restoration
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Favorites' }))
+    })
     const searchInput = screen.getByRole('searchbox', { name: /search/i })
     await act(async () => {
       fireEvent.change(searchInput, { target: { value: 'dinner' } })

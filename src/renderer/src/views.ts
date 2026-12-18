@@ -5,14 +5,27 @@ export interface ViewDefinition {
   readonly label: string
 }
 
-export const VIEWS: readonly ViewDefinition[] = [
-  { id: 'all', label: 'All Items' },
+export const PRIMARY_VIEWS: readonly ViewDefinition[] = [
+  { id: 'home', label: 'Home' },
   { id: 'photos', label: 'Photos' },
   { id: 'people', label: 'People & Pets' },
   { id: 'documents', label: 'Documents' },
+  { id: 'favorites', label: 'Favorites' },
+  { id: 'collections', label: 'Collections' }
+]
+
+export const BOTTOM_VIEWS: readonly ViewDefinition[] = [{ id: 'settings', label: 'Settings' }]
+
+export const ALL_VIEWS: readonly ViewDefinition[] = [
+  ...PRIMARY_VIEWS,
+  ...BOTTOM_VIEWS,
+  { id: 'all', label: 'All Files' },
   { id: 'backup', label: 'Backup & Restore' }
 ]
 
+/** Backward-compatible alias for primary navigation views. */
+export const VIEWS: readonly ViewDefinition[] = PRIMARY_VIEWS
+
 export function viewLabel(id: NavigationTab): string {
-  return VIEWS.find((view) => view.id === id)?.label ?? id
+  return ALL_VIEWS.find((view) => view.id === id)?.label ?? id
 }

@@ -75,14 +75,20 @@ export function Header({
   const internalAppMenuBtnRef = useRef<HTMLButtonElement>(null)
   const resolvedAppMenuBtnRef = externalAppMenuBtnRef ?? internalAppMenuBtnRef
   const hideGlobalSearch =
-    currentTab === 'photos' || currentTab === 'documents' || isDuplicateReviewOpen
+    currentTab === 'photos' ||
+    currentTab === 'documents' ||
+    isDuplicateReviewOpen ||
+    (currentTab === 'home' &&
+      state.phase === 'ready' &&
+      state.vaultStatus.sourceCount > 0 &&
+      !hasActiveUnifiedSearch)
   const searchAvailable =
     state.phase === 'ready' && state.vaultStatus.sourceCount > 0 && !hideGlobalSearch
   const showReviewDuplicatesAction =
     state.phase === 'ready' &&
     state.vaultStatus.sourceCount > 0 &&
     !isDuplicateReviewOpen &&
-    currentTab === 'all' &&
+    (currentTab === 'all' || currentTab === 'home') &&
     Boolean(onOpenReviewDuplicates)
   const showReviewBurstsAction =
     state.phase === 'ready' &&
@@ -195,12 +201,12 @@ export function Header({
               ref={resolvedInputRef}
               type="search"
               className="search-input"
-              placeholder="Search"
+              placeholder="Search photos, people, pets and documents"
               value={searchQuery}
               maxLength={500}
               onChange={(event) => onSearchChange(event.target.value)}
               onKeyDown={handleKeyDown}
-              aria-label="Search"
+              aria-label="Search photos, people, pets and documents"
               aria-describedby="search-help"
               disabled={!searchAvailable}
             />

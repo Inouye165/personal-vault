@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
+  ArrowLeft,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
@@ -577,7 +578,12 @@ function getStatusPillClass(status: BackupJobStatusDto): string {
   return 'backup-status-pill'
 }
 
-export function BackupRestorePanel() {
+export interface BackupRestorePanelProps {
+  readonly onBack?: () => void
+  readonly backLabel?: string
+}
+
+export function BackupRestorePanel({ onBack, backLabel }: BackupRestorePanelProps = {}) {
   const [storageType, setStorageType] = useState<StorageType>('usb')
   const [destName, setDestName] = useState<string>('Local Backup Folder')
   const [destPath, setDestPath] = useState<string>('')
@@ -1977,7 +1983,24 @@ export function BackupRestorePanel() {
 
   return (
     <div className="backup-restore-scroll">
-      <section className="backup-restore-panel" aria-labelledby="backup-restore-heading">
+      <section
+        className="backup-restore-panel"
+        data-testid="backup-restore-panel"
+        aria-labelledby="backup-restore-heading"
+      >
+        {onBack && (
+          <div className="subview-back-bar">
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              data-testid="subview-back-btn"
+              onClick={onBack}
+            >
+              <ArrowLeft size={15} aria-hidden="true" />
+              <span>{backLabel ?? 'Back'}</span>
+            </button>
+          </div>
+        )}
         <header className="backup-page-header">
           <div>
             <div className="backup-page-title-row">
