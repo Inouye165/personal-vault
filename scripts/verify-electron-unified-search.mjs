@@ -789,14 +789,15 @@ async function main() {
       throw new Error('Doc semantic indexing timed out');
     })()`)
 
-    // Navigate to All Items (Home -> Browse all files) while CLIP is STILL missing -> verify partial availability + filename photo match + 0 auto-downloads
+    // Navigate to All Items (Home -> Continue to library if needed -> Browse all files) while CLIP is STILL missing -> verify partial availability + filename photo match + 0 auto-downloads
     await cdp.evaluate(`(() => {
       const homeBtn = document.querySelector('[data-testid="nav-home"]') || Array.from(document.querySelectorAll('.nav-item')).find((b) => b.textContent?.includes('Home'));
       homeBtn?.click();
+      document.querySelector('[data-testid="scan-continue-to-library-btn"]')?.click();
     })()`)
     await waitForCondition(
       cdp.evaluate,
-      `Boolean(document.querySelector('[data-testid="home-browse-all-files-btn"]'))`,
+      `Boolean((() => { document.querySelector('[data-testid="scan-continue-to-library-btn"]')?.click(); return document.querySelector('[data-testid="home-browse-all-files-btn"]'); })())`,
       'Home Browse all files button before first search'
     )
     await cdp.evaluate(
@@ -894,7 +895,9 @@ async function main() {
       }
       const homeBtn = document.querySelector('[data-testid="nav-home"]') || Array.from(document.querySelectorAll('.nav-item')).find((b) => b.textContent?.includes('Home'));
       homeBtn?.click();
-      for (let i = 0; i < 40; i++) {
+      for (let i = 0; i < 60; i++) {
+        document.querySelector('[data-testid="unified-search-clear-btn"]')?.click();
+        document.querySelector('[data-testid="scan-continue-to-library-btn"]')?.click();
         const browseBtn = document.querySelector('[data-testid="home-browse-all-files-btn"]');
         if (browseBtn) {
           browseBtn.click();
@@ -905,7 +908,7 @@ async function main() {
     })()`)
     await waitForCondition(
       cdp.evaluate,
-      `Boolean(document.querySelector('header input[type="search"]:not(:disabled)'))`,
+      `Boolean(document.querySelector('[data-testid="all-items-library-view"]')) && Boolean(document.querySelector('header input[type="search"]:not(:disabled)'))`,
       'All Items ready after indexing'
     )
     const initialCatalogFacts = await cdp.evaluate(`(async () => {
@@ -1493,18 +1496,10 @@ async function main() {
     })()`)
     await waitForCondition(
       cdp.evaluate,
-      `Boolean(document.querySelector('[data-testid="home-browse-all-files-btn"]'))`,
-      'Home Browse all files button on return from Photos tab'
-    )
-    await cdp.evaluate(
-      `document.querySelector('[data-testid="home-browse-all-files-btn"]')?.click()`
-    )
-    await waitForCondition(
-      cdp.evaluate,
       `Boolean(document.querySelector('header input[type="search"]:not(:disabled)'))`,
       'Return to All Items'
     )
-    // Verify returning to All Items after nav-away cancellation shows cancelled state, Clear works, and remounted search works
+    // Verify returning after nav-away cancellation shows cancelled state, Clear returns to Home, then Browse all files opens All Items
     const navBackState = await cdp.evaluate(`(() => ({
       hasPanel: Boolean(document.querySelector('[data-testid="unified-search-panel"]')),
       text: document.querySelector('[data-testid="unified-search-panel"]')?.textContent ?? ''
@@ -1524,10 +1519,18 @@ async function main() {
       )
       await waitForCondition(
         cdp.evaluate,
-        `!document.querySelector('[data-testid="unified-search-panel"]') && (Boolean(document.querySelector('[data-testid="all-items-library-view"]')) || Boolean(document.querySelector('[data-testid="scan-completion-card"]')))`,
-        'Clear after returning from Photos tab'
+        `!document.querySelector('[data-testid="unified-search-panel"]') && Boolean(document.querySelector('[data-testid="home-browse-all-files-btn"]'))`,
+        'Clear returns to Home after returning from Photos tab'
       )
     }
+    await cdp.evaluate(
+      `document.querySelector('[data-testid="home-browse-all-files-btn"]')?.click()`
+    )
+    await waitForCondition(
+      cdp.evaluate,
+      `Boolean(document.querySelector('[data-testid="all-items-library-view"]')) && Boolean(document.querySelector('header input[type="search"]:not(:disabled)'))`,
+      'All Items ready after Clear and Browse all files'
+    )
     await submitHeaderQuery(cdp.evaluate, 'bicycle')
     await waitForCondition(
       cdp.evaluate,
@@ -1766,7 +1769,15 @@ async function main() {
 
     await waitForCondition(
       cdp2.evaluate,
-      `Boolean(window.api && document.querySelector('header input[type="search"]:not(:disabled)'))`,
+      `Boolean(window.api && document.querySelector('[data-testid="home-browse-all-files-btn"]'))`,
+      'Home Browse all files button after restart'
+    )
+    await cdp2.evaluate(
+      `document.querySelector('[data-testid="home-browse-all-files-btn"]')?.click()`
+    )
+    await waitForCondition(
+      cdp2.evaluate,
+      `Boolean(document.querySelector('header input[type="search"]:not(:disabled)'))`,
       'enabled header search after restart'
     )
     const persisted = await cdp2.evaluate(`(async () => {

@@ -1401,6 +1401,16 @@ export class CatalogDatabase {
 
     const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : ''
     const allFilterParams = [...joinParams, ...params]
+    const needsAnnotationJoin = Boolean(
+      (options.ratingFilter && options.ratingFilter !== 'all') ||
+      (options.flagFilter && options.flagFilter !== 'all')
+    )
+    const needsHashJoin =
+      typeof options.hasActiveHash === 'boolean' ||
+      Boolean(options.sha256) ||
+      typeof options.collectionId === 'number' ||
+      needsAnnotationJoin
+    const needsFavoriteJoin = options.orderBy === 'favorited_desc'
 
     const orderClause =
       options.orderBy === 'favorited_desc'
@@ -1423,16 +1433,25 @@ export class CatalogDatabase {
       `
         : ''
 
-    // 1. Total count query
+    // 1. Total count query (omit unreferenced LEFT JOINs so fast unannotated browsing skips extra probes)
+    const countHashJoin = needsHashJoin
+      ? 'LEFT JOIN hash_observations h ON h.discovery_observation_id = d.id AND h.is_active = 1'
+      : ''
+    const countAnnotationJoin = needsAnnotationJoin
+      ? `LEFT JOIN photo_annotations a ON a.file_location_id = f.id AND a.is_current = 1
+        AND (a.discovery_observation_id = d.id OR (a.content_sha256 IS NOT NULL AND h.sha256 IS NOT NULL AND a.content_sha256 = h.sha256))`
+      : ''
+    const countSelectExpr =
+      !techMetaJoinClause && !needsHashJoin && !needsAnnotationJoin
+        ? 'COUNT(*) as total'
+        : 'COUNT(DISTINCT f.id) as total'
+
     const countSql = `
-      SELECT COUNT(DISTINCT f.id) as total
+      SELECT ${countSelectExpr}
       FROM file_locations f
       JOIN discovery_observations d ON d.file_location_id = f.id AND d.is_current = 1
-      LEFT JOIN hash_observations h ON h.discovery_observation_id = d.id AND h.is_active = 1
-      LEFT JOIN photo_annotations a ON a.file_location_id = f.id AND a.is_current = 1
-        AND (a.discovery_observation_id = d.id OR (a.content_sha256 IS NOT NULL AND h.sha256 IS NOT NULL AND a.content_sha256 = h.sha256))
-      LEFT JOIN photo_favorites pf ON pf.file_location_id = f.id AND pf.is_current = 1
-        AND (pf.discovery_observation_id = d.id OR (pf.content_sha256 IS NOT NULL AND h.sha256 IS NOT NULL AND pf.content_sha256 = h.sha256))
+      ${countHashJoin}
+      ${countAnnotationJoin}
       ${techMetaJoinClause}
       ${whereClause};
     `
@@ -1442,6 +1461,14 @@ export class CatalogDatabase {
     const totalCount = countRow.total
 
     // 2. Paginated rows query
+    const favoriteSelectExpr = needsFavoriteJoin
+      ? 'COALESCE(pf.is_favorite, 0) as is_favorite'
+      : `COALESCE((SELECT pf.is_favorite FROM photo_favorites pf WHERE pf.file_location_id = f.id AND pf.is_current = 1 AND (pf.discovery_observation_id = d.id OR (pf.content_sha256 IS NOT NULL AND h.sha256 IS NOT NULL AND pf.content_sha256 = h.sha256)) LIMIT 1), 0) as is_favorite`
+    const favoriteJoinClause = needsFavoriteJoin
+      ? `LEFT JOIN photo_favorites pf ON pf.file_location_id = f.id AND pf.is_current = 1
+        AND (pf.discovery_observation_id = d.id OR (pf.content_sha256 IS NOT NULL AND h.sha256 IS NOT NULL AND pf.content_sha256 = h.sha256))`
+      : ''
+
     const querySql = `
       SELECT
         f.id, f.source_id, f.original_path, f.normalized_path, f.file_name, f.extension, f.category,
@@ -1460,7 +1487,7 @@ export class CatalogDatabase {
         h.hashed_at_ms as active_hash_verified_at_ms,
         a.rating as annotation_rating,
         a.flag as annotation_flag,
-        COALESCE(pf.is_favorite, 0) as is_favorite,
+        ${favoriteSelectExpr},
         a.version as annotation_version
       FROM file_locations f
       JOIN discovery_observations d ON d.file_location_id = f.id AND d.is_current = 1
@@ -1468,8 +1495,7 @@ export class CatalogDatabase {
       LEFT JOIN video_media_metadata vm ON vm.file_location_id = f.id
       LEFT JOIN photo_annotations a ON a.file_location_id = f.id AND a.is_current = 1
         AND (a.discovery_observation_id = d.id OR (a.content_sha256 IS NOT NULL AND h.sha256 IS NOT NULL AND a.content_sha256 = h.sha256))
-      LEFT JOIN photo_favorites pf ON pf.file_location_id = f.id AND pf.is_current = 1
-        AND (pf.discovery_observation_id = d.id OR (pf.content_sha256 IS NOT NULL AND h.sha256 IS NOT NULL AND pf.content_sha256 = h.sha256))
+      ${favoriteJoinClause}
       ${techMetaJoinClause}
       ${captureSortJoin}
       ${whereClause}
