@@ -4,7 +4,8 @@ import {
   useState,
   type FormEvent,
   type KeyboardEvent,
-  type ReactElement
+  type ReactElement,
+  type RefObject
 } from 'react'
 import { FolderOpen, Search, X } from 'lucide-react'
 import { SearchByPhotoButton } from '../SearchByPhotoButton'
@@ -19,6 +20,7 @@ export interface HomeSearchBarProps {
   readonly onPickPhotoFromComputer: () => void
   readonly onOpenLibraryPhotoPicker: () => void
   readonly onBrowseAllFiles: () => void
+  readonly searchInputRef?: RefObject<HTMLInputElement | null>
 }
 
 export function HomeSearchBar({
@@ -29,11 +31,13 @@ export function HomeSearchBar({
   onSelectIdentity,
   onPickPhotoFromComputer,
   onOpenLibraryPhotoPicker,
-  onBrowseAllFiles
+  onBrowseAllFiles,
+  searchInputRef: externalInputRef
 }: HomeSearchBarProps): ReactElement {
   const [dropdownOpen, setDropdownOpen] = useState(true)
   const containerRef = useRef<HTMLDivElement>(null)
-  const inputRef = useRef<HTMLInputElement>(null)
+  const internalInputRef = useRef<HTMLInputElement>(null)
+  const inputRef = externalInputRef ?? internalInputRef
 
   useEffect(() => {
     const handlePointerDown = (ev: MouseEvent) => {

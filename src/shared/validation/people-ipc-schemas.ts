@@ -140,7 +140,8 @@ export const IdentityPhotoItemDtoSchema = z.object({
   identityId: z.string().nullable(),
   suggestedIdentityId: z.string().nullable(),
   suggestedIdentityName: z.string().nullable(),
-  suggestionScore: z.number().nullable()
+  suggestionScore: z.number().nullable(),
+  isFavorite: z.boolean().optional()
 })
 export type IdentityPhotoItemDto = z.infer<typeof IdentityPhotoItemDtoSchema>
 

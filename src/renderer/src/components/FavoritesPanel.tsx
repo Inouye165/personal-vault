@@ -144,6 +144,7 @@ export function FavoritesPanel({
 
   const handleLoadMore = async () => {
     if (loadingMore || !hasMore || typeof window.api?.getPhotosPage !== 'function') return
+    const reqId = reqIdRef.current
     setLoadingMore(true)
     try {
       const res = await window.api.getPhotosPage({
@@ -152,11 +153,14 @@ export function FavoritesPanel({
         onlyFavorites: true,
         orderBy: 'favorited_desc'
       })
+      if (reqId !== reqIdRef.current) return
       setItems((prev) => [...prev, ...res.items])
       setTotalCount(res.totalCount)
       setHasMore(res.hasMore)
     } finally {
-      setLoadingMore(false)
+      if (reqId === reqIdRef.current) {
+        setLoadingMore(false)
+      }
     }
   }
 

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
 import { ArrowLeft, ArrowRight, SkipForward, X } from 'lucide-react'
+import { useFocusTrap } from '../../hooks/useFocusTrap'
 import type {
   IdentityPhotoItemDto,
   IdentitySummaryDto
@@ -32,8 +33,18 @@ export function GuidedNamingModal({
     readonly photos: readonly IdentityPhotoItemDto[]
   } | null>(null)
   const inputRef = useRef<HTMLInputElement | null>(null)
+  const cardRef = useRef<HTMLDivElement | null>(null)
 
   const current = queue[index] ?? null
+  useFocusTrap({
+    isOpen: Boolean(current),
+    isModal: Boolean(current),
+    isActive: Boolean(current),
+    containerRef: cardRef,
+    onClose: () => {
+      if (!saving) onClose()
+    }
+  })
   const samplePhotos = useMemo(
     () => (current && samplePhotosState?.identityId === current.id ? samplePhotosState.photos : []),
     [current, samplePhotosState]
@@ -124,11 +135,13 @@ export function GuidedNamingModal({
       }}
     >
       <div
+        ref={cardRef}
         className="people-modal-card people-guided-modal"
         role="dialog"
         aria-modal="true"
         aria-labelledby="people-guided-title"
         data-testid="people-guided-naming-modal"
+        tabIndex={-1}
       >
         <div className="people-guided-header">
           <div>

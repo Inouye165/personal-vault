@@ -40,6 +40,7 @@ interface SettingsBackupSnapshot {
   readonly destinations: readonly BackupDestinationRecordDto[]
   readonly latestJob: BackupJobRecordDto | null
   readonly activeJob: BackupJobRecordDto | null
+  readonly sourceCount: number
 }
 
 function describeBackupSnapshot(snap: SettingsBackupSnapshot): {
@@ -47,7 +48,7 @@ function describeBackupSnapshot(snap: SettingsBackupSnapshot): {
   readonly headline: string
   readonly detail: string
 } {
-  const { summary, destinations, latestJob, activeJob } = snap
+  const { summary, destinations, latestJob, activeJob, sourceCount } = snap
   if (activeJob) {
     return {
       tone: 'neutral',
@@ -69,6 +70,18 @@ function describeBackupSnapshot(snap: SettingsBackupSnapshot): {
         'Your most recent backup did not finish. Open Backup & Restore to resume or check your destination.'
     }
   }
+  if (
+    latestJob &&
+    (latestJob.status === 'paused' || latestJob.status === 'queued_destination_unavailable')
+  ) {
+    return {
+      tone: 'warning',
+      headline: latestJob.status === 'paused' ? 'Backup paused' : 'Backup waiting for destination',
+      detail:
+        latestJob.errorMessage ??
+        'Open Backup & Restore to resume or reconnect your backup destination.'
+    }
+  }
   const enabledDests = destinations.filter((d) => d.isEnabled)
   if (enabledDests.length === 0) {
     return {
@@ -76,6 +89,13 @@ function describeBackupSnapshot(snap: SettingsBackupSnapshot): {
       headline: 'Set up backup',
       detail:
         'Choose a local folder, external drive, or Google Drive destination to keep an extra verified copy of your library.'
+    }
+  }
+  if (!summary && sourceCount > 0) {
+    return {
+      tone: 'neutral',
+      headline: 'Check backup status in Backup & Restore',
+      detail: 'Open Backup & Restore to verify which library files are protected.'
     }
   }
   if (summary && summary.catalogedFileCount > 0 && summary.vaultFileCount === 0) {
@@ -96,7 +116,12 @@ function describeBackupSnapshot(snap: SettingsBackupSnapshot): {
     .map((d) => d.lastVerifiedAtMs)
     .filter((ms): ms is number => typeof ms === 'number')
     .sort((a, b) => b - a)[0]
-  if (latestVerified) {
+  if (
+    latestVerified &&
+    summary &&
+    summary.catalogedFileCount > 0 &&
+    enabledDests.every((d) => d.lastVerifiedAtMs !== null)
+  ) {
     const formatted = new Date(latestVerified).toLocaleDateString(undefined, {
       month: 'short',
       day: 'numeric'
@@ -109,8 +134,8 @@ function describeBackupSnapshot(snap: SettingsBackupSnapshot): {
   }
   return {
     tone: 'warning',
-    headline: 'Backup destination ready — no completed backup yet',
-    detail: 'Open Backup & Restore to run your first verified backup.'
+    headline: 'Backup destination ready — verification needed',
+    detail: 'Open Backup & Restore to run and verify your backup.'
   }
 }
 
@@ -129,7 +154,8 @@ export function SettingsPanel({
     summary: null,
     destinations: [],
     latestJob: null,
-    activeJob: null
+    activeJob: null,
+    sourceCount
   })
   const [restoringMemories, setRestoringMemories] = useState(false)
   const [memoriesRestoredNote, setMemoriesRestoredNote] = useState<string | null>(null)
@@ -158,16 +184,17 @@ export function SettingsPanel({
           summary,
           destinations,
           latestJob: jobsRes.items[0] ?? null,
-          activeJob
+          activeJob,
+          sourceCount
         })
       })
       .catch(() => {})
     return () => {
       cancelled = true
     }
-  }, [])
+  }, [sourceCount])
 
-  const backupState = describeBackupSnapshot(backupSnap)
+  const backupState = describeBackupSnapshot({ ...backupSnap, sourceCount })
 
   return (
     <div className="settings-scroll">

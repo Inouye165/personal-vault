@@ -88,6 +88,7 @@ export interface IdentityDetailViewProps {
   readonly onSetPhotoUserDate: (
     req: PeopleSetPhotoDateRequest
   ) => Promise<PeopleActionResponse | null>
+  readonly onFavoriteUpdated?: (fileLocationId: number, isFavorite: boolean) => void
 }
 
 export function IdentityDetailView({
@@ -116,7 +117,8 @@ export function IdentityDetailView({
   onMergeIdentities,
   onSplitObservations,
   onDeleteIdentity,
-  onSetPhotoUserDate
+  onSetPhotoUserDate,
+  onFavoriteUpdated
 }: IdentityDetailViewProps): ReactElement {
   // Quick inline naming (unnamed prompt & named pencil rename)
   const [quickName, setQuickName] = useState('')
@@ -1362,13 +1364,7 @@ export function IdentityDetailView({
                           combineLabel: 'Move selected photos into existing profile',
                           keepSeparateLabel: 'Create separate profile',
                           onCombine: async () => {
-                            for (const observationId of splitObsIds) {
-                              await onAssignObservation({
-                                observationId,
-                                action: 'reassign',
-                                identityId: duplicate.id
-                              })
-                            }
+                            await onBulkConfirmObservations([...splitObsIds], duplicate.id)
                             setPendingDup(null)
                             setSplitMode(false)
                             setSplitObsIds([])
@@ -1445,6 +1441,10 @@ export function IdentityDetailView({
         }}
         onOpenDetails={() => setViewerIndex(null)}
         onPeopleUpdated={() => void onRefreshAll()}
+        onFavoriteUpdated={(id, isFavorite) => {
+          onFavoriteUpdated?.(id, isFavorite)
+          void onRefreshAll()
+        }}
       />
 
       {pendingDup && (

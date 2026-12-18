@@ -47,7 +47,7 @@ import {
   type NormalizedViewerBbox
 } from '../utils/viewer-boxes'
 import { DuplicateNameDialog } from './people/DuplicateNameDialog'
-import { findDuplicateNamedIdentity } from './people/people-utils'
+import { lookupDuplicateNamedIdentity } from './people/people-utils'
 
 export function formatMediaDuration(durationMs: number | null | undefined): string | null {
   if (
@@ -145,6 +145,7 @@ interface MediaViewerItemContentProps {
   readonly onFindSimilar?: (item: PhotoItem) => void
   readonly onPeopleUpdated?: () => void
   readonly onFavoriteUpdated?: (itemId: number, isFavorite: boolean) => void
+  readonly onNestedDialogChange?: (isOpen: boolean) => void
 }
 
 function MediaViewerItemContent({
@@ -159,7 +160,8 @@ function MediaViewerItemContent({
   onOpenDetails,
   onFindSimilar,
   onPeopleUpdated,
-  onFavoriteUpdated
+  onFavoriteUpdated,
+  onNestedDialogChange
 }: MediaViewerItemContentProps): ReactElement {
   const isVideo = item.mediaKind === 'video'
   const stageRef = useRef<HTMLDivElement>(null)
@@ -221,6 +223,13 @@ function MediaViewerItemContent({
     readonly onCombine: () => Promise<void>
     readonly onKeepSeparate: () => Promise<void>
   } | null>(null)
+
+  useEffect(() => {
+    onNestedDialogChange?.(Boolean(pendingDuplicate))
+    return () => {
+      onNestedDialogChange?.(false)
+    }
+  }, [pendingDuplicate, onNestedDialogChange])
 
   // Video state (initialized cleanly per keyed item)
   const [videoLoading, setVideoLoading] = useState(isVideo && hasVideoPlaybackApi)
@@ -567,7 +576,12 @@ function MediaViewerItemContent({
     const newNameTrimmed = manualNewName.trim().replace(/\s+/g, ' ')
     if (!manualSelectedIdentityId && newNameTrimmed) {
       const targetKind = manualSpecies === 'human' ? 'person' : 'pet'
-      const dup = findDuplicateNamedIdentity(knownIdentities, newNameTrimmed, '', targetKind)
+      const dup = await lookupDuplicateNamedIdentity(
+        knownIdentities,
+        newNameTrimmed,
+        '',
+        targetKind
+      )
       if (dup) {
         setPendingDuplicate({
           proposedName: newNameTrimmed,
@@ -660,7 +674,7 @@ function MediaViewerItemContent({
       : undefined
     const isUnnamedCurrent = Boolean(currentIdentity && !currentIdentity.isNamed)
 
-    const dup = findDuplicateNamedIdentity(
+    const dup = await lookupDuplicateNamedIdentity(
       knownIdentities,
       cleanName,
       activeObs.identityId ?? '',
@@ -1668,6 +1682,12 @@ function MediaViewerItemContent({
                   placeholder="Enter a name (or leave blank)"
                   value={manualNewName}
                   onChange={(e) => setManualNewName(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !tagBusy) {
+                      e.preventDefault()
+                      void handleSaveManualObservation()
+                    }
+                  }}
                 />
               )}
 
@@ -1736,6 +1756,12 @@ function MediaViewerItemContent({
                 value={activeObsNameInput}
                 maxLength={120}
                 onChange={(e) => setActiveObsNameInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && activeObsNameInput.trim() && !tagBusy) {
+                    e.preventDefault()
+                    void handleSaveActiveObsName()
+                  }
+                }}
               />
               <button
                 type="button"
@@ -1823,6 +1849,7 @@ export function MediaViewerModal({
   restoreFocusTo
 }: MediaViewerModalProps): ReactElement | null {
   const modalRef = useRef<HTMLDivElement>(null)
+  const [hasNestedDialog, setHasNestedDialog] = useState(false)
   const currentItem =
     open && currentIndex !== null
       ? (getItemAtIndex(currentIndex) ?? items[currentIndex] ?? null)
@@ -1839,7 +1866,7 @@ export function MediaViewerModal({
   useFocusTrap({
     isOpen: open,
     isModal: open,
-    isActive: open,
+    isActive: open && !hasNestedDialog,
     containerRef: modalRef,
     onClose: handleTrapClose,
     restoreFocusTo
@@ -1899,6 +1926,7 @@ export function MediaViewerModal({
           onFindSimilar={onFindSimilar}
           onPeopleUpdated={onPeopleUpdated}
           onFavoriteUpdated={onFavoriteUpdated}
+          onNestedDialogChange={setHasNestedDialog}
         />
       </div>
     </div>

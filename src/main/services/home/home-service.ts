@@ -191,14 +191,35 @@ export class HomeService {
       }
     }
 
-    if (latestJob && (latestJob.status === 'failed' || latestJob.status === 'interrupted')) {
+    if (
+      latestJob &&
+      (latestJob.status === 'failed' ||
+        latestJob.status === 'interrupted' ||
+        latestJob.status === 'paused' ||
+        latestJob.status === 'queued_destination_unavailable' ||
+        latestJob.status === 'cancelled')
+    ) {
+      const headlineByStatus: Record<string, string> = {
+        paused: 'Backup paused',
+        queued_destination_unavailable: 'Backup waiting for destination',
+        cancelled: 'Backup cancelled',
+        interrupted: 'Backup needs attention',
+        failed: 'Backup needs attention'
+      }
+      const actionByStatus: Record<string, string> = {
+        paused: 'Resume backup',
+        queued_destination_unavailable: 'Reconnect backup destination',
+        cancelled: 'Open Backup & Restore',
+        interrupted: 'Review backup',
+        failed: 'Review backup'
+      }
       return {
         state: 'needs_attention',
-        headline: 'Backup needs attention',
+        headline: headlineByStatus[latestJob.status] ?? 'Backup needs attention',
         detail:
           latestJob.errorMessage ||
-          'The most recent backup did not finish cleanly. Open Backup & Restore to retry.',
-        actionLabel: 'Review backup',
+          'The most recent backup did not finish cleanly. Open Backup & Restore to resume or check your destination.',
+        actionLabel: actionByStatus[latestJob.status] ?? 'Review backup',
         catalogedItemCount,
         verifiedVaultCopyCount,
         backedUpVaultCopyCount,
@@ -245,7 +266,27 @@ export class HomeService {
       }
     }
 
-    if (unprotectedItemCount > 0 || lastVerifiedAtMs === null) {
+    if (catalogedItemCount === 0 && verifiedDestinations.length > 0) {
+      return {
+        state: 'not_configured',
+        headline: 'Backup destination ready',
+        detail: 'Add photos or documents to your library before running a backup.',
+        actionLabel: 'Backup & Restore',
+        catalogedItemCount: 0,
+        verifiedVaultCopyCount: 0,
+        backedUpVaultCopyCount: 0,
+        unprotectedItemCount: 0,
+        lastVerifiedAtMs,
+        hasConfiguredDestination: true,
+        activeJobProgressText: null
+      }
+    }
+
+    if (
+      unprotectedItemCount > 0 ||
+      lastVerifiedAtMs === null ||
+      verifiedDestinations.length < destinations.length
+    ) {
       return {
         state: 'partial_unprotected',
         headline:
@@ -444,7 +485,16 @@ export class HomeService {
       .get() as { total_named: number | null; unnamed_groups: number | null }
     const reviewRow = db
       .prepare(
-        "SELECT COUNT(*) as cnt FROM identity_observations WHERE is_active = 1 AND assignment_state = 'needs_review';"
+        `
+        SELECT COUNT(*) as cnt
+        FROM identity_observations o
+        LEFT JOIN identities i ON i.id = o.identity_id
+        LEFT JOIN identities si ON si.id = o.suggested_identity_id
+        WHERE o.is_active = 1
+          AND o.assignment_state = 'needs_review'
+          AND (o.identity_id IS NULL OR (i.is_hidden = 0 AND i.is_ignored_unknown = 0 AND i.merged_into_identity_id IS NULL))
+          AND (o.suggested_identity_id IS NULL OR (si.is_hidden = 0 AND si.is_ignored_unknown = 0 AND si.merged_into_identity_id IS NULL));
+      `
       )
       .get() as { cnt: number }
 

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent, type ReactElement } from 'react'
+import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactElement } from 'react'
 import {
   ArrowLeft,
   FolderPlus,
@@ -166,6 +166,7 @@ export function CollectionsPanel({
 
   const selectedCollection =
     selectedId !== null ? (collections.find((c) => c.id === selectedId) ?? null) : null
+  const photosReqIdRef = useRef(0)
 
   const reloadCollections = useCallback(async () => {
     if (typeof window.api?.listCollections !== 'function') {
@@ -211,6 +212,7 @@ export function CollectionsPanel({
 
   const loadCollectionPhotos = useCallback(async (collectionId: number) => {
     if (typeof window.api?.getPhotosPage !== 'function') return
+    const reqId = ++photosReqIdRef.current
     setLoadingPhotos(true)
     setErrorMsg(null)
     try {
@@ -219,11 +221,15 @@ export function CollectionsPanel({
         limit: 100,
         collectionId
       })
+      if (reqId !== photosReqIdRef.current) return
       setCollectionPhotos(res.items)
     } catch (err) {
+      if (reqId !== photosReqIdRef.current) return
       setErrorMsg(err instanceof Error ? err.message : 'Unable to load photos for collection.')
     } finally {
-      setLoadingPhotos(false)
+      if (reqId === photosReqIdRef.current) {
+        setLoadingPhotos(false)
+      }
     }
   }, [])
 
@@ -342,7 +348,10 @@ export function CollectionsPanel({
             type="button"
             className="btn btn-secondary btn-sm"
             data-testid="collections-back-btn"
-            onClick={() => setSelectedId(null)}
+            onClick={() => {
+              photosReqIdRef.current += 1
+              setSelectedId(null)
+            }}
           >
             <ArrowLeft size={14} aria-hidden="true" />
             <span>All collections</span>

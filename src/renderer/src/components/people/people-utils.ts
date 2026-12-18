@@ -161,6 +161,7 @@ export function toViewerPhotoItem(photo: IdentityPhotoItemDto): PhotoItem {
     activeHashVerifiedAtMs: null,
     rating: null,
     flag: 'none',
-    annotationVersion: 0
+    annotationVersion: 0,
+    isFavorite: Boolean(photo.isFavorite)
   }
 }

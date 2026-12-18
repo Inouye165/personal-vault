@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ReactElement } from 'react'
+import { useFocusTrap } from '../../hooks/useFocusTrap'
 import type { IdentitySummaryDto } from '../../../../shared/validation/people-ipc-schemas'
 import { PortraitCropImage } from './PeopleMedia'
 import { formatSpeciesLabel, getSubjectNoun } from './people-utils'
@@ -27,8 +28,19 @@ export function DuplicateNameDialog({
   onCancel
 }: DuplicateNameDialogProps): ReactElement {
   const [busy, setBusy] = useState(false)
+  const cardRef = useRef<HTMLDivElement | null>(null)
   const combineBtnRef = useRef<HTMLButtonElement | null>(null)
   const noun = getSubjectNoun(existingIdentity.kind, existingIdentity.species)
+
+  useFocusTrap({
+    isOpen: true,
+    isModal: true,
+    isActive: true,
+    containerRef: cardRef,
+    onClose: () => {
+      if (!busy) onCancel()
+    }
+  })
 
   useEffect(() => {
     combineBtnRef.current?.focus()
@@ -46,11 +58,13 @@ export function DuplicateNameDialog({
       }}
     >
       <div
+        ref={cardRef}
         className="people-modal-card"
         role="dialog"
         aria-modal="true"
         aria-labelledby="people-dup-dialog-title"
         data-testid="people-duplicate-name-dialog"
+        tabIndex={-1}
       >
         <h3 id="people-dup-dialog-title">
           You already have a profile named &ldquo;{proposedName}&rdquo;.

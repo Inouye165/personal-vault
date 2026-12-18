@@ -482,11 +482,11 @@ async function main() {
     if (dom.alert !== null) fail(`UI shows an error: ${dom.alert}`)
     if (dom.status !== null) fail(`UI is still loading: ${dom.status}`)
     if (dom.title !== 'Personal Vault') fail(`h1 was ${dom.title}`)
-    if (!/no sources connected|add folders to your library/i.test(dom.emptyHeading ?? ''))
+    if (!/welcome to personal vault/i.test(dom.emptyHeading ?? ''))
       fail(`empty heading was ${dom.emptyHeading}`)
     if (
       JSON.stringify(dom.navigation) !==
-      JSON.stringify(['All Items', 'Photos', 'People & Pets', 'Documents', 'Backup & Restore'])
+      JSON.stringify(['Home', 'Photos', 'People & Pets', 'Documents', 'Favorites', 'Collections'])
     ) {
       fail(`navigation was ${JSON.stringify(dom.navigation)}`)
     }

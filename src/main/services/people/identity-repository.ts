@@ -818,7 +818,13 @@ export class IdentityRepository {
           o.*,
           i.display_name AS identity_name,
           i.kind AS identity_kind,
-          si.display_name AS suggested_identity_name
+          i.is_hidden AS id_is_hidden,
+          i.is_ignored_unknown AS id_is_ignored,
+          i.merged_into_identity_id AS id_merged,
+          si.display_name AS suggested_identity_name,
+          si.is_hidden AS sugg_is_hidden,
+          si.is_ignored_unknown AS sugg_is_ignored,
+          si.merged_into_identity_id AS sugg_merged
         FROM identity_observations o
         LEFT JOIN identities i ON i.id = o.identity_id
         LEFT JOIN identities si ON si.id = o.suggested_identity_id
@@ -826,8 +832,44 @@ export class IdentityRepository {
         ORDER BY o.bbox_x ASC, o.bbox_y ASC;
       `
       )
-      .all(fileLocationId) as unknown as RawObservationRow[]
-    return rows.map((r) => this.mapObservationRow(r))
+      .all(fileLocationId) as unknown as (RawObservationRow & {
+      id_is_hidden?: number | null
+      id_is_ignored?: number | null
+      id_merged?: string | null
+      sugg_is_hidden?: number | null
+      sugg_is_ignored?: number | null
+      sugg_merged?: string | null
+    })[]
+    return rows.map((r) => {
+      const dto = this.mapObservationRow(r)
+      const hideAssigned =
+        Boolean(r.id_is_hidden) || Boolean(r.id_is_ignored) || Boolean(r.id_merged)
+      const hideSuggested =
+        Boolean(r.sugg_is_hidden) || Boolean(r.sugg_is_ignored) || Boolean(r.sugg_merged)
+      if (!hideAssigned && !hideSuggested) return dto
+      return {
+        ...dto,
+        ...(hideAssigned
+          ? {
+              identityId: null,
+              identityName: null,
+              identityKind: null,
+              assignmentState: dto.assignmentState === 'needs_review' ? 'needs_review' : 'unknown'
+            }
+          : {}),
+        ...(hideSuggested
+          ? {
+              suggestedIdentityId: null,
+              suggestedIdentityName: null,
+              suggestionScore: null,
+              suggestionReason: null,
+              ...(dto.assignmentState === 'needs_review'
+                ? { assignmentState: 'unknown' as const }
+                : {})
+            }
+          : {})
+      }
+    })
   }
 
   public getAllIdentityMatchingMetadata(): readonly {
@@ -1067,6 +1109,13 @@ export class IdentityRepository {
             }
           | undefined
         if (!row) continue
+        if (row.identity_id && row.identity_id !== params.identityId) {
+          this.db
+            .prepare(
+              'UPDATE identities SET preferred_observation_id = NULL, updated_at_ms = ? WHERE id = ? AND preferred_observation_id = ?;'
+            )
+            .run(now, row.identity_id, obsId)
+        }
         snapshots.push({
           observationId: row.id,
           identityId: row.identity_id,
@@ -1849,6 +1898,7 @@ export class IdentityRepository {
       JOIN discovery_observations d ON d.file_location_id = f.id AND d.is_current = 1
       LEFT JOIN hash_observations h ON h.discovery_observation_id = d.id AND h.is_active = 1
       LEFT JOIN photo_user_date_annotations uda ON uda.file_location_id = f.id
+      LEFT JOIN photo_favorites pf ON pf.file_location_id = f.id AND pf.is_current = 1
       ${currentTechMetaJoin('f.id')}
       LEFT JOIN identities si ON si.id = o.suggested_identity_id
       WHERE o.is_active = 1
@@ -1878,7 +1928,8 @@ export class IdentityRepository {
         o.identity_id,
         o.suggested_identity_id,
         si.display_name AS suggested_identity_name,
-        o.suggestion_score
+        o.suggestion_score,
+        COALESCE(pf.is_favorite, 0) AS is_favorite
     `
 
     const mapPhotoRow = (r: Record<string, unknown>): IdentityPhotoItemDto => ({
@@ -1909,7 +1960,8 @@ export class IdentityRepository {
       suggestionScore:
         r.suggestion_score !== null && r.suggestion_score !== undefined
           ? Number(r.suggestion_score)
-          : null
+          : null,
+      isFavorite: Number(r.is_favorite ?? 0) === 1
     })
 
     const datedCountRow = this.db
@@ -1958,7 +2010,11 @@ export class IdentityRepository {
   }): { readonly items: readonly PeopleReviewQueueItem[]; readonly totalCount: number } {
     const offset = Math.max(0, params?.offset ?? 0)
     const limit = Math.min(100, Math.max(1, params?.limit ?? 50))
-    const conditions: string[] = ["o.is_active = 1 AND o.assignment_state = 'needs_review'"]
+    const conditions: string[] = [
+      "o.is_active = 1 AND o.assignment_state = 'needs_review'",
+      '(o.identity_id IS NULL OR (i.is_hidden = 0 AND i.is_ignored_unknown = 0 AND i.merged_into_identity_id IS NULL))',
+      '(o.suggested_identity_id IS NULL OR (si.is_hidden = 0 AND si.is_ignored_unknown = 0 AND si.merged_into_identity_id IS NULL))'
+    ]
     const args: SQLInputValue[] = []
 
     if (params?.identityId) {
@@ -1976,6 +2032,7 @@ export class IdentityRepository {
       .prepare(
         `SELECT COUNT(*) AS cnt
          FROM identity_observations o
+         LEFT JOIN identities i ON i.id = o.identity_id
          LEFT JOIN identities si ON si.id = o.suggested_identity_id
          WHERE ${whereSql};`
       )
@@ -2467,7 +2524,9 @@ export class IdentityRepository {
       'o.is_active = 1',
       "o.assignment_state = 'confirmed'",
       'i.merged_into_identity_id IS NULL',
-      'i.recognition_enabled = 1'
+      'i.recognition_enabled = 1',
+      'i.is_hidden = 0',
+      'i.is_ignored_unknown = 0'
     ]
     const args: SQLInputValue[] = []
     if (params?.subjectKind) {

@@ -481,6 +481,9 @@ describe('All Items Library Search Redesign & Regressions', () => {
 
     const populatedApi = installMockApi()
     await mountApp()
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('home-browse-all-files-btn'))
+    })
     expect(screen.getByTestId('all-items-library-view')).toBeInTheDocument()
     expect(screen.getByRole('heading', { name: 'Your library' })).toBeInTheDocument()
 
@@ -737,7 +740,7 @@ describe('All Items Library Search Redesign & Regressions', () => {
       fireEvent.click(within(nav).getByRole('button', { name: 'Photos' }))
     })
     await act(async () => {
-      fireEvent.click(within(nav).getByRole('button', { name: 'All Items' }))
+      fireEvent.click(within(nav).getByRole('button', { name: 'Home' }))
     })
     expect(screen.getByText('stairs_ready.jpg')).toBeInTheDocument()
 
@@ -880,7 +883,6 @@ describe('All Items Library Search Redesign & Regressions', () => {
     await act(async () => fireEvent.click(screen.getByTestId('theme-option-dark')))
     expect(document.documentElement.getAttribute('data-theme')).toBe('dark')
 
-    const searchInput = screen.getByRole('searchbox', { name: /search/i })
     await act(async () => {
       submitHeaderSearch('unmatched-xyz')
     })
@@ -906,12 +908,13 @@ describe('All Items Library Search Redesign & Regressions', () => {
     expect(screen.getByTestId('unified-doc-hide-clutter')).toBeEnabled()
 
     // Escape clears search and returns focus to input
-    searchInput.focus()
+    const activeSearchInput = screen.getByRole('searchbox', { name: /search/i })
+    activeSearchInput.focus()
     await act(async () => {
-      fireEvent.keyDown(searchInput, { key: 'Escape' })
+      fireEvent.keyDown(activeSearchInput, { key: 'Escape' })
     })
     expect(screen.queryByTestId('unified-search-panel')).not.toBeInTheDocument()
-    expect(document.activeElement).toBe(searchInput)
+    expect(document.activeElement).toBe(screen.getByRole('searchbox', { name: /search/i }))
   })
 
   it('discards stale responses on rapid replacement and preserves monotonic ownerGen across tabs and remounts', async () => {

@@ -2830,7 +2830,10 @@ export function PhotosPanel({
         onOpenDetails={handleOpenDetailsFromViewer}
         onFindSimilar={onFindSimilarPhoto}
         onPeopleUpdated={onPeopleUpdated}
-        onFavoriteUpdated={onFavoriteUpdated ? () => onFavoriteUpdated() : undefined}
+        onFavoriteUpdated={() => {
+          void refresh()
+          onFavoriteUpdated?.()
+        }}
         ensureRangeLoaded={ensureRangeLoaded}
         restoreFocusTo={restoreViewerFocus}
       />

@@ -42,6 +42,7 @@ export interface PeoplePetsPanelProps {
   readonly backToOriginLabel?: string | null
   readonly onBackToOrigin?: () => void
   readonly onDataChanged?: () => void
+  readonly onFavoriteUpdated?: (fileLocationId: number, isFavorite: boolean) => void
 }
 
 interface PendingDuplicateResolution {
@@ -63,7 +64,8 @@ export function PeoplePetsPanel({
   requestedIdentitySeq = 0,
   backToOriginLabel = null,
   onBackToOrigin,
-  onDataChanged
+  onDataChanged,
+  onFavoriteUpdated
 }: PeoplePetsPanelProps): ReactElement {
   const {
     identities,
@@ -748,6 +750,7 @@ export function PeoplePetsPanel({
             await refreshAll()
             onDataChanged?.()
           }}
+          onFavoriteUpdated={onFavoriteUpdated}
           onSetSortOrder={setSortOrder}
           onSetConfirmedOnly={setConfirmedOnly}
           onSubmitName={handleSubmitName}

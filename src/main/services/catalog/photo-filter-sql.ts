@@ -68,7 +68,9 @@ export function buildPhotoFilterClauses(options: QueryFileLocationsOptions): Pho
   }
 
   if (options.onlyFavorites) {
-    conditions.push('pf.is_favorite = 1 AND pf.is_current = 1')
+    conditions.push(
+      'EXISTS (SELECT 1 FROM photo_favorites pf WHERE pf.file_location_id = f.id AND pf.is_current = 1 AND pf.is_favorite = 1)'
+    )
   }
 
   if (options.ratingFilter && options.ratingFilter !== 'all') {

@@ -158,13 +158,13 @@ describe('Stage 2D — Scan Job UI Integration', () => {
 
   it('renders a button to select source folders in the empty state', async () => {
     await mount()
-    const selectBtn = screen.getByRole('button', { name: /select source folders/i })
+    const selectBtn = screen.getByRole('button', { name: /add photos and documents/i })
     expect(selectBtn).toBeInTheDocument()
   })
 
   it('selects source roots and allows starting a scan', async () => {
     await mount()
-    const selectBtn = screen.getByRole('button', { name: /select source folders/i })
+    const selectBtn = screen.getByRole('button', { name: /add photos and documents/i })
 
     await act(async () => {
       fireEvent.click(selectBtn)
@@ -187,7 +187,7 @@ describe('Stage 2D — Scan Job UI Integration', () => {
       .mockResolvedValueOnce({ cancelled: false, rootPaths: ['D:/photos', 'D:/documents'] })
       .mockResolvedValueOnce({ cancelled: true, rootPaths: [] })
     await mount()
-    for (const label of [/select source folders/i, /add more folders/i, /add more folders/i]) {
+    for (const label of [/add photos and documents/i, /add more folders/i, /add more folders/i]) {
       await act(async () => fireEvent.click(screen.getByRole('button', { name: label })))
     }
     expect(screen.getAllByText('D:/photos')).toHaveLength(1)
@@ -220,7 +220,7 @@ describe('Stage 2D — Scan Job UI Integration', () => {
     })
     await mount()
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: /select source folders/i }))
+      fireEvent.click(screen.getByRole('button', { name: /add photos and documents/i }))
     })
     expect(screen.getByText(/choose how you want to search/i)).toBeInTheDocument()
     expect(screen.getByText(/basic search/i)).toBeInTheDocument()

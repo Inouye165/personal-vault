@@ -1,4 +1,4 @@
-import { useCallback, useState, type ReactElement } from 'react'
+import { useCallback, useState, type ReactElement, type RefObject } from 'react'
 import { AlertTriangle, FolderPlus, Loader2, ShieldAlert } from 'lucide-react'
 import type {
   HomeMemoryCardDto,
@@ -32,6 +32,7 @@ export interface HomePanelProps {
   readonly searchPrep: ScanSearchPreparationState
   readonly preferences: AppPreferencesState
   readonly searchQuery: string
+  readonly searchInputRef?: RefObject<HTMLInputElement | null>
   readonly onSearchChange: (q: string) => void
   readonly onSearchSubmit: (q: string) => void
   readonly onPickPhotoFromComputer: () => void
@@ -59,6 +60,7 @@ export function HomePanel({
   searchPrep,
   preferences,
   searchQuery,
+  searchInputRef,
   onSearchChange,
   onSearchSubmit,
   onPickPhotoFromComputer,
@@ -174,6 +176,7 @@ export function HomePanel({
         <>
           <HomeSearchBar
             searchQuery={searchQuery}
+            searchInputRef={searchInputRef}
             onSearchChange={onSearchChange}
             onSearchSubmit={onSearchSubmit}
             onClearSearch={() => onSearchChange('')}
@@ -331,6 +334,18 @@ export function HomePanel({
         onFindSimilar={onFindSimilarPhoto}
         onPeopleUpdated={() => {
           onPeopleUpdated?.()
+          refreshAll()
+        }}
+        onFavoriteUpdated={(id, isFavorite) => {
+          setViewerState((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  items: prev.items.map((it) => (it.id === id ? { ...it, isFavorite } : it))
+                }
+              : prev
+          )
+          onFavoriteUpdated?.()
           refreshAll()
         }}
       />

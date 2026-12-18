@@ -34,7 +34,7 @@ export function App() {
   const [searchQuery, setSearchQuery] = useState('')
   const [duplicateReview, setDuplicateReview] = useState<{
     readonly tab: 'exact' | 'similar'
-    readonly origin: 'all' | 'photos'
+    readonly origin: 'all' | 'photos' | 'settings'
   } | null>(null)
   const [backupOrigin, setBackupOrigin] = useState<NavigationTab>('settings')
   const [allFilesOrigin, setAllFilesOrigin] = useState<NavigationTab>('home')
@@ -57,6 +57,8 @@ export function App() {
   const mobileNavTriggerRef = useRef<HTMLButtonElement>(null)
   const appMenuBtnRef = useRef<HTMLButtonElement>(null)
   const headerSearchInputRef = useRef<HTMLInputElement>(null)
+  const homeSearchInputRef = useRef<HTMLInputElement>(null)
+  const restoreHomeSearchFocusRef = useRef(false)
   const { state, notifyTab, refreshStatus } = useVaultApi()
   const { theme, setTheme } = useTheme()
   const preferences = useAppPreferences()
@@ -253,6 +255,13 @@ export function App() {
     state.phase === 'ready' &&
     state.vaultStatus.sourceCount > 0
 
+  useEffect(() => {
+    if (!showUnifiedSearchView && restoreHomeSearchFocusRef.current) {
+      restoreHomeSearchFocusRef.current = false
+      homeSearchInputRef.current?.focus()
+    }
+  }, [showUnifiedSearchView])
+
   return (
     <div className="app-container">
       <Sidebar
@@ -280,6 +289,9 @@ export function App() {
             unifiedSearch.submitSearch(query)
           }}
           onClearSearch={() => {
+            if (currentTab === 'home') {
+              restoreHomeSearchFocusRef.current = true
+            }
             setSearchQuery('')
             unifiedSearch.clearSearch()
           }}
@@ -328,7 +340,7 @@ export function App() {
               backLabel={backupOrigin === 'home' ? 'Back to Home' : 'Back to Settings'}
             />
           )}
-          {state.phase === 'ready' && currentTab === 'settings' && (
+          {state.phase === 'ready' && currentTab === 'settings' && !isDuplicateReviewOpen && (
             <SettingsPanel
               sourceCount={state.vaultStatus.sourceCount}
               preferences={preferences}
@@ -336,8 +348,17 @@ export function App() {
               onSelectTheme={setTheme}
               onOpenBackupRestore={() => handleOpenBackupRestore('settings')}
               onBrowseAllFiles={() => handleOpenAllFiles('settings')}
-              onOpenReviewDuplicates={() => setDuplicateReview({ tab: 'exact', origin: 'all' })}
-              onOpenReviewBursts={() => setDuplicateReview({ tab: 'similar', origin: 'photos' })}
+              onOpenReviewDuplicates={() =>
+                setDuplicateReview({ tab: 'exact', origin: 'settings' })
+              }
+              onOpenReviewBursts={() => setDuplicateReview({ tab: 'similar', origin: 'settings' })}
+              onRestoreHiddenMemories={
+                typeof window.api?.homeRestoreMemories === 'function'
+                  ? async () => {
+                      await window.api.homeRestoreMemories()
+                    }
+                  : undefined
+              }
             />
           )}
           {state.phase === 'ready' && currentTab === 'people' && (
@@ -361,6 +382,7 @@ export function App() {
                   : undefined
               }
               onDataChanged={handlePeopleUpdated}
+              onFavoriteUpdated={handleFavoriteUpdated}
               onSelectFolders={() => {
                 void scanJobs.selectRoots()
               }}
@@ -520,6 +542,7 @@ export function App() {
                     searchPrep={searchPrep}
                     preferences={preferences}
                     searchQuery={searchQuery}
+                    searchInputRef={homeSearchInputRef}
                     onSearchChange={setSearchQuery}
                     onSearchSubmit={(query) => {
                       setDuplicateReview(null)
