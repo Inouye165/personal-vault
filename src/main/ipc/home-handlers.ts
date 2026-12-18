@@ -55,6 +55,9 @@ export function registerHomeIpcHandlers(deps: RegisterHomeIpcDeps): void {
             recognitionModelReady: false
           },
           recentMedia: {
+            items: [],
+            mediaSort: 'recently_added',
+            hasReliableDates: false,
             datedItems: [],
             recentlyAddedItems: [],
             totalMediaCount: 0,
@@ -62,9 +65,9 @@ export function registerHomeIpcHandlers(deps: RegisterHomeIpcDeps): void {
           },
           backupStatus: {
             state: 'not_configured',
-            headline: 'Set up backup',
+            headline: 'Set up a backup',
             detail: 'Add photos and documents to start building your protected library.',
-            actionLabel: 'Set up backup',
+            actionLabel: 'Set up a backup',
             catalogedItemCount: 0,
             verifiedVaultCopyCount: 0,
             backedUpVaultCopyCount: 0,

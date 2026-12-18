@@ -13,6 +13,7 @@ import type {
   HomeGetMemoryPhotosRequest,
   HomeGetMemoryPhotosResponse,
   HomeLibraryState,
+  HomeMediaSort,
   HomeOverviewResponse,
   HomeSecondaryResponse,
   HomeSuggestionDto
@@ -215,7 +216,10 @@ export class HomeService {
       }
       return {
         state: 'needs_attention',
-        headline: headlineByStatus[latestJob.status] ?? 'Backup needs attention',
+        headline:
+          latestJob.status === 'failed' || latestJob.status === 'interrupted'
+            ? 'Your backup needs attention'
+            : (headlineByStatus[latestJob.status] ?? 'Your backup needs attention'),
         detail:
           latestJob.errorMessage ||
           'The most recent backup did not finish cleanly. Open Backup & Restore to resume or check your destination.',
@@ -233,10 +237,10 @@ export class HomeService {
     if (catalogedItemCount > 0 && verifiedVaultCopyCount === 0) {
       return {
         state: 'catalog_only_warning',
-        headline: `${catalogedItemCount} ${catalogedItemCount === 1 ? 'item is' : 'items are'} not in a backup vault yet`,
+        headline: 'Set up a backup',
         detail:
-          'Personal Vault has cataloged your files, but original files are not copied into the managed vault or backed up yet.',
-        actionLabel: hasConfiguredDestination ? 'Import & back up' : 'Set up backup',
+          'Your original files stay unchanged, and are not copied into a managed vault or backed up yet.',
+        actionLabel: hasConfiguredDestination ? 'Back up now' : 'Set up a backup',
         catalogedItemCount,
         verifiedVaultCopyCount: 0,
         backedUpVaultCopyCount: 0,
@@ -250,12 +254,12 @@ export class HomeService {
     if (!hasConfiguredDestination) {
       return {
         state: 'not_configured',
-        headline: 'Set up backup',
+        headline: 'Set up a backup',
         detail:
           catalogedItemCount > 0
-            ? `${catalogedItemCount} cataloged ${catalogedItemCount === 1 ? 'item has' : 'items have'} no external backup destination configured yet.`
+            ? 'Choose a drive or destination to keep an extra verified copy of your library.'
             : 'Choose an external drive or cloud destination to protect your library.',
-        actionLabel: 'Set up backup',
+        actionLabel: 'Set up a backup',
         catalogedItemCount,
         verifiedVaultCopyCount,
         backedUpVaultCopyCount: 0,
@@ -291,8 +295,8 @@ export class HomeService {
         state: 'partial_unprotected',
         headline:
           unprotectedItemCount > 0
-            ? `${unprotectedItemCount} ${unprotectedItemCount === 1 ? 'item remains' : 'items remain'} outside your backup`
-            : 'Backup destination configured, verification needed',
+            ? 'New files are waiting for backup'
+            : 'Backup destination ready — verification needed',
         detail:
           lastVerifiedAtMs !== null
             ? `${backedUpVaultCopyCount} of ${catalogedItemCount} items covered by verified backup (${this.formatShortDate(lastVerifiedAtMs)}).`
@@ -315,8 +319,8 @@ export class HomeService {
     return {
       state: 'protected',
       headline: sameDay
-        ? 'Backup completed today'
-        : `Last backup ${this.formatShortDate(lastVerifiedAtMs)}`,
+        ? 'Backed up today'
+        : `Last backed up ${this.formatShortDate(lastVerifiedAtMs)}`,
       detail: `All ${catalogedItemCount} cataloged ${catalogedItemCount === 1 ? 'item matches' : 'items match'} verified vault copies in your backup.`,
       actionLabel: 'Backup & Restore',
       catalogedItemCount,
@@ -329,8 +333,12 @@ export class HomeService {
     }
   }
 
-  public async getOverview(params?: { readonly nowMs?: number }): Promise<HomeOverviewResponse> {
+  public async getOverview(params?: {
+    readonly nowMs?: number
+    readonly mediaSort?: HomeMediaSort
+  }): Promise<HomeOverviewResponse> {
     const nowMs = params?.nowMs ?? Date.now()
+    const mediaSort: HomeMediaSort = params?.mediaSort ?? 'recently_added'
     const db = this.catalog.getRawDb()
 
     const sourceRows = db
@@ -449,12 +457,69 @@ export class HomeService {
         captureUtcEpochMs: null
       })),
       false,
-      16
+      36
     )
     const recentlyAddedItems: PhotoItem[] = loadCatalogPhotoItemsByIds(
       this.catalog,
       selectedAddedIds
     )
+
+    // Unified Home media grid (photos & videos together, deduplicated, never hides undated items)
+    const unifiedCandidates = db
+      .prepare(
+        mediaSort === 'date_taken'
+          ? `
+        SELECT
+          f.id as file_location_id,
+          h.sha256 as active_hash,
+          tm.capture_utc_epoch_ms as capture_utc_epoch_ms
+        FROM file_locations f
+        JOIN discovery_observations d ON d.file_location_id = f.id AND d.is_current = 1
+        LEFT JOIN hash_observations h ON h.discovery_observation_id = d.id AND h.is_active = 1
+        LEFT JOIN photo_user_date_annotations uda ON uda.file_location_id = f.id
+        ${buildHomeTechMetaJoin('tm', 'f.id')}
+        WHERE f.category = 'photo'
+        ORDER BY
+          CASE WHEN (${HOME_EFFECTIVE_DATE_EXPR}) IS NULL THEN 1 ELSE 0 END ASC,
+          ${HOME_EFFECTIVE_DATE_EXPR} DESC,
+          COALESCE(tm.capture_utc_epoch_ms, 0) DESC,
+          d.observed_at_ms DESC,
+          f.id ASC
+        LIMIT 80;
+      `
+          : `
+        SELECT
+          f.id as file_location_id,
+          h.sha256 as active_hash,
+          tm.capture_utc_epoch_ms as capture_utc_epoch_ms
+        FROM file_locations f
+        JOIN discovery_observations d ON d.file_location_id = f.id AND d.is_current = 1
+        LEFT JOIN hash_observations h ON h.discovery_observation_id = d.id AND h.is_active = 1
+        LEFT JOIN photo_user_date_annotations uda ON uda.file_location_id = f.id
+        ${buildHomeTechMetaJoin('tm', 'f.id')}
+        WHERE f.category = 'photo'
+        ORDER BY d.observed_at_ms DESC, f.id ASC
+        LIMIT 80;
+      `
+      )
+      .all() as Array<{
+      file_location_id: number
+      active_hash: string | null
+      capture_utc_epoch_ms: number | null
+    }>
+    const selectedUnifiedIds = deduplicateForHomePresentation(
+      unifiedCandidates.map((r) => ({
+        fileLocationId: Number(r.file_location_id),
+        activeHash: r.active_hash,
+        captureUtcEpochMs:
+          r.capture_utc_epoch_ms !== null && r.capture_utc_epoch_ms !== undefined
+            ? Number(r.capture_utc_epoch_ms)
+            : null
+      })),
+      mediaSort === 'date_taken',
+      36
+    )
+    const unifiedItems: PhotoItem[] = loadCatalogPhotoItemsByIds(this.catalog, selectedUnifiedIds)
 
     const unknownDateRow = db
       .prepare(
@@ -504,7 +569,7 @@ export class HomeService {
     const recognitionModelReady = this.isPeopleModelReady()
     const recognitionEnabled = this.isPeopleRecognitionEnabled()
 
-    // Contextual suggestions
+    // Contextual suggestions (keep Home calm: backup lives in HomeBackupStatusBar and optional search lives in unified feature status / Settings)
     const suggestions: HomeSuggestionDto[] = []
 
     if (unavailableSources.length > 0) {
@@ -521,33 +586,7 @@ export class HomeService {
       })
     }
 
-    if (backupStatus.state === 'needs_attention') {
-      suggestions.push({
-        id: 'backup_attention',
-        kind: 'backup_attention',
-        title: 'Backup needs attention',
-        description: backupStatus.detail,
-        actionLabel: 'Open Backup & Restore',
-        critical: true,
-        dismissible: false
-      })
-    } else if (
-      backupStatus.state === 'catalog_only_warning' ||
-      backupStatus.state === 'partial_unprotected'
-    ) {
-      suggestions.push({
-        id: 'backup_unprotected',
-        kind: 'backup_unprotected',
-        title: backupStatus.headline,
-        description: backupStatus.detail,
-        actionLabel: backupStatus.actionLabel,
-        critical: true,
-        dismissible: false,
-        count: backupStatus.unprotectedItemCount
-      })
-    }
-
-    if (needsReviewCount > 0) {
+    if (recognitionEnabled && needsReviewCount > 0) {
       suggestions.push({
         id: 'review_people_matches',
         kind: 'review_people_matches',
@@ -560,62 +599,10 @@ export class HomeService {
       })
     }
 
-    if (unnamedGroupCount > 0 && totalNamedCount === 0) {
-      suggestions.push({
-        id: 'name_discovered_people',
-        kind: 'name_discovered_people',
-        title: 'We found people and pets in your photos',
-        description: `${unnamedGroupCount} ${unnamedGroupCount === 1 ? 'group is' : 'groups are'} ready for names whenever you want.`,
-        actionLabel: 'Add names',
-        critical: false,
-        dismissible: true,
-        count: unnamedGroupCount
-      })
-    }
-
-    const searchMissingCountRow =
-      totalMediaCount > 0 && this.isSearchModelReady()
-        ? (db
-            .prepare(
-              `
-              SELECT COUNT(*) as cnt
-              FROM file_locations f
-              WHERE f.category = 'photo'
-                AND NOT EXISTS (
-                  SELECT 1 FROM photo_semantic_embeddings se
-                  WHERE se.file_location_id = f.id
-                );
-            `
-            )
-            .get() as { cnt: number })
-        : null
-    if (totalMediaCount > 0 && !this.isSearchModelReady()) {
-      suggestions.push({
-        id: 'finish_search_setup',
-        kind: 'finish_search_setup',
-        title: 'Finish optional smart search setup',
-        description: 'Download local search models to search photos by scenes and subjects.',
-        actionLabel: 'Search settings',
-        critical: false,
-        dismissible: true
-      })
-    } else if (searchMissingCountRow && searchMissingCountRow.cnt > 0 && totalMediaCount > 0) {
-      suggestions.push({
-        id: 'finish_search_setup',
-        kind: 'finish_search_setup',
-        title: 'Index remaining photos for search',
-        description: `${searchMissingCountRow.cnt} ${searchMissingCountRow.cnt === 1 ? 'photo is' : 'photos are'} not yet indexed for visual search.`,
-        actionLabel: 'Open search',
-        critical: false,
-        dismissible: true,
-        count: Number(searchMissingCountRow.cnt)
-      })
-    }
-
     const errorCoverageRow = db
       .prepare("SELECT COUNT(*) as cnt FROM identity_photo_coverage WHERE status = 'error';")
       .get() as { cnt: number }
-    if (Number(errorCoverageRow?.cnt ?? 0) > 0) {
+    if (recognitionEnabled && Number(errorCoverageRow?.cnt ?? 0) > 0) {
       const cnt = Number(errorCoverageRow.cnt)
       suggestions.push({
         id: 'unprocessed_media',
@@ -644,6 +631,9 @@ export class HomeService {
         recognitionModelReady
       },
       recentMedia: {
+        items: unifiedItems,
+        mediaSort,
+        hasReliableDates: datedItems.length > 0,
         datedItems,
         recentlyAddedItems,
         totalMediaCount,

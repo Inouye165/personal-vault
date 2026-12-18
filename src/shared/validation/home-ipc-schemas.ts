@@ -71,7 +71,13 @@ export const HomePeopleRowSummarySchema = z.object({
 })
 export type HomePeopleRowSummaryDto = z.infer<typeof HomePeopleRowSummarySchema>
 
+export const HomeMediaSortSchema = z.enum(['recently_added', 'date_taken'])
+export type HomeMediaSort = z.infer<typeof HomeMediaSortSchema>
+
 export const HomeRecentMediaSummarySchema = z.object({
+  items: z.array(PhotoItemSchema).default([]),
+  mediaSort: HomeMediaSortSchema.default('recently_added'),
+  hasReliableDates: z.boolean().default(false),
   datedItems: z.array(PhotoItemSchema),
   recentlyAddedItems: z.array(PhotoItemSchema),
   totalMediaCount: z.number().int().nonnegative(),
@@ -137,7 +143,8 @@ export type HomeMemoryCardDto = z.infer<typeof HomeMemoryCardSchema>
 
 export const HomeOverviewRequestSchema = z
   .object({
-    nowMs: z.number().int().nonnegative().optional()
+    nowMs: z.number().int().nonnegative().optional(),
+    mediaSort: HomeMediaSortSchema.optional()
   })
   .strict()
 export type HomeOverviewRequest = z.infer<typeof HomeOverviewRequestSchema>

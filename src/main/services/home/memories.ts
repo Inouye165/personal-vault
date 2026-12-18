@@ -364,14 +364,34 @@ export function generateDeterministicMemories(
 
   const candidates: HomeMemoryCardDto[] = []
   const seenSignatures = new Set<string>()
+  const coveredDatePhotoIds = new Set<number>()
 
-  const tryAddCandidate = (card: Omit<HomeMemoryCardDto, 'photoCount' | 'previewPhotoIds'>) => {
+  const tryAddCandidate = (
+    card: Omit<HomeMemoryCardDto, 'photoCount' | 'previewPhotoIds'>,
+    options?: {
+      readonly minPhotos?: number
+      readonly trackCoveredIds?: boolean
+      readonly requireUncoveredIds?: boolean
+    }
+  ) => {
     if (dismissed.has(card.key)) return
     const summary = summarizeMatchingPhotos(catalog, card.filterSpec, 4)
     if (summary.count === 0) return
+    if (options?.minPhotos && summary.count < options.minPhotos) return
+    if (
+      options?.requireUncoveredIds &&
+      summary.signatureIds.every((id) => coveredDatePhotoIds.has(id))
+    ) {
+      return
+    }
     const sig = `${summary.count}:${summary.signatureIds.join(',')}`
     if (seenSignatures.has(sig)) return
     seenSignatures.add(sig)
+    if (options?.trackCoveredIds) {
+      for (const id of summary.signatureIds) {
+        coveredDatePhotoIds.add(id)
+      }
+    }
     candidates.push({
       ...card,
       photoCount: summary.count,
@@ -380,42 +400,54 @@ export function generateDeterministicMemories(
   }
 
   // 1. One year ago
-  tryAddCandidate({
-    key: `one_year_ago:${year - 1}-${mmdd}`,
-    kind: 'one_year_ago',
-    title: 'One year ago',
-    subtitle: `${monthName} ${day}, ${year - 1}`,
-    filterSpec: { kind: 'exact_year_day', year: year - 1, month, day }
-  })
+  tryAddCandidate(
+    {
+      key: `one_year_ago:${year - 1}-${mmdd}`,
+      kind: 'one_year_ago',
+      title: 'One year ago',
+      subtitle: `${monthName} ${day}, ${year - 1}`,
+      filterSpec: { kind: 'exact_year_day', year: year - 1, month, day }
+    },
+    { trackCoveredIds: true }
+  )
 
   // 2. Five years ago
-  tryAddCandidate({
-    key: `five_years_ago:${year - 5}-${mmdd}`,
-    kind: 'five_years_ago',
-    title: 'Five years ago',
-    subtitle: `${monthName} ${day}, ${year - 5}`,
-    filterSpec: { kind: 'exact_year_day', year: year - 5, month, day }
-  })
+  tryAddCandidate(
+    {
+      key: `five_years_ago:${year - 5}-${mmdd}`,
+      kind: 'five_years_ago',
+      title: 'Five years ago',
+      subtitle: `${monthName} ${day}, ${year - 5}`,
+      filterSpec: { kind: 'exact_year_day', year: year - 5, month, day }
+    },
+    { trackCoveredIds: true }
+  )
 
-  // 3. On this day (other past years)
-  tryAddCandidate({
-    key: `on_this_day:${mmdd}`,
-    kind: 'on_this_day',
-    title: 'On this day',
-    subtitle: `${monthName} ${day} across earlier years`,
-    filterSpec: { kind: 'on_this_day', month, day, excludeYear: year }
-  })
+  // 3. On this day (other past years — only when adding distinct uncovered photos)
+  tryAddCandidate(
+    {
+      key: `on_this_day:${mmdd}`,
+      kind: 'on_this_day',
+      title: 'On this day',
+      subtitle: `${monthName} ${day} across earlier years`,
+      filterSpec: { kind: 'on_this_day', month, day, excludeYear: year }
+    },
+    { requireUncoveredIds: true, trackCoveredIds: true }
+  )
 
-  // 4. This month in previous years
-  tryAddCandidate({
-    key: `this_month:${pad2(month)}`,
-    kind: 'this_month_previous_years',
-    title: `${monthName} in previous years`,
-    subtitle: `Moments captured in ${monthName}`,
-    filterSpec: { kind: 'month_previous_years', month, excludeYear: year }
-  })
+  // 4. This month in previous years (require distinct content beyond already shown cards)
+  tryAddCandidate(
+    {
+      key: `this_month:${pad2(month)}`,
+      kind: 'this_month_previous_years',
+      title: `${monthName} in previous years`,
+      subtitle: `Moments captured in ${monthName}`,
+      filterSpec: { kind: 'month_previous_years', month, excludeYear: year }
+    },
+    { minPhotos: 2, requireUncoveredIds: true, trackCoveredIds: true }
+  )
 
-  // 5. Most populated past year in photos
+  // 5. Most populated past year in photos (only when adding meaningful variety)
   const topYearRow = db
     .prepare(
       `
@@ -435,17 +467,20 @@ export function generateDeterministicMemories(
     )
     .get(year) as { cap_year: number; cnt: number } | undefined
 
-  if (topYearRow && topYearRow.cap_year >= 1826 && topYearRow.cnt >= 1) {
-    tryAddCandidate({
-      key: `year_in_photos:${topYearRow.cap_year}`,
-      kind: 'year_in_photos',
-      title: `${topYearRow.cap_year} in photos`,
-      subtitle: `${topYearRow.cnt} ${topYearRow.cnt === 1 ? 'photo' : 'photos'} from ${topYearRow.cap_year}`,
-      filterSpec: { kind: 'year_in_photos', year: topYearRow.cap_year }
-    })
+  if (topYearRow && topYearRow.cap_year >= 1826 && topYearRow.cnt >= 2) {
+    tryAddCandidate(
+      {
+        key: `year_in_photos:${topYearRow.cap_year}`,
+        kind: 'year_in_photos',
+        title: `${topYearRow.cap_year} in photos`,
+        subtitle: `${topYearRow.cnt} ${topYearRow.cnt === 1 ? 'photo' : 'photos'} from ${topYearRow.cap_year}`,
+        filterSpec: { kind: 'year_in_photos', year: topYearRow.cap_year }
+      },
+      { minPhotos: 2, requireUncoveredIds: true }
+    )
   }
 
-  // 6. Existing named collections (never invent event/trip/holiday words)
+  // 6. Existing named albums (never invent event/trip/holiday words)
   const collections = catalog.listCollections({ offset: 0, limit: 8 }).items
   for (const col of collections) {
     if ((col.photoCount ?? 0) <= 0) continue
@@ -453,7 +488,7 @@ export function generateDeterministicMemories(
       key: `collection:${col.id}`,
       kind: 'named_collection',
       title: col.name,
-      subtitle: `Collection · ${col.photoCount} ${col.photoCount === 1 ? 'item' : 'items'}`,
+      subtitle: `Album · ${col.photoCount} ${col.photoCount === 1 ? 'item' : 'items'}`,
       filterSpec: { kind: 'collection', collectionId: col.id }
     })
   }
