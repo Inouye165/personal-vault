@@ -379,7 +379,12 @@ async function main() {
     await runSession({
       userDataDir,
       fn: async (cdp) => {
-        // 1. Empty Home landing state & Sidebar structure
+        // 1. Fresh Welcome onboarding -> Explore first -> Empty Home landing state & Sidebar structure
+        await waitForSelector(cdp, '[data-testid="onboarding-welcome"]', 'Welcome onboarding')
+        await evaluate(
+          cdp,
+          `document.querySelector('[data-testid="onboarding-explore-first-btn"]')?.click()`
+        )
         await waitForSelector(cdp, '[data-testid="home-empty-restore-btn"]', 'Empty Home state')
         const emptyText = await evaluate(cdp, 'document.body.innerText')
         if (
@@ -398,14 +403,7 @@ async function main() {
             return { top, bottom, active };
           })()`
         )
-        const expectedTop = [
-          'Home',
-          'Photos',
-          'People & Pets',
-          'Documents',
-          'Favorites',
-          'Collections'
-        ]
+        const expectedTop = ['Home', 'Photos', 'People & Pets', 'Documents', 'Favorites', 'Albums']
         if (JSON.stringify(navState.top) !== JSON.stringify(expectedTop)) {
           throw new Error(`Unexpected top sidebar nav: ${JSON.stringify(navState)}`)
         }
@@ -860,6 +858,11 @@ async function main() {
 
         // 11. Settings -> Backup & Restore route + Startup Pref ('photos')
         await evaluate(cdp, `document.querySelector('[data-testid="nav-settings"]')?.click()`)
+        await waitForSelector(cdp, '[data-testid="settings-cat-backup"]', 'Settings Backup tab')
+        await evaluate(
+          cdp,
+          `document.querySelector('[data-testid="settings-cat-backup"]')?.click()`
+        )
         await waitForSelector(
           cdp,
           '[data-testid="settings-open-backup-btn"]',
@@ -871,6 +874,11 @@ async function main() {
         )
         await waitForSelector(cdp, '.backup-restore-panel', 'Backup & Restore screen via Settings')
         await evaluate(cdp, `document.querySelector('[data-testid="nav-settings"]')?.click()`)
+        await waitForSelector(cdp, '[data-testid="settings-cat-general"]', 'Settings General tab')
+        await evaluate(
+          cdp,
+          `document.querySelector('[data-testid="settings-cat-general"]')?.click()`
+        )
         await waitForSelector(
           cdp,
           '[data-testid="settings-startup-page-select"]',

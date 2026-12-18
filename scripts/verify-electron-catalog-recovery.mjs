@@ -197,6 +197,7 @@ async function launchApp(userDataDir) {
   const cdp = await openCdp(page.webSocketDebuggerUrl)
   await cdp.evalAsync(`(async () => {
     for (let i = 0; i < 60; i++) {
+      document.querySelector('[data-testid="onboarding-explore-first-btn"]')?.click();
       if (window.api && document.querySelector('#main-sidebar')) return true;
       await new Promise((r) => setTimeout(r, 100));
     }
@@ -288,10 +289,14 @@ async function main() {
 
     console.log(`[verify:recovery:${mode}] Phase 3: Recover catalog through Backup & Restore UI`)
     const uiRecoveryText = await app1.cdp.evalAsync(`(async () => {
+      document.querySelector('[data-testid="onboarding-explore-first-btn"]')?.click();
+      await new Promise((r) => setTimeout(r, 100));
       const navButtons = Array.from(document.querySelectorAll('#main-sidebar button'));
       const settingsBtn = document.querySelector('[data-testid="nav-settings"]') || navButtons.find((b) => /Settings/i.test(b.textContent || ''));
       if (!settingsBtn) throw new Error('Settings nav button not found');
       settingsBtn.click();
+      await new Promise((r) => setTimeout(r, 100));
+      document.querySelector('[data-testid="settings-cat-backup"]')?.click();
       await new Promise((r) => setTimeout(r, 100));
       const backupBtn = document.querySelector('[data-testid="settings-open-backup-btn"]');
       if (!backupBtn) throw new Error('Open Backup & Restore button not found in Settings');
