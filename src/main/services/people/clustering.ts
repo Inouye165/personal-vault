@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import recognitionThresholds from '../../../shared/people/recognition-thresholds.json'
 import { cosineSimilarityNormalized, l2NormalizeFloat32 } from './math'
 import type { IdentityRepository } from './identity-repository'
 import type { IdentityKind, MatchUpdateDecision, PendingMatchObservation } from './types'
@@ -10,19 +11,9 @@ export interface MatchingThresholds {
   readonly clusterSimilarity: number
 }
 
-export const HUMAN_THRESHOLDS: MatchingThresholds = {
-  autoSimilarity: 0.42,
-  autoMargin: 0.06,
-  reviewSimilarity: 0.28,
-  clusterSimilarity: 0.45
-}
+export const HUMAN_THRESHOLDS: MatchingThresholds = recognitionThresholds.human
 
-export const PET_THRESHOLDS: MatchingThresholds = {
-  autoSimilarity: 0.78,
-  autoMargin: 0.08,
-  reviewSimilarity: 0.56,
-  clusterSimilarity: 0.74
-}
+export const PET_THRESHOLDS: MatchingThresholds = recognitionThresholds.pet
 
 export function recalculateMatchesAndClusters(
   repo: IdentityRepository,
@@ -37,6 +28,7 @@ export function recalculateMatchesAndClusters(
   // Load un-capped identity matching metadata once so >200 profiles work cleanly
   const allIdentities = repo.getAllIdentityMatchingMetadata()
   const birthdayByIdentity = new Map(allIdentities.map((id) => [id.id, id.birthday]))
+  const namedIdentityIds = new Set(allIdentities.filter((id) => id.isNamed).map((id) => id.id))
   const activeUnnamedIds = new Set(
     allIdentities
       .filter((id) => !id.isNamed && !id.isHidden && !id.isIgnoredUnknown && id.recognitionEnabled)
@@ -67,6 +59,14 @@ export function recalculateMatchesAndClusters(
 
     for (const obs of pending) {
       const rejected = new Set(obs.rejectedIdentityIds)
+      // Preserve existing group membership for observations already belonging to a named identity,
+      // or a hidden, ignored, or recognition-disabled unnamed group.
+      if (obs.identityId && namedIdentityIds.has(obs.identityId) && !rejected.has(obs.identityId)) {
+        continue
+      }
+      if (obs.identityId && preservedUnnamedIds.has(obs.identityId)) {
+        continue
+      }
       let bestId: string | null = null
       let bestScore = -1
       let secondScore = -1
@@ -141,11 +141,6 @@ export function recalculateMatchesAndClusters(
           })
           continue
         }
-      }
-
-      // Preserve observations already belonging to a hidden, ignored, or recognition-disabled unnamed group
-      if (obs.identityId && preservedUnnamedIds.has(obs.identityId)) {
-        continue
       }
 
       unmatchedForClustering.push(obs)

@@ -239,7 +239,9 @@ export class IdentityRepository {
         stats.latest_capture_date
       FROM identities i
       LEFT JOIN identity_observations pref
-        ON pref.id = i.preferred_observation_id AND pref.is_active = 1
+        ON pref.id = i.preferred_observation_id
+       AND pref.is_active = 1
+       AND (pref.identity_id = i.id OR pref.suggested_identity_id = i.id)
       LEFT JOIN identity_observations rep
         ON rep.id = (
           SELECT o2.id
@@ -608,12 +610,18 @@ export class IdentityRepository {
         this.syncAllReferencesForIdentity(input.identityId, now)
       }
 
-      this.recordUndoAction(
-        'update_identity',
-        `Updated ${before.displayName || 'unnamed profile'}`,
-        { previous: before },
-        now
-      )
+      const undoSummary =
+        !before.isNamed && nextIsNamed && nextDisplayName
+          ? `Named ${nextDisplayName}`
+          : before.isNamed &&
+              nextIsNamed &&
+              before.displayName &&
+              nextDisplayName &&
+              before.displayName !== nextDisplayName
+            ? `Renamed ${before.displayName} to ${nextDisplayName}`
+            : `Updated ${nextDisplayName || before.displayName || 'unnamed profile'}`
+
+      this.recordUndoAction('update_identity', undoSummary, { previous: before }, now)
     })
 
     const updated = this.getIdentityDetail(input.identityId)
@@ -881,10 +889,26 @@ export class IdentityRepository {
       suggestionMargin: current.suggestion_margin as number | null,
       suggestionReason: current.suggestion_reason as string | null,
       rejectedIdentityId: null as string | null,
-      createdIdentityId: null as string | null
+      createdIdentityId: null as string | null,
+      clearedPreferredIdentityId: null as string | null
     }
 
     this.runInTransaction(() => {
+      const clearPreferredIfMatches = (ownerIdentityId: string | null): void => {
+        if (!ownerIdentityId) return
+        const ownerRow = this.db
+          .prepare('SELECT preferred_observation_id FROM identities WHERE id = ?;')
+          .get(ownerIdentityId) as { preferred_observation_id: string | null } | undefined
+        if (ownerRow?.preferred_observation_id === input.observationId) {
+          this.db
+            .prepare(
+              'UPDATE identities SET preferred_observation_id = NULL, updated_at_ms = ? WHERE id = ?;'
+            )
+            .run(now, ownerIdentityId)
+          prevSnapshot.clearedPreferredIdentityId = ownerIdentityId
+        }
+      }
+
       if (input.action === 'confirm' || input.action === 'reassign') {
         let targetId =
           input.identityId ??
@@ -904,6 +928,9 @@ export class IdentityRepository {
         }
         if (!targetId) {
           throw new Error('Target identityId is required to confirm or reassign')
+        }
+        if (current.identity_id && current.identity_id !== targetId) {
+          clearPreferredIfMatches(String(current.identity_id))
         }
         // If user explicitly confirms/reassigns an identity, clear any prior rejection for that identity
         this.db
@@ -938,6 +965,9 @@ export class IdentityRepository {
             .run(input.observationId, rejectedId, now)
         }
         const clearAssigned = current.identity_id === rejectedId ? null : current.identity_id
+        if (clearAssigned === null && current.identity_id) {
+          clearPreferredIfMatches(String(current.identity_id))
+        }
         this.db
           .prepare(
             `UPDATE identity_observations
@@ -958,6 +988,7 @@ export class IdentityRepository {
           )
         this.syncReferenceRow(input.observationId, now)
       } else if (input.action === 'unassign') {
+        clearPreferredIfMatches((current.identity_id as string | null) ?? null)
         this.db
           .prepare(
             `UPDATE identity_observations
@@ -969,6 +1000,7 @@ export class IdentityRepository {
           .run(now, input.observationId)
         this.syncReferenceRow(input.observationId, now)
       } else if (input.action === 'unsure') {
+        clearPreferredIfMatches((current.identity_id as string | null) ?? null)
         this.db
           .prepare(
             `UPDATE identity_observations
@@ -1002,13 +1034,16 @@ export class IdentityRepository {
       identityId: string | null
       assignmentState: string
       suggestedIdentityId: string | null
+      suggestionScore: number | null
+      suggestionMargin: number | null
+      suggestionReason: string | null
     }> = []
 
     this.runInTransaction(() => {
       for (const obsId of params.observationIds) {
         const row = this.db
           .prepare(
-            'SELECT id, identity_id, assignment_state, suggested_identity_id FROM identity_observations WHERE id = ? AND is_active = 1;'
+            'SELECT id, identity_id, assignment_state, suggested_identity_id, suggestion_score, suggestion_margin, suggestion_reason FROM identity_observations WHERE id = ? AND is_active = 1;'
           )
           .get(obsId) as
           | {
@@ -1016,6 +1051,9 @@ export class IdentityRepository {
               identity_id: string | null
               assignment_state: string
               suggested_identity_id: string | null
+              suggestion_score: number | null
+              suggestion_margin: number | null
+              suggestion_reason: string | null
             }
           | undefined
         if (!row) continue
@@ -1023,7 +1061,10 @@ export class IdentityRepository {
           observationId: row.id,
           identityId: row.identity_id,
           assignmentState: row.assignment_state,
-          suggestedIdentityId: row.suggested_identity_id
+          suggestedIdentityId: row.suggested_identity_id,
+          suggestionScore: row.suggestion_score,
+          suggestionMargin: row.suggestion_margin,
+          suggestionReason: row.suggestion_reason
         })
         this.db
           .prepare(
@@ -1122,6 +1163,17 @@ export class IdentityRepository {
         tryInsertAlias(source.displayName)
       }
 
+      // Clear any pre-existing rejections on target for source's confirmed observations moving in
+      for (const obs of movedObs) {
+        if (obs.assignment_state === 'confirmed') {
+          this.db
+            .prepare(
+              'DELETE FROM identity_observation_rejections WHERE observation_id = ? AND identity_id = ?;'
+            )
+            .run(obs.id, params.targetIdentityId)
+        }
+      }
+
       // Move rejections onto target without duplicates (never mark target's own confirmed observations as rejected)
       const sourceRej = this.db
         .prepare(
@@ -1201,7 +1253,12 @@ export class IdentityRepository {
       observationId: string
       identityId: string | null
       assignmentState: string
+      suggestedIdentityId: string | null
+      suggestionScore: number | null
+      suggestionMargin: number | null
+      suggestionReason: string | null
     }> = []
+    const clearedPreferredIdentities: string[] = []
 
     this.runInTransaction(() => {
       this.db
@@ -1226,16 +1283,42 @@ export class IdentityRepository {
       for (const obsId of params.observationIds) {
         const row = this.db
           .prepare(
-            'SELECT id, identity_id, assignment_state FROM identity_observations WHERE id = ? AND is_active = 1;'
+            'SELECT id, identity_id, assignment_state, suggested_identity_id, suggestion_score, suggestion_margin, suggestion_reason FROM identity_observations WHERE id = ? AND is_active = 1;'
           )
           .get(obsId) as
-          { id: string; identity_id: string | null; assignment_state: string } | undefined
+          | {
+              id: string
+              identity_id: string | null
+              assignment_state: string
+              suggested_identity_id: string | null
+              suggestion_score: number | null
+              suggestion_margin: number | null
+              suggestion_reason: string | null
+            }
+          | undefined
         if (!row) continue
         priorStates.push({
           observationId: row.id,
           identityId: row.identity_id,
-          assignmentState: row.assignment_state
+          assignmentState: row.assignment_state,
+          suggestedIdentityId: row.suggested_identity_id,
+          suggestionScore: row.suggestion_score,
+          suggestionMargin: row.suggestion_margin,
+          suggestionReason: row.suggestion_reason
         })
+        if (row.identity_id) {
+          const prefOwner = this.db
+            .prepare('SELECT id FROM identities WHERE id = ? AND preferred_observation_id = ?;')
+            .get(row.identity_id, obsId) as { id: string } | undefined
+          if (prefOwner) {
+            this.db
+              .prepare(
+                'UPDATE identities SET preferred_observation_id = NULL, updated_at_ms = ? WHERE id = ?;'
+              )
+              .run(now, prefOwner.id)
+            clearedPreferredIdentities.push(prefOwner.id)
+          }
+        }
         this.db
           .prepare(
             `UPDATE identity_observations
@@ -1251,7 +1334,7 @@ export class IdentityRepository {
       this.recordUndoAction(
         'split_observations',
         `Separated ${priorStates.length} photo(s) into ${displayName || 'a new group'}`,
-        { newIdentityId: newId, priorStates },
+        { newIdentityId: newId, priorStates, clearedPreferredIdentities },
         now
       )
     })
@@ -1392,6 +1475,13 @@ export class IdentityRepository {
             obsId
           )
         this.syncReferenceRow(obsId, now)
+        if (snap.clearedPreferredIdentityId) {
+          this.db
+            .prepare(
+              'UPDATE identities SET preferred_observation_id = ?, updated_at_ms = ? WHERE id = ?;'
+            )
+            .run(obsId, now, String(snap.clearedPreferredIdentityId))
+        }
         if (snap.createdIdentityId) {
           this.db
             .prepare('DELETE FROM identities WHERE id = ?;')
@@ -1445,13 +1535,17 @@ export class IdentityRepository {
           this.db
             .prepare(
               `UPDATE identity_observations
-               SET identity_id = ?, assignment_state = ?, suggested_identity_id = ?, updated_at_ms = ?
+               SET identity_id = ?, assignment_state = ?, suggested_identity_id = ?,
+                   suggestion_score = ?, suggestion_margin = ?, suggestion_reason = ?, updated_at_ms = ?
                WHERE id = ?;`
             )
             .run(
               (it.identityId as string | null) ?? null,
               String(it.assignmentState),
               (it.suggestedIdentityId as string | null) ?? null,
+              (it.suggestionScore as number | null) ?? null,
+              (it.suggestionMargin as number | null) ?? null,
+              (it.suggestionReason as string | null) ?? null,
               now,
               obsId
             )
@@ -1503,15 +1597,41 @@ export class IdentityRepository {
       } else if (row.action_kind === 'split_observations') {
         const newId = String(snap.newIdentityId)
         const priors = (snap.priorStates as Array<Record<string, unknown>>) ?? []
+        const clearedPrefs = (snap.clearedPreferredIdentities as string[]) ?? []
         for (const p of priors) {
           const obsId = String(p.observationId)
           this.db
             .prepare(
-              'UPDATE identity_observations SET identity_id = ?, assignment_state = ?, updated_at_ms = ? WHERE id = ?;'
+              `UPDATE identity_observations
+               SET identity_id = ?, assignment_state = ?, suggested_identity_id = ?,
+                   suggestion_score = ?, suggestion_margin = ?, suggestion_reason = ?, updated_at_ms = ?
+               WHERE id = ?;`
             )
-            .run((p.identityId as string | null) ?? null, String(p.assignmentState), now, obsId)
+            .run(
+              (p.identityId as string | null) ?? null,
+              String(p.assignmentState),
+              (p.suggestedIdentityId as string | null) ?? null,
+              (p.suggestionScore as number | null) ?? null,
+              (p.suggestionMargin as number | null) ?? null,
+              (p.suggestionReason as string | null) ?? null,
+              now,
+              obsId
+            )
           this.syncReferenceRow(obsId, now)
+          if (p.identityId && clearedPrefs.includes(String(p.identityId))) {
+            this.db
+              .prepare(
+                'UPDATE identities SET preferred_observation_id = ?, updated_at_ms = ? WHERE id = ?;'
+              )
+              .run(obsId, now, String(p.identityId))
+          }
         }
+        this.db
+          .prepare(
+            "UPDATE identity_observations SET suggested_identity_id = NULL, assignment_state = CASE WHEN identity_id IS NULL THEN 'unknown' ELSE assignment_state END WHERE suggested_identity_id = ?;"
+          )
+          .run(newId)
+        this.db.prepare('DELETE FROM identity_references WHERE identity_id = ?;').run(newId)
         this.db.prepare('DELETE FROM identities WHERE id = ?;').run(newId)
       } else if (row.action_kind === 'update_identity') {
         const prev = snap.previous as IdentityDetailDto
@@ -2080,24 +2200,41 @@ export class IdentityRepository {
     const sha = params.contentSha256 ? params.contentSha256.toLowerCase() : null
 
     this.runInTransaction(() => {
-      // Deactivate old unconfirmed auto-detected observations only for the analyzed modality
+      // Load existing active unconfirmed auto-detected observations for the analyzed modality
+      // so matching detections can be updated in place without losing identity membership,
+      // observation IDs, preferred portraits, or rejection history.
       const modalitiesToReset: ('human_face' | 'pet')[] = []
       if (params.humanModelVersion !== null) modalitiesToReset.push('human_face')
       if (params.petModelVersion !== null) modalitiesToReset.push('pet')
 
+      interface ExistingAutoObs {
+        id: string
+        subject_kind: string
+        bbox_x: number
+        bbox_y: number
+        bbox_w: number
+        bbox_h: number
+        assignment_state: string
+      }
+
+      const existingAutoUnconfirmed: ExistingAutoObs[] = []
       if (modalitiesToReset.length > 0) {
         const placeholders = modalitiesToReset.map(() => '?').join(', ')
-        this.db
+        const rows = this.db
           .prepare(
-            `UPDATE identity_observations
-             SET is_active = 0, updated_at_ms = ?
+            `SELECT id, subject_kind, bbox_x, bbox_y, bbox_w, bbox_h, assignment_state
+             FROM identity_observations
              WHERE file_location_id = ?
                AND detection_source = 'auto_detector'
                AND assignment_state != 'confirmed'
                AND is_active = 1
-               AND subject_kind IN (${placeholders});`
+               AND subject_kind IN (${placeholders})
+             ORDER BY
+               CASE assignment_state WHEN 'auto_matched' THEN 0 WHEN 'needs_review' THEN 1 ELSE 2 END,
+               updated_at_ms DESC;`
           )
-          .run(now, params.fileLocationId, ...modalitiesToReset)
+          .all(params.fileLocationId, ...modalitiesToReset) as unknown as ExistingAutoObs[]
+        existingAutoUnconfirmed.push(...rows)
       }
 
       const existingConfirmed = this.db
@@ -2114,6 +2251,20 @@ export class IdentityRepository {
         bbox_h: number
       }>
 
+      const preservedExistingIds = new Set<string>()
+      const upsertEmbeddingStmt = this.db.prepare(
+        `INSERT INTO identity_embeddings (
+          observation_id, content_sha256, model_id, model_commit,
+          model_manifest_sha256, preprocessing_version, dimensions, vector_blob, created_at_ms
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(observation_id, model_id, model_manifest_sha256, preprocessing_version) DO UPDATE SET
+          content_sha256 = excluded.content_sha256,
+          model_commit = excluded.model_commit,
+          dimensions = excluded.dimensions,
+          vector_blob = excluded.vector_blob,
+          created_at_ms = excluded.created_at_ms;`
+      )
+
       for (const obs of params.observations) {
         const overlapsConfirmed = existingConfirmed.some(
           (c) =>
@@ -2129,57 +2280,124 @@ export class IdentityRepository {
           continue
         }
 
-        const obsId = randomUUID()
-        createdIds.push(obsId)
-        this.db
-          .prepare(
-            `INSERT INTO identity_observations (
-              id, file_location_id, discovery_observation_id, content_sha256, content_revision,
-              media_kind, subject_kind, species, bbox_x, bbox_y, bbox_w, bbox_h, landmarks_json,
-              detection_source, detector_model_id, detector_version, detection_confidence, quality_score,
-              identity_id, assignment_state, is_active, created_at_ms, updated_at_ms
-            ) VALUES (?, ?, ?, ?, ?, 'photo', ?, ?, ?, ?, ?, ?, ?, 'auto_detector', ?, ?, ?, ?, NULL, 'unknown', 1, ?, ?);`
-          )
-          .run(
-            obsId,
-            obs.fileLocationId,
-            obs.discoveryObservationId,
-            obs.contentSha256 ? obs.contentSha256.toLowerCase() : null,
-            obs.contentRevision,
-            obs.subjectKind,
-            obs.species.toLowerCase(),
-            obs.bbox.x,
-            obs.bbox.y,
-            obs.bbox.w,
-            obs.bbox.h,
-            obs.landmarks ? JSON.stringify(obs.landmarks) : null,
-            obs.detectorModelId,
-            obs.detectorVersion,
-            obs.detectionConfidence,
-            obs.qualityScore,
-            now,
-            now
-          )
+        let matchedExisting: ExistingAutoObs | null = null
+        let bestIoU = 0.45
+        for (const existing of existingAutoUnconfirmed) {
+          if (preservedExistingIds.has(existing.id)) continue
+          if (existing.subject_kind !== obs.subjectKind) continue
+          const iou = computeBboxIoU(obs.bbox, {
+            x: Number(existing.bbox_x),
+            y: Number(existing.bbox_y),
+            w: Number(existing.bbox_w),
+            h: Number(existing.bbox_h)
+          })
+          if (iou >= bestIoU) {
+            bestIoU = iou
+            matchedExisting = existing
+          }
+        }
 
-        if (obs.embedding) {
+        let obsId: string
+        if (matchedExisting) {
+          obsId = matchedExisting.id
+          preservedExistingIds.add(obsId)
+          createdIds.push(obsId)
           this.db
             .prepare(
-              `INSERT INTO identity_embeddings (
-                observation_id, content_sha256, model_id, model_commit,
-                model_manifest_sha256, preprocessing_version, dimensions, vector_blob, created_at_ms
-              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);`
+              `UPDATE identity_observations
+               SET discovery_observation_id = ?,
+                   content_sha256 = ?,
+                   content_revision = ?,
+                   species = ?,
+                   bbox_x = ?,
+                   bbox_y = ?,
+                   bbox_w = ?,
+                   bbox_h = ?,
+                   landmarks_json = ?,
+                   detector_model_id = ?,
+                   detector_version = ?,
+                   detection_confidence = ?,
+                   quality_score = ?,
+                   updated_at_ms = ?
+               WHERE id = ?;`
+            )
+            .run(
+              obs.discoveryObservationId,
+              obs.contentSha256 ? obs.contentSha256.toLowerCase() : null,
+              obs.contentRevision,
+              obs.species.toLowerCase(),
+              obs.bbox.x,
+              obs.bbox.y,
+              obs.bbox.w,
+              obs.bbox.h,
+              obs.landmarks ? JSON.stringify(obs.landmarks) : null,
+              obs.detectorModelId,
+              obs.detectorVersion,
+              obs.detectionConfidence,
+              obs.qualityScore,
+              now,
+              obsId
+            )
+        } else {
+          obsId = randomUUID()
+          createdIds.push(obsId)
+          this.db
+            .prepare(
+              `INSERT INTO identity_observations (
+                id, file_location_id, discovery_observation_id, content_sha256, content_revision,
+                media_kind, subject_kind, species, bbox_x, bbox_y, bbox_w, bbox_h, landmarks_json,
+                detection_source, detector_model_id, detector_version, detection_confidence, quality_score,
+                identity_id, assignment_state, is_active, created_at_ms, updated_at_ms
+              ) VALUES (?, ?, ?, ?, ?, 'photo', ?, ?, ?, ?, ?, ?, ?, 'auto_detector', ?, ?, ?, ?, NULL, 'unknown', 1, ?, ?);`
             )
             .run(
               obsId,
-              sha,
-              obs.embedding.modelId,
-              obs.embedding.modelCommit,
-              obs.embedding.modelManifestSha256,
-              obs.embedding.preprocessingVersion,
-              obs.embedding.vector.length,
-              float32ToBuffer(obs.embedding.vector),
+              obs.fileLocationId,
+              obs.discoveryObservationId,
+              obs.contentSha256 ? obs.contentSha256.toLowerCase() : null,
+              obs.contentRevision,
+              obs.subjectKind,
+              obs.species.toLowerCase(),
+              obs.bbox.x,
+              obs.bbox.y,
+              obs.bbox.w,
+              obs.bbox.h,
+              obs.landmarks ? JSON.stringify(obs.landmarks) : null,
+              obs.detectorModelId,
+              obs.detectorVersion,
+              obs.detectionConfidence,
+              obs.qualityScore,
+              now,
               now
             )
+        }
+
+        if (obs.embedding) {
+          upsertEmbeddingStmt.run(
+            obsId,
+            sha,
+            obs.embedding.modelId,
+            obs.embedding.modelCommit,
+            obs.embedding.modelManifestSha256,
+            obs.embedding.preprocessingVersion,
+            obs.embedding.vector.length,
+            float32ToBuffer(obs.embedding.vector),
+            now
+          )
+        }
+      }
+
+      if (modalitiesToReset.length > 0) {
+        const placeholders = modalitiesToReset.map(() => '?').join(', ')
+        for (const existing of existingAutoUnconfirmed) {
+          if (preservedExistingIds.has(existing.id)) continue
+          this.db
+            .prepare(
+              `UPDATE identity_observations
+               SET is_active = 0, updated_at_ms = ?
+               WHERE id = ? AND subject_kind IN (${placeholders});`
+            )
+            .run(now, existing.id, ...modalitiesToReset)
         }
       }
 

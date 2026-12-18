@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type {
   IdentityDetailDto,
   IdentityFilter,
@@ -132,30 +132,55 @@ export function usePeoplePets(): UsePeoplePetsResult {
   const [recognitionProgress, setRecognitionProgress] =
     useState<PeopleRecognitionProgressDto | null>(null)
 
-  const loadIdentities = useCallback(async () => {
-    if (!window.api?.listIdentities) {
-      setLoading(false)
-      return
-    }
-    setLoading(true)
-    try {
-      const res = await window.api.listIdentities({
-        filter,
-        query: searchQuery.trim() || undefined,
-        includeHidden,
-        limit: 200
-      })
-      setIdentities(res.items)
-      setCounts(res.counts)
-    } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Unable to load People & Pets profiles.')
-    } finally {
-      setLoading(false)
-    }
-  }, [filter, searchQuery, includeHidden])
+  const listSeqRef = useRef(0)
+  const detailSeqRef = useRef(0)
+  const mutationInFlightRef = useRef(0)
+  const selectedIdentityIdRef = useRef<string | null>(null)
+
+  useEffect(() => {
+    selectedIdentityIdRef.current = selectedIdentityId
+  }, [selectedIdentityId])
+
+  const loadIdentities = useCallback(
+    async (opts?: { readonly silent?: boolean }) => {
+      if (!window.api?.listIdentities) {
+        setLoading(false)
+        return
+      }
+      const seq = ++listSeqRef.current
+      if (!opts?.silent) {
+        setLoading(true)
+      }
+      try {
+        const res = await window.api.listIdentities({
+          filter,
+          query: searchQuery.trim() || undefined,
+          includeHidden,
+          limit: 200
+        })
+        if (seq !== listSeqRef.current) return
+        setIdentities(res.items)
+        setCounts(res.counts)
+      } catch (err: unknown) {
+        if (seq !== listSeqRef.current) return
+        setError(err instanceof Error ? err.message : 'Unable to load People & Pets profiles.')
+      } finally {
+        if (seq === listSeqRef.current && !opts?.silent) {
+          setLoading(false)
+        }
+      }
+    },
+    [filter, searchQuery, includeHidden]
+  )
+
+  const loadIdentitiesRef = useRef(loadIdentities)
+  useEffect(() => {
+    loadIdentitiesRef.current = loadIdentities
+  }, [loadIdentities])
 
   const loadSelectedIdentityData = useCallback(
     async (identityId: string | null) => {
+      const seq = ++detailSeqRef.current
       if (!identityId || !window.api?.getIdentityDetail || !window.api?.getIdentityPhotos) {
         setSelectedIdentity(null)
         setDatedPhotos([])
@@ -180,6 +205,7 @@ export function usePeoplePets(): UsePeoplePetsResult {
             ? window.api.getPeopleReviewQueue({ identityId, limit: 50 })
             : Promise.resolve({ items: [], totalCount: 0 })
         ])
+        if (seq !== detailSeqRef.current) return
         if (!detailRes.identity) {
           setSelectedIdentityId(null)
           setSelectedIdentity(null)
@@ -193,9 +219,12 @@ export function usePeoplePets(): UsePeoplePetsResult {
         setReviewItems(reviewRes.items)
         setReviewTotalCount(reviewRes.totalCount)
       } catch (err: unknown) {
+        if (seq !== detailSeqRef.current) return
         setError(err instanceof Error ? err.message : 'Unable to load individual gallery.')
       } finally {
-        setPhotosLoading(false)
+        if (seq === detailSeqRef.current) {
+          setPhotosLoading(false)
+        }
       }
     },
     [sortOrder, confirmedOnly]
@@ -203,14 +232,16 @@ export function usePeoplePets(): UsePeoplePetsResult {
 
   const refreshAll = useCallback(async () => {
     await loadIdentities()
-    if (selectedIdentityId) {
-      await loadSelectedIdentityData(selectedIdentityId)
+    const currentId = selectedIdentityIdRef.current
+    if (currentId) {
+      await loadSelectedIdentityData(currentId)
     }
-  }, [loadIdentities, loadSelectedIdentityData, selectedIdentityId])
+  }, [loadIdentities, loadSelectedIdentityData])
 
   useEffect(() => {
     let cancelled = false
     if (!window.api?.listIdentities) return
+    const seq = ++listSeqRef.current
     window.api
       .listIdentities({
         filter,
@@ -219,13 +250,13 @@ export function usePeoplePets(): UsePeoplePetsResult {
         limit: 200
       })
       .then((res) => {
-        if (cancelled) return
+        if (cancelled || seq !== listSeqRef.current) return
         setIdentities(res.items)
         setCounts(res.counts)
         setLoading(false)
       })
       .catch((err: unknown) => {
-        if (cancelled) return
+        if (cancelled || seq !== listSeqRef.current) return
         setError(err instanceof Error ? err.message : 'Unable to load People & Pets profiles.')
         setLoading(false)
       })
@@ -239,6 +270,7 @@ export function usePeoplePets(): UsePeoplePetsResult {
     if (!selectedIdentityId || !window.api?.getIdentityDetail || !window.api?.getIdentityPhotos) {
       return
     }
+    const seq = ++detailSeqRef.current
     Promise.all([
       window.api.getIdentityDetail(selectedIdentityId),
       window.api.getIdentityPhotos({
@@ -252,7 +284,7 @@ export function usePeoplePets(): UsePeoplePetsResult {
         : Promise.resolve({ items: [], totalCount: 0 })
     ])
       .then(([detailRes, photosRes, reviewRes]) => {
-        if (cancelled) return
+        if (cancelled || seq !== detailSeqRef.current) return
         if (!detailRes.identity) {
           setSelectedIdentityId(null)
           setSelectedIdentity(null)
@@ -267,7 +299,7 @@ export function usePeoplePets(): UsePeoplePetsResult {
         setReviewTotalCount(reviewRes.totalCount)
       })
       .catch((err: unknown) => {
-        if (cancelled) return
+        if (cancelled || seq !== detailSeqRef.current) return
         setError(err instanceof Error ? err.message : 'Unable to load individual gallery.')
       })
     return () => {
@@ -290,17 +322,23 @@ export function usePeoplePets(): UsePeoplePetsResult {
     })
     const offProgress = window.api.onPeopleIndexProgress?.((progress) => {
       setRecognitionProgress(progress)
-      if (progress.status === 'completed' || progress.processedPhotos % 10 === 0) {
-        void loadIdentities()
+      if (
+        mutationInFlightRef.current === 0 &&
+        (progress.status === 'completed' ||
+          (progress.processedPhotos > 0 && progress.processedPhotos % 10 === 0))
+      ) {
+        void loadIdentitiesRef.current({ silent: true })
       }
     })
     return () => {
       offStatus?.()
       offProgress?.()
     }
-  }, [loadIdentities])
+  }, [])
 
   const selectIdentity = useCallback(async (identityId: string | null) => {
+    detailSeqRef.current++
+    selectedIdentityIdRef.current = identityId
     setSelectedIdentityId(identityId)
     if (!identityId) {
       setSelectedIdentity(null)
@@ -319,6 +357,7 @@ export function usePeoplePets(): UsePeoplePetsResult {
       options?: { readonly undoable?: boolean; readonly openIdentityId?: string | null }
     ): Promise<PeopleActionResponse | null> => {
       setError(null)
+      mutationInFlightRef.current++
       try {
         const res = await fn()
         if (!res.success) {
@@ -332,11 +371,14 @@ export function usePeoplePets(): UsePeoplePetsResult {
           setNotice(res.summary)
         }
         if (options?.openIdentityId !== undefined) {
+          selectedIdentityIdRef.current = options.openIdentityId
           setSelectedIdentityId(options.openIdentityId)
         }
-        await loadIdentities()
+        await loadIdentities({ silent: true })
         const targetId =
-          options?.openIdentityId !== undefined ? options.openIdentityId : selectedIdentityId
+          options?.openIdentityId !== undefined
+            ? options.openIdentityId
+            : selectedIdentityIdRef.current
         if (targetId) {
           await loadSelectedIdentityData(targetId)
         }
@@ -344,9 +386,11 @@ export function usePeoplePets(): UsePeoplePetsResult {
       } catch (err: unknown) {
         setError(err instanceof Error ? err.message : 'Unable to save change.')
         return null
+      } finally {
+        mutationInFlightRef.current = Math.max(0, mutationInFlightRef.current - 1)
       }
     },
-    [loadIdentities, loadSelectedIdentityData, selectedIdentityId]
+    [loadIdentities, loadSelectedIdentityData]
   )
 
   const createIdentity = useCallback(
@@ -479,6 +523,7 @@ export function usePeoplePets(): UsePeoplePetsResult {
   const undoLastAction = useCallback(async () => {
     if (!window.api?.undoPeopleAction) return
     setError(null)
+    mutationInFlightRef.current++
     try {
       const res = await window.api.undoPeopleAction()
       if (!res.undone) {
@@ -490,6 +535,8 @@ export function usePeoplePets(): UsePeoplePetsResult {
       await refreshAll()
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Unable to undo.')
+    } finally {
+      mutationInFlightRef.current = Math.max(0, mutationInFlightRef.current - 1)
     }
   }, [refreshAll])
 

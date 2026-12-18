@@ -1,0 +1,14 @@
+{
+  "human": {
+    "autoSimilarity": 0.42,
+    "autoMargin": 0.06,
+    "reviewSimilarity": 0.28,
+    "clusterSimilarity": 0.45
+  },
+  "pet": {
+    "autoSimilarity": 0.78,
+    "autoMargin": 0.08,
+    "reviewSimilarity": 0.56,
+    "clusterSimilarity": 0.74
+  }
+}

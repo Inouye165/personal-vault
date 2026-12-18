@@ -26,9 +26,13 @@ import {
 } from './age-aware-core.mjs'
 import { DEFAULT_EVAL_CACHE_DIR, ensureModelsDownloaded } from './fetch-models.mjs'
 import { IDENTITY_BIRTHDAYS, prepareEvalDataset } from './prepare-eval-dataset.mjs'
+import { l2NormalizeFloat32 } from './age-aware-core.mjs'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const require = createRequire(import.meta.url)
+const APP_THRESHOLDS = JSON.parse(
+  readFileSync(join(__dirname, '../../src/shared/people/recognition-thresholds.json'), 'utf8')
+)
 
 if (!process.versions.electron) {
   const electronPath = require('../../node_modules/electron')
@@ -331,6 +335,102 @@ function evaluateSpatialDomain({
   }
 }
 
+function computeMeanNormalized(vectors) {
+  if (vectors.length === 1) return vectors[0]
+  const sum = new Float32Array(vectors[0].length)
+  for (const v of vectors) {
+    for (let i = 0; i < sum.length; i++) sum[i] += v[i]
+  }
+  return l2NormalizeFloat32(sum)
+}
+
+function evaluateAutomaticClustering({ domain, entries, perImageResults, clusterSimilarity }) {
+  const domainEntries = entries.filter(
+    (e) => e.domain === domain && (e.role === 'reference' || e.role === 'query')
+  )
+  const observations = []
+  for (const entry of domainEntries) {
+    const res = perImageResults.get(entry.id)
+    const obsList = res?.observations ?? []
+    const gtRegions = entry.groundTruthRegions ?? []
+    if (gtRegions.length > 0) {
+      const spatial = matchDetectionsToGroundTruth(obsList, gtRegions, 0.3)
+      for (const m of spatial.matched) {
+        observations.push({
+          entryId: entry.id,
+          species: m.detection.species,
+          vector: new Float32Array(m.detection.embedding),
+          groundTruthId: m.gt.identityId
+        })
+      }
+    } else if (obsList[0] && entry.groundTruthIds?.[0]) {
+      observations.push({
+        entryId: entry.id,
+        species: obsList[0].species,
+        vector: new Float32Array(obsList[0].embedding),
+        groundTruthId: entry.groundTruthIds[0]
+      })
+    }
+  }
+
+  const clusters = []
+  for (const obs of observations) {
+    let matched = null
+    let bestSim = -1
+    for (const c of clusters) {
+      if (
+        domain === 'pet' &&
+        obs.species !== 'animal' &&
+        c.species !== 'animal' &&
+        obs.species !== c.species
+      ) {
+        continue
+      }
+      const sim = cosineSimilarityNormalized(obs.vector, c.centroid)
+      if (sim >= clusterSimilarity && sim > bestSim) {
+        bestSim = sim
+        matched = c
+      }
+    }
+    if (matched) {
+      matched.vectors.push(obs.vector)
+      matched.centroid = computeMeanNormalized(matched.vectors)
+      matched.members.push(obs)
+    } else {
+      clusters.push({
+        species: obs.species,
+        vectors: [obs.vector],
+        centroid: obs.vector,
+        members: [obs]
+      })
+    }
+  }
+
+  const distinctGtIds = new Set(observations.map((o) => o.groundTruthId))
+  let incorrectMerges = 0
+  const clustersByGt = new Map()
+  for (const c of clusters) {
+    const gtSet = new Set(c.members.map((m) => m.groundTruthId))
+    if (gtSet.size > 1) incorrectMerges++
+    for (const gtId of gtSet) {
+      clustersByGt.set(gtId, (clustersByGt.get(gtId) ?? 0) + 1)
+    }
+  }
+  let incorrectSplits = 0
+  for (const [, count] of clustersByGt.entries()) {
+    if (count > 1) incorrectSplits++
+  }
+
+  return {
+    sampleObservations: observations.length,
+    distinctSubjects: distinctGtIds.size,
+    clustersFormed: clusters.length,
+    incorrectMerges,
+    incorrectSplits,
+    clusterSimilarity
+  }
+}
+
 async function runProviderBenchmark(workerPath, models, dataset, executionProvider) {
   const client = new SpikeWorkerClient(workerPath)
   const humanImages = dataset.entries.filter((e) => e.domain === 'human' || e.domain === 'none')
@@ -456,24 +556,38 @@ async function runProviderBenchmark(workerPath, models, dataset, executionProvid
     const humanWarmMeanMs = Number(mean(humanWarm).toFixed(2))
     const petWarmMeanMs = Number(mean(petWarm).toFixed(2))
 
-    const humanVisualOnlyOpts = {
+    const appHumanOpts = {
+      autoThreshold: APP_THRESHOLDS.human.autoSimilarity,
+      reviewThreshold: APP_THRESHOLDS.human.reviewSimilarity,
+      marginThreshold: APP_THRESHOLDS.human.autoMargin,
+      ageBoostWeight: 0
+    }
+    const appPetOpts = {
+      autoThreshold: APP_THRESHOLDS.pet.autoSimilarity,
+      reviewThreshold: APP_THRESHOLDS.pet.reviewSimilarity,
+      marginThreshold: APP_THRESHOLDS.pet.autoMargin,
+      ageBoostWeight: 0
+    }
+
+    const expHumanVisualOnlyOpts = {
       autoThreshold: 0.363,
       reviewThreshold: 0.25,
       marginThreshold: 0.04,
       ageBoostWeight: 0
     }
-    const humanAgeAwareOpts = { ...humanVisualOnlyOpts, ageBoostWeight: 0.08 }
+    const expHumanAgeAwareOpts = { ...expHumanVisualOnlyOpts, ageBoostWeight: 0.08 }
 
-    const petVisualOnlyOpts = {
+    const expPetVisualOnlyOpts = {
       autoThreshold: 0.72,
       reviewThreshold: 0.52,
       marginThreshold: 0.04,
       ageBoostWeight: 0
     }
-    const petAgeAwareOpts = { ...petVisualOnlyOpts, ageBoostWeight: 0.08 }
+    const expPetAgeAwareOpts = { ...expPetVisualOnlyOpts, ageBoostWeight: 0.08 }
 
     return {
       executionProvider,
+      applicationThresholds: APP_THRESHOLDS,
       performance: {
         humanColdLoadMs: Number(humanInit.loadMs.toFixed(2)),
         humanFirstImageMs: Number((humanTimings[0] ?? 0).toFixed(2)),
@@ -496,43 +610,64 @@ async function runProviderBenchmark(workerPath, models, dataset, executionProvid
         preBirthGuardDecision: preBirthTest.decision,
         preBirthGuardConflictFlag: preBirthTest.bestCandidate?.preBirthConflict ?? false
       },
-      humanEvalVisualOnly: evaluateSpatialDomain({
+      humanEvalApp: evaluateSpatialDomain({
         domain: 'human',
         entries: dataset.entries,
         perImageResults: humanResults,
-        evalOptions: humanVisualOnlyOpts
+        evalOptions: appHumanOpts
       }),
-      humanEvalAgeAware: evaluateSpatialDomain({
+      humanClusteringApp: evaluateAutomaticClustering({
         domain: 'human',
         entries: dataset.entries,
         perImageResults: humanResults,
-        evalOptions: humanAgeAwareOpts
+        clusterSimilarity: APP_THRESHOLDS.human.clusterSimilarity
       }),
-      petEvalVisualOnlyCls: evaluateSpatialDomain({
-        domain: 'pet',
-        entries: dataset.entries,
-        perImageResults: petResults,
-        evalOptions: petVisualOnlyOpts
-      }),
-      petEvalAgeAwareCls: evaluateSpatialDomain({
-        domain: 'pet',
-        entries: dataset.entries,
-        perImageResults: petResults,
-        evalOptions: petAgeAwareOpts
-      }),
-      petEvalTightCenterPatchCls: evaluateSpatialDomain({
+      petEvalApp: evaluateSpatialDomain({
         domain: 'pet',
         entries: dataset.entries,
         perImageResults: petTightResults,
-        evalOptions: petVisualOnlyOpts
+        evalOptions: appPetOpts
       }),
-      petEvalMultiReferenceStudy: evaluateSpatialDomain({
+      petEvalMultiReferenceApp: evaluateSpatialDomain({
         domain: 'pet',
         entries: dataset.entries,
         perImageResults: petTightResults,
-        evalOptions: petVisualOnlyOpts,
+        evalOptions: appPetOpts,
         extraReferenceIds: ['bo_query_lawn', 'sunny_query_2013']
-      })
+      }),
+      petClusteringApp: evaluateAutomaticClustering({
+        domain: 'pet',
+        entries: dataset.entries,
+        perImageResults: petTightResults,
+        clusterSimilarity: APP_THRESHOLDS.pet.clusterSimilarity
+      }),
+      experimentalComparison: {
+        note: 'Non-production thresholds retained only for historical comparison',
+        humanEvalVisualOnly_0363: evaluateSpatialDomain({
+          domain: 'human',
+          entries: dataset.entries,
+          perImageResults: humanResults,
+          evalOptions: expHumanVisualOnlyOpts
+        }),
+        humanEvalAgeAware_0363: evaluateSpatialDomain({
+          domain: 'human',
+          entries: dataset.entries,
+          perImageResults: humanResults,
+          evalOptions: expHumanAgeAwareOpts
+        }),
+        petEvalCls_072: evaluateSpatialDomain({
+          domain: 'pet',
+          entries: dataset.entries,
+          perImageResults: petResults,
+          evalOptions: expPetVisualOnlyOpts
+        }),
+        petEvalAgeAwareCls_072: evaluateSpatialDomain({
+          domain: 'pet',
+          entries: dataset.entries,
+          perImageResults: petResults,
+          evalOptions: expPetAgeAwareOpts
+        })
+      }
     }
   } finally {
     await client.close()
@@ -577,17 +712,20 @@ async function main() {
   console.log(
     JSON.stringify(
       {
-        humanVisualOnly: dmlReport.humanEvalVisualOnly.metrics,
-        humanDetection: dmlReport.humanEvalVisualOnly.detectionMetrics,
-        humanAgeAware: dmlReport.humanEvalAgeAware.metrics,
-        petClsVisualOnly: dmlReport.petEvalVisualOnlyCls.metrics,
-        petClsDiffSameSpeciesMax: dmlReport.petEvalVisualOnlyCls.differentSameSpeciesSimilarity,
-        petTightCenterPatch: dmlReport.petEvalTightCenterPatchCls.metrics,
-        petTightDiffSameSpeciesMax:
-          dmlReport.petEvalTightCenterPatchCls.differentSameSpeciesSimilarity,
-        petTightSameIdentity: dmlReport.petEvalTightCenterPatchCls.sameIdentitySimilarity,
-        petMultiRefMetrics: dmlReport.petEvalMultiReferenceStudy.metrics,
-        petMultiRefSameIdentity: dmlReport.petEvalMultiReferenceStudy.sameIdentitySimilarity,
+        applicationThresholds: dmlReport.applicationThresholds,
+        humanAppMetrics: dmlReport.humanEvalApp.metrics,
+        humanDetection: dmlReport.humanEvalApp.detectionMetrics,
+        humanClustering: dmlReport.humanClusteringApp,
+        petAppMetrics: dmlReport.petEvalApp.metrics,
+        petDetection: dmlReport.petEvalApp.detectionMetrics,
+        petAppDiffSameSpeciesMax: dmlReport.petEvalApp.differentSameSpeciesSimilarity,
+        petAppSameIdentity: dmlReport.petEvalApp.sameIdentitySimilarity,
+        petMultiRefAppMetrics: dmlReport.petEvalMultiReferenceApp.metrics,
+        petClustering: dmlReport.petClusteringApp,
+        experimentalComparison: {
+          human_0363: dmlReport.experimentalComparison.humanEvalVisualOnly_0363.metrics,
+          petCls_072: dmlReport.experimentalComparison.petEvalCls_072.metrics
+        },
         edgeCases: dmlReport.edgeCases
       },
       null,

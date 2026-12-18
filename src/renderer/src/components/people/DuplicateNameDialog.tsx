@@ -1,0 +1,139 @@
+import { useEffect, useRef, useState, type ReactElement } from 'react'
+import type { IdentitySummaryDto } from '../../../../shared/validation/people-ipc-schemas'
+import { PortraitCropImage } from './PeopleMedia'
+import { formatSpeciesLabel, getSubjectNoun } from './people-utils'
+
+export interface DuplicateNameDialogProps {
+  readonly proposedName: string
+  readonly sourceIdentity: IdentitySummaryDto
+  readonly existingIdentity: IdentitySummaryDto
+  readonly onCombine: () => Promise<void>
+  readonly onKeepSeparate: () => Promise<void>
+  readonly onCancel: () => void
+}
+
+export function DuplicateNameDialog({
+  proposedName,
+  sourceIdentity,
+  existingIdentity,
+  onCombine,
+  onKeepSeparate,
+  onCancel
+}: DuplicateNameDialogProps): ReactElement {
+  const [busy, setBusy] = useState(false)
+  const combineBtnRef = useRef<HTMLButtonElement | null>(null)
+  const noun = getSubjectNoun(existingIdentity.kind, existingIdentity.species)
+
+  useEffect(() => {
+    combineBtnRef.current?.focus()
+  }, [])
+
+  return (
+    <div
+      className="people-modal-backdrop"
+      role="presentation"
+      onKeyDown={(e) => {
+        if (e.key === 'Escape' && !busy) {
+          e.stopPropagation()
+          onCancel()
+        }
+      }}
+    >
+      <div
+        className="people-modal-card"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="people-dup-dialog-title"
+        data-testid="people-duplicate-name-dialog"
+      >
+        <h3 id="people-dup-dialog-title">
+          You already have a profile named &ldquo;{proposedName}&rdquo;.
+        </h3>
+        <p className="sub-text">
+          Is this the same {noun}? Combining merges their photos into one profile (you can undo this
+          right away if needed).
+        </p>
+
+        <div className="people-dup-comparison">
+          <div className="people-dup-preview">
+            <div className="people-dup-thumb">
+              <PortraitCropImage
+                fileLocationId={existingIdentity.preferredFileLocationId}
+                bbox={existingIdentity.preferredBbox}
+                alt={existingIdentity.displayName ?? proposedName}
+                fallbackLabel={proposedName}
+                kind={existingIdentity.kind}
+                sizePx={140}
+              />
+            </div>
+            <div>
+              <strong>Existing: {existingIdentity.displayName ?? proposedName}</strong>
+              <span className="sub-text">
+                {formatSpeciesLabel(existingIdentity.kind, existingIdentity.species)} ·{' '}
+                {existingIdentity.photoCount}{' '}
+                {existingIdentity.photoCount === 1 ? 'photo' : 'photos'}
+              </span>
+            </div>
+          </div>
+
+          <div className="people-dup-preview">
+            <div className="people-dup-thumb">
+              <PortraitCropImage
+                fileLocationId={sourceIdentity.preferredFileLocationId}
+                bbox={sourceIdentity.preferredBbox}
+                alt={sourceIdentity.displayName ?? 'Selected group'}
+                fallbackLabel={sourceIdentity.displayName ?? '?'}
+                kind={sourceIdentity.kind}
+                sizePx={140}
+              />
+            </div>
+            <div>
+              <strong>This group</strong>
+              <span className="sub-text">
+                {formatSpeciesLabel(sourceIdentity.kind, sourceIdentity.species)} ·{' '}
+                {sourceIdentity.photoCount} {sourceIdentity.photoCount === 1 ? 'photo' : 'photos'}
+              </span>
+            </div>
+          </div>
+        </div>
+
+        <div className="people-modal-actions">
+          <button
+            ref={combineBtnRef}
+            type="button"
+            className="btn btn-primary btn-sm"
+            data-testid="people-dup-combine-btn"
+            disabled={busy}
+            onClick={() => {
+              setBusy(true)
+              void onCombine().finally(() => setBusy(false))
+            }}
+          >
+            Yes, combine these photos
+          </button>
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            data-testid="people-dup-separate-btn"
+            disabled={busy}
+            onClick={() => {
+              setBusy(true)
+              void onKeepSeparate().finally(() => setBusy(false))
+            }}
+          >
+            No, keep them separate
+          </button>
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            data-testid="people-dup-cancel-btn"
+            disabled={busy}
+            onClick={onCancel}
+          >
+            Cancel
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}

@@ -272,9 +272,10 @@ describe('People & Pets UI (Stage 2)', () => {
     expect(screen.getByTestId('people-dated-photos-section')).toBeTruthy()
     expect(screen.getByTestId('people-unknown-date-photos-section')).toBeTruthy()
     expect(screen.getByText('Yes, this is Dobby')).toBeTruthy()
-    expect(screen.getByText("This isn't Dobby")).toBeTruthy()
+    const rejectButtons = screen.getAllByText("This isn't Dobby")
+    expect(rejectButtons.length).toBeGreaterThanOrEqual(1)
 
-    fireEvent.click(screen.getByText("This isn't Dobby"))
+    fireEvent.click(rejectButtons[0]!)
     await waitFor(() => {
       expect(assignMock).toHaveBeenCalledWith({
         observationId: 'obs-2',

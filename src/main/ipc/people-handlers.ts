@@ -72,6 +72,28 @@ export interface RegisterPeopleIpcDeps {
   readonly getMainWindow?: () => BrowserWindow | null
 }
 
+function birthdaysEqual(
+  a: {
+    readonly precision: string
+    readonly isoDate?: string | null
+    readonly year?: number | null
+    readonly windowDays?: number | null
+  },
+  b: {
+    readonly precision: string
+    readonly isoDate?: string | null
+    readonly year?: number | null
+    readonly windowDays?: number | null
+  }
+): boolean {
+  return (
+    a.precision === b.precision &&
+    (a.isoDate ?? null) === (b.isoDate ?? null) &&
+    (a.year ?? null) === (b.year ?? null) &&
+    (a.windowDays ?? null) === (b.windowDays ?? null)
+  )
+}
+
 function validateOut<T>(
   schema: { safeParse: (v: unknown) => { success: boolean; data?: T } },
   value: T
@@ -140,17 +162,35 @@ export function registerPeopleIpcHandlers(deps: RegisterPeopleIpcDeps): void {
         error: 'Catalog is unavailable.'
       })
     }
-    const identity = catalog.getPeopleRepository().updateIdentity(parsed.data)
+    const repo = catalog.getPeopleRepository()
+    const before = repo.getIdentityDetail(parsed.data.identityId)
+    const identity = repo.updateIdentity(parsed.data)
+    const birthdayChanged =
+      parsed.data.birthday !== undefined &&
+      (!before || !birthdaysEqual(before.birthday, identity.birthday))
+    const recognitionChanged =
+      parsed.data.recognitionEnabled !== undefined &&
+      (!before || before.recognitionEnabled !== identity.recognitionEnabled)
     const coordinator = deps.getRecognitionCoordinator?.()
     const updatedSuggestionsCount =
-      coordinator &&
-      (parsed.data.birthday !== undefined || parsed.data.recognitionEnabled !== undefined)
+      coordinator && (birthdayChanged || recognitionChanged)
         ? coordinator.recomputeSuggestions()
         : 0
+    const summary =
+      before && !before.isNamed && identity.isNamed && identity.displayName
+        ? `Named "${identity.displayName}"`
+        : before &&
+            before.isNamed &&
+            identity.isNamed &&
+            before.displayName !== identity.displayName &&
+            identity.displayName
+          ? `Renamed to "${identity.displayName}"`
+          : `Updated ${identity.displayName || 'profile'}`
     return validateOut(PeopleActionResponseSchema, {
       success: true,
       identity,
-      updatedSuggestionsCount
+      updatedSuggestionsCount,
+      summary
     })
   })
 

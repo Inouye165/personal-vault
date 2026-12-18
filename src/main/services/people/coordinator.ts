@@ -283,7 +283,10 @@ export class PeopleRecognitionCoordinator {
       throw new Error('Recognition service is shut down')
     }
     if (this.activeJobId && this.loopPromise) {
-      return this.getProgress()
+      if (!this.pauseRequested && !this.cancelRequested) {
+        return this.getProgress()
+      }
+      await this.waitForIdle()
     }
     const repo = this.catalog.getPeopleRepository()
     const latest = repo.getLatestRecognitionJob()

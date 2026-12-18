@@ -106,27 +106,29 @@ All Stage 1 feasibility benchmarks ran inside **real Electron `45.2.3`** (`Node 
 
 Reference and query sets were strictly separated (zero duplicate or burst leakage).
 
-#### Human Recognition (`YuNet` + `SFace` 128-d, `autoThreshold = 0.363`, `reviewThreshold = 0.25`, `margin = 0.04`):
+#### Human Recognition (`YuNet` + `SFace` 128-d, unified application thresholds `autoSimilarity = 0.42`, `reviewSimilarity = 0.28`, `autoMargin = 0.06`, `clusterSimilarity = 0.45`):
 
 - **Detection**: `9/9` faces detected across single portraits and 4-person `obama_family_2011_multi`; `0` false positives on negative landscape.
-- **Same-Identity Cosine Similarity**: `min = 0.2377` (only for the 2 unindexed daughters in the family photo; for the 6 indexed face queries: `min = 0.4318`, `mean = 0.6472`, `max = 0.7881`).
+- **Same-Identity Cosine Similarity**: `min = 0.2377` (only for the 2 unindexed daughters in the family photo; for the 6 indexed face queries: `min = 0.4319`, `mean = 0.6472`, `max = 0.7882`).
 - **Different-Identity Cosine Similarity**: `min = -0.0879`, `mean = 0.1248`, `max = 0.2660`.
-- **Cross-Age Portrait Result**: `Albert Einstein 1921` (age ~42) matched `Einstein 1947` (age ~68, **26-year gap**) at `0.6639`, and `Einstein 1951` (30-year gap, non-neutral tongue-out expression) at `0.4318` (vs max distractor `0.2028`).
+- **Cross-Age Portrait Result**: `Albert Einstein 1921` (age ~42) matched `Einstein 1947` (age ~68, **26-year gap**) at `0.6640`, and `Einstein 1951` (30-year gap, non-neutral tongue-out expression) at `0.4319` (vs max distractor `0.2027`).
 - **EXIF Orientation 6**: Detected `1/1` upright face with `0.9983` cosine similarity to upright reference.
 - **Corrupt JPEG**: Failed closed (`DECODE_OR_INFERENCE_FAILED`) without crashing worker.
-- **Metrics**: Auto-Precision `100% (6/6)`, Auto-Recall `100% (6/6 known)`, FAR `0%`, Unknown Distractor (`Marie Curie`): `0.2660` -> routed to `needs_review` (0% false acceptance), Review Workload `14.3%`.
+- **Application Metrics (`humanEvalApp`, 9 queries: 6 known, 3 unknown)**: Auto-Precision `100% (6/6)`, Auto-Recall `100% (6/6 known)`, FAR `0%`, Unknown Distractors (`Curie` `0.2660`, two daughters `0.2377` / `0.2486`) all rejected as `unknown` (`0%` false accepts), Review Workload `0%` (historic `0.363` comparison routed Curie to `needs_review` with `11.1%` review workload).
+- **Automatic Grouping (`clusterSimilarity = 0.45`, 13 observations across 5 subjects)**: `7` clusters formed, `0` incorrect merges, `1` incorrect split (`Einstein 1951` at `0.4319 < 0.45`).
 
-#### Pet Recognition (`RT-DETR R50vd` + `DINOv2 ViT-S/14` 384-d, `autoThreshold = 0.72`, `reviewThreshold = 0.52`, `margin = 0.04`):
+#### Pet Recognition (`RT-DETR R50vd` + `DINOv2 ViT-S/14` 384-d `center_patch_cls` tight crop, unified application thresholds `autoSimilarity = 0.78`, `reviewSimilarity = 0.56`, `autoMargin = 0.08`, `clusterSimilarity = 0.74`):
 
 - **Detection**: `8/8` animals detected (including both Golden Retrievers in `golden_unknown_two_dogs` at `0.96`, and separate dog detections in family/people scenes); `0` false positives on negative landscape.
 - **Same-Breed Lookalike Discrimination (Bo Obama vs. Sunny Obama — both black Portuguese Water Dogs)**:
-  - `bo_query_lawn`: Bo `0.7507` vs Sunny `0.5971` (margin `+0.1536`) -> `auto_matched` Bo.
-  - `bo_query_with_family` (dog small in scene with people): Bo `0.6016` vs Sunny `0.4830` -> `needs_review` (correct top-1 = Bo).
-  - `sunny_query_2013`: Sunny `0.9020` vs Bo `0.6809` (margin `+0.2211`) -> `auto_matched` Sunny.
-  - `sunny_query_2014` (dog with people): Sunny `0.6475` vs Bo `0.5155` -> `needs_review` (correct top-1 = Sunny).
-  - `golden_unknown_two_dogs`: Both dogs scored `< 0` (`-0.0226`, `-0.0413`) -> `unknown`.
-  - `socks_cat_query`: `0.8351` -> `auto_matched` Socks; `larry_cat_unknown`: `0.3638` -> `unknown`.
-- **Metrics**: Auto-Precision `100% (3/3)`, Auto-Recall `60% (3/5)`, Top-1 + Review Recall `100% (5/5)`, FAR `0%`, Unknown False Accept `0% (0/3)`, Review Workload `25%`.
+  - `bo_query_lawn`: Bo `0.7902` vs Sunny `0.6201` (margin `+0.1701`) -> `auto_matched` Bo.
+  - `bo_query_with_family` (dog small in scene with people): Bo `0.6319` vs Sunny `0.5375` -> `needs_review` (correct top-1 = Bo).
+  - `sunny_query_2013`: Sunny `0.9027` vs Bo `0.6458` (margin `+0.2569`) -> `auto_matched` Sunny.
+  - `sunny_query_2014` (dog with people): Sunny `0.6850` vs Bo `0.5211` -> `needs_review` (correct top-1 = Sunny).
+  - `golden_unknown_two_dogs`: Both dogs scored near 0 (`0.0371`, `0.0201`) -> `unknown`.
+  - `socks_cat_query`: `0.8566` -> `auto_matched` Socks; `larry_cat_unknown`: `0.4006` -> `unknown`.
+- **Application Metrics (`petEvalApp`, 8 queries: 5 known, 3 unknown)**: Auto-Precision `100% (3/3)`, Auto-Recall `60% (3/5)`, Top-1 + Review Recall `100% (5/5)`, FAR `0%`, Unknown False Accept `0% (0/3)`, Review Workload `25% (2/8)`.
+- **Automatic Grouping (`clusterSimilarity = 0.74`, 11 observations across 4 subjects)**: `7` clusters formed, `0` incorrect merges, `3` splits (conservative threshold intentionally avoids merging Bo/Sunny or distant poses automatically).
 
 ### 3.3 Explicit Evaluation Limitations (Critical for Acceptance)
 

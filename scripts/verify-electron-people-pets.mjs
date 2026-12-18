@@ -16,7 +16,15 @@
 import { DatabaseSync } from 'node:sqlite'
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync
+} from 'node:fs'
 import { createServer as createHttpServer } from 'node:http'
 import { createServer as createNetServer } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -28,6 +36,8 @@ import sharp from 'sharp'
 const __dirname = resolve(fileURLToPath(import.meta.url), '..')
 const rootDir = resolve(__dirname, '..')
 const mode = process.argv.includes('--mode=built') ? 'built' : 'unpacked'
+const screenshotsArg = process.argv.find((a) => a.startsWith('--screenshots-dir='))
+const screenshotsDir = screenshotsArg ? screenshotsArg.slice('--screenshots-dir='.length) : null
 const evalCacheRoot =
   process.env.PV_PETS_EVAL_CACHE_DIR || 'D:\\workspace\\pv-people-pets-eval-cache'
 
@@ -57,7 +67,10 @@ const MODEL_ROUTE_FILES = [
 const SAMPLE_FILES = [
   'human_einstein_ref_1921.jpg',
   'human_einstein_query_1947.jpg',
+  'human_obama_ref_2012.jpg',
+  'human_obama_query_2009.jpg',
   'human_obama_family_2011.jpg',
+  'edge_exif_orientation6.jpg',
   'pet_bo_ref_portrait.jpg',
   'pet_bo_query_lawn.jpg',
   'pet_bo_query_family.jpg',
@@ -139,6 +152,11 @@ function connectCdp(wsUrl, events) {
         close: () => ws.close()
       })
   })
+}
+
+async function captureScreenshot(cdp, filePath) {
+  const { data } = await cdp.send('Page.captureScreenshot', { format: 'png' })
+  writeFileSync(filePath, Buffer.from(data, 'base64'))
 }
 
 async function evaluate(cdp, expression) {
@@ -230,6 +248,15 @@ async function runSession({ userDataDir, envExtra, fn }) {
     cdp = await connectCdp(target.webSocketDebuggerUrl, events)
     await cdp.send('Runtime.enable')
     await cdp.send('Log.enable')
+    await cdp.send('Page.enable')
+    if (screenshotsDir) {
+      await cdp.send('Emulation.setDeviceMetricsOverride', {
+        width: 1280,
+        height: 860,
+        deviceScaleFactor: 1,
+        mobile: false
+      })
+    }
 
     const readyDeadline = Date.now() + 20_000
     while (Date.now() < readyDeadline) {
@@ -313,6 +340,9 @@ async function main() {
   hashesBefore.set(mixedName, sha256File(join(sourcesDir, mixedName)))
   const expectedPhotoCount = SAMPLE_FILES.length + 1
 
+  if (screenshotsDir) {
+    mkdirSync(screenshotsDir, { recursive: true })
+  }
   const { server, baseUrl } = await startModelServer()
   try {
     console.log(`[verify:people-pets] mode=${mode} tempRoot=${workRoot}`)
@@ -447,7 +477,164 @@ async function main() {
           )
         }
 
-        // 5. Confirm identity "Bo", reject Bo on Sunny's observation, test merge + undo
+        // 5. Real UI naming workflow: find the 4-photo unnamed Obama group, name it via inline card UI,
+        // verify counts & 4 photos preserved, inspect detail gallery, and test Start naming guided flow
+        await sleep(500)
+        const preNaming = await evaluate(
+          cdp,
+          `(() => {
+            const list = [...document.querySelectorAll('.people-card')].map((card) => {
+              const id = (card.getAttribute('data-testid') || '').replace('people-card-', '');
+              const meta = card.querySelector('.people-card-meta')?.textContent || '';
+              const title = card.querySelector('.people-card-name')?.textContent || '';
+              const hasAddBtn = Boolean(card.querySelector('[data-testid="people-card-add-name-' + id + '"]'));
+              return { id, meta, title, hasAddBtn };
+            });
+            return {
+              subtitle: document.querySelector('[data-testid="people-header-subtitle"]')?.textContent || '',
+              everyoneTab: document.querySelector('[data-testid="people-filter-everyone"]')?.textContent || '',
+              unnamedTab: document.querySelector('[data-testid="people-filter-unnamed"]')?.textContent || '',
+              hasStartNaming: Boolean(document.querySelector('[data-testid="people-start-naming-btn"]')),
+              cards: list
+            };
+          })()`
+        )
+        const obamaCard = preNaming.cards.find(
+          (c) => c.meta.includes('Person') && c.meta.includes('4 photos') && c.hasAddBtn
+        )
+        if (!obamaCard) {
+          throw new Error(
+            `Expected unnamed 4-photo Obama card with visible Add name button. Got: ${JSON.stringify(preNaming)}`
+          )
+        }
+        if (obamaCard.title !== 'Who is this?') {
+          throw new Error(`Expected unnamed card title "Who is this?", got "${obamaCard.title}"`)
+        }
+        if (!preNaming.hasStartNaming) {
+          throw new Error('Expected Start naming button when unnamed profiles exist')
+        }
+
+        if (screenshotsDir) {
+          await captureScreenshot(cdp, join(screenshotsDir, '01-gallery-unnamed.png'))
+        }
+
+        // Open inline naming editor on the 4-photo Obama card
+        await evaluate(
+          cdp,
+          `document.querySelector('[data-testid="people-card-add-name-${obamaCard.id}"]').click()`
+        )
+        await sleep(200)
+        const inlineState = await evaluate(
+          cdp,
+          `(() => {
+            const input = document.querySelector('[data-testid="people-card-name-input-${obamaCard.id}"]');
+            return { hasInput: Boolean(input), isFocused: document.activeElement === input };
+          })()`
+        )
+        if (!inlineState.hasInput || !inlineState.isFocused) {
+          throw new Error(`Expected focused inline name input: ${JSON.stringify(inlineState)}`)
+        }
+        if (screenshotsDir) {
+          await captureScreenshot(cdp, join(screenshotsDir, '02-inline-naming.png'))
+        }
+
+        // Type "Barack Obama" via native React setter & submit
+        await evaluate(
+          cdp,
+          `(() => {
+            const input = document.querySelector('[data-testid="people-card-name-input-${obamaCard.id}"]');
+            const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+            setter.call(input, 'Barack Obama');
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+          })()`
+        )
+        await sleep(100)
+        await evaluate(
+          cdp,
+          `document.querySelector('[data-testid="people-card-save-btn-${obamaCard.id}"]').click()`
+        )
+
+        const postNamingDeadline = Date.now() + 8_000
+        let postNaming = null
+        while (Date.now() < postNamingDeadline) {
+          postNaming = await evaluate(
+            cdp,
+            `(() => {
+              const card = document.querySelector('[data-testid="people-card-${obamaCard.id}"]');
+              return {
+                cardTitle: card?.querySelector('.people-card-name')?.textContent || '',
+                cardMeta: card?.querySelector('.people-card-meta')?.textContent || '',
+                everyoneTab: document.querySelector('[data-testid="people-filter-everyone"]')?.textContent || '',
+                unnamedTab: document.querySelector('[data-testid="people-filter-unnamed"]')?.textContent || '',
+                subtitle: document.querySelector('[data-testid="people-header-subtitle"]')?.textContent || '',
+                inDetailView: Boolean(document.querySelector('[data-testid="people-detail-view"]'))
+              };
+            })()`
+          )
+          if (postNaming.cardTitle === 'Barack Obama') break
+          await sleep(150)
+        }
+        if (postNaming.cardTitle !== 'Barack Obama' || !postNaming.cardMeta.includes('4 photos')) {
+          throw new Error(
+            `Obama card did not preserve 4 photos after naming: ${JSON.stringify(postNaming)}`
+          )
+        }
+        if (postNaming.inDetailView) {
+          throw new Error('Inline card naming unexpectedly navigated away from gallery')
+        }
+        const beforeEveryoneNum = Number(preNaming.everyoneTab.match(/\((\d+)\)/)?.[1] ?? -1)
+        const afterEveryoneNum = Number(postNaming.everyoneTab.match(/\((\d+)\)/)?.[1] ?? -1)
+        const beforeUnnamedNum = Number(preNaming.unnamedTab.match(/\((\d+)\)/)?.[1] ?? -1)
+        const afterUnnamedNum = Number(postNaming.unnamedTab.match(/\((\d+)\)/)?.[1] ?? -1)
+        if (afterEveryoneNum !== beforeEveryoneNum || afterUnnamedNum !== beforeUnnamedNum - 1) {
+          throw new Error(
+            `Identity counts mismatch after naming: before=(${beforeEveryoneNum}, ${beforeUnnamedNum}) after=(${afterEveryoneNum}, ${afterUnnamedNum})`
+          )
+        }
+
+        // Open Guided Naming modal briefly to verify flow & capture screenshot
+        await evaluate(
+          cdp,
+          `document.querySelector('[data-testid="people-start-naming-btn"]').click()`
+        )
+        await sleep(300)
+        const hasGuided = await evaluate(
+          cdp,
+          `Boolean(document.querySelector('[data-testid="people-guided-naming-modal"]'))`
+        )
+        if (!hasGuided) {
+          throw new Error('Guided naming modal did not open')
+        }
+        if (screenshotsDir) {
+          await captureScreenshot(cdp, join(screenshotsDir, '04-guided-naming.png'))
+        }
+        await evaluate(
+          cdp,
+          `document.querySelector('[data-testid="people-guided-done-btn"]').click()`
+        )
+        await sleep(200)
+
+        // Click Barack Obama's card portrait to open detail view and verify 4 photos
+        await evaluate(
+          cdp,
+          `document.querySelector('[data-testid="people-card-${obamaCard.id}"] .people-card-btn').click()`
+        )
+        await sleep(500)
+        const detailState = await evaluate(
+          cdp,
+          `(() => ({
+            name: document.querySelector('[data-testid="people-detail-name"]')?.textContent || '',
+            photoCards: document.querySelectorAll('.people-photo-card').length
+          }))()`
+        )
+        if (detailState.name !== 'Barack Obama' || detailState.photoCards !== 4) {
+          throw new Error(`Barack Obama detail view mismatch: ${JSON.stringify(detailState)}`)
+        }
+        if (screenshotsDir) {
+          await captureScreenshot(cdp, join(screenshotsDir, '03-detail-named-obama.png'))
+        }
+
+        // 6. Confirm identity "Bo", reject Bo on Sunny's observation, test merge + undo
         const boDet = boRefObs.observations.find((o) => o.subjectKind === 'pet')
         const sunnyDet = sunnyRefObs.observations.find((o) => o.subjectKind === 'pet')
         if (!boDet || !sunnyDet) throw new Error('Missing dog detection on Bo or Sunny ref')
@@ -528,6 +715,9 @@ async function main() {
           detectedFaces: progress.detectedFaces,
           detectedPets: progress.detectedPets,
           boId,
+          obamaId: obamaCard.id,
+          expectedEveryoneCount: afterEveryoneNum,
+          expectedUnnamedCount: afterUnnamedNum,
           sunnyId: sunnyDet.id,
           sunnyPhotoId: byName['pet_sunny_ref_2013.jpg']
         }
@@ -539,6 +729,29 @@ async function main() {
       userDataDir,
       envExtra: {},
       fn: async (cdp) => {
+        await evaluate(
+          cdp,
+          `(() => {
+            const btn = [...document.querySelectorAll('nav button')].find(b => b.textContent?.includes('People'));
+            btn?.click();
+          })()`
+        )
+        await sleep(600)
+        const obamaUiAfterRestart = await evaluate(
+          cdp,
+          `(() => {
+            const card = document.querySelector('[data-testid="people-card-${pass1.obamaId}"]');
+            return {
+              title: card?.querySelector('.people-card-name')?.textContent || '',
+              meta: card?.querySelector('.people-card-meta')?.textContent || '',
+              everyoneTab: document.querySelector('[data-testid="people-filter-everyone"]')?.textContent || ''
+            };
+          })()`
+        )
+        const obamaDetail = await evaluate(
+          cdp,
+          `window.api.getIdentityDetail(${JSON.stringify(pass1.obamaId)})`
+        )
         const boDetail = await evaluate(
           cdp,
           `window.api.getIdentityDetail(${JSON.stringify(pass1.boId)})`
@@ -549,6 +762,9 @@ async function main() {
         )
         const sunnyItem = sunnyObsAfter.observations.find((o) => o.id === pass1.sunnyId)
         return {
+          obamaUiAfterRestart,
+          obamaName: obamaDetail?.identity?.displayName ?? null,
+          obamaPhotoCount: obamaDetail?.identity?.photoCount ?? 0,
           boName: boDetail?.identity?.displayName ?? null,
           boConfirmedCount: boDetail?.identity?.confirmedCount ?? 0,
           sunnySuggestedId: sunnyItem?.suggestedIdentityId ?? null,
@@ -557,6 +773,16 @@ async function main() {
       }
     })
 
+    if (
+      restartCheck.obamaName !== 'Barack Obama' ||
+      restartCheck.obamaPhotoCount !== 4 ||
+      restartCheck.obamaUiAfterRestart.title !== 'Barack Obama' ||
+      !restartCheck.obamaUiAfterRestart.meta.includes('4 photos')
+    ) {
+      throw new Error(
+        `Barack Obama 4-photo state did not persist across restart: ${JSON.stringify(restartCheck)}`
+      )
+    }
     if (restartCheck.boName !== 'Bo' || restartCheck.boConfirmedCount < 1) {
       throw new Error(`Bo did not persist across restart: ${JSON.stringify(restartCheck)}`)
     }
