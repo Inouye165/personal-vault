@@ -23,6 +23,7 @@ import type {
   NormalizedBbox,
   PendingMatchObservation,
   PeopleListIdentitiesResponse,
+  PeopleLookupMatchDto,
   PeopleReviewQueueItem,
   UpdateIdentityInput
 } from './types'
@@ -70,6 +71,8 @@ interface RawIdentityRow {
   recognition_enabled: number
   is_hidden: number
   is_ignored_unknown: number
+  is_pinned?: number
+  last_viewed_at_ms?: number | null
   photo_count: number
   confirmed_count: number
   needs_review_count: number
@@ -173,6 +176,11 @@ export class IdentityRepository {
       recognitionEnabled: row.recognition_enabled === 1,
       isHidden: row.is_hidden === 1,
       isIgnoredUnknown: row.is_ignored_unknown === 1,
+      isPinned: row.is_pinned === 1,
+      lastViewedAtMs:
+        row.last_viewed_at_ms !== null && row.last_viewed_at_ms !== undefined
+          ? Number(row.last_viewed_at_ms)
+          : null,
       photoCount: Number(row.photo_count ?? 0),
       confirmedCount: Number(row.confirmed_count ?? 0),
       needsReviewCount: Number(row.needs_review_count ?? 0),
@@ -563,6 +571,7 @@ export class IdentityRepository {
       const nextHidden = input.isHidden !== undefined ? input.isHidden : before.isHidden
       const nextIgnored =
         input.isIgnoredUnknown !== undefined ? input.isIgnoredUnknown : before.isIgnoredUnknown
+      const nextPinned = input.isPinned !== undefined ? input.isPinned : Boolean(before.isPinned)
 
       this.db
         .prepare(
@@ -570,7 +579,7 @@ export class IdentityRepository {
            SET kind = ?, species = ?, display_name = ?, normalized_name = ?, is_named = ?,
                birth_precision = ?, birth_date_iso = ?, birth_year = ?, birth_window_days = ?,
                death_date_iso = ?, preferred_observation_id = ?, recognition_enabled = ?,
-               is_hidden = ?, is_ignored_unknown = ?, updated_at_ms = ?
+               is_hidden = ?, is_ignored_unknown = ?, is_pinned = ?, updated_at_ms = ?
            WHERE id = ?;`
         )
         .run(
@@ -588,6 +597,7 @@ export class IdentityRepository {
           nextRecEnabled ? 1 : 0,
           nextHidden ? 1 : 0,
           nextIgnored ? 1 : 0,
+          nextPinned ? 1 : 0,
           now,
           input.identityId
         )
@@ -1641,7 +1651,7 @@ export class IdentityRepository {
              SET kind = ?, species = ?, display_name = ?, normalized_name = ?, is_named = ?,
                  birth_precision = ?, birth_date_iso = ?, birth_year = ?, birth_window_days = ?,
                  death_date_iso = ?, preferred_observation_id = ?, recognition_enabled = ?,
-                 is_hidden = ?, is_ignored_unknown = ?, updated_at_ms = ?
+                 is_hidden = ?, is_ignored_unknown = ?, is_pinned = ?, updated_at_ms = ?
              WHERE id = ?;`
           )
           .run(
@@ -1659,6 +1669,7 @@ export class IdentityRepository {
             prev.recognitionEnabled ? 1 : 0,
             prev.isHidden ? 1 : 0,
             prev.isIgnoredUnknown ? 1 : 0,
+            prev.isPinned ? 1 : 0,
             now,
             prev.id
           )
@@ -1689,8 +1700,8 @@ export class IdentityRepository {
                id, kind, species, display_name, normalized_name, is_named,
                birth_precision, birth_date_iso, birth_year, birth_window_days,
                death_date_iso, preferred_observation_id, recognition_enabled,
-               is_hidden, is_ignored_unknown, created_at_ms, updated_at_ms
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`
+               is_hidden, is_ignored_unknown, is_pinned, last_viewed_at_ms, created_at_ms, updated_at_ms
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`
           )
           .run(
             deleted.id,
@@ -1708,6 +1719,8 @@ export class IdentityRepository {
             deleted.recognitionEnabled ? 1 : 0,
             deleted.isHidden ? 1 : 0,
             deleted.isIgnoredUnknown ? 1 : 0,
+            deleted.isPinned ? 1 : 0,
+            deleted.lastViewedAtMs ?? null,
             deleted.createdAtMs ?? now,
             now
           )
@@ -2881,5 +2894,121 @@ export class IdentityRepository {
          WHERE id = ?;`
       )
       .run(status, errorMessage ?? null, completedAt, now, jobId)
+  }
+
+  public hasUndoableAction(): boolean {
+    const row = this.db
+      .prepare('SELECT 1 FROM identity_action_history WHERE undone_at_ms IS NULL LIMIT 1;')
+      .get()
+    return Boolean(row)
+  }
+
+  public markIdentityViewed(identityId: string): void {
+    const trimmed = identityId.trim()
+    if (!trimmed) return
+    const now = Date.now()
+    this.db.prepare('UPDATE identities SET last_viewed_at_ms = ? WHERE id = ?;').run(now, trimmed)
+  }
+
+  public listHomePeopleRow(limit = 16): IdentitySummaryDto[] {
+    const safeLimit = Math.max(1, Math.min(50, Math.floor(limit)))
+    const rows = this.db
+      .prepare(
+        `
+        SELECT sub.*
+        FROM (${this.getIdentitySummarySelectSql()}) sub
+        WHERE sub.is_named = 1
+          AND sub.is_hidden = 0
+          AND sub.is_ignored_unknown = 0
+          AND sub.merged_into_identity_id IS NULL
+        ORDER BY
+          sub.is_pinned DESC,
+          COALESCE(sub.last_viewed_at_ms, 0) DESC,
+          sub.photo_count DESC,
+          sub.id ASC
+        LIMIT ?;
+      `
+      )
+      .all(safeLimit) as unknown as RawIdentityRow[]
+
+    return rows.map((r) => this.mapIdentitySummary(r))
+  }
+
+  public lookupNamedIdentitiesByName(query: string, limit = 12): PeopleLookupMatchDto[] {
+    const normalized = normalizeText(query)
+    if (!normalized) return []
+    const safeLimit = Math.max(1, Math.min(20, Math.floor(limit)))
+    const escaped = normalized.replace(/[\\%_]/g, '\\$&')
+    const prefixPattern = `${escaped}%`
+    const substrPattern = `%${escaped}%`
+
+    const rows = this.db
+      .prepare(
+        `
+        SELECT
+          sub.*,
+          CASE
+            WHEN sub.normalized_name = ? THEN 0
+            WHEN EXISTS (SELECT 1 FROM identity_aliases a WHERE a.identity_id = sub.id AND a.normalized_alias = ?) THEN 1
+            WHEN sub.normalized_name LIKE ? ESCAPE '\\' THEN 2
+            WHEN EXISTS (SELECT 1 FROM identity_aliases a WHERE a.identity_id = sub.id AND a.normalized_alias LIKE ? ESCAPE '\\') THEN 3
+            WHEN sub.normalized_name LIKE ? ESCAPE '\\' THEN 4
+            ELSE 5
+          END AS match_rank,
+          CASE
+            WHEN sub.normalized_name = ? THEN NULL
+            WHEN EXISTS (SELECT 1 FROM identity_aliases a WHERE a.identity_id = sub.id AND a.normalized_alias = ?)
+              THEN (
+                SELECT a.alias FROM identity_aliases a
+                WHERE a.identity_id = sub.id AND a.normalized_alias = ?
+                ORDER BY a.id ASC LIMIT 1
+              )
+            WHEN sub.normalized_name LIKE ? ESCAPE '\\' THEN NULL
+            ELSE (
+              SELECT a.alias FROM identity_aliases a
+              WHERE a.identity_id = sub.id AND a.normalized_alias LIKE ? ESCAPE '\\'
+              ORDER BY
+                CASE WHEN a.normalized_alias LIKE ? ESCAPE '\\' THEN 0 ELSE 1 END,
+                a.id ASC
+              LIMIT 1
+            )
+          END AS matched_alias
+        FROM (${this.getIdentitySummarySelectSql()}) sub
+        WHERE sub.is_named = 1
+          AND sub.is_hidden = 0
+          AND sub.is_ignored_unknown = 0
+          AND sub.merged_into_identity_id IS NULL
+          AND (
+            sub.normalized_name LIKE ? ESCAPE '\\'
+            OR EXISTS (
+              SELECT 1 FROM identity_aliases a
+              WHERE a.identity_id = sub.id AND a.normalized_alias LIKE ? ESCAPE '\\'
+            )
+          )
+        ORDER BY match_rank ASC, sub.is_pinned DESC, sub.photo_count DESC, sub.id ASC
+        LIMIT ?;
+      `
+      )
+      .all(
+        normalized,
+        normalized,
+        prefixPattern,
+        prefixPattern,
+        substrPattern,
+        normalized,
+        normalized,
+        normalized,
+        substrPattern,
+        substrPattern,
+        prefixPattern,
+        substrPattern,
+        substrPattern,
+        safeLimit
+      ) as unknown as Array<RawIdentityRow & { matched_alias: string | null }>
+
+    return rows.map((r) => ({
+      ...this.mapIdentitySummary(r),
+      matchedAlias: r.matched_alias ?? null
+    }))
   }
 }

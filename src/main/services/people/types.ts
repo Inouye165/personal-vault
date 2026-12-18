@@ -11,6 +11,7 @@ import type {
   IdentitySummaryDto,
   NormalizedBbox,
   PeopleListIdentitiesResponse,
+  PeopleLookupMatchDto,
   PeopleReviewQueueItem
 } from '../../../shared/validation/people-ipc-schemas'
 
@@ -27,6 +28,7 @@ export type {
   IdentitySummaryDto,
   NormalizedBbox,
   PeopleListIdentitiesResponse,
+  PeopleLookupMatchDto,
   PeopleReviewQueueItem
 }
 
@@ -56,6 +58,7 @@ export interface UpdateIdentityInput {
   readonly recognitionEnabled?: boolean
   readonly isHidden?: boolean
   readonly isIgnoredUnknown?: boolean
+  readonly isPinned?: boolean
 }
 
 export interface InlineNewIdentityInput {

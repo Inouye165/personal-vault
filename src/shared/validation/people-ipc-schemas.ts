@@ -80,6 +80,8 @@ export const IdentitySummaryDtoSchema = z.object({
   recognitionEnabled: z.boolean(),
   isHidden: z.boolean(),
   isIgnoredUnknown: z.boolean(),
+  isPinned: z.boolean().optional(),
+  lastViewedAtMs: z.number().int().nonnegative().nullable().optional(),
   photoCount: z.number().int().nonnegative(),
   confirmedCount: z.number().int().nonnegative(),
   needsReviewCount: z.number().int().nonnegative(),
@@ -160,7 +162,8 @@ export const PeopleListIdentitiesResponseSchema = z.object({
     pets: z.number().int().nonnegative(),
     unnamed: z.number().int().nonnegative(),
     needsReview: z.number().int().nonnegative()
-  })
+  }),
+  canUndo: z.boolean().optional()
 })
 export type PeopleListIdentitiesResponse = z.infer<typeof PeopleListIdentitiesResponseSchema>
 
@@ -211,7 +214,8 @@ export const PeopleUpdateIdentityRequestSchema = z.object({
   preferredObservationId: z.string().min(1).max(128).nullable().optional(),
   recognitionEnabled: z.boolean().optional(),
   isHidden: z.boolean().optional(),
-  isIgnoredUnknown: z.boolean().optional()
+  isIgnoredUnknown: z.boolean().optional(),
+  isPinned: z.boolean().optional()
 })
 export type PeopleUpdateIdentityRequest = z.infer<typeof PeopleUpdateIdentityRequestSchema>
 
@@ -313,6 +317,7 @@ export const PeopleActionResponseSchema = z.object({
   observation: IdentityObservationDtoSchema.nullable().optional(),
   updatedSuggestionsCount: z.number().int().nonnegative().optional(),
   summary: z.string().optional(),
+  canUndo: z.boolean().optional(),
   error: z.string().optional()
 })
 export type PeopleActionResponse = z.infer<typeof PeopleActionResponseSchema>
@@ -320,9 +325,26 @@ export type PeopleActionResponse = z.infer<typeof PeopleActionResponseSchema>
 export const PeopleUndoResponseSchema = z.object({
   undone: z.boolean(),
   summary: z.string().nullable(),
+  canUndo: z.boolean().optional(),
   error: z.string().optional()
 })
 export type PeopleUndoResponse = z.infer<typeof PeopleUndoResponseSchema>
+
+export const PeopleLookupByNameRequestSchema = z.object({
+  query: z.string().trim().min(1).max(120),
+  limit: z.number().int().min(1).max(20).optional()
+})
+export type PeopleLookupByNameRequest = z.infer<typeof PeopleLookupByNameRequestSchema>
+
+export const PeopleLookupMatchDtoSchema = IdentitySummaryDtoSchema.extend({
+  matchedAlias: z.string().nullable()
+})
+export type PeopleLookupMatchDto = z.infer<typeof PeopleLookupMatchDtoSchema>
+
+export const PeopleLookupByNameResponseSchema = z.object({
+  items: z.array(PeopleLookupMatchDtoSchema)
+})
+export type PeopleLookupByNameResponse = z.infer<typeof PeopleLookupByNameResponseSchema>
 
 export const PeopleGetReviewQueueRequestSchema = z.object({
   identityId: z.string().min(1).max(128).optional(),

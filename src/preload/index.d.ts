@@ -3,6 +3,16 @@ import type {
   UpdateStateDto
 } from '../shared/validation/update-ipc-schemas.js'
 import type {
+  HomeActionSuccessResponse,
+  HomeDismissMemoryRequest,
+  HomeGetMemoryPhotosRequest,
+  HomeGetMemoryPhotosResponse,
+  HomeOverviewRequest,
+  HomeOverviewResponse,
+  HomeSecondaryRequest,
+  HomeSecondaryResponse
+} from '../shared/validation/home-ipc-schemas.js'
+import type {
   BackupConfigureDestinationRequest,
   BackupDestinationRecordDto,
   BackupGoogleDriveAuthStatusDto,
@@ -97,10 +107,14 @@ import type {
   SetPhotoAnnotationResponse,
   GetPhotoAnnotationRequest,
   GetPhotoAnnotationResponse,
+  SetPhotoFavoriteRequest,
+  SetPhotoFavoriteResponse,
   CreateCollectionRequest,
   CreateCollectionResponse,
   RenameCollectionRequest,
   RenameCollectionResponse,
+  DeleteCollectionRequest,
+  DeleteCollectionResponse,
   ListCollectionsRequest,
   ListCollectionsResponse,
   AddCollectionMemberRequest,
@@ -246,9 +260,11 @@ export interface VaultApi extends PeopleApi {
   onThumbnailPrepProgress: (callback: (progress: ThumbnailPrepProgress) => void) => () => void
   setPhotoAnnotation: (request: SetPhotoAnnotationRequest) => Promise<SetPhotoAnnotationResponse>
   getPhotoAnnotation: (request: GetPhotoAnnotationRequest) => Promise<GetPhotoAnnotationResponse>
+  setPhotoFavorite: (request: SetPhotoFavoriteRequest) => Promise<SetPhotoFavoriteResponse>
   listCollections: (request?: ListCollectionsRequest) => Promise<ListCollectionsResponse>
   createCollection: (request: CreateCollectionRequest) => Promise<CreateCollectionResponse>
   renameCollection: (request: RenameCollectionRequest) => Promise<RenameCollectionResponse>
+  deleteCollection: (request: DeleteCollectionRequest) => Promise<DeleteCollectionResponse>
   addCollectionMember: (request: AddCollectionMemberRequest) => Promise<AddCollectionMemberResponse>
   removeCollectionMember: (
     request: RemoveCollectionMemberRequest
@@ -466,6 +482,11 @@ export interface VaultApi extends PeopleApi {
   deferUpdate: () => Promise<UpdateActionResponseDto>
   dismissUpdateError: () => Promise<UpdateActionResponseDto>
   onUpdateState: (listener: (state: UpdateStateDto) => void) => () => void
+  homeGetOverview: (request?: HomeOverviewRequest) => Promise<HomeOverviewResponse>
+  homeGetSecondary: (request?: HomeSecondaryRequest) => Promise<HomeSecondaryResponse>
+  homeGetMemoryPhotos: (request: HomeGetMemoryPhotosRequest) => Promise<HomeGetMemoryPhotosResponse>
+  homeDismissMemory: (request: HomeDismissMemoryRequest) => Promise<HomeActionSuccessResponse>
+  homeRestoreMemories: () => Promise<HomeActionSuccessResponse>
 }
 
 declare global {

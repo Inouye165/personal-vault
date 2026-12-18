@@ -39,9 +39,11 @@ export const IPC_CHANNELS = {
   THUMBNAILS_PREP_PROGRESS_EVENT: 'thumbnails:prep-progress-event',
   PHOTOS_SET_ANNOTATION: 'photos:set-annotation',
   PHOTOS_GET_ANNOTATION: 'photos:get-annotation',
+  PHOTOS_SET_FAVORITE: 'photos:set-favorite',
   COLLECTIONS_LIST: 'collections:list',
   COLLECTIONS_CREATE: 'collections:create',
   COLLECTIONS_RENAME: 'collections:rename',
+  COLLECTIONS_DELETE: 'collections:delete',
   COLLECTIONS_ADD_MEMBER: 'collections:add-member',
   COLLECTIONS_REMOVE_MEMBER: 'collections:remove-member',
   COLLECTIONS_GET_MEMBERSHIPS_FOR_PHOTO: 'collections:get-memberships-for-photo',
@@ -179,6 +181,8 @@ export const IPC_CHANNELS = {
   BACKUP_PROGRESS_EVENT: 'backup:progress-event',
   UPDATE_GET_STATE: 'update:get-state',
   PEOPLE_LIST_IDENTITIES: 'people:list-identities',
+  PEOPLE_LOOKUP_BY_NAME: 'people:lookup-by-name',
+  PEOPLE_MARK_VIEWED: 'people:mark-viewed',
   PEOPLE_GET_IDENTITY_DETAIL: 'people:get-identity-detail',
   PEOPLE_CREATE_IDENTITY: 'people:create-identity',
   PEOPLE_UPDATE_IDENTITY: 'people:update-identity',
@@ -212,7 +216,12 @@ export const IPC_CHANNELS = {
   UPDATE_INSTALL_NOW: 'update:install-now',
   UPDATE_DEFER: 'update:defer',
   UPDATE_DISMISS_ERROR: 'update:dismiss-error',
-  UPDATE_STATE_EVENT: 'update:state-event'
+  UPDATE_STATE_EVENT: 'update:state-event',
+  HOME_GET_OVERVIEW: 'home:get-overview',
+  HOME_GET_SECONDARY: 'home:get-secondary',
+  HOME_DISMISS_MEMORY: 'home:dismiss-memory',
+  HOME_RESTORE_MEMORIES: 'home:restore-memories',
+  HOME_GET_MEMORY_PHOTOS: 'home:get-memory-photos'
 } as const
 
 export type IpcChannel = (typeof IPC_CHANNELS)[keyof typeof IPC_CHANNELS]

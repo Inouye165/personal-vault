@@ -10,7 +10,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { MigrationError, UnsupportedSchemaVersionError } from './errors'
 
-export const CURRENT_SCHEMA_VERSION = 25
+export const CURRENT_SCHEMA_VERSION = 26
 
 export interface Migration {
   readonly version: number
@@ -2166,6 +2166,45 @@ export const MIGRATIONS: readonly Migration[] = [
         CREATE INDEX IF NOT EXISTS idx_id_action_history_created
           ON identity_action_history(created_at_ms DESC);
       `)
+    }
+  },
+  {
+    version: 26,
+    name: 'home_favorites_pinned_identities_and_memories',
+    up: (db: DatabaseSync) => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS photo_favorites (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          file_location_id INTEGER NOT NULL REFERENCES file_locations(id) ON DELETE CASCADE,
+          discovery_observation_id INTEGER NOT NULL REFERENCES discovery_observations(id) ON DELETE CASCADE,
+          content_sha256 TEXT CHECK (content_sha256 IS NULL OR length(content_sha256) = 64),
+          is_favorite INTEGER NOT NULL DEFAULT 0 CHECK (is_favorite IN (0, 1)),
+          is_current INTEGER NOT NULL DEFAULT 1 CHECK (is_current IN (0, 1)),
+          favorited_at_ms INTEGER,
+          updated_at_ms INTEGER NOT NULL
+        );
+
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_photo_favorites_unique_current
+          ON photo_favorites(file_location_id) WHERE is_current = 1;
+
+        CREATE INDEX IF NOT EXISTS idx_photo_favorites_active_time
+          ON photo_favorites(is_current, is_favorite, favorited_at_ms DESC, file_location_id ASC);
+
+        CREATE TABLE IF NOT EXISTS home_dismissed_memories (
+          memory_key TEXT PRIMARY KEY NOT NULL,
+          dismissed_at_ms INTEGER NOT NULL
+        );
+      `)
+
+      const identityCols = getTableColumns(db, 'identities')
+      if (!identityCols.includes('is_pinned')) {
+        db.exec(
+          'ALTER TABLE identities ADD COLUMN is_pinned INTEGER NOT NULL DEFAULT 0 CHECK (is_pinned IN (0, 1));'
+        )
+      }
+      if (!identityCols.includes('last_viewed_at_ms')) {
+        db.exec('ALTER TABLE identities ADD COLUMN last_viewed_at_ms INTEGER;')
+      }
     }
   }
 ]

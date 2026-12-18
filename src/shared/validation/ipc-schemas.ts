@@ -475,6 +475,7 @@ export const PhotoItemSchema = z.object({
   activeHashVerifiedAtMs: z.number().nullable(),
   rating: z.number().int().min(1).max(5).nullable().default(null),
   flag: z.enum(['none', 'pick', 'reject']).default('none'),
+  isFavorite: z.boolean().optional(),
   annotationVersion: z.number().int().nonnegative().default(0)
 })
 export type PhotoItem = z.infer<typeof PhotoItemSchema>
@@ -542,7 +543,9 @@ export const GetPhotosPageRequestSchema = z
     fileTypeBasis: PhotoFileTypeBasisSchema.default('detected_format'),
     fileTypeValue: z.string().max(32).nullable().default(null),
     onlyUnknownDetectedFormat: z.boolean().default(false),
-    filenameQuery: z.string().max(200).optional()
+    filenameQuery: z.string().max(200).optional(),
+    onlyFavorites: z.boolean().optional(),
+    orderBy: z.enum(['id_asc', 'favorited_desc', 'added_desc', 'capture_desc']).optional()
   })
   .strict()
 export type GetPhotosPageRequest = z.input<typeof GetPhotosPageRequestSchema>
@@ -895,6 +898,7 @@ export const CollectionItemSchema = z.object({
   createdAtMs: z.number().int().positive(),
   updatedAtMs: z.number().int().positive(),
   photoCount: z.number().int().nonnegative().optional(),
+  coverPhotoId: z.number().int().positive().nullable().optional(),
   persistencePending: z.boolean().optional(),
   persistenceError: z.string().optional()
 })
@@ -924,6 +928,35 @@ export const RenameCollectionResponseSchema = z.object({
   persistenceError: z.string().optional()
 })
 export type RenameCollectionResponse = z.infer<typeof RenameCollectionResponseSchema>
+
+export const DeleteCollectionRequestSchema = z.object({
+  collectionId: z.number().int().positive()
+})
+export type DeleteCollectionRequest = z.infer<typeof DeleteCollectionRequestSchema>
+
+export const DeleteCollectionResponseSchema = z.object({
+  success: z.boolean(),
+  collectionId: z.number().int().positive(),
+  persistencePending: z.boolean().optional(),
+  persistenceError: z.string().optional()
+})
+export type DeleteCollectionResponse = z.infer<typeof DeleteCollectionResponseSchema>
+
+export const SetPhotoFavoriteRequestSchema = z.object({
+  fileLocationId: z.number().int().positive(),
+  isFavorite: z.boolean()
+})
+export type SetPhotoFavoriteRequest = z.infer<typeof SetPhotoFavoriteRequestSchema>
+
+export const SetPhotoFavoriteResponseSchema = z.object({
+  success: z.boolean(),
+  fileLocationId: z.number().int().positive(),
+  isFavorite: z.boolean(),
+  favoritedAtMs: z.number().int().nonnegative().nullable(),
+  persistencePending: z.boolean().optional(),
+  persistenceError: z.string().optional()
+})
+export type SetPhotoFavoriteResponse = z.infer<typeof SetPhotoFavoriteResponseSchema>
 
 export const ReconcileJournalResponseSchema = z.object({
   success: z.boolean(),
@@ -1128,6 +1161,34 @@ export const AnnotationJournalEntrySchema = z.discriminatedUnion('kind', [
       .array(z.enum(['personal', 'software_project', 'application_system']))
       .nullable(),
     clutterOverride: z.enum(['inherit', 'force_keep', 'force_clutter'])
+  }),
+  z.object({
+    formatVersion: z.number().int().positive().default(CURRENT_JOURNAL_FORMAT_VERSION),
+    entrySeq: z.number().int().positive(),
+    entryTimestampMs: z.number().int().positive(),
+    opId: z.string().min(1),
+    kind: z.literal('photo_favorite'),
+    locationId: z.number().int().positive(),
+    normalizedPath: z.string().min(1),
+    originalPath: z.string().min(1),
+    byteSize: z.number().int().nonnegative(),
+    filesystemMtimeMs: z.number().nullable(),
+    activeHash: z
+      .string()
+      .regex(/^[a-f0-9]{64}$/i)
+      .nullable(),
+    discoveryObservationId: z.number().int().positive(),
+    isFavorite: z.boolean(),
+    favoritedAtMs: z.number().int().nonnegative().nullable()
+  }),
+  z.object({
+    formatVersion: z.number().int().positive().default(CURRENT_JOURNAL_FORMAT_VERSION),
+    entrySeq: z.number().int().positive(),
+    entryTimestampMs: z.number().int().positive(),
+    opId: z.string().min(1),
+    kind: z.literal('collection_deleted'),
+    collectionId: z.number().int().positive(),
+    name: z.string().min(1).max(80)
   })
 ])
 export type AnnotationJournalEntry = z.infer<typeof AnnotationJournalEntrySchema>

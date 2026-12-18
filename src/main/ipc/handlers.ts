@@ -88,10 +88,14 @@ import {
   SetPhotoAnnotationResponseSchema,
   GetPhotoAnnotationRequestSchema,
   GetPhotoAnnotationResponseSchema,
+  SetPhotoFavoriteRequestSchema,
+  SetPhotoFavoriteResponseSchema,
   CreateCollectionRequestSchema,
   CreateCollectionResponseSchema,
   RenameCollectionRequestSchema,
   RenameCollectionResponseSchema,
+  DeleteCollectionRequestSchema,
+  DeleteCollectionResponseSchema,
   ListCollectionsRequestSchema,
   ListCollectionsResponseSchema,
   AddCollectionMemberRequestSchema,
@@ -103,8 +107,10 @@ import {
   ReconcileJournalResponseSchema,
   type SetPhotoAnnotationResponse,
   type GetPhotoAnnotationResponse,
+  type SetPhotoFavoriteResponse,
   type CreateCollectionResponse,
   type RenameCollectionResponse,
+  type DeleteCollectionResponse,
   type ListCollectionsResponse,
   type AddCollectionMemberResponse,
   type RemoveCollectionMemberResponse,
@@ -223,6 +229,8 @@ import {
   type PeopleModelManagerLike,
   type PeopleRecognitionCoordinatorLike
 } from './people-handlers'
+import { registerHomeIpcHandlers } from './home-handlers'
+import { HomeService } from '../services/home/home-service'
 import type { PortraitCropService } from '../services/people/portrait-cache'
 import type { TestModeConfig } from '../test-mode'
 
@@ -951,7 +959,9 @@ export function registerIpcHandlers({
       category: 'photo' as const,
       ratingFilter: parsed.data.ratingFilter,
       flagFilter: parsed.data.flagFilter,
+      onlyFavorites: parsed.data.onlyFavorites,
       collectionId: parsed.data.collectionId,
+      orderBy: parsed.data.orderBy,
       parserRecipeVersion: activeRecipe,
       captureDateFrom: parsed.data.captureDateFrom,
       captureDateTo: parsed.data.captureDateTo,
@@ -1556,6 +1566,43 @@ export function registerIpcHandlers({
     const validated = validatePayload(RenameCollectionResponseSchema, res)
     if (!validated.success) {
       throw new Error(`Invalid outgoing RenameCollectionResponse in main: ${validated.error}`)
+    }
+    return validated.data
+  })
+
+  handle(IPC_CHANNELS.PHOTOS_SET_FAVORITE, (raw: unknown): SetPhotoFavoriteResponse => {
+    const parsed = validatePayload(SetPhotoFavoriteRequestSchema, raw)
+    if (!parsed.success) {
+      throw new Error(`Invalid incoming SetPhotoFavoriteRequest in main: ${parsed.error}`)
+    }
+    if (!catalog) {
+      throw new Error('Catalog unavailable')
+    }
+    const fav = catalog.setPhotoFavorite({
+      fileLocationId: parsed.data.fileLocationId,
+      isFavorite: parsed.data.isFavorite
+    })
+    const validated = validatePayload(SetPhotoFavoriteResponseSchema, fav)
+    if (!validated.success) {
+      throw new Error(`Invalid outgoing SetPhotoFavoriteResponse in main: ${validated.error}`)
+    }
+    return validated.data
+  })
+
+  handle(IPC_CHANNELS.COLLECTIONS_DELETE, (raw: unknown): DeleteCollectionResponse => {
+    const parsed = validatePayload(DeleteCollectionRequestSchema, raw)
+    if (!parsed.success) {
+      throw new Error(`Invalid incoming DeleteCollectionRequest in main: ${parsed.error}`)
+    }
+    if (!catalog) {
+      throw new Error('Catalog unavailable')
+    }
+    const delRes = catalog.deleteCollection({
+      collectionId: parsed.data.collectionId
+    })
+    const validated = validatePayload(DeleteCollectionResponseSchema, delRes)
+    if (!validated.success) {
+      throw new Error(`Invalid outgoing DeleteCollectionResponse in main: ${validated.error}`)
     }
     return validated.data
   })
@@ -2646,5 +2693,37 @@ export function registerIpcHandlers({
         return chosen
       }),
     getMainWindow
+  })
+
+  const getHomeService = (): HomeService | null => {
+    if (!catalog || catalog.isClosed()) return null
+    return new HomeService({
+      catalog,
+      isPeopleModelReady: () => {
+        const st = peopleModelManager?.getStatus() as
+          { humanReady?: boolean; petReady?: boolean } | undefined
+        return Boolean(st?.humanReady || st?.petReady)
+      },
+      isPeopleRecognitionEnabled: () => {
+        if (catalog.isClosed()) return false
+        const row = catalog
+          .getRawDb()
+          .prepare(
+            `SELECT 1 WHERE EXISTS (SELECT 1 FROM identity_index_jobs LIMIT 1)
+             OR EXISTS (SELECT 1 FROM identity_observations LIMIT 1);`
+          )
+          .get()
+        return Boolean(row)
+      },
+      isSearchModelReady: () => {
+        const st = semanticModelManager?.getStatus() as { state?: string } | undefined
+        return st?.state === 'ready'
+      }
+    })
+  }
+
+  registerHomeIpcHandlers({
+    handle,
+    getHomeService
   })
 }

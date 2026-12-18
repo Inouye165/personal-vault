@@ -224,7 +224,16 @@ describe('preload bridge', () => {
         'deferUpdate',
         'dismissUpdateError',
         'onUpdateState',
+        'homeGetOverview',
+        'homeGetSecondary',
+        'homeGetMemoryPhotos',
+        'homeDismissMemory',
+        'homeRestoreMemories',
+        'setPhotoFavorite',
+        'deleteCollection',
         'listIdentities',
+        'lookupNamedIdentities',
+        'markIdentityViewed',
         'getIdentityDetail',
         'createIdentity',
         'updateIdentity',
@@ -369,7 +378,7 @@ describe('preload bridge', () => {
     const api = await loadApi()
     await expect(
       api.setTab!(
-        'settings' as unknown as import('../../src/shared/validation/ipc-schemas.js').NavigationTab
+        'unknown-tab' as unknown as import('../../src/shared/validation/ipc-schemas.js').NavigationTab
       )
     ).rejects.toThrow(/invalid/i)
     expect(electron.invoke).not.toHaveBeenCalled()

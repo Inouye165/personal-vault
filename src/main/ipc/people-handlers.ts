@@ -20,6 +20,8 @@ import {
   PeopleIdentityIdRequestSchema,
   PeopleListIdentitiesRequestSchema,
   PeopleListIdentitiesResponseSchema,
+  PeopleLookupByNameRequestSchema,
+  PeopleLookupByNameResponseSchema,
   PeopleMergeIdentitiesRequestSchema,
   PeopleModelStatusSchema,
   PeopleRecognitionProgressSchema,
@@ -119,8 +121,44 @@ export function registerPeopleIpcHandlers(deps: RegisterPeopleIpcDeps): void {
         counts: { everyone: 0, people: 0, pets: 0, unnamed: 0, needsReview: 0 }
       })
     }
-    const res = catalog.getPeopleRepository().listIdentities(parsed.data)
-    return validateOut(PeopleListIdentitiesResponseSchema, res)
+    const repo = catalog.getPeopleRepository()
+    const res = repo.listIdentities(parsed.data)
+    return validateOut(PeopleListIdentitiesResponseSchema, {
+      ...res,
+      canUndo: repo.hasUndoableAction()
+    })
+  })
+
+  handle(IPC_CHANNELS.PEOPLE_LOOKUP_BY_NAME, (rawReq?: unknown) => {
+    const parsed = validatePayload(PeopleLookupByNameRequestSchema, rawReq)
+    if (!parsed.success) throw new Error(parsed.error)
+    const catalog = deps.getCatalog()
+    if (!catalog) {
+      return validateOut(PeopleLookupByNameResponseSchema, { items: [] })
+    }
+    const items = catalog
+      .getPeopleRepository()
+      .lookupNamedIdentitiesByName(parsed.data.query, parsed.data.limit)
+    return validateOut(PeopleLookupByNameResponseSchema, { items })
+  })
+
+  handle(IPC_CHANNELS.PEOPLE_MARK_VIEWED, (rawReq?: unknown) => {
+    const parsed = validatePayload(PeopleIdentityIdRequestSchema, rawReq)
+    if (!parsed.success) throw new Error(parsed.error)
+    const catalog = deps.getCatalog()
+    if (!catalog) {
+      return validateOut(PeopleActionResponseSchema, {
+        success: false,
+        canUndo: false,
+        error: 'Catalog is unavailable.'
+      })
+    }
+    const repo = catalog.getPeopleRepository()
+    repo.markIdentityViewed(parsed.data.identityId)
+    return validateOut(PeopleActionResponseSchema, {
+      success: true,
+      canUndo: repo.hasUndoableAction()
+    })
   })
 
   handle(IPC_CHANNELS.PEOPLE_GET_IDENTITY_DETAIL, (rawReq?: unknown) => {
@@ -144,11 +182,13 @@ export function registerPeopleIpcHandlers(deps: RegisterPeopleIpcDeps): void {
         error: 'Catalog is unavailable.'
       })
     }
-    const identity = catalog.getPeopleRepository().createIdentity(parsed.data)
+    const repo = catalog.getPeopleRepository()
+    const identity = repo.createIdentity(parsed.data)
     return validateOut(PeopleActionResponseSchema, {
       success: true,
       identity,
-      summary: `Created ${identity.displayName || 'profile'}`
+      summary: `Created ${identity.displayName || 'profile'}`,
+      canUndo: repo.hasUndoableAction()
     })
   })
 
@@ -190,7 +230,8 @@ export function registerPeopleIpcHandlers(deps: RegisterPeopleIpcDeps): void {
       success: true,
       identity,
       updatedSuggestionsCount,
-      summary
+      summary,
+      canUndo: repo.hasUndoableAction()
     })
   })
 
@@ -204,8 +245,13 @@ export function registerPeopleIpcHandlers(deps: RegisterPeopleIpcDeps): void {
         error: 'Catalog is unavailable.'
       })
     }
-    const identity = catalog.getPeopleRepository().addRelationship(parsed.data)
-    return validateOut(PeopleActionResponseSchema, { success: true, identity })
+    const repo = catalog.getPeopleRepository()
+    const identity = repo.addRelationship(parsed.data)
+    return validateOut(PeopleActionResponseSchema, {
+      success: true,
+      identity,
+      canUndo: repo.hasUndoableAction()
+    })
   })
 
   handle(IPC_CHANNELS.PEOPLE_REMOVE_RELATIONSHIP, (rawReq?: unknown) => {
@@ -218,8 +264,12 @@ export function registerPeopleIpcHandlers(deps: RegisterPeopleIpcDeps): void {
         error: 'Catalog is unavailable.'
       })
     }
-    catalog.getPeopleRepository().removeRelationship(parsed.data.relationshipId)
-    return validateOut(PeopleActionResponseSchema, { success: true })
+    const repo = catalog.getPeopleRepository()
+    repo.removeRelationship(parsed.data.relationshipId)
+    return validateOut(PeopleActionResponseSchema, {
+      success: true,
+      canUndo: repo.hasUndoableAction()
+    })
   })
 
   handle(IPC_CHANNELS.PEOPLE_GET_IDENTITY_PHOTOS, (rawReq?: unknown) => {
@@ -290,7 +340,8 @@ export function registerPeopleIpcHandlers(deps: RegisterPeopleIpcDeps): void {
       success: true,
       observation,
       identity: createdIdentity,
-      updatedSuggestionsCount
+      updatedSuggestionsCount,
+      canUndo: repo.hasUndoableAction()
     })
   })
 
@@ -325,7 +376,8 @@ export function registerPeopleIpcHandlers(deps: RegisterPeopleIpcDeps): void {
       success: true,
       observation,
       identity: createdIdentity,
-      updatedSuggestionsCount
+      updatedSuggestionsCount,
+      canUndo: repo.hasUndoableAction()
     })
   })
 
@@ -339,13 +391,15 @@ export function registerPeopleIpcHandlers(deps: RegisterPeopleIpcDeps): void {
         error: 'Catalog is unavailable.'
       })
     }
-    const confirmed = catalog.getPeopleRepository().bulkConfirmObservations(parsed.data)
+    const repo = catalog.getPeopleRepository()
+    const confirmed = repo.bulkConfirmObservations(parsed.data)
     const coordinator = deps.getRecognitionCoordinator?.()
     const updatedSuggestionsCount = coordinator ? coordinator.recomputeSuggestions() : 0
     return validateOut(PeopleActionResponseSchema, {
       success: true,
       updatedSuggestionsCount,
-      summary: `Confirmed ${confirmed} photo(s)`
+      summary: `Confirmed ${confirmed} photo(s)`,
+      canUndo: repo.hasUndoableAction()
     })
   })
 
@@ -359,13 +413,15 @@ export function registerPeopleIpcHandlers(deps: RegisterPeopleIpcDeps): void {
         error: 'Catalog is unavailable.'
       })
     }
-    const identity = catalog.getPeopleRepository().mergeIdentities(parsed.data)
+    const repo = catalog.getPeopleRepository()
+    const identity = repo.mergeIdentities(parsed.data)
     const coordinator = deps.getRecognitionCoordinator?.()
     const updatedSuggestionsCount = coordinator ? coordinator.recomputeSuggestions() : 0
     return validateOut(PeopleActionResponseSchema, {
       success: true,
       identity,
-      updatedSuggestionsCount
+      updatedSuggestionsCount,
+      canUndo: repo.hasUndoableAction()
     })
   })
 
@@ -379,13 +435,15 @@ export function registerPeopleIpcHandlers(deps: RegisterPeopleIpcDeps): void {
         error: 'Catalog is unavailable.'
       })
     }
-    const res = catalog.getPeopleRepository().splitObservationsToNewIdentity(parsed.data)
+    const repo = catalog.getPeopleRepository()
+    const res = repo.splitObservationsToNewIdentity(parsed.data)
     const coordinator = deps.getRecognitionCoordinator?.()
     const updatedSuggestionsCount = coordinator ? coordinator.recomputeSuggestions() : 0
     return validateOut(PeopleActionResponseSchema, {
       success: true,
       identity: res.newIdentity,
-      updatedSuggestionsCount
+      updatedSuggestionsCount,
+      canUndo: repo.hasUndoableAction()
     })
   })
 
@@ -399,12 +457,14 @@ export function registerPeopleIpcHandlers(deps: RegisterPeopleIpcDeps): void {
         error: 'Catalog is unavailable.'
       })
     }
-    catalog.getPeopleRepository().deleteIdentity(parsed.data.identityId)
+    const repo = catalog.getPeopleRepository()
+    repo.deleteIdentity(parsed.data.identityId)
     const coordinator = deps.getRecognitionCoordinator?.()
     const updatedSuggestionsCount = coordinator ? coordinator.recomputeSuggestions() : 0
     return validateOut(PeopleActionResponseSchema, {
       success: true,
-      updatedSuggestionsCount
+      updatedSuggestionsCount,
+      canUndo: repo.hasUndoableAction()
     })
   })
 
@@ -414,14 +474,19 @@ export function registerPeopleIpcHandlers(deps: RegisterPeopleIpcDeps): void {
       return validateOut(PeopleUndoResponseSchema, {
         undone: false,
         summary: null,
+        canUndo: false,
         error: 'Catalog is unavailable.'
       })
     }
-    const res = catalog.getPeopleRepository().undoLastAction()
+    const repo = catalog.getPeopleRepository()
+    const res = repo.undoLastAction()
     if (res.undone) {
       deps.getRecognitionCoordinator?.()?.recomputeSuggestions()
     }
-    return validateOut(PeopleUndoResponseSchema, res)
+    return validateOut(PeopleUndoResponseSchema, {
+      ...res,
+      canUndo: repo.hasUndoableAction()
+    })
   })
 
   handle(IPC_CHANNELS.PEOPLE_GET_REVIEW_QUEUE, (rawReq?: unknown) => {
@@ -445,11 +510,13 @@ export function registerPeopleIpcHandlers(deps: RegisterPeopleIpcDeps): void {
         error: 'Catalog is unavailable.'
       })
     }
-    catalog.getPeopleRepository().setPhotoUserDateAnnotation(parsed.data)
+    const repo = catalog.getPeopleRepository()
+    repo.setPhotoUserDateAnnotation(parsed.data)
     const updatedSuggestionsCount = deps.getRecognitionCoordinator?.()?.recomputeSuggestions() ?? 0
     return validateOut(PeopleActionResponseSchema, {
       success: true,
-      updatedSuggestionsCount
+      updatedSuggestionsCount,
+      canUndo: repo.hasUndoableAction()
     })
   })
 

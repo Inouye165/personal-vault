@@ -67,6 +67,10 @@ export function buildPhotoFilterClauses(options: QueryFileLocationsOptions): Pho
     params.push(options.excludeFileLocationId)
   }
 
+  if (options.onlyFavorites) {
+    conditions.push('pf.is_favorite = 1 AND pf.is_current = 1')
+  }
+
   if (options.ratingFilter && options.ratingFilter !== 'all') {
     if (options.ratingFilter === 'unrated') {
       conditions.push('(a.rating IS NULL OR a.id IS NULL)')

@@ -97,6 +97,9 @@ import type {
   CatalogCollectionMembershipRecord,
   SetPhotoAnnotationInput,
   CatalogPhotoAnnotationRecord,
+  SetPhotoFavoriteInput,
+  SetPhotoFavoriteResult,
+  DeleteCollectionResult,
   PhotoPerceptualHashRecord,
   SavePhotoPerceptualHashInput,
   SimilarityDecisionRecord,
@@ -173,6 +176,7 @@ interface RawFileRow {
   active_hash_verified_at_ms: number | null
   annotation_rating?: number | null
   annotation_flag?: 'none' | 'pick' | 'reject' | null
+  is_favorite?: number | null
   annotation_version?: number | null
 }
 
@@ -1256,11 +1260,19 @@ export class CatalogDatabase {
         d.byte_size, d.filesystem_birthtime_ms, d.filesystem_mtime_ms, d.inferred_capture_time_ms,
         d.observed_at_ms as first_discovered_at_ms, d.last_seen_at_ms,
         h.sha256 as active_hash,
-        h.hashed_at_ms as active_hash_verified_at_ms
+        h.hashed_at_ms as active_hash_verified_at_ms,
+        a.rating as annotation_rating,
+        a.flag as annotation_flag,
+        COALESCE(pf.is_favorite, 0) as is_favorite,
+        a.version as annotation_version
       FROM file_locations f
       JOIN discovery_observations d ON d.file_location_id = f.id AND d.is_current = 1
       LEFT JOIN hash_observations h ON h.discovery_observation_id = d.id AND h.is_active = 1
       LEFT JOIN video_media_metadata vm ON vm.file_location_id = f.id
+      LEFT JOIN photo_annotations a ON a.file_location_id = f.id AND a.is_current = 1
+        AND (a.discovery_observation_id = d.id OR (a.content_sha256 IS NOT NULL AND h.sha256 IS NOT NULL AND a.content_sha256 = h.sha256))
+      LEFT JOIN photo_favorites pf ON pf.file_location_id = f.id AND pf.is_current = 1
+        AND (pf.discovery_observation_id = d.id OR (pf.content_sha256 IS NOT NULL AND h.sha256 IS NOT NULL AND pf.content_sha256 = h.sha256))
       WHERE f.original_path = ?;
     `)
     const row = stmt.get(filePath) as unknown as RawFileRow | undefined
@@ -1290,6 +1302,7 @@ export class CatalogDatabase {
         h.hashed_at_ms as active_hash_verified_at_ms,
         a.rating as annotation_rating,
         a.flag as annotation_flag,
+        COALESCE(pf.is_favorite, 0) as is_favorite,
         a.version as annotation_version
       FROM file_locations f
       JOIN discovery_observations d ON d.file_location_id = f.id AND d.is_current = 1
@@ -1297,6 +1310,8 @@ export class CatalogDatabase {
       LEFT JOIN video_media_metadata vm ON vm.file_location_id = f.id
       LEFT JOIN photo_annotations a ON a.file_location_id = f.id AND a.is_current = 1
         AND (a.discovery_observation_id = d.id OR (a.content_sha256 IS NOT NULL AND h.sha256 IS NOT NULL AND a.content_sha256 = h.sha256))
+      LEFT JOIN photo_favorites pf ON pf.file_location_id = f.id AND pf.is_current = 1
+        AND (pf.discovery_observation_id = d.id OR (pf.content_sha256 IS NOT NULL AND h.sha256 IS NOT NULL AND pf.content_sha256 = h.sha256))
       WHERE f.id = ?;
     `)
     const row = stmt.get(id) as unknown as RawFileRow | undefined
@@ -1387,6 +1402,27 @@ export class CatalogDatabase {
     const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : ''
     const allFilterParams = [...joinParams, ...params]
 
+    const orderClause =
+      options.orderBy === 'favorited_desc'
+        ? 'ORDER BY COALESCE(pf.favorited_at_ms, 0) DESC, f.id DESC'
+        : options.orderBy === 'added_desc'
+          ? 'ORDER BY d.observed_at_ms DESC, f.id DESC'
+          : options.orderBy === 'capture_desc'
+            ? "ORDER BY COALESCE(CASE WHEN uda_sort.date_precision = 'unreliable_exif' THEN uda_sort.date_from ELSE COALESCE(uda_sort.date_from, tm_sort.capture_calendar_date) END, '') DESC, f.id DESC"
+            : 'ORDER BY f.id ASC'
+
+    const captureSortJoin =
+      options.orderBy === 'capture_desc'
+        ? `
+      LEFT JOIN photo_technical_metadata tm_sort ON tm_sort.id = (
+        SELECT t2.id FROM photo_technical_metadata t2
+        WHERE t2.file_location_id = f.id AND t2.is_current = 1
+        ORDER BY t2.parser_recipe_version DESC, t2.id DESC LIMIT 1
+      )
+      LEFT JOIN photo_user_date_annotations uda_sort ON uda_sort.file_location_id = f.id
+      `
+        : ''
+
     // 1. Total count query
     const countSql = `
       SELECT COUNT(DISTINCT f.id) as total
@@ -1395,6 +1431,8 @@ export class CatalogDatabase {
       LEFT JOIN hash_observations h ON h.discovery_observation_id = d.id AND h.is_active = 1
       LEFT JOIN photo_annotations a ON a.file_location_id = f.id AND a.is_current = 1
         AND (a.discovery_observation_id = d.id OR (a.content_sha256 IS NOT NULL AND h.sha256 IS NOT NULL AND a.content_sha256 = h.sha256))
+      LEFT JOIN photo_favorites pf ON pf.file_location_id = f.id AND pf.is_current = 1
+        AND (pf.discovery_observation_id = d.id OR (pf.content_sha256 IS NOT NULL AND h.sha256 IS NOT NULL AND pf.content_sha256 = h.sha256))
       ${techMetaJoinClause}
       ${whereClause};
     `
@@ -1422,6 +1460,7 @@ export class CatalogDatabase {
         h.hashed_at_ms as active_hash_verified_at_ms,
         a.rating as annotation_rating,
         a.flag as annotation_flag,
+        COALESCE(pf.is_favorite, 0) as is_favorite,
         a.version as annotation_version
       FROM file_locations f
       JOIN discovery_observations d ON d.file_location_id = f.id AND d.is_current = 1
@@ -1429,9 +1468,12 @@ export class CatalogDatabase {
       LEFT JOIN video_media_metadata vm ON vm.file_location_id = f.id
       LEFT JOIN photo_annotations a ON a.file_location_id = f.id AND a.is_current = 1
         AND (a.discovery_observation_id = d.id OR (a.content_sha256 IS NOT NULL AND h.sha256 IS NOT NULL AND a.content_sha256 = h.sha256))
+      LEFT JOIN photo_favorites pf ON pf.file_location_id = f.id AND pf.is_current = 1
+        AND (pf.discovery_observation_id = d.id OR (pf.content_sha256 IS NOT NULL AND h.sha256 IS NOT NULL AND pf.content_sha256 = h.sha256))
       ${techMetaJoinClause}
+      ${captureSortJoin}
       ${whereClause}
-      ORDER BY f.id ASC
+      ${orderClause}
       LIMIT ? OFFSET ?;
     `
     const rows = this.db
@@ -2088,6 +2130,7 @@ export class CatalogDatabase {
       activeHashVerifiedAtMs: row.active_hash_verified_at_ms,
       rating: row.annotation_rating !== undefined ? row.annotation_rating : null,
       flag: (row.annotation_flag as 'none' | 'pick' | 'reject') || 'none',
+      isFavorite: row.is_favorite === 1,
       annotationVersion: row.annotation_version ?? 0
     }
   }
@@ -2117,6 +2160,8 @@ export class CatalogDatabase {
         LEFT JOIN hash_observations h ON h.discovery_observation_id = d.id AND h.is_active = 1
         LEFT JOIN photo_annotations a ON a.file_location_id = f.id AND a.is_current = 1
           AND (a.discovery_observation_id = d.id OR (a.content_sha256 IS NOT NULL AND h.sha256 IS NOT NULL AND a.content_sha256 = h.sha256))
+        LEFT JOIN photo_favorites pf ON pf.file_location_id = f.id AND pf.is_current = 1
+          AND (pf.discovery_observation_id = d.id OR (pf.content_sha256 IS NOT NULL AND h.sha256 IS NOT NULL AND pf.content_sha256 = h.sha256))
         ${techMetaJoinClause}
         ${whereClause};
       `
@@ -3854,7 +3899,8 @@ export class CatalogDatabase {
       .prepare(
         `
         SELECT c.id, c.name, c.normalized_name, c.created_at_ms, c.updated_at_ms,
-               COUNT(DISTINCT cm.file_location_id) as photo_count
+               COUNT(DISTINCT cm.file_location_id) as photo_count,
+               MIN(cm.file_location_id) as cover_photo_id
         FROM collections c
         LEFT JOIN collection_memberships cm ON cm.collection_id = c.id AND cm.is_current = 1
           AND EXISTS (
@@ -3876,6 +3922,7 @@ export class CatalogDatabase {
       created_at_ms: number
       updated_at_ms: number
       photo_count: number
+      cover_photo_id: number | null
     }>
 
     const items = rows.map((r) => ({
@@ -3884,7 +3931,8 @@ export class CatalogDatabase {
       normalizedName: r.normalized_name,
       createdAtMs: r.created_at_ms,
       updatedAtMs: r.updated_at_ms,
-      photoCount: r.photo_count
+      photoCount: r.photo_count,
+      coverPhotoId: r.cover_photo_id ?? null
     }))
 
     return {
@@ -3902,7 +3950,8 @@ export class CatalogDatabase {
       .prepare(
         `
         SELECT c.id, c.name, c.normalized_name, c.created_at_ms, c.updated_at_ms,
-               COUNT(DISTINCT cm.file_location_id) as photo_count
+               COUNT(DISTINCT cm.file_location_id) as photo_count,
+               MIN(cm.file_location_id) as cover_photo_id
         FROM collections c
         LEFT JOIN collection_memberships cm ON cm.collection_id = c.id AND cm.is_current = 1
           AND EXISTS (
@@ -3924,6 +3973,7 @@ export class CatalogDatabase {
           created_at_ms: number
           updated_at_ms: number
           photo_count: number
+          cover_photo_id: number | null
         }
       | undefined
 
@@ -3934,7 +3984,95 @@ export class CatalogDatabase {
       normalizedName: row.normalized_name,
       createdAtMs: row.created_at_ms,
       updatedAtMs: row.updated_at_ms,
-      photoCount: row.photo_count
+      photoCount: row.photo_count,
+      coverPhotoId: row.cover_photo_id ?? null
+    }
+  }
+
+  public deleteCollection(input: { readonly collectionId: number }): DeleteCollectionResult {
+    this.assertOpen()
+    if (!input.collectionId || input.collectionId <= 0) {
+      throw new TypeError('collectionId must be a positive integer')
+    }
+
+    const current = this.db
+      .prepare('SELECT id, name, normalized_name FROM collections WHERE id = ?;')
+      .get(input.collectionId) as { id: number; name: string; normalized_name: string } | undefined
+    if (!current) {
+      throw new Error(`Collection with ID ${input.collectionId} not found`)
+    }
+
+    const opId = randomUUID()
+    let journalEntry:
+      import('../../../shared/validation/ipc-schemas').AnnotationJournalEntry | undefined
+    const now = Date.now()
+    let isCommitted = false
+
+    this.db.exec('BEGIN IMMEDIATE;')
+    try {
+      this.db.prepare('DELETE FROM collection_memberships WHERE collection_id = ?;').run(current.id)
+      this.db.prepare('DELETE FROM collections WHERE id = ?;').run(current.id)
+
+      if (this.journal) {
+        journalEntry = this.journal.appendCollectionDeletedSync({
+          opId,
+          collectionId: current.id,
+          name: current.name
+        })
+      }
+
+      this.maybeHoldPersistenceBarrier(opId, journalEntry ? journalEntry.entrySeq : 0)
+
+      this.db
+        .prepare(
+          "INSERT INTO journal_operations (op_id, entry_seq, kind, status, applied_at_ms) VALUES (?, ?, 'collection_deleted', 'committed', ?);"
+        )
+        .run(opId, journalEntry ? journalEntry.entrySeq : 0, now)
+
+      this.db.exec('COMMIT;')
+      isCommitted = true
+
+      let persistencePending = false
+      let persistenceError: string | undefined
+      if (this.journal && journalEntry) {
+        try {
+          this.journal.appendCommitRecordSync({
+            opId,
+            targetSeq: journalEntry.entrySeq
+          })
+        } catch (commitErr) {
+          persistencePending = true
+          persistenceError = commitErr instanceof Error ? commitErr.message : String(commitErr)
+        }
+      }
+
+      return {
+        success: true,
+        collectionId: current.id,
+        ...(persistencePending ? { persistencePending } : {}),
+        ...(persistenceError ? { persistenceError } : {})
+      }
+    } catch (err) {
+      if (isCommitted) {
+        throw err
+      }
+      try {
+        this.db.exec('ROLLBACK;')
+      } catch {
+        // ignore
+      }
+      if (this.journal && journalEntry) {
+        try {
+          this.journal.appendAbortRecordSync({
+            opId,
+            targetSeq: journalEntry.entrySeq,
+            reason: err instanceof Error ? err.message : String(err)
+          })
+        } catch {
+          // ignore
+        }
+      }
+      throw err
     }
   }
 
@@ -4348,7 +4486,24 @@ export class CatalogDatabase {
       )
       .run(now, fileLocationId ?? null, fileLocationId ?? null)
 
-    // 2. Invalidate annotations and memberships where hash changed (differed from original hash)
+    this.db
+      .prepare(
+        `
+        UPDATE photo_favorites
+        SET is_current = 0, updated_at_ms = ?
+        WHERE is_current = 1
+          AND (? IS NULL OR file_location_id = ?)
+          AND file_location_id IN (
+            SELECT f.id FROM file_locations f
+            JOIN discovery_observations d_new ON d_new.file_location_id = f.id AND d_new.is_current = 1
+            JOIN discovery_observations d_old ON d_old.id = photo_favorites.discovery_observation_id
+            WHERE d_new.byte_size != d_old.byte_size
+          );
+      `
+      )
+      .run(now, fileLocationId ?? null, fileLocationId ?? null)
+
+    // 2. Invalidate annotations, memberships, and favorites where hash changed
     this.db
       .prepare(
         `
@@ -4380,6 +4535,24 @@ export class CatalogDatabase {
             JOIN discovery_observations d ON d.file_location_id = f.id AND d.is_current = 1
             JOIN hash_observations h ON h.discovery_observation_id = d.id AND h.is_active = 1
             WHERE h.sha256 IS NOT NULL AND h.sha256 != collection_memberships.content_sha256
+          );
+      `
+      )
+      .run(now, fileLocationId ?? null, fileLocationId ?? null)
+
+    this.db
+      .prepare(
+        `
+        UPDATE photo_favorites
+        SET is_current = 0, updated_at_ms = ?
+        WHERE is_current = 1
+          AND (? IS NULL OR file_location_id = ?)
+          AND photo_favorites.content_sha256 IS NOT NULL
+          AND file_location_id IN (
+            SELECT f.id FROM file_locations f
+            JOIN discovery_observations d ON d.file_location_id = f.id AND d.is_current = 1
+            JOIN hash_observations h ON h.discovery_observation_id = d.id AND h.is_active = 1
+            WHERE h.sha256 IS NOT NULL AND h.sha256 != photo_favorites.content_sha256
           );
       `
       )
@@ -4425,6 +4598,28 @@ export class CatalogDatabase {
             JOIN hash_observations h ON h.discovery_observation_id = d.id AND h.is_active = 1
             WHERE h.sha256 = collection_memberships.content_sha256
               AND d.id != collection_memberships.discovery_observation_id
+          );
+      `
+      )
+      .run(now, fileLocationId ?? null, fileLocationId ?? null)
+
+    this.db
+      .prepare(
+        `
+        UPDATE photo_favorites
+        SET discovery_observation_id = (
+          SELECT d.id FROM discovery_observations d
+          WHERE d.file_location_id = photo_favorites.file_location_id AND d.is_current = 1
+        ), updated_at_ms = ?
+        WHERE is_current = 1
+          AND (? IS NULL OR file_location_id = ?)
+          AND photo_favorites.content_sha256 IS NOT NULL
+          AND file_location_id IN (
+            SELECT f.id FROM file_locations f
+            JOIN discovery_observations d ON d.file_location_id = f.id AND d.is_current = 1
+            JOIN hash_observations h ON h.discovery_observation_id = d.id AND h.is_active = 1
+            WHERE h.sha256 = photo_favorites.content_sha256
+              AND d.id != photo_favorites.discovery_observation_id
           );
       `
       )
@@ -4598,6 +4793,147 @@ export class CatalogDatabase {
         isCurrent: row.is_current === 1,
         createdAtMs: row.created_at_ms,
         updatedAtMs: row.updated_at_ms,
+        ...(persistencePending ? { persistencePending } : {}),
+        ...(persistenceError ? { persistenceError } : {})
+      }
+    } catch (err) {
+      if (isCommitted) {
+        throw err
+      }
+      try {
+        this.db.exec('ROLLBACK;')
+      } catch {
+        // ignore
+      }
+      if (this.journal && journalEntry) {
+        try {
+          this.journal.appendAbortRecordSync({
+            opId,
+            targetSeq: journalEntry.entrySeq,
+            reason: err instanceof Error ? err.message : String(err)
+          })
+        } catch {
+          // ignore
+        }
+      }
+      throw err
+    }
+  }
+
+  public setPhotoFavorite(input: SetPhotoFavoriteInput): SetPhotoFavoriteResult {
+    this.assertOpen()
+    if (!input.fileLocationId || input.fileLocationId <= 0) {
+      throw new TypeError('fileLocationId must be a positive integer')
+    }
+    if (typeof input.isFavorite !== 'boolean') {
+      throw new TypeError('isFavorite must be a boolean')
+    }
+
+    this.reconcilePhotoAnnotations(input.fileLocationId)
+
+    const obs = this.db
+      .prepare(
+        `
+        SELECT f.original_path, f.normalized_path, d.id as discovery_id, d.byte_size, d.filesystem_mtime_ms, h.sha256 as active_hash
+        FROM file_locations f
+        JOIN discovery_observations d ON d.file_location_id = f.id AND d.is_current = 1
+        LEFT JOIN hash_observations h ON h.discovery_observation_id = d.id AND h.is_active = 1
+        WHERE f.id = ?;
+      `
+      )
+      .get(input.fileLocationId) as
+      | {
+          original_path: string
+          normalized_path: string
+          discovery_id: number
+          byte_size: number
+          filesystem_mtime_ms: number | null
+          active_hash: string | null
+        }
+      | undefined
+
+    if (!obs) {
+      throw new Error(`File location with ID ${input.fileLocationId} not found`)
+    }
+
+    const opId = randomUUID()
+    let journalEntry:
+      import('../../../shared/validation/ipc-schemas').AnnotationJournalEntry | undefined
+    const now = Date.now()
+    const favoritedAtMs = input.isFavorite ? now : null
+    let isCommitted = false
+
+    this.db.exec('BEGIN IMMEDIATE;')
+    try {
+      this.db
+        .prepare(
+          'UPDATE photo_favorites SET is_current = 0, updated_at_ms = ? WHERE file_location_id = ? AND is_current = 1;'
+        )
+        .run(now, input.fileLocationId)
+
+      this.db
+        .prepare(
+          `
+          INSERT INTO photo_favorites (
+            file_location_id, discovery_observation_id, content_sha256,
+            is_favorite, is_current, favorited_at_ms, updated_at_ms
+          ) VALUES (?, ?, ?, ?, 1, ?, ?);
+        `
+        )
+        .run(
+          input.fileLocationId,
+          obs.discovery_id,
+          obs.active_hash,
+          input.isFavorite ? 1 : 0,
+          favoritedAtMs,
+          now
+        )
+
+      if (this.journal) {
+        journalEntry = this.journal.appendPhotoFavoriteSync({
+          opId,
+          locationId: input.fileLocationId,
+          normalizedPath: obs.normalized_path,
+          originalPath: obs.original_path,
+          byteSize: obs.byte_size,
+          filesystemMtimeMs: obs.filesystem_mtime_ms,
+          activeHash: obs.active_hash,
+          discoveryObservationId: obs.discovery_id,
+          isFavorite: input.isFavorite,
+          favoritedAtMs
+        })
+      }
+
+      this.maybeHoldPersistenceBarrier(opId, journalEntry ? journalEntry.entrySeq : 0)
+
+      this.db
+        .prepare(
+          "INSERT INTO journal_operations (op_id, entry_seq, kind, status, applied_at_ms) VALUES (?, ?, 'photo_favorite', 'committed', ?);"
+        )
+        .run(opId, journalEntry ? journalEntry.entrySeq : 0, now)
+
+      this.db.exec('COMMIT;')
+      isCommitted = true
+
+      let persistencePending = false
+      let persistenceError: string | undefined
+      if (this.journal && journalEntry) {
+        try {
+          this.journal.appendCommitRecordSync({
+            opId,
+            targetSeq: journalEntry.entrySeq
+          })
+        } catch (commitErr) {
+          persistencePending = true
+          persistenceError = commitErr instanceof Error ? commitErr.message : String(commitErr)
+        }
+      }
+
+      return {
+        success: true,
+        fileLocationId: input.fileLocationId,
+        isFavorite: input.isFavorite,
+        favoritedAtMs,
         ...(persistencePending ? { persistencePending } : {}),
         ...(persistenceError ? { persistenceError } : {})
       }

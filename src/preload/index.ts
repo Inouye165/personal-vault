@@ -7,6 +7,24 @@ import {
   type UpdateStateDto
 } from '../shared/validation/update-ipc-schemas.js'
 import {
+  HomeActionSuccessResponseSchema,
+  HomeDismissMemoryRequestSchema,
+  HomeGetMemoryPhotosRequestSchema,
+  HomeGetMemoryPhotosResponseSchema,
+  HomeOverviewRequestSchema,
+  HomeOverviewResponseSchema,
+  HomeSecondaryRequestSchema,
+  HomeSecondaryResponseSchema,
+  type HomeActionSuccessResponse,
+  type HomeDismissMemoryRequest,
+  type HomeGetMemoryPhotosRequest,
+  type HomeGetMemoryPhotosResponse,
+  type HomeOverviewRequest,
+  type HomeOverviewResponse,
+  type HomeSecondaryRequest,
+  type HomeSecondaryResponse
+} from '../shared/validation/home-ipc-schemas.js'
+import {
   BackupConfigureDestinationRequestSchema,
   BackupDestinationRecordSchema,
   BackupGoogleDriveAuthStatusSchema,
@@ -145,10 +163,14 @@ import {
   SetPhotoAnnotationResponseSchema,
   GetPhotoAnnotationRequestSchema,
   GetPhotoAnnotationResponseSchema,
+  SetPhotoFavoriteRequestSchema,
+  SetPhotoFavoriteResponseSchema,
   CreateCollectionRequestSchema,
   CreateCollectionResponseSchema,
   RenameCollectionRequestSchema,
   RenameCollectionResponseSchema,
+  DeleteCollectionRequestSchema,
+  DeleteCollectionResponseSchema,
   ListCollectionsRequestSchema,
   ListCollectionsResponseSchema,
   AddCollectionMemberRequestSchema,
@@ -301,10 +323,14 @@ import {
   type SetPhotoAnnotationResponse,
   type GetPhotoAnnotationRequest,
   type GetPhotoAnnotationResponse,
+  type SetPhotoFavoriteRequest,
+  type SetPhotoFavoriteResponse,
   type CreateCollectionRequest,
   type CreateCollectionResponse,
   type RenameCollectionRequest,
   type RenameCollectionResponse,
+  type DeleteCollectionRequest,
+  type DeleteCollectionResponse,
   type ListCollectionsRequest,
   type ListCollectionsResponse,
   type AddCollectionMemberRequest,
@@ -899,6 +925,19 @@ const api: VaultApi = {
     return result.data
   },
 
+  async setPhotoFavorite(request: SetPhotoFavoriteRequest): Promise<SetPhotoFavoriteResponse> {
+    const parsed = validatePayload(SetPhotoFavoriteRequestSchema, request)
+    if (!parsed.success) {
+      throw new Error(`Invalid setPhotoFavorite request: ${parsed.error}`)
+    }
+    const raw = await ipcRenderer.invoke(IPC_CHANNELS.PHOTOS_SET_FAVORITE, parsed.data)
+    const result = validatePayload(SetPhotoFavoriteResponseSchema, raw)
+    if (!result.success) {
+      throw new Error(`Invalid setPhotoFavorite response from main: ${result.error}`)
+    }
+    return result.data
+  },
+
   async listCollections(request: ListCollectionsRequest = {}): Promise<ListCollectionsResponse> {
     const parsed = validatePayload(ListCollectionsRequestSchema, request)
     if (!parsed.success) {
@@ -934,6 +973,19 @@ const api: VaultApi = {
     const result = validatePayload(RenameCollectionResponseSchema, raw)
     if (!result.success) {
       throw new Error(`Invalid renameCollection response from main: ${result.error}`)
+    }
+    return result.data
+  },
+
+  async deleteCollection(request: DeleteCollectionRequest): Promise<DeleteCollectionResponse> {
+    const parsed = validatePayload(DeleteCollectionRequestSchema, request)
+    if (!parsed.success) {
+      throw new Error(`Invalid deleteCollection request: ${parsed.error}`)
+    }
+    const raw = await ipcRenderer.invoke(IPC_CHANNELS.COLLECTIONS_DELETE, parsed.data)
+    const result = validatePayload(DeleteCollectionResponseSchema, raw)
+    if (!result.success) {
+      throw new Error(`Invalid deleteCollection response from main: ${result.error}`)
     }
     return result.data
   },
@@ -2652,6 +2704,69 @@ const api: VaultApi = {
     return () => {
       ipcRenderer.removeListener(IPC_CHANNELS.UPDATE_STATE_EVENT, wrapped)
     }
+  },
+
+  async homeGetOverview(request: HomeOverviewRequest = {}): Promise<HomeOverviewResponse> {
+    const parsed = validatePayload(HomeOverviewRequestSchema, request)
+    if (!parsed.success) {
+      throw new Error(`Invalid homeGetOverview request: ${parsed.error}`)
+    }
+    const raw = await ipcRenderer.invoke(IPC_CHANNELS.HOME_GET_OVERVIEW, parsed.data)
+    const result = validatePayload(HomeOverviewResponseSchema, raw)
+    if (!result.success) {
+      throw new Error(`Invalid homeGetOverview response from main: ${result.error}`)
+    }
+    return result.data
+  },
+
+  async homeGetSecondary(request: HomeSecondaryRequest = {}): Promise<HomeSecondaryResponse> {
+    const parsed = validatePayload(HomeSecondaryRequestSchema, request)
+    if (!parsed.success) {
+      throw new Error(`Invalid homeGetSecondary request: ${parsed.error}`)
+    }
+    const raw = await ipcRenderer.invoke(IPC_CHANNELS.HOME_GET_SECONDARY, parsed.data)
+    const result = validatePayload(HomeSecondaryResponseSchema, raw)
+    if (!result.success) {
+      throw new Error(`Invalid homeGetSecondary response from main: ${result.error}`)
+    }
+    return result.data
+  },
+
+  async homeGetMemoryPhotos(
+    request: HomeGetMemoryPhotosRequest
+  ): Promise<HomeGetMemoryPhotosResponse> {
+    const parsed = validatePayload(HomeGetMemoryPhotosRequestSchema, request)
+    if (!parsed.success) {
+      throw new Error(`Invalid homeGetMemoryPhotos request: ${parsed.error}`)
+    }
+    const raw = await ipcRenderer.invoke(IPC_CHANNELS.HOME_GET_MEMORY_PHOTOS, parsed.data)
+    const result = validatePayload(HomeGetMemoryPhotosResponseSchema, raw)
+    if (!result.success) {
+      throw new Error(`Invalid homeGetMemoryPhotos response from main: ${result.error}`)
+    }
+    return result.data
+  },
+
+  async homeDismissMemory(request: HomeDismissMemoryRequest): Promise<HomeActionSuccessResponse> {
+    const parsed = validatePayload(HomeDismissMemoryRequestSchema, request)
+    if (!parsed.success) {
+      throw new Error(`Invalid homeDismissMemory request: ${parsed.error}`)
+    }
+    const raw = await ipcRenderer.invoke(IPC_CHANNELS.HOME_DISMISS_MEMORY, parsed.data)
+    const result = validatePayload(HomeActionSuccessResponseSchema, raw)
+    if (!result.success) {
+      throw new Error(`Invalid homeDismissMemory response from main: ${result.error}`)
+    }
+    return result.data
+  },
+
+  async homeRestoreMemories(): Promise<HomeActionSuccessResponse> {
+    const raw = await ipcRenderer.invoke(IPC_CHANNELS.HOME_RESTORE_MEMORIES)
+    const result = validatePayload(HomeActionSuccessResponseSchema, raw)
+    if (!result.success) {
+      throw new Error(`Invalid homeRestoreMemories response from main: ${result.error}`)
+    }
+    return result.data
   }
 }
 

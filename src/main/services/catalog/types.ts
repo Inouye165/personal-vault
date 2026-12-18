@@ -87,6 +87,7 @@ export interface CatalogFileRecord {
   readonly activeHashVerifiedAtMs: number | null
   readonly rating?: number | null
   readonly flag?: 'none' | 'pick' | 'reject'
+  readonly isFavorite?: boolean
   readonly annotationVersion?: number
 }
 
@@ -184,6 +185,8 @@ export interface QueryFileLocationsOptions extends PaginationOptions {
   readonly onlyUnknownDetectedFormat?: boolean
   readonly filenameQuery?: string
   readonly excludeFileLocationId?: number
+  readonly onlyFavorites?: boolean
+  readonly orderBy?: 'id_asc' | 'favorited_desc' | 'added_desc' | 'capture_desc'
 }
 
 export type ScanJobStatus =
@@ -592,6 +595,7 @@ export interface CatalogCollectionRecord {
   readonly createdAtMs: number
   readonly updatedAtMs: number
   readonly photoCount?: number
+  readonly coverPhotoId?: number | null
   readonly persistencePending?: boolean
   readonly persistenceError?: string
 }
@@ -635,6 +639,27 @@ export interface CatalogPhotoAnnotationRecord {
   readonly isCurrent: boolean
   readonly createdAtMs: number
   readonly updatedAtMs: number
+  readonly persistencePending?: boolean
+  readonly persistenceError?: string
+}
+
+export interface SetPhotoFavoriteInput {
+  readonly fileLocationId: number
+  readonly isFavorite: boolean
+}
+
+export interface SetPhotoFavoriteResult {
+  readonly success: boolean
+  readonly fileLocationId: number
+  readonly isFavorite: boolean
+  readonly favoritedAtMs: number | null
+  readonly persistencePending?: boolean
+  readonly persistenceError?: string
+}
+
+export interface DeleteCollectionResult {
+  readonly success: boolean
+  readonly collectionId: number
   readonly persistencePending?: boolean
   readonly persistenceError?: string
 }

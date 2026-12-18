@@ -19,6 +19,8 @@ import {
   PeopleIdentityIdRequestSchema,
   PeopleListIdentitiesRequestSchema,
   PeopleListIdentitiesResponseSchema,
+  PeopleLookupByNameRequestSchema,
+  PeopleLookupByNameResponseSchema,
   PeopleMergeIdentitiesRequestSchema,
   PeopleModelStatusSchema,
   PeopleRecognitionProgressSchema,
@@ -45,6 +47,8 @@ import {
   type PeopleGetReviewQueueResponse,
   type PeopleListIdentitiesRequest,
   type PeopleListIdentitiesResponse,
+  type PeopleLookupByNameRequest,
+  type PeopleLookupByNameResponse,
   type PeopleMergeIdentitiesRequest,
   type PeopleModelStatusDto,
   type PeopleRecognitionProgressDto,
@@ -58,6 +62,8 @@ import {
 
 export interface PeopleApi {
   listIdentities: (req?: PeopleListIdentitiesRequest) => Promise<PeopleListIdentitiesResponse>
+  lookupNamedIdentities: (req: PeopleLookupByNameRequest) => Promise<PeopleLookupByNameResponse>
+  markIdentityViewed: (identityId: string) => Promise<PeopleActionResponse>
   getIdentityDetail: (identityId: string) => Promise<PeopleGetIdentityDetailResponse>
   createIdentity: (req: PeopleCreateIdentityRequest) => Promise<PeopleActionResponse>
   updateIdentity: (req: PeopleUpdateIdentityRequest) => Promise<PeopleActionResponse>
@@ -125,6 +131,16 @@ export function createPeopleApi(ipcRenderer: IpcRenderer): PeopleApi {
       const valid = parseIn(PeopleListIdentitiesRequestSchema, req, 'listIdentities')
       const res = await ipcRenderer.invoke(IPC_CHANNELS.PEOPLE_LIST_IDENTITIES, valid)
       return parseOut(PeopleListIdentitiesResponseSchema, res, 'listIdentities')
+    },
+    lookupNamedIdentities: async (req) => {
+      const valid = parseIn(PeopleLookupByNameRequestSchema, req, 'lookupNamedIdentities')
+      const res = await ipcRenderer.invoke(IPC_CHANNELS.PEOPLE_LOOKUP_BY_NAME, valid)
+      return parseOut(PeopleLookupByNameResponseSchema, res, 'lookupNamedIdentities')
+    },
+    markIdentityViewed: async (identityId) => {
+      const valid = parseIn(PeopleIdentityIdRequestSchema, { identityId }, 'markIdentityViewed')
+      const res = await ipcRenderer.invoke(IPC_CHANNELS.PEOPLE_MARK_VIEWED, valid)
+      return parseOut(PeopleActionResponseSchema, res, 'markIdentityViewed')
     },
     getIdentityDetail: async (identityId) => {
       const valid = parseIn(PeopleIdentityIdRequestSchema, { identityId }, 'getIdentityDetail')
