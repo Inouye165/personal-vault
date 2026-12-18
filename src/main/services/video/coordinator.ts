@@ -425,7 +425,8 @@ export class VideoPlaybackCoordinator {
     const baseHeaders: Record<string, string> = {
       'Content-Type': session.mimeType,
       'Accept-Ranges': 'bytes',
-      'Cache-Control': 'no-store'
+      'Cache-Control': 'no-store',
+      'Access-Control-Allow-Origin': '*'
     }
 
     if (request.method === 'HEAD') {

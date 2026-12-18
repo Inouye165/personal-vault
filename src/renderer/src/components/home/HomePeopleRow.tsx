@@ -1,26 +1,23 @@
 import type { ReactElement } from 'react'
-import { ArrowRight, Pin, Sparkles, Users } from 'lucide-react'
+import { ArrowRight, Loader2, Pin, Users } from 'lucide-react'
 import type { HomePeopleRowSummaryDto } from '../../../../shared/validation/home-ipc-schemas'
+import { formatCount } from '../../utils/feature-status'
 import { PortraitCropImage } from '../people/PeopleMedia'
 
 export interface HomePeopleRowProps {
   readonly peopleRow: HomePeopleRowSummaryDto
+  readonly isRecognitionRunning?: boolean
   readonly onSelectIdentity: (identityId: string) => void
   readonly onSeeAllPeople: () => void
 }
 
 export function HomePeopleRow({
   peopleRow,
+  isRecognitionRunning = false,
   onSelectIdentity,
   onSeeAllPeople
 }: HomePeopleRowProps): ReactElement | null {
-  const {
-    namedIdentities,
-    totalNamedCount,
-    unnamedGroupCount,
-    recognitionEnabled,
-    recognitionModelReady
-  } = peopleRow
+  const { namedIdentities, totalNamedCount, unnamedGroupCount, recognitionEnabled } = peopleRow
 
   if (namedIdentities.length > 0) {
     return (
@@ -37,6 +34,12 @@ export function HomePeopleRow({
             {totalNamedCount > namedIdentities.length && (
               <span className="home-section-meta">{totalNamedCount} named</span>
             )}
+            {isRecognitionRunning && (
+              <span className="home-section-meta home-section-meta--inline">
+                <Loader2 size={13} className="spin" aria-hidden="true" />
+                <span>Finding more…</span>
+              </span>
+            )}
           </div>
           <button
             type="button"
@@ -45,7 +48,7 @@ export function HomePeopleRow({
             onClick={onSeeAllPeople}
           >
             <span>See all</span>
-            <ArrowRight size={14} aria-hidden="true" />
+            <ArrowRight size={15} aria-hidden="true" />
           </button>
         </div>
 
@@ -68,7 +71,7 @@ export function HomePeopleRow({
                     alt={name}
                     fallbackLabel={name}
                     kind={person.kind}
-                    sizePx={140}
+                    sizePx={160}
                   />
                   {person.isPinned && (
                     <span className="home-person-pin-badge" title="Pinned to Home">
@@ -79,7 +82,7 @@ export function HomePeopleRow({
                 <span className="home-person-name">{name}</span>
                 {person.photoCount > 0 && (
                   <span className="home-person-count">
-                    {person.photoCount} {person.photoCount === 1 ? 'photo' : 'photos'}
+                    {formatCount(person.photoCount, 'photo')}
                   </span>
                 )}
               </button>
@@ -90,20 +93,21 @@ export function HomePeopleRow({
     )
   }
 
-  if (unnamedGroupCount > 0) {
+  // When recognition is enabled and people/pets were found, offer one calm naming invitation
+  if (recognitionEnabled && unnamedGroupCount > 0) {
     return (
       <section className="home-section home-people-invite" data-testid="home-people-row">
         <div className="home-quiet-invite">
           <div className="home-quiet-invite-icon" aria-hidden="true">
-            <Users size={18} />
+            <Users size={20} />
           </div>
           <div className="home-quiet-invite-text">
-            <strong>We found people and pets in your photos.</strong>
-            <span>Add names to jump straight to anyone&apos;s photos from Home and search.</span>
+            <strong>Recognize anyone?</strong>
+            <span>Give people and pets a name so you can find their photos.</span>
           </div>
           <button
             type="button"
-            className="btn btn-secondary btn-sm"
+            className="btn btn-primary btn-sm"
             data-testid="home-add-names-btn"
             onClick={onSeeAllPeople}
           >
@@ -114,33 +118,20 @@ export function HomePeopleRow({
     )
   }
 
-  if (!recognitionEnabled) {
+  // Subtle contextual progress while recognition runs for the first time
+  if (isRecognitionRunning) {
     return (
       <section className="home-section home-people-invite" data-testid="home-people-row">
-        <div className="home-quiet-invite home-quiet-invite--subtle">
-          <div className="home-quiet-invite-icon" aria-hidden="true">
-            <Sparkles size={16} />
-          </div>
+        <div className="home-quiet-invite home-quiet-invite--subtle" role="status">
+          <Loader2 size={16} className="spin" aria-hidden="true" />
           <div className="home-quiet-invite-text">
-            <span>
-              {recognitionModelReady
-                ? 'Want to browse by person or pet? Start local People & Pets recognition when you are ready.'
-                : 'Optional: set up People & Pets to browse family members and pets locally on your computer.'}
-            </span>
+            <span>Finding people and pets in your photos…</span>
           </div>
-          <button
-            type="button"
-            className="home-text-link-btn"
-            data-testid="home-people-intro-btn"
-            onClick={onSeeAllPeople}
-          >
-            <span>Open People &amp; Pets</span>
-            <ArrowRight size={14} aria-hidden="true" />
-          </button>
         </div>
       </section>
     )
   }
 
+  // Respect skipped / disabled recognition: omit completely from Home
   return null
 }

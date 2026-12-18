@@ -1,11 +1,16 @@
 import { useEffect, useState, type ReactElement } from 'react'
-import { ArrowRight, Film, Heart, Image as ImageIcon, Play } from 'lucide-react'
+import { ArrowRight, Heart, Image as ImageIcon } from 'lucide-react'
 import type { PhotoItem, ThumbnailResult } from '../../../../shared/validation/ipc-schemas'
-import type { HomeRecentMediaSummaryDto } from '../../../../shared/validation/home-ipc-schemas'
-import { formatMediaDuration } from '../MediaViewerModal'
+import type {
+  HomeMediaSort,
+  HomeRecentMediaSummaryDto
+} from '../../../../shared/validation/home-ipc-schemas'
+import { VideoThumbnail } from '../VideoThumbnail'
 
 export interface HomeRecentMediaGridProps {
   readonly recentMedia: HomeRecentMediaSummaryDto
+  readonly mediaSort?: HomeMediaSort
+  readonly onChangeSort?: (sort: HomeMediaSort) => void
   readonly onOpenPhotoViewer: (items: readonly PhotoItem[], index: number) => void
   readonly onToggleFavorite?: (item: PhotoItem) => void
   readonly onSeeAllPhotos: () => void
@@ -22,7 +27,6 @@ function HomeMediaTile({
 }): ReactElement {
   const isVideo = item.mediaKind === 'video'
   const [thumb, setThumb] = useState<ThumbnailResult | null>(null)
-  const durationLabel = isVideo ? formatMediaDuration(item.videoDurationMs) : null
 
   useEffect(() => {
     if (isVideo) return
@@ -53,9 +57,15 @@ function HomeMediaTile({
         className="home-media-open-btn"
         data-testid={`home-media-open-${item.id}`}
         onClick={onOpen}
-        aria-label={`Open ${item.fileName}`}
+        aria-label={isVideo ? `Play video ${item.fileName}` : `Open ${item.fileName}`}
       >
-        {thumb?.status === 'ready' && thumb.dataUrl ? (
+        {isVideo ? (
+          <VideoThumbnail
+            locationId={item.id}
+            fileName={item.fileName}
+            durationMs={item.videoDurationMs}
+          />
+        ) : thumb?.status === 'ready' && thumb.dataUrl ? (
           <img
             src={thumb.dataUrl}
             alt={item.fileName}
@@ -64,20 +74,9 @@ function HomeMediaTile({
             draggable={false}
           />
         ) : (
-          <div className="home-media-placeholder">
-            {isVideo ? (
-              <Film size={24} aria-hidden="true" />
-            ) : (
-              <ImageIcon size={24} aria-hidden="true" />
-            )}
-            <span>{isVideo ? 'Video' : item.fileName}</span>
+          <div className="home-media-placeholder" aria-hidden="true">
+            <ImageIcon size={24} />
           </div>
-        )}
-        {isVideo && (
-          <span className="home-video-badge">
-            <Play size={11} aria-hidden="true" />
-            <span>{durationLabel ?? 'Video'}</span>
-          </span>
         )}
       </button>
       {onToggleFavorite && (
@@ -96,7 +95,7 @@ function HomeMediaTile({
             onToggleFavorite()
           }}
         >
-          <Heart size={14} fill={item.isFavorite ? 'currentColor' : 'none'} aria-hidden="true" />
+          <Heart size={15} fill={item.isFavorite ? 'currentColor' : 'none'} aria-hidden="true" />
         </button>
       )}
     </div>
@@ -105,98 +104,87 @@ function HomeMediaTile({
 
 export function HomeRecentMediaGrid({
   recentMedia,
+  mediaSort = 'recently_added',
+  onChangeSort,
   onOpenPhotoViewer,
   onToggleFavorite,
   onSeeAllPhotos
 }: HomeRecentMediaGridProps): ReactElement | null {
-  const { datedItems, recentlyAddedItems, totalMediaCount, unknownCaptureDateCount } = recentMedia
+  const { items, datedItems, recentlyAddedItems, totalMediaCount, hasReliableDates } = recentMedia
 
   if (totalMediaCount === 0) return null
 
-  const datedIds = new Set(datedItems.map((i) => i.id))
-  const distinctAdded =
-    datedItems.length > 0
-      ? recentlyAddedItems.filter((i) => !datedIds.has(i.id)).slice(0, 8)
-      : recentlyAddedItems
+  const fallbackMerged = (() => {
+    const seen = new Set<number>()
+    const out: PhotoItem[] = []
+    for (const candidate of [...recentlyAddedItems, ...datedItems]) {
+      if (!seen.has(candidate.id)) {
+        seen.add(candidate.id)
+        out.push(candidate)
+      }
+    }
+    return out
+  })()
 
-  const primaryItems = datedItems.length > 0 ? datedItems : recentlyAddedItems
-  const primaryHeading = datedItems.length > 0 ? 'Recent Photos & Videos' : 'Recently added'
+  const displayItems = items && items.length > 0 ? items : fallbackMerged
+  const showSortToggle = Boolean(onChangeSort && (hasReliableDates || datedItems.length > 0))
 
   return (
-    <>
-      <section
-        className="home-section"
-        aria-labelledby="home-recent-media-heading"
-        data-testid="home-recent-media-section"
-      >
-        <div className="home-section-header">
-          <div className="home-section-title-group">
-            <h2 className="home-section-heading" id="home-recent-media-heading">
-              {primaryHeading}
-            </h2>
-            {datedItems.length === 0 && unknownCaptureDateCount > 0 && (
-              <span className="home-section-meta">
-                Sorted by date added (capture dates unknown)
-              </span>
-            )}
-          </div>
+    <section
+      className="home-section"
+      aria-labelledby="home-recent-media-heading"
+      data-testid="home-recent-media-section"
+    >
+      <div className="home-section-header">
+        <div className="home-section-title-group">
+          <h2 className="home-section-heading" id="home-recent-media-heading">
+            Your photos
+          </h2>
+        </div>
+
+        <div className="home-section-header-actions">
+          {showSortToggle && onChangeSort && (
+            <div className="home-sort-switch" role="group" aria-label="Sort photos">
+              <button
+                type="button"
+                className={`home-sort-pill${mediaSort === 'recently_added' ? ' is-active' : ''}`}
+                aria-pressed={mediaSort === 'recently_added'}
+                onClick={() => onChangeSort('recently_added')}
+              >
+                Recently added
+              </button>
+              <button
+                type="button"
+                className={`home-sort-pill${mediaSort === 'date_taken' ? ' is-active' : ''}`}
+                aria-pressed={mediaSort === 'date_taken'}
+                onClick={() => onChangeSort('date_taken')}
+              >
+                Date taken
+              </button>
+            </div>
+          )}
           <button
             type="button"
             className="home-text-link-btn"
             data-testid="home-see-all-photos-btn"
             onClick={onSeeAllPhotos}
           >
-            <span>See all photos</span>
-            <ArrowRight size={14} aria-hidden="true" />
+            <span>See all</span>
+            <ArrowRight size={15} aria-hidden="true" />
           </button>
         </div>
+      </div>
 
-        <div className="home-media-grid">
-          {primaryItems.map((item, idx) => (
-            <HomeMediaTile
-              key={item.id}
-              item={item}
-              onOpen={() => onOpenPhotoViewer(primaryItems, idx)}
-              onToggleFavorite={onToggleFavorite ? () => onToggleFavorite(item) : undefined}
-            />
-          ))}
-        </div>
-      </section>
-
-      {datedItems.length > 0 && distinctAdded.length > 0 && (
-        <section
-          className="home-section home-section--compact"
-          aria-labelledby="home-recently-added-heading"
-          data-testid="home-recently-added-section"
-        >
-          <div className="home-section-header">
-            <div className="home-section-title-group">
-              <h2
-                className="home-section-heading home-section-heading--sm"
-                id="home-recently-added-heading"
-              >
-                Recently added
-              </h2>
-              {unknownCaptureDateCount > 0 && (
-                <span className="home-section-meta">
-                  {unknownCaptureDateCount} with unknown capture date
-                </span>
-              )}
-            </div>
-          </div>
-
-          <div className="home-media-grid home-media-grid--compact">
-            {distinctAdded.map((item, idx) => (
-              <HomeMediaTile
-                key={item.id}
-                item={item}
-                onOpen={() => onOpenPhotoViewer(distinctAdded, idx)}
-                onToggleFavorite={onToggleFavorite ? () => onToggleFavorite(item) : undefined}
-              />
-            ))}
-          </div>
-        </section>
-      )}
-    </>
+      <div className="home-media-grid">
+        {displayItems.map((item, idx) => (
+          <HomeMediaTile
+            key={item.id}
+            item={item}
+            onOpen={() => onOpenPhotoViewer(displayItems, idx)}
+            onToggleFavorite={onToggleFavorite ? () => onToggleFavorite(item) : undefined}
+          />
+        ))}
+      </div>
+    </section>
   )
 }

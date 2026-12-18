@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type {
+  HomeMediaSort,
   HomeOverviewResponse,
   HomeSecondaryResponse
 } from '../../../shared/validation/home-ipc-schemas'
@@ -17,6 +18,7 @@ export interface UseHomeDataResult {
 export function useHomeData(deps: {
   readonly sourceCount: number
   readonly itemCount: number
+  readonly mediaSort?: HomeMediaSort
   readonly peopleDataVersion?: number
   readonly favoritesDataVersion?: number
   readonly collectionsDataVersion?: number
@@ -48,7 +50,7 @@ export function useHomeData(deps: {
       return
     }
     void window.api
-      .homeGetOverview({})
+      .homeGetOverview(deps.mediaSort ? { mediaSort: deps.mediaSort } : {})
       .then((ov) => {
         if (!mountedRef.current || ovReqId !== overviewReqIdRef.current) return
         setError(null)
@@ -82,6 +84,7 @@ export function useHomeData(deps: {
   }, [
     deps.sourceCount,
     deps.itemCount,
+    deps.mediaSort,
     deps.peopleDataVersion,
     deps.favoritesDataVersion,
     deps.collectionsDataVersion,

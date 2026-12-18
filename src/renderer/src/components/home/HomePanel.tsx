@@ -1,6 +1,7 @@
 import { useCallback, useState, type ReactElement, type RefObject } from 'react'
 import { AlertTriangle, FolderPlus, Loader2, ShieldAlert } from 'lucide-react'
 import type {
+  HomeMediaSort,
   HomeMemoryCardDto,
   HomeSuggestionDto
 } from '../../../../shared/validation/home-ipc-schemas'
@@ -9,12 +10,12 @@ import type {
   PhotoItem,
   VaultStatus
 } from '../../../../shared/validation/ipc-schemas'
-import type { ScanSearchPreparationState } from '../../hooks/useScanSearchPreparation'
 import type { AppPreferencesState } from '../../hooks/useAppPreferences'
+import type { FeatureReadinessState } from '../../hooks/useFeatureReadiness'
 import type { UnifiedViewMode } from '../../hooks/useUnifiedSearch'
 import { useHomeData } from '../../hooks/useHomeData'
 import { type ScanJobsPanelProps } from '../ScanJobsPanel'
-import { CompactSearchPrepBanner } from '../ScanSearchPreparation'
+import { FeatureStatusBanner } from '../FeatureStatusBanner'
 import { MediaViewerModal } from '../MediaViewerModal'
 import { HomeSearchBar } from './HomeSearchBar'
 import { HomePeopleRow } from './HomePeopleRow'
@@ -29,7 +30,7 @@ export interface HomePanelProps {
   readonly vaultStatus: VaultStatus
   readonly scanJobs: ScanJobsPanelProps
   readonly queuedSearchMessage?: string | null
-  readonly searchPrep: ScanSearchPreparationState
+  readonly featureReadiness: FeatureReadinessState
   readonly preferences: AppPreferencesState
   readonly searchQuery: string
   readonly searchInputRef?: RefObject<HTMLInputElement | null>
@@ -42,7 +43,6 @@ export interface HomePanelProps {
   readonly onOpenBackupRestore: () => void
   readonly onBrowseAllFiles: () => void
   readonly onFindSimilarPhoto: (photo: PhotoItem) => void
-  readonly onDismissPrepBanner: () => void
   readonly viewMode?: UnifiedViewMode
   readonly onSetViewMode?: (mode: UnifiedViewMode) => void
   readonly isBackgroundHidden?: boolean
@@ -57,7 +57,7 @@ export function HomePanel({
   vaultStatus,
   scanJobs,
   queuedSearchMessage,
-  searchPrep,
+  featureReadiness,
   preferences,
   searchQuery,
   searchInputRef,
@@ -70,7 +70,6 @@ export function HomePanel({
   onOpenBackupRestore,
   onBrowseAllFiles,
   onFindSimilarPhoto,
-  onDismissPrepBanner,
   isBackgroundHidden = false,
   peopleDataVersion,
   favoritesDataVersion,
@@ -78,9 +77,11 @@ export function HomePanel({
   onPeopleUpdated,
   onFavoriteUpdated
 }: HomePanelProps): ReactElement {
+  const [mediaSort, setMediaSort] = useState<HomeMediaSort>('recently_added')
   const { overview, secondary, loadingOverview, error, refreshAll, dismissMemory } = useHomeData({
     sourceCount: vaultStatus.sourceCount,
     itemCount: vaultStatus.itemCount,
+    mediaSort,
     peopleDataVersion,
     favoritesDataVersion,
     collectionsDataVersion
@@ -118,7 +119,7 @@ export function HomePanel({
   const handleSuggestionAction = (suggestion: HomeSuggestionDto) => {
     switch (suggestion.kind) {
       case 'unavailable_source':
-        scanJobs.onSelectRoots()
+        onNavigateTab('settings')
         break
       case 'backup_attention':
       case 'backup_unprotected':
@@ -130,12 +131,22 @@ export function HomePanel({
         onNavigateTab('people')
         break
       case 'finish_search_setup':
-        onNavigateTab('photos')
+        onNavigateTab('settings')
         break
     }
   }
 
+  const smartSearchAvailable =
+    featureReadiness.features.photoSearch.status === 'available' ||
+    featureReadiness.features.documentSearch.status === 'available'
+  const searchHintText = smartSearchAvailable
+    ? 'Try a name, a place or a description.'
+    : 'Search by filename, date or name.'
+
   const isActiveScan = scanJobs.job?.status === 'running'
+  const isPeopleRunning =
+    featureReadiness.features.peoplePets.status === 'preparing' ||
+    featureReadiness.features.peoplePets.status === 'downloading'
 
   if (!loadingOverview && overview?.libraryState === 'empty' && !isActiveScan) {
     return (
@@ -143,8 +154,8 @@ export function HomePanel({
         <div className="home-empty-card">
           <h2 className="home-empty-title">Welcome to Personal Vault</h2>
           <p className="home-empty-subtitle">
-            Browse your photographs, videos, people, pets, and documents privately on your computer.
-            Your original files stay unchanged.
+            Find, organize and enjoy your photos, videos and documents in one private place. Your
+            original files stay unchanged.
           </p>
           <div className="home-empty-actions">
             <button
@@ -162,7 +173,7 @@ export function HomePanel({
               data-testid="home-empty-restore-btn"
               onClick={onOpenBackupRestore}
             >
-              Restore from an existing backup
+              Restore from a backup
             </button>
           </div>
         </div>
@@ -177,13 +188,14 @@ export function HomePanel({
           <HomeSearchBar
             searchQuery={searchQuery}
             searchInputRef={searchInputRef}
+            placeholder="Search your library"
+            hintText={searchHintText}
             onSearchChange={onSearchChange}
             onSearchSubmit={onSearchSubmit}
             onClearSearch={() => onSearchChange('')}
             onSelectIdentity={onOpenIdentityGallery}
             onPickPhotoFromComputer={onPickPhotoFromComputer}
             onOpenLibraryPhotoPicker={onOpenLibraryPhotoPicker}
-            onBrowseAllFiles={onBrowseAllFiles}
           />
 
           {queuedSearchMessage && (
@@ -192,14 +204,18 @@ export function HomePanel({
             </div>
           )}
 
-          <CompactSearchPrepBanner searchPrep={searchPrep} onDismiss={onDismissPrepBanner} />
+          <FeatureStatusBanner
+            items={featureReadiness.featureList}
+            onRetryAll={() => void featureReadiness.retryAllFailed()}
+            testId="home-feature-status-banner"
+          />
 
           {isActiveScan && scanJobs.job && (
             <div className="home-state-strip" role="status" data-testid="home-scanning-strip">
               <Loader2 size={15} className="spin" aria-hidden="true" />
               <span>
-                Scanning your folders ({scanJobs.job.discoveredCount} items found so far). You can
-                keep browsing while scanning finishes.
+                Looking through your folders ({scanJobs.job.discoveredCount} found so far). You can
+                keep browsing while this finishes.
               </span>
             </div>
           )}
@@ -212,8 +228,8 @@ export function HomePanel({
             >
               <ShieldAlert size={16} aria-hidden="true" />
               <span>
-                This catalog was restored from a vault or backup. Review recovery status before
-                adding new destinations.
+                This library was restored from a vault or backup. Check Backup &amp; Restore before
+                adding new backup locations.
               </span>
               <button
                 type="button"
@@ -235,14 +251,14 @@ export function HomePanel({
               <span>
                 {overview.unavailableSources.length}{' '}
                 {overview.unavailableSources.length === 1 ? 'folder is' : 'folders are'} offline
-                right now. Cataloged items remain available to browse.
+                right now. Your saved items stay browsable.
               </span>
               <button
                 type="button"
                 className="btn btn-secondary btn-sm"
-                onClick={() => scanJobs.onSelectRoots()}
+                onClick={() => onNavigateTab('settings')}
               >
-                Reconnect folder
+                Check folders
               </button>
             </div>
           )}
@@ -262,13 +278,21 @@ export function HomePanel({
             overview && (
               <>
                 <HomePeopleRow
-                  peopleRow={overview.peopleRow}
+                  peopleRow={{
+                    ...overview.peopleRow,
+                    recognitionEnabled:
+                      overview.peopleRow.recognitionEnabled ||
+                      featureReadiness.preferences.peoplePetsEnabled
+                  }}
+                  isRecognitionRunning={isPeopleRunning}
                   onSelectIdentity={onOpenIdentityGallery}
                   onSeeAllPeople={() => onNavigateTab('people')}
                 />
 
                 <HomeRecentMediaGrid
                   recentMedia={overview.recentMedia}
+                  mediaSort={mediaSort}
+                  onChangeSort={setMediaSort}
                   onOpenPhotoViewer={(items, index) => setViewerState({ items, index })}
                   onToggleFavorite={(item) => void handleToggleFavorite(item)}
                   onSeeAllPhotos={() => onNavigateTab('photos')}

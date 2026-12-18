@@ -7,34 +7,36 @@ import {
   type ReactElement,
   type RefObject
 } from 'react'
-import { FolderOpen, Search, X } from 'lucide-react'
+import { Search, X } from 'lucide-react'
 import { SearchByPhotoButton } from '../SearchByPhotoButton'
 import { PeopleNameLookupDropdown } from './PeopleNameLookupDropdown'
 
 export interface HomeSearchBarProps {
   readonly searchQuery: string
+  readonly placeholder?: string
+  readonly hintText?: string
   readonly onSearchChange: (q: string) => void
   readonly onSearchSubmit: (q: string) => void
   readonly onClearSearch: () => void
   readonly onSelectIdentity: (identityId: string) => void
   readonly onPickPhotoFromComputer: () => void
   readonly onOpenLibraryPhotoPicker: () => void
-  readonly onBrowseAllFiles: () => void
   readonly searchInputRef?: RefObject<HTMLInputElement | null>
 }
 
 export function HomeSearchBar({
   searchQuery,
+  placeholder = 'Search your library',
+  hintText = 'Try a name, a place or a description.',
   onSearchChange,
   onSearchSubmit,
   onClearSearch,
   onSelectIdentity,
   onPickPhotoFromComputer,
   onOpenLibraryPhotoPicker,
-  onBrowseAllFiles,
   searchInputRef: externalInputRef
 }: HomeSearchBarProps): ReactElement {
-  const [dropdownOpen, setDropdownOpen] = useState(true)
+  const [dropdownOpen, setDropdownOpen] = useState(false)
   const containerRef = useRef<HTMLDivElement>(null)
   const internalInputRef = useRef<HTMLInputElement>(null)
   const inputRef = externalInputRef ?? internalInputRef
@@ -68,17 +70,18 @@ export function HomeSearchBar({
   }
 
   return (
-    <div className="home-search-row" ref={containerRef}>
+    <div className="home-search-block" ref={containerRef}>
       <form className="home-search-form" role="search" onSubmit={handleSubmit}>
         <div className="home-search-box">
-          <Search size={18} className="home-search-icon" aria-hidden="true" />
+          <Search size={19} className="home-search-icon" aria-hidden="true" />
           <input
             ref={inputRef}
             type="search"
             className="home-search-input"
             data-testid="home-search-input"
-            placeholder="Search photos, people, pets and documents"
-            aria-label="Search photos, people, pets and documents"
+            placeholder={placeholder}
+            aria-label={placeholder}
+            aria-describedby="home-search-hint"
             value={searchQuery}
             maxLength={500}
             onFocus={() => setDropdownOpen(true)}
@@ -99,7 +102,7 @@ export function HomeSearchBar({
                 inputRef.current?.focus()
               }}
             >
-              <X size={15} aria-hidden="true" />
+              <X size={16} aria-hidden="true" />
             </button>
           )}
           <SearchByPhotoButton
@@ -124,16 +127,11 @@ export function HomeSearchBar({
           onClose={() => setDropdownOpen(false)}
         />
       </form>
-
-      <button
-        type="button"
-        className="btn btn-secondary btn-sm home-browse-all-btn"
-        data-testid="home-browse-all-files-btn"
-        onClick={onBrowseAllFiles}
-      >
-        <FolderOpen size={15} aria-hidden="true" />
-        <span>Browse all files</span>
-      </button>
+      {hintText && (
+        <p id="home-search-hint" className="home-search-hint">
+          {hintText}
+        </p>
+      )}
     </div>
   )
 }
