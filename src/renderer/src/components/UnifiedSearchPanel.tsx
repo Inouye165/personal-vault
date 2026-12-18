@@ -41,6 +41,8 @@ export interface UnifiedSearchPanelProps {
   readonly onFindSimilarPhoto?: (photo: PhotoItem) => void
   readonly onEnablePhotoSearch?: () => void
   readonly onEnableDocumentSearch?: () => void
+  readonly onPeopleUpdated?: () => void
+  readonly onFavoriteUpdated?: () => void
 }
 
 type SelectedResultDetail =
@@ -186,7 +188,9 @@ export function UnifiedSearchPanel({
   onSelectIdentity,
   onFindSimilarPhoto,
   onEnablePhotoSearch,
-  onEnableDocumentSearch
+  onEnableDocumentSearch,
+  onPeopleUpdated,
+  onFavoriteUpdated
 }: UnifiedSearchPanelProps): ReactElement {
   const isNarrowMedia = useMediaQuery('(max-width: 900px)')
   const isNarrowViewport = isNarrowMedia || isMobileViewport
@@ -1117,6 +1121,8 @@ export function UnifiedSearchPanel({
           setSelectedDetail({ kind: 'photo', id: photo.id })
         }}
         onFindSimilar={onFindSimilarPhoto}
+        onPeopleUpdated={onPeopleUpdated}
+        onFavoriteUpdated={onFavoriteUpdated ? () => onFavoriteUpdated() : undefined}
       />
     </section>
   )

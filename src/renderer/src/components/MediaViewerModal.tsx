@@ -13,6 +13,7 @@ import {
   ChevronRight,
   ExternalLink,
   Film,
+  Heart,
   Info,
   Maximize2,
   Minimize2,
@@ -45,6 +46,8 @@ import {
   normalizeDragRect,
   type NormalizedViewerBbox
 } from '../utils/viewer-boxes'
+import { DuplicateNameDialog } from './people/DuplicateNameDialog'
+import { findDuplicateNamedIdentity } from './people/people-utils'
 
 export function formatMediaDuration(durationMs: number | null | undefined): string | null {
   if (
@@ -124,6 +127,7 @@ export interface MediaViewerModalProps {
   readonly onOpenDetails: (item: PhotoItem) => void
   readonly onFindSimilar?: (item: PhotoItem) => void
   readonly onPeopleUpdated?: () => void
+  readonly onFavoriteUpdated?: (itemId: number, isFavorite: boolean) => void
   readonly ensureRangeLoaded?: (startIndex: number, endIndex: number) => void
   readonly restoreFocusTo?: () => HTMLElement | null
 }
@@ -140,6 +144,7 @@ interface MediaViewerItemContentProps {
   readonly onOpenDetails: (item: PhotoItem) => void
   readonly onFindSimilar?: (item: PhotoItem) => void
   readonly onPeopleUpdated?: () => void
+  readonly onFavoriteUpdated?: (itemId: number, isFavorite: boolean) => void
 }
 
 function MediaViewerItemContent({
@@ -153,7 +158,8 @@ function MediaViewerItemContent({
   onClose,
   onOpenDetails,
   onFindSimilar,
-  onPeopleUpdated
+  onPeopleUpdated,
+  onFavoriteUpdated
 }: MediaViewerItemContentProps): ReactElement {
   const isVideo = item.mediaKind === 'video'
   const stageRef = useRef<HTMLDivElement>(null)
@@ -201,9 +207,20 @@ function MediaViewerItemContent({
   const [manualSelectedIdentityId, setManualSelectedIdentityId] = useState('')
   const [manualNewName, setManualNewName] = useState('')
   const [activeObs, setActiveObs] = useState<IdentityObservationDto | null>(null)
+  const [activeObsNameInput, setActiveObsNameInput] = useState('')
   const [activeObsReassignId, setActiveObsReassignId] = useState('')
   const [tagBusy, setTagBusy] = useState(false)
   const [tagError, setTagError] = useState<string | null>(null)
+  const [tagFeedback, setTagFeedback] = useState<string | null>(null)
+  const [isFavoriteLocal, setIsFavoriteLocal] = useState(Boolean(item.isFavorite))
+  const [favoriteBusy, setFavoriteBusy] = useState(false)
+  const [pendingDuplicate, setPendingDuplicate] = useState<{
+    readonly proposedName: string
+    readonly sourceIdentity: IdentitySummaryDto
+    readonly existingIdentity: IdentitySummaryDto
+    readonly onCombine: () => Promise<void>
+    readonly onKeepSeparate: () => Promise<void>
+  } | null>(null)
 
   // Video state (initialized cleanly per keyed item)
   const [videoLoading, setVideoLoading] = useState(isVideo && hasVideoPlaybackApi)
@@ -331,9 +348,6 @@ function MediaViewerItemContent({
       ])
       setPhotoObservations(obsRes.observations)
       setKnownIdentities(idRes.items)
-      if (obsRes.observations.length > 0) {
-        setShowPeopleOverlay(true)
-      }
     } catch {
       // Keep photo viewing clean if observations fail to load
     }
@@ -356,9 +370,6 @@ function MediaViewerItemContent({
         if (cancelled) return
         setPhotoObservations(obsRes.observations)
         setKnownIdentities(idRes.items)
-        if (obsRes.observations.length > 0) {
-          setShowPeopleOverlay(true)
-        }
       })
       .catch(() => {})
     return () => {
@@ -497,74 +508,136 @@ function MediaViewerItemContent({
     [draftBox]
   )
 
+  const finishSaveManualObservation = useCallback(
+    async (opts: { readonly overrideIdentityId?: string }) => {
+      if (!pendingManualBox || !window.api?.createManualObservation) return
+      setTagBusy(true)
+      setTagError(null)
+      setTagFeedback(null)
+      try {
+        const subjectKind = manualSpecies === 'human' ? 'human_face' : 'pet'
+        const newNameTrimmed = manualNewName.trim()
+        const targetId = opts.overrideIdentityId ?? (manualSelectedIdentityId || undefined)
+        const res = await window.api.createManualObservation({
+          fileLocationId: item.id,
+          subjectKind,
+          species: manualSpecies,
+          bbox: pendingManualBox,
+          identityId: targetId,
+          newIdentity:
+            !targetId && newNameTrimmed
+              ? {
+                  kind: manualSpecies === 'human' ? 'person' : 'pet',
+                  species: manualSpecies,
+                  displayName: newNameTrimmed
+                }
+              : undefined
+        })
+        if (!res.success) {
+          setTagError(res.error ?? 'Could not save tag.')
+          return
+        }
+        setPendingManualBox(null)
+        setManualSelectedIdentityId('')
+        setManualNewName('')
+        setIsTaggingMode(false)
+        setShowPeopleOverlay(true)
+        setTagFeedback(newNameTrimmed ? `Saved ${newNameTrimmed} tag.` : 'Saved tag on photo.')
+        await reloadPeopleData()
+        onPeopleUpdated?.()
+      } catch (err: unknown) {
+        setTagError(err instanceof Error ? err.message : 'Could not save tag.')
+      } finally {
+        setTagBusy(false)
+      }
+    },
+    [
+      pendingManualBox,
+      manualSpecies,
+      manualSelectedIdentityId,
+      manualNewName,
+      item.id,
+      reloadPeopleData,
+      onPeopleUpdated
+    ]
+  )
+
   const handleSaveManualObservation = useCallback(async () => {
     if (!pendingManualBox || !window.api?.createManualObservation) return
-    setTagBusy(true)
-    setTagError(null)
-    try {
-      const subjectKind = manualSpecies === 'human' ? 'human_face' : 'pet'
-      const newNameTrimmed = manualNewName.trim()
-      const res = await window.api.createManualObservation({
-        fileLocationId: item.id,
-        subjectKind,
-        species: manualSpecies,
-        bbox: pendingManualBox,
-        identityId: manualSelectedIdentityId || undefined,
-        newIdentity:
-          !manualSelectedIdentityId && newNameTrimmed
-            ? {
-                kind: manualSpecies === 'human' ? 'person' : 'pet',
-                species: manualSpecies,
-                displayName: newNameTrimmed
-              }
-            : undefined
-      })
-      if (!res.success) {
-        setTagError(res.error ?? 'Could not save tag.')
+    const newNameTrimmed = manualNewName.trim().replace(/\s+/g, ' ')
+    if (!manualSelectedIdentityId && newNameTrimmed) {
+      const targetKind = manualSpecies === 'human' ? 'person' : 'pet'
+      const dup = findDuplicateNamedIdentity(knownIdentities, newNameTrimmed, '', targetKind)
+      if (dup) {
+        setPendingDuplicate({
+          proposedName: newNameTrimmed,
+          sourceIdentity: {
+            ...dup,
+            id: 'new-manual-tag',
+            kind: targetKind,
+            species: manualSpecies,
+            displayName: newNameTrimmed,
+            isNamed: true,
+            photoCount: 1,
+            confirmedCount: 1,
+            needsReviewCount: 0,
+            preferredFileLocationId: item.id,
+            preferredBbox: pendingManualBox,
+            preferredObservationId: null
+          },
+          existingIdentity: dup,
+          onCombine: async () => {
+            setPendingDuplicate(null)
+            await finishSaveManualObservation({ overrideIdentityId: dup.id })
+          },
+          onKeepSeparate: async () => {
+            setPendingDuplicate(null)
+            await finishSaveManualObservation({})
+          }
+        })
         return
       }
-      setPendingManualBox(null)
-      setManualSelectedIdentityId('')
-      setManualNewName('')
-      setIsTaggingMode(false)
-      setShowPeopleOverlay(true)
-      await reloadPeopleData()
-      onPeopleUpdated?.()
-    } catch (err: unknown) {
-      setTagError(err instanceof Error ? err.message : 'Could not save tag.')
-    } finally {
-      setTagBusy(false)
     }
+    await finishSaveManualObservation({})
   }, [
     pendingManualBox,
-    manualSpecies,
     manualSelectedIdentityId,
     manualNewName,
+    manualSpecies,
+    knownIdentities,
     item.id,
-    reloadPeopleData,
-    onPeopleUpdated
+    finishSaveManualObservation
   ])
 
   const handleAssignActiveObs = useCallback(
-    async (action: 'confirm' | 'reject' | 'reassign', identityId?: string | null) => {
+    async (action: 'confirm' | 'reject' | 'reassign' | 'unassign', identityId?: string | null) => {
       if (!activeObs || !window.api?.assignObservation) return
       setTagBusy(true)
       setTagError(null)
+      setTagFeedback(null)
       try {
         const res = await window.api.assignObservation({
           observationId: activeObs.id,
           action,
           identityId:
-            identityId !== undefined
-              ? identityId
-              : (activeObs.identityId ?? activeObs.suggestedIdentityId)
+            action === 'unassign'
+              ? null
+              : identityId !== undefined
+                ? identityId
+                : (activeObs.identityId ?? activeObs.suggestedIdentityId)
         })
         if (!res.success) {
           setTagError(res.error ?? 'Could not update identification.')
           return
         }
         setActiveObs(null)
+        setActiveObsNameInput('')
         setActiveObsReassignId('')
+        setTagFeedback(
+          action === 'unassign'
+            ? 'Identification removed from this photo.'
+            : 'Saved identification change.'
+        )
         await reloadPeopleData()
         onPeopleUpdated?.()
       } catch (err: unknown) {
@@ -575,6 +648,127 @@ function MediaViewerItemContent({
     },
     [activeObs, reloadPeopleData, onPeopleUpdated]
   )
+
+  const handleSaveActiveObsName = useCallback(async () => {
+    if (!activeObs) return
+    const cleanName = activeObsNameInput.trim().replace(/\s+/g, ' ')
+    if (!cleanName) return
+
+    const obsKind = activeObs.subjectKind === 'human_face' ? 'person' : 'pet'
+    const currentIdentity = activeObs.identityId
+      ? knownIdentities.find((k) => k.id === activeObs.identityId)
+      : undefined
+    const isUnnamedCurrent = Boolean(currentIdentity && !currentIdentity.isNamed)
+
+    const dup = findDuplicateNamedIdentity(
+      knownIdentities,
+      cleanName,
+      activeObs.identityId ?? '',
+      obsKind
+    )
+
+    const applyKeepSeparate = async () => {
+      setTagBusy(true)
+      setTagError(null)
+      setTagFeedback(null)
+      try {
+        // Preserve commit 9750c8b: name existing unnamed identity in-place rather than detaching its photos
+        if (isUnnamedCurrent && currentIdentity && window.api?.updateIdentity) {
+          const res = await window.api.updateIdentity({
+            identityId: currentIdentity.id,
+            displayName: cleanName
+          })
+          if (!res.success) {
+            setTagError(res.error ?? 'Could not save name.')
+            return
+          }
+        } else if (window.api?.assignObservation) {
+          const res = await window.api.assignObservation({
+            observationId: activeObs.id,
+            action: 'reassign',
+            newIdentity: {
+              kind: obsKind,
+              species: activeObs.species,
+              displayName: cleanName
+            }
+          })
+          if (!res.success) {
+            setTagError(res.error ?? 'Could not save name.')
+            return
+          }
+        }
+        setActiveObs(null)
+        setActiveObsNameInput('')
+        setTagFeedback(`Saved name "${cleanName}".`)
+        await reloadPeopleData()
+        onPeopleUpdated?.()
+      } catch (err: unknown) {
+        setTagError(err instanceof Error ? err.message : 'Could not save name.')
+      } finally {
+        setTagBusy(false)
+      }
+    }
+
+    if (dup) {
+      setPendingDuplicate({
+        proposedName: cleanName,
+        sourceIdentity: currentIdentity ?? {
+          ...dup,
+          id: activeObs.identityId ?? `obs-${activeObs.id}`,
+          kind: obsKind,
+          species: activeObs.species,
+          displayName: cleanName,
+          isNamed: true,
+          photoCount: 1,
+          confirmedCount: 1,
+          needsReviewCount: 0,
+          preferredFileLocationId: item.id,
+          preferredBbox: activeObs.bbox,
+          preferredObservationId: activeObs.id
+        },
+        existingIdentity: dup,
+        onCombine: async () => {
+          setPendingDuplicate(null)
+          await handleAssignActiveObs('reassign', dup.id)
+        },
+        onKeepSeparate: async () => {
+          setPendingDuplicate(null)
+          await applyKeepSeparate()
+        }
+      })
+      return
+    }
+
+    await applyKeepSeparate()
+  }, [
+    activeObs,
+    activeObsNameInput,
+    knownIdentities,
+    item.id,
+    handleAssignActiveObs,
+    reloadPeopleData,
+    onPeopleUpdated
+  ])
+
+  const handleToggleFavorite = useCallback(async () => {
+    if (favoriteBusy || typeof window.api?.setPhotoFavorite !== 'function') return
+    const next = !isFavoriteLocal
+    setFavoriteBusy(true)
+    setTagError(null)
+    try {
+      const res = await window.api.setPhotoFavorite({
+        fileLocationId: item.id,
+        isFavorite: next
+      })
+      setIsFavoriteLocal(res.isFavorite)
+      setTagFeedback(res.isFavorite ? 'Added to Favorites.' : 'Removed from Favorites.')
+      onFavoriteUpdated?.(item.id, res.isFavorite)
+    } catch (err: unknown) {
+      setTagError(err instanceof Error ? err.message : 'Could not update favorite.')
+    } finally {
+      setFavoriteBusy(false)
+    }
+  }, [favoriteBusy, isFavoriteLocal, item.id, onFavoriteUpdated])
 
   const togglePlayPause = useCallback(() => {
     const videoEl = videoRef.current
@@ -862,6 +1056,24 @@ function MediaViewerItemContent({
             </button>
           </div>
 
+          {typeof window.api?.setPhotoFavorite === 'function' && (
+            <button
+              type="button"
+              className={`btn btn-sm ${isFavoriteLocal ? 'btn-primary' : 'btn-secondary'}`}
+              data-testid="viewer-favorite-btn"
+              aria-pressed={isFavoriteLocal}
+              disabled={favoriteBusy}
+              onClick={() => void handleToggleFavorite()}
+            >
+              <Heart
+                size={14}
+                fill={isFavoriteLocal ? 'currentColor' : 'none'}
+                aria-hidden="true"
+              />
+              <span>{isFavoriteLocal ? 'Favorited' : 'Favorite'}</span>
+            </button>
+          )}
+
           {!isVideo && Boolean(window.api?.getPhotoObservations) && (
             <>
               <button
@@ -874,7 +1086,8 @@ function MediaViewerItemContent({
               >
                 <Users size={14} aria-hidden="true" />
                 <span>
-                  Show tags{photoObservations.length > 0 ? ` (${photoObservations.length})` : ''}
+                  People &amp; Pets
+                  {photoObservations.length > 0 ? ` (${photoObservations.length})` : ''}
                 </span>
               </button>
 
@@ -1118,6 +1331,7 @@ function MediaViewerItemContent({
                                   e.stopPropagation()
                                   if (!isTaggingMode) {
                                     setActiveObs(obs)
+                                    setActiveObsNameInput(obs.identityName ?? '')
                                     setActiveObsReassignId('')
                                     setPendingManualBox(null)
                                   }
@@ -1406,11 +1620,16 @@ function MediaViewerItemContent({
         )}
       </div>
 
-      {!isVideo && (tagError || pendingManualBox || activeObs) && (
+      {(tagError || tagFeedback || (!isVideo && (pendingManualBox || activeObs))) && (
         <div className="viewer-people-action-bar" data-testid="viewer-people-action-bar">
           {tagError && (
             <p className="error-text" role="alert">
               {tagError}
+            </p>
+          )}
+          {tagFeedback && (
+            <p className="sub-text" role="status" data-testid="viewer-people-saved-feedback">
+              {tagFeedback}
             </p>
           )}
 
@@ -1509,6 +1728,24 @@ function MediaViewerItemContent({
                   {activeObs.identityKind === 'pet' ? 'Not this pet' : 'Someone else'}
                 </button>
               )}
+              <input
+                type="text"
+                data-testid="viewer-obs-name-input"
+                aria-label="Enter or edit person or pet name"
+                placeholder="Name this person or pet"
+                value={activeObsNameInput}
+                maxLength={120}
+                onChange={(e) => setActiveObsNameInput(e.target.value)}
+              />
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                data-testid="viewer-obs-save-name-btn"
+                disabled={tagBusy || !activeObsNameInput.trim()}
+                onClick={() => void handleSaveActiveObsName()}
+              >
+                Save name
+              </button>
               <select
                 aria-label="Assign to another profile"
                 value={activeObsReassignId}
@@ -1533,6 +1770,17 @@ function MediaViewerItemContent({
               >
                 Apply
               </button>
+              {(activeObs.identityId || activeObs.suggestedIdentityId) && (
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  data-testid="viewer-obs-unassign-btn"
+                  disabled={tagBusy}
+                  onClick={() => void handleAssignActiveObs('unassign', null)}
+                >
+                  Remove identification
+                </button>
+              )}
               <button
                 type="button"
                 className="btn btn-secondary btn-sm"
@@ -1543,6 +1791,17 @@ function MediaViewerItemContent({
             </div>
           )}
         </div>
+      )}
+
+      {pendingDuplicate && (
+        <DuplicateNameDialog
+          proposedName={pendingDuplicate.proposedName}
+          sourceIdentity={pendingDuplicate.sourceIdentity}
+          existingIdentity={pendingDuplicate.existingIdentity}
+          onCombine={pendingDuplicate.onCombine}
+          onKeepSeparate={pendingDuplicate.onKeepSeparate}
+          onCancel={() => setPendingDuplicate(null)}
+        />
       )}
     </>
   )
@@ -1559,6 +1818,7 @@ export function MediaViewerModal({
   onOpenDetails,
   onFindSimilar,
   onPeopleUpdated,
+  onFavoriteUpdated,
   ensureRangeLoaded,
   restoreFocusTo
 }: MediaViewerModalProps): ReactElement | null {
@@ -1638,6 +1898,7 @@ export function MediaViewerModal({
           onOpenDetails={onOpenDetails}
           onFindSimilar={onFindSimilar}
           onPeopleUpdated={onPeopleUpdated}
+          onFavoriteUpdated={onFavoriteUpdated}
         />
       </div>
     </div>

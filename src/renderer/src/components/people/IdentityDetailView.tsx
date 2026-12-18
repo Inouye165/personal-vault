@@ -8,6 +8,7 @@ import {
   HelpCircle,
   Merge,
   Pencil,
+  Pin,
   Scissors,
   Trash2,
   Undo2,
@@ -760,6 +761,24 @@ export function IdentityDetailView({
           )}
 
           <div className="people-quick-controls">
+            {detail.isNamed && (
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                data-testid="identity-pin-home-btn"
+                aria-pressed={Boolean(detail.isPinned)}
+                onClick={() =>
+                  void onUpdateIdentity({
+                    identityId: detail.id,
+                    isPinned: !detail.isPinned
+                  })
+                }
+              >
+                <Pin size={14} aria-hidden="true" />
+                <span>{detail.isPinned ? 'Pinned to Home' : 'Pin to Home'}</span>
+              </button>
+            )}
+
             <button
               type="button"
               className="btn btn-secondary btn-sm"

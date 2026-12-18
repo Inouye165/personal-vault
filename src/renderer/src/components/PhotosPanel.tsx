@@ -374,6 +374,8 @@ export interface PhotosPanelProps {
   readonly onClearSimilarityTarget?: () => void
   readonly onPickPhotoFromComputer?: () => void
   readonly onOpenLibraryPhotoPicker?: () => void
+  readonly onPeopleUpdated?: () => void
+  readonly onFavoriteUpdated?: () => void
 }
 
 export function PhotosPanel({
@@ -384,7 +386,9 @@ export function PhotosPanel({
   onFindSimilarPhoto,
   onClearSimilarityTarget,
   onPickPhotoFromComputer,
-  onOpenLibraryPhotoPicker
+  onOpenLibraryPhotoPicker,
+  onPeopleUpdated,
+  onFavoriteUpdated
 }: PhotosPanelProps = {}) {
   const {
     photos,
@@ -2795,6 +2799,8 @@ export function PhotosPanel({
         onClose={closeMediaViewer}
         onOpenDetails={handleOpenDetailsFromViewer}
         onFindSimilar={onFindSimilarPhoto}
+        onPeopleUpdated={onPeopleUpdated}
+        onFavoriteUpdated={onFavoriteUpdated ? () => onFavoriteUpdated() : undefined}
         ensureRangeLoaded={ensureRangeLoaded}
         restoreFocusTo={restoreViewerFocus}
       />

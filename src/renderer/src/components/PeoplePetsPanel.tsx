@@ -41,6 +41,7 @@ export interface PeoplePetsPanelProps {
   readonly requestedIdentitySeq?: number
   readonly backToOriginLabel?: string | null
   readonly onBackToOrigin?: () => void
+  readonly onDataChanged?: () => void
 }
 
 interface PendingDuplicateResolution {
@@ -56,7 +57,8 @@ export function PeoplePetsPanel({
   requestedIdentityId = null,
   requestedIdentitySeq = 0,
   backToOriginLabel = null,
-  onBackToOrigin
+  onBackToOrigin,
+  onDataChanged
 }: PeoplePetsPanelProps): ReactElement {
   const {
     identities,
@@ -107,7 +109,7 @@ export function PeoplePetsPanel({
     cancelRecognition,
     clearNotice,
     clearError
-  } = usePeoplePets()
+  } = usePeoplePets({ onDataChanged })
 
   const [enteredWorkspace, setEnteredWorkspace] = useState(false)
   const [showAdvanced, setShowAdvanced] = useState(false)
@@ -673,7 +675,10 @@ export function PeoplePetsPanel({
           canUndo={canUndo}
           onBack={() => void selectIdentity(null)}
           onUndo={undoLastAction}
-          onRefreshAll={refreshAll}
+          onRefreshAll={async () => {
+            await refreshAll()
+            onDataChanged?.()
+          }}
           onSetSortOrder={setSortOrder}
           onSetConfirmedOnly={setConfirmedOnly}
           onSubmitName={handleSubmitName}

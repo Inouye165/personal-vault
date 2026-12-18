@@ -354,6 +354,7 @@ export function App() {
                     }
                   : undefined
               }
+              onDataChanged={handlePeopleUpdated}
               onSelectFolders={() => {
                 void scanJobs.selectRoots()
               }}
@@ -413,6 +414,8 @@ export function App() {
                     setPhotoSearchError(null)
                     setIsLibraryPhotoPickerOpen(true)
                   }}
+                  onPeopleUpdated={handlePeopleUpdated}
+                  onFavoriteUpdated={handleFavoriteUpdated}
                 />
               </div>
             )}
@@ -464,6 +467,8 @@ export function App() {
                       onEnableDocumentSearch={() =>
                         scanJobs.enableSearchPreparation({ documents: true })
                       }
+                      onPeopleUpdated={handlePeopleUpdated}
+                      onFavoriteUpdated={handleFavoriteUpdated}
                     />
                   </>
                 ) : scanJobs.job?.status === 'completed' ? (
@@ -498,6 +503,8 @@ export function App() {
                     isBackgroundHidden={isDuplicateReviewOpen}
                     onFindSimilarPhoto={handleFindSimilarPhoto}
                     onDismissPrepBanner={scanJobs.dismissSearchPreparation}
+                    onPeopleUpdated={handlePeopleUpdated}
+                    onFavoriteUpdated={handleFavoriteUpdated}
                     onBack={() => selectTab(allFilesOrigin)}
                     backLabel={allFilesOrigin === 'settings' ? 'Back to Settings' : 'Back to Home'}
                   />

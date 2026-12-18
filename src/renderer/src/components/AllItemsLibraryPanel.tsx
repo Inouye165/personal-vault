@@ -27,6 +27,8 @@ export interface AllItemsLibraryPanelProps {
   readonly onDismissPrepBanner?: () => void
   readonly onBack?: () => void
   readonly backLabel?: string
+  readonly onPeopleUpdated?: () => void
+  readonly onFavoriteUpdated?: () => void
 }
 
 type SelectedLibraryDetail =
@@ -74,7 +76,9 @@ export function AllItemsLibraryPanel({
   onFindSimilarPhoto,
   onDismissPrepBanner,
   onBack,
-  backLabel
+  backLabel,
+  onPeopleUpdated,
+  onFavoriteUpdated
 }: AllItemsLibraryPanelProps): ReactElement {
   const isNarrowViewport = useMediaQuery('(max-width: 900px)')
   const [photos, setPhotos] = useState<readonly PhotoItem[]>([])
@@ -610,6 +614,8 @@ export function AllItemsLibraryPanel({
           setSelectedDetail({ kind: 'photo', item: photo })
         }}
         onFindSimilar={onFindSimilarPhoto}
+        onPeopleUpdated={onPeopleUpdated}
+        onFavoriteUpdated={onFavoriteUpdated ? () => onFavoriteUpdated() : undefined}
       />
     </section>
   )

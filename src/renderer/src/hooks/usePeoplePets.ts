@@ -104,7 +104,17 @@ const DEFAULT_COUNTS = {
   needsReview: 0
 }
 
-export function usePeoplePets(): UsePeoplePetsResult {
+export interface UsePeoplePetsOptions {
+  readonly onDataChanged?: () => void
+}
+
+export function usePeoplePets(options: UsePeoplePetsOptions = {}): UsePeoplePetsResult {
+  const { onDataChanged } = options
+  const onDataChangedRef = useRef(onDataChanged)
+  useEffect(() => {
+    onDataChangedRef.current = onDataChanged
+  }, [onDataChanged])
+
   const [identities, setIdentities] = useState<readonly IdentitySummaryDto[]>([])
   const [counts, setCounts] = useState(DEFAULT_COUNTS)
   const [filter, setFilter] = useState<IdentityFilter>('everyone')
@@ -161,6 +171,9 @@ export function usePeoplePets(): UsePeoplePetsResult {
         if (seq !== listSeqRef.current) return
         setIdentities(res.items)
         setCounts(res.counts)
+        if (typeof res.canUndo === 'boolean') {
+          setCanUndo(res.canUndo)
+        }
       } catch (err: unknown) {
         if (seq !== listSeqRef.current) return
         setError(err instanceof Error ? err.message : 'Unable to load People & Pets profiles.')
@@ -253,6 +266,9 @@ export function usePeoplePets(): UsePeoplePetsResult {
         if (cancelled || seq !== listSeqRef.current) return
         setIdentities(res.items)
         setCounts(res.counts)
+        if (typeof res.canUndo === 'boolean') {
+          setCanUndo(res.canUndo)
+        }
         setLoading(false)
       })
       .catch((err: unknown) => {
@@ -364,7 +380,9 @@ export function usePeoplePets(): UsePeoplePetsResult {
           setError(res.error ?? 'Operation could not be completed.')
           return res
         }
-        if (options?.undoable) {
+        if (typeof res.canUndo === 'boolean') {
+          setCanUndo(res.canUndo)
+        } else if (options?.undoable) {
           setCanUndo(true)
         }
         if (res.summary) {
@@ -382,6 +400,7 @@ export function usePeoplePets(): UsePeoplePetsResult {
         if (targetId) {
           await loadSelectedIdentityData(targetId)
         }
+        onDataChangedRef.current?.()
         return res
       } catch (err: unknown) {
         setError(err instanceof Error ? err.message : 'Unable to save change.')
@@ -526,6 +545,9 @@ export function usePeoplePets(): UsePeoplePetsResult {
     mutationInFlightRef.current++
     try {
       const res = await window.api.undoPeopleAction()
+      if (typeof res.canUndo === 'boolean') {
+        setCanUndo(res.canUndo)
+      }
       if (!res.undone) {
         setCanUndo(false)
         setNotice(res.error ?? 'Nothing left to undo.')
@@ -533,6 +555,7 @@ export function usePeoplePets(): UsePeoplePetsResult {
       }
       setNotice(res.summary ? `Undid: ${res.summary}` : 'Undid the last change.')
       await refreshAll()
+      onDataChangedRef.current?.()
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Unable to undo.')
     } finally {
