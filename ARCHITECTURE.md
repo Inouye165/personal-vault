@@ -109,35 +109,40 @@ src/
 │           ├── extractor.ts  # Worker-safe header & EXIF parser (sharp header + exifreader@4.54.0, no full raster decode)
 │           ├── coordinator.ts # PhotoMetadataCoordinator (snapshotted scope, live SHA-256 reuse, cancel/resume)
 │           └── index.ts      # Public metadata service exports
-│       └── people/        # People & Pets Stages 2–4: local identity catalog, human/pet recognition & review
-│           ├── types.ts      # Identity, observation, relationship, birthday, and worker DTO contracts
-│           ├── manifest.ts   # Pinned YuNet, SFace, RT-DETR R50vd, and DINOv2 ViT-S/14 artifacts, hashes & licenses
-│           ├── math.ts       # L2 normalization, Umeyama alignment, bilinear warp, bbox IoU, and age-bucket helpers
-│           ├── identity-repository.ts # Versioned SQLite identity/observation/reference/rejection/cluster persistence
-│           ├── portrait-cache.ts # Safe read-only crop generation with EXIF orientation & approved-root containment
-│           ├── model-manager.ts # Opt-in download/offline-import provisioning with atomic swap & SHA-256 checks
-│           ├── human-adapter.ts # YuNet 2023mar face detector + SFace 2021dec embedder (DirectML -> CPU fallback)
-│           ├── pet-adapter.ts   # RT-DETR R50vd animal detector + DINOv2 ViT-S/14 embedder (dog/cat/manual boxes)
-│           ├── clustering.ts    # Conservative reference-based matching, persistent rejections & unnamed grouping
-│           ├── recognition-worker.ts # Worker thread entry (readAndVerifySourceFile, serialized queue, 30s idle unload)
-│           ├── coordinator.ts   # Resumable PeopleRecognitionCoordinator sharing AppWorkerBudget(3) & pause/cancel
-│           └── index.ts         # Public People & Pets service exports
+│       ├── people/        # People & Pets Stages 2–4: local identity catalog, human/pet recognition & review
+│       │   ├── types.ts      # Identity, observation, relationship, birthday, and worker DTO contracts
+│       │   ├── manifest.ts   # Pinned YuNet, SFace, RT-DETR R50vd, and DINOv2 ViT-S/14 artifacts, hashes & licenses
+│       │   ├── math.ts       # L2 normalization, Umeyama alignment, bilinear warp, bbox IoU, and age-bucket helpers
+│       │   ├── identity-repository.ts # Versioned SQLite identity/observation/reference/rejection/cluster persistence
+│       │   ├── portrait-cache.ts # Safe read-only crop generation with EXIF orientation & approved-root containment
+│       │   ├── model-manager.ts # Opt-in download/offline-import provisioning with atomic swap & SHA-256 checks
+│       │   ├── human-adapter.ts # YuNet 2023mar face detector + SFace 2021dec embedder (DirectML -> CPU fallback)
+│       │   ├── pet-adapter.ts   # RT-DETR R50vd animal detector + DINOv2 ViT-S/14 embedder (dog/cat/manual boxes)
+│       │   ├── clustering.ts    # Conservative reference-based matching sharing src/shared/people/matching-core.mjs
+│       │   ├── recognition-worker.ts # Worker thread entry (readAndVerifySourceFile, serialized queue, 30s idle unload)
+│       │   ├── coordinator.ts   # Resumable PeopleRecognitionCoordinator sharing AppWorkerBudget(3) & pause/cancel
+│       │   └── index.ts         # Public People & Pets service exports
+│       └── home/          # Bounded Home overview, secondary loader, memories, and truthful backup status
+│           ├── home-service.ts  # Library-state detection, people row, recent media, suggestions & backup status
+│           └── memories.ts      # Deterministic evidence-based On-this-day / N-years-ago / collection memories
 ├── preload/
 │   ├── index.ts           # Exposes window.api via contextBridge; validates every response
 │   └── index.d.ts         # TypeScript declaration for window.api
 ├── shared/
 │   ├── contracts/         # IPC channel definitions
+│   ├── people/            # recognition-thresholds.json & shared matching-core.mjs (+ TS declarations)
 │   ├── types/             # Domain definitions (Item, Facts, Inferred, Source)
-│   ├── validation/        # Zod schemas & runtime validation logic
+│   ├── validation/        # Zod schemas & runtime validation logic (incl. home-ipc-schemas.ts)
 │   └── index.ts           # Shared exports
 └── renderer/
     ├── index.html         # HTML root with Content Security Policy meta
     └── src/
         ├── main.tsx       # React 19 root bootstrap
-        ├── App.tsx        # Application shell container
+        ├── App.tsx        # Application shell container & startup route/origin state
         ├── index.css      # Shared Light/Dark design tokens, typography, and layout
-        ├── hooks/         # Custom hooks (useTheme, useVaultApi, useScanJobs, usePhotos, usePhotoMetadata, usePhotoReview, useSimilarityReview, useFocusTrap, useMediaQuery)
-        └── components/    # Layout, Sidebar, Header (App Appearance menu), CopyTextButton, and view panels
+        ├── home.css       # Dedicated responsive styles for Home, Favorites & Collections
+        ├── hooks/         # Custom hooks (useTheme, useVaultApi, useAppPreferences, useHomeData, useScanJobs, usePhotos, usePeoplePets, useFocusTrap, useMediaQuery)
+        └── components/    # Layout, Sidebar, Header, HomePanel (home/*), FavoritesPanel, CollectionsPanel, SettingsPanel, PeoplePetsPanel, MediaViewerModal
 ```
 
 ---
@@ -659,3 +664,8 @@ src/
     - **Database & Identity Foundation (Stage 2, Migration 26 `CURRENT_SCHEMA_VERSION = 26`)**: Normalized schema (`identities`, `identity_aliases`, `identity_relationships`, `identity_observations`, `identity_embeddings`, `identity_observation_rejections`, `identity_references`, `identity_clusters`, `photo_user_date_annotations`, `identity_undo_actions`, `identity_photo_coverage`, `identity_index_jobs`, `identity_index_job_items`) separating immutable file/hash facts from user birthdays, aliases, custom relationships, preferred portraits, user date overrides (`unreliable_exif` vs approximate dates), and multi-subject normalized bounding boxes (`IdentityRepository` + undoable transactional confirm/reject/merge/split/reassign/delete operations + `PortraitCropService`). Naming an unnamed group preserves the existing identity ID, all `auto_matched` observations, observation IDs, and portrait without silently promoting unconfirmed observations into `identity_references`, and `preferred_observation_id` is cleared if its observation is rejected, moved, or split away.
     - **Opt-In Model Provisioning & Security (`manifest.ts`, `model-manager.ts`)**: Zero automatic startup downloads; `PeopleModelManager` requires explicit opt-in (`"Get started"`) and validates all 4 artifacts by exact byte size and SHA-256 (`opencv/face_detection_yunet` MIT, `opencv/face_recognition_sface` Apache-2.0, `onnx-community/rtdetr_r50vd` Apache-2.0, `onnx-community/dinov2-small-ONNX` Apache-2.0), supporting allowlisted HTTPS downloads, auto-detection, or offline folder import with symlink-chain rejection and atomic `active/` swap.
     - **Worker Inference, Conservative Matching & Naming UX (`human-adapter.ts`, `pet-adapter.ts`, `clustering.ts`, `recognition-worker.ts`, `coordinator.ts`, `PeopleCard.tsx`, `GuidedNamingModal.tsx`, `DuplicateNameDialog.tsx`, `IdentityDetailView.tsx`)**: `people_recognition_worker.js` runs strictly under `AppWorkerBudget(3)` and `readAndVerifySourceFile` read-only containment with deterministic ORT tensor disposal, serialized queue + 30s idle unload, DirectML (`dml`) with automatic CPU fallback, duplicate SHA-256 observation reuse, in-place observation preservation across reindexing (`IoU >= 0.45`), single-photo failure resilience, crash recovery (`interrupted` -> resume), manual box embedding (supporting `rabbit` and unsupported auto-detector species via DINOv2 tight crops), and shared conservative thresholds from `src/shared/people/recognition-thresholds.json` (`HUMAN_THRESHOLDS`: auto `0.42`, margin `0.06`, review `0.28`, cluster `0.45`; `PET_THRESHOLDS`: auto `0.78`, margin `0.08`, review `0.56`, cluster `0.74`) that preserve named and paused/ignored/hidden groups during recomputation while routing borderline or similar-looking dogs to `"Needs review"`. Renderer state uses monotonic sequence guards (`usePeoplePets.ts`), inline unnamed card naming, guided naming, same-kind duplicate-name merge confirmation, and simplified detail naming/corrections. Stages 5–8 (age-aware matching refinement, unified/natural-language search integration, Life Story timelines, backup/restore serialization) remain future stages.
+
+30. **Home Landing Redesign, Navigation Architecture, Direct Viewer Identification & Worker Hardening (`feat/people-and-pets`)**:
+    - **Sidebar Navigation & Startup Preferences (`views.ts`, `Sidebar.tsx`, `SettingsPanel.tsx`, `useAppPreferences.ts`, `App.tsx`)**: Replaces the `All Items`-first sidebar with 6 primary items (`Home`, `Photos`, `People & Pets`, `Documents`, `Favorites`, `Collections`) plus bottom `Settings` (housing **Backup & Restore**, theme, Memories/Recent Documents toggles, duplicate/burst review shortcuts, and `"When Personal Vault opens"` startup route defaulting to `Home` while preserving deep-link/recovery precedence). Complete library browsing remains accessible via **Browse all files** and **Global Search**.
+    - **Home Overview, Memories & Truthful Backup Status (`src/main/services/home/`, `src/main/ipc/home-handlers.ts`, `src/renderer/src/components/home/`, `useHomeData.ts`)**: `HomeService` serves bounded, library-state-aware SQLite queries (`empty`, `scanning`, `catalog_only`, `populated`, `unavailable_sources`, `recovered`) split into fast above-the-fold overview (`peopleRow` prioritizing pinned -> recently viewed -> most frequent named non-hidden individuals; `recentMedia` deduplicated by SHA-256 and burst window using verified capture dates or explicit user dates without mislabeling mtime; `suggestions`; `backupStatus` distinguishing cataloged vs vault-copied vs backed-up items and surfacing failed/paused states) and progressive secondary content (`memories` — deterministic `On this day`, `N years ago`, `This month`, `A year in photos`, and named collections with dismiss/restore; `recentDocuments`).
+    - **Direct Viewer Identification, Favorites, Collections & People Parity (`MediaViewerModal.tsx`, `FavoritesPanel.tsx`, `CollectionsPanel.tsx`, `src/shared/people/matching-core.mjs`, `database.ts`, `gallery-preview-coordinator.ts`, `search-coordinator.ts`)**: `MediaViewerModal` keeps photographs unobscured by default with an optional `"People & Pets"` overlay for naming, reassigning, drawing, or removing detections from any entry point and syncs favorites/people live across views; `photo_favorites` & `identities.{is_pinned, last_viewed_at_ms}` extend Schema v26 without altering existing ratings/flags; `lookupDuplicateNamedIdentity` & authoritative `canUndo` synchronize duplicate-name confirmation and undo state across Create Profile, Edit Profile, Inline/Guided Naming, Split, and Viewer; `src/shared/people/matching-core.mjs` unifies app clustering and primary benchmark evaluation (`humanEvalApp` / `petEvalApp`); `CatalogDatabase.queryFileLocations` avoids unreferenced count joins; and `DocumentGalleryPreviewCoordinator` / `SemanticSearchCoordinator` use cooperative worker `shutdown` before `terminate()` fallback to eliminate native teardown crashes across rapid tab switching.
