@@ -29,8 +29,8 @@ import { GuidedNamingModal } from './people/GuidedNamingModal'
 import { IdentityDetailView } from './people/IdentityDetailView'
 import { PeopleCard } from './people/PeopleCard'
 import {
-  findDuplicateNamedIdentity,
   formatContextualSubtitle,
+  lookupDuplicateNamedIdentity,
   SPECIES_PRESETS
 } from './people/people-utils'
 
@@ -49,6 +49,11 @@ interface PendingDuplicateResolution {
   readonly sourceIdentity: IdentitySummaryDto
   readonly existingIdentity: IdentitySummaryDto
   readonly resolve: (saved: boolean) => void
+  readonly combineLabel?: string
+  readonly keepSeparateLabel?: string
+  readonly sourceHeading?: string
+  readonly onCombine?: () => Promise<boolean>
+  readonly onKeepSeparate?: () => Promise<boolean>
 }
 
 export function PeoplePetsPanel({
@@ -210,22 +215,12 @@ export function PeoplePetsPanel({
       const cleanName = rawName.trim().replace(/\s+/g, ' ')
       if (!cleanName) return false
 
-      let pool: readonly IdentitySummaryDto[] = identities
-      if (window.api?.listIdentities) {
-        try {
-          const allRes = await window.api.listIdentities({
-            filter: 'everyone',
-            query: cleanName,
-            includeHidden: true,
-            limit: 200
-          })
-          pool = allRes.items
-        } catch {
-          pool = identities
-        }
-      }
-
-      const duplicate = findDuplicateNamedIdentity(pool, cleanName, identity.id, identity.kind)
+      const duplicate = await lookupDuplicateNamedIdentity(
+        identities,
+        cleanName,
+        identity.id,
+        identity.kind
+      )
       if (duplicate) {
         return new Promise<boolean>((resolve) => {
           setPendingDuplicate({
@@ -271,22 +266,81 @@ export function PeoplePetsPanel({
             }
           : { precision: 'unknown' }
 
-    const res = await createIdentity({
-      kind: createKind,
-      species: createKind === 'person' ? 'human' : createSpecies.trim() || 'pet',
-      displayName: createName.trim() || null,
-      birthday
-    })
-    if (res?.success) {
-      setShowCreateForm(false)
-      setCreateName('')
-      setCreateBirthdayIso('')
-      setCreateBirthdayYear('')
-      setEnteredWorkspace(true)
-      if (res.identity) {
-        await selectIdentity(res.identity.id)
+    const cleanName = createName.trim().replace(/\s+/g, ' ')
+    const species = createKind === 'person' ? 'human' : createSpecies.trim() || 'pet'
+
+    const performCreate = async (): Promise<boolean> => {
+      const res = await createIdentity({
+        kind: createKind,
+        species,
+        displayName: cleanName || null,
+        birthday
+      })
+      if (res?.success) {
+        setShowCreateForm(false)
+        setCreateName('')
+        setCreateBirthdayIso('')
+        setCreateBirthdayYear('')
+        setEnteredWorkspace(true)
+        if (res.identity) {
+          await selectIdentity(res.identity.id)
+        }
+      }
+      return Boolean(res?.success)
+    }
+
+    if (cleanName) {
+      const duplicate = await lookupDuplicateNamedIdentity(identities, cleanName, '', createKind)
+      if (duplicate) {
+        const now = Date.now()
+        const newProfilePreview: IdentitySummaryDto = {
+          id: '__new__',
+          kind: createKind,
+          species,
+          displayName: cleanName,
+          isNamed: true,
+          birthday,
+          deathDateIso: null,
+          preferredObservationId: null,
+          preferredFileLocationId: null,
+          preferredBbox: null,
+          recognitionEnabled: true,
+          isHidden: false,
+          isIgnoredUnknown: false,
+          isPinned: false,
+          lastViewedAtMs: null,
+          photoCount: 0,
+          confirmedCount: 0,
+          needsReviewCount: 0,
+          earliestCaptureDate: null,
+          latestCaptureDate: null,
+          createdAtMs: now,
+          updatedAtMs: now
+        }
+        setPendingDuplicate({
+          proposedName: cleanName,
+          sourceIdentity: newProfilePreview,
+          existingIdentity: duplicate,
+          sourceHeading: 'New profile',
+          combineLabel: 'Open existing profile instead',
+          keepSeparateLabel: 'Create separate profile',
+          resolve: () => {},
+          onCombine: async () => {
+            setShowCreateForm(false)
+            setCreateName('')
+            setCreateBirthdayIso('')
+            setCreateBirthdayYear('')
+            setEnteredWorkspace(true)
+            await selectIdentity(duplicate.id)
+            return true
+          },
+          onKeepSeparate: performCreate
+        })
+        return
       }
     }
+
+    await performCreate()
   }
 
   const toggleMergeSelection = (id: string): void => {
@@ -618,21 +672,36 @@ export function PeoplePetsPanel({
         proposedName={currentDup.proposedName}
         sourceIdentity={currentDup.sourceIdentity}
         existingIdentity={currentDup.existingIdentity}
+        combineLabel={currentDup.combineLabel}
+        keepSeparateLabel={currentDup.keepSeparateLabel}
+        sourceHeading={currentDup.sourceHeading}
         onCombine={async () => {
-          const res = await mergeIdentities({
-            sourceIdentityId: currentDup.sourceIdentity.id,
-            targetIdentityId: currentDup.existingIdentity.id
-          })
+          const ok = currentDup.onCombine
+            ? await currentDup.onCombine()
+            : Boolean(
+                (
+                  await mergeIdentities({
+                    sourceIdentityId: currentDup.sourceIdentity.id,
+                    targetIdentityId: currentDup.existingIdentity.id
+                  })
+                )?.success
+              )
           setPendingDuplicate(null)
-          currentDup.resolve(Boolean(res?.success))
+          currentDup.resolve(ok)
         }}
         onKeepSeparate={async () => {
-          const res = await updateIdentity({
-            identityId: currentDup.sourceIdentity.id,
-            displayName: currentDup.proposedName
-          })
+          const ok = currentDup.onKeepSeparate
+            ? await currentDup.onKeepSeparate()
+            : Boolean(
+                (
+                  await updateIdentity({
+                    identityId: currentDup.sourceIdentity.id,
+                    displayName: currentDup.proposedName
+                  })
+                )?.success
+              )
           setPendingDuplicate(null)
-          currentDup.resolve(Boolean(res?.success))
+          currentDup.resolve(ok)
         }}
         onCancel={() => {
           setPendingDuplicate(null)

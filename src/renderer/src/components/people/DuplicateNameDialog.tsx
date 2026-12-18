@@ -7,6 +7,9 @@ export interface DuplicateNameDialogProps {
   readonly proposedName: string
   readonly sourceIdentity: IdentitySummaryDto
   readonly existingIdentity: IdentitySummaryDto
+  readonly combineLabel?: string
+  readonly keepSeparateLabel?: string
+  readonly sourceHeading?: string
   readonly onCombine: () => Promise<void>
   readonly onKeepSeparate: () => Promise<void>
   readonly onCancel: () => void
@@ -16,6 +19,9 @@ export function DuplicateNameDialog({
   proposedName,
   sourceIdentity,
   existingIdentity,
+  combineLabel = 'Yes, combine these photos',
+  keepSeparateLabel = 'No, keep them separate',
+  sourceHeading = 'This group',
   onCombine,
   onKeepSeparate,
   onCancel
@@ -88,7 +94,7 @@ export function DuplicateNameDialog({
               />
             </div>
             <div>
-              <strong>This group</strong>
+              <strong>{sourceHeading}</strong>
               <span className="sub-text">
                 {formatSpeciesLabel(sourceIdentity.kind, sourceIdentity.species)} ·{' '}
                 {sourceIdentity.photoCount} {sourceIdentity.photoCount === 1 ? 'photo' : 'photos'}
@@ -109,7 +115,7 @@ export function DuplicateNameDialog({
               void onCombine().finally(() => setBusy(false))
             }}
           >
-            Yes, combine these photos
+            {combineLabel}
           </button>
           <button
             type="button"
@@ -121,7 +127,7 @@ export function DuplicateNameDialog({
               void onKeepSeparate().finally(() => setBusy(false))
             }}
           >
-            No, keep them separate
+            {keepSeparateLabel}
           </button>
           <button
             type="button"

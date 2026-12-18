@@ -20,13 +20,17 @@ import { fileURLToPath } from 'node:url'
 import { Worker } from 'node:worker_threads'
 import {
   computeEvaluationMetrics,
-  cosineSimilarityNormalized,
   evaluateObservationAgainstIdentities,
   matchDetectionsToGroundTruth
 } from './age-aware-core.mjs'
+import {
+  clusterObservationsIncremental,
+  cosineSimilarityNormalized,
+  decideObservationMatch,
+  selectBestReferenceObservation
+} from '../../src/shared/people/matching-core.mjs'
 import { DEFAULT_EVAL_CACHE_DIR, ensureModelsDownloaded } from './fetch-models.mjs'
 import { IDENTITY_BIRTHDAYS, prepareEvalDataset } from './prepare-eval-dataset.mjs'
-import { l2NormalizeFloat32 } from './age-aware-core.mjs'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const require = createRequire(import.meta.url)
@@ -105,8 +109,11 @@ function evaluateSpatialDomain({
   entries,
   perImageResults,
   evalOptions,
-  extraReferenceIds = []
+  extraReferenceIds = [],
+  useAppMatchingCore = false
 }) {
+  const subjectKind = domain === 'human' ? 'human_face' : 'pet'
+  const appThresholds = domain === 'human' ? APP_THRESHOLDS.human : APP_THRESHOLDS.pet
   const references = entries.filter(
     (e) => e.domain === domain && (e.role === 'reference' || extraReferenceIds.includes(e.id))
   )
@@ -120,7 +127,9 @@ function evaluateSpatialDomain({
   const identitiesMap = new Map()
   for (const ref of references) {
     const res = perImageResults.get(ref.id)
-    const obs = res?.observations?.[0]
+    const obs = useAppMatchingCore
+      ? selectBestReferenceObservation(res?.observations ?? [])
+      : res?.observations?.[0]
     if (!obs) continue
     const id = ref.groundTruthIds[0]
     if (!identitiesMap.has(id)) {
@@ -134,12 +143,20 @@ function evaluateSpatialDomain({
     }
     identitiesMap.get(id).references.push({
       observationId: ref.id,
+      species: obs.species ?? ref.species ?? (domain === 'human' ? 'human' : 'dog'),
       vector: new Float32Array(obs.embedding),
       captureTimeMs: ref.captureYear ? Date.UTC(ref.captureYear, 6, 1) : null,
       dateReliability: ref.captureYear ? 'reliable_exif' : 'unknown'
     })
   }
   const identities = [...identitiesMap.values()]
+  const refsByIdentity = new Map(
+    identities.map((idObj) => [
+      idObj.id,
+      idObj.references.map((r) => ({ identityId: idObj.id, species: r.species, vector: r.vector }))
+    ])
+  )
+  const birthdayByIdentity = new Map(identities.map((idObj) => [idObj.id, idObj.birthday]))
 
   const pairDetails = []
   const evalRecords = []
@@ -160,23 +177,44 @@ function evaluateSpatialDomain({
       falseDetectionsOnNegative += obsList.length
       for (let i = 0; i < obsList.length; i++) {
         const vec = new Float32Array(obsList[i].embedding)
-        const evalRes = evaluateObservationAgainstIdentities(
-          {
-            observationId: `${q.id}#neg-${i}`,
-            species: obsList[i].species,
-            vector: vec,
-            captureTimeMs: q.captureYear ? Date.UTC(q.captureYear, 6, 1) : null,
-            dateReliability: q.captureYear ? 'reliable_exif' : 'unknown',
-            rejectedIdentityIds: []
-          },
-          identities,
-          evalOptions
-        )
-        evalRecords.push({
-          groundTruthId: null,
-          predictedId: evalRes.bestCandidate?.identityId ?? null,
-          decision: evalRes.decision
-        })
+        if (useAppMatchingCore) {
+          const coreRes = decideObservationMatch({
+            subjectKind,
+            obs: {
+              species: obsList[i].species,
+              vector: vec,
+              dateReliable: Boolean(q.captureYear),
+              captureDateIso: q.captureYear ? `${q.captureYear}-07-01` : null,
+              rejectedIdentityIds: []
+            },
+            refsByIdentity,
+            thresholds: appThresholds,
+            birthdayByIdentity
+          })
+          evalRecords.push({
+            groundTruthId: null,
+            predictedId: coreRes.identityId ?? coreRes.suggestedIdentityId ?? null,
+            decision: coreRes.assignmentState
+          })
+        } else {
+          const evalRes = evaluateObservationAgainstIdentities(
+            {
+              observationId: `${q.id}#neg-${i}`,
+              species: obsList[i].species,
+              vector: vec,
+              captureTimeMs: q.captureYear ? Date.UTC(q.captureYear, 6, 1) : null,
+              dateReliability: q.captureYear ? 'reliable_exif' : 'unknown',
+              rejectedIdentityIds: []
+            },
+            identities,
+            evalOptions
+          )
+          evalRecords.push({
+            groundTruthId: null,
+            predictedId: evalRes.bestCandidate?.identityId ?? null,
+            decision: evalRes.decision
+          })
+        }
       }
       continue
     }
@@ -233,18 +271,47 @@ function evaluateSpatialDomain({
 
     for (const item of toScore) {
       const vec = new Float32Array(item.det.embedding)
-      const evalRes = evaluateObservationAgainstIdentities(
-        {
-          observationId: `${q.id}#${item.detIdx}`,
-          species: item.det.species,
-          vector: vec,
-          captureTimeMs: q.captureYear ? Date.UTC(q.captureYear, 6, 1) : null,
-          dateReliability: q.captureYear ? 'reliable_exif' : 'unknown',
-          rejectedIdentityIds: []
-        },
-        identities,
-        evalOptions
-      )
+      const evalRes = useAppMatchingCore
+        ? (() => {
+            const coreRes = decideObservationMatch({
+              subjectKind,
+              obs: {
+                species: item.det.species,
+                vector: vec,
+                dateReliable: Boolean(q.captureYear),
+                captureDateIso: q.captureYear ? `${q.captureYear}-07-01` : null,
+                rejectedIdentityIds: []
+              },
+              refsByIdentity,
+              thresholds: appThresholds,
+              birthdayByIdentity
+            })
+            return {
+              decision: coreRes.assignmentState,
+              bestCandidate:
+                coreRes.identityId ||
+                coreRes.suggestedIdentityId ||
+                coreRes.suggestionScore !== null
+                  ? {
+                      identityId: coreRes.identityId ?? coreRes.suggestedIdentityId,
+                      rawVisualScore: coreRes.suggestionScore ?? 0,
+                      combinedScore: coreRes.suggestionScore ?? 0
+                    }
+                  : null
+            }
+          })()
+        : evaluateObservationAgainstIdentities(
+            {
+              observationId: `${q.id}#${item.detIdx}`,
+              species: item.det.species,
+              vector: vec,
+              captureTimeMs: q.captureYear ? Date.UTC(q.captureYear, 6, 1) : null,
+              dateReliability: q.captureYear ? 'reliable_exif' : 'unknown',
+              rejectedIdentityIds: []
+            },
+            identities,
+            evalOptions
+          )
 
       const scores = {}
       for (const idObj of identities) {
@@ -335,16 +402,8 @@ function evaluateSpatialDomain({
   }
 }
 
-function computeMeanNormalized(vectors) {
-  if (vectors.length === 1) return vectors[0]
-  const sum = new Float32Array(vectors[0].length)
-  for (const v of vectors) {
-    for (let i = 0; i < sum.length; i++) sum[i] += v[i]
-  }
-  return l2NormalizeFloat32(sum)
-}
-
 function evaluateAutomaticClustering({ domain, entries, perImageResults, clusterSimilarity }) {
+  const subjectKind = domain === 'human' ? 'human_face' : 'pet'
   const domainEntries = entries.filter(
     (e) => e.domain === domain && (e.role === 'reference' || e.role === 'query')
   )
@@ -373,44 +432,20 @@ function evaluateAutomaticClustering({ domain, entries, perImageResults, cluster
     }
   }
 
-  const clusters = []
-  for (const obs of observations) {
-    let matched = null
-    let bestSim = -1
-    for (const c of clusters) {
-      if (
-        domain === 'pet' &&
-        obs.species !== 'animal' &&
-        c.species !== 'animal' &&
-        obs.species !== c.species
-      ) {
-        continue
-      }
-      const sim = cosineSimilarityNormalized(obs.vector, c.centroid)
-      if (sim >= clusterSimilarity && sim > bestSim) {
-        bestSim = sim
-        matched = c
-      }
-    }
-    if (matched) {
-      matched.vectors.push(obs.vector)
-      matched.centroid = computeMeanNormalized(matched.vectors)
-      matched.members.push(obs)
-    } else {
-      clusters.push({
-        species: obs.species,
-        vectors: [obs.vector],
-        centroid: obs.vector,
-        members: [obs]
-      })
-    }
-  }
+  let seq = 0
+  const { clusters } = clusterObservationsIncremental({
+    subjectKind,
+    existingClusters: [],
+    observations,
+    clusterSimilarity,
+    createClusterId: () => `eval-cluster-${++seq}`
+  })
 
   const distinctGtIds = new Set(observations.map((o) => o.groundTruthId))
   let incorrectMerges = 0
   const clustersByGt = new Map()
   for (const c of clusters) {
-    const gtSet = new Set(c.members.map((m) => m.groundTruthId))
+    const gtSet = new Set(c.memberObs.map((m) => m.groundTruthId))
     if (gtSet.size > 1) incorrectMerges++
     for (const gtId of gtSet) {
       clustersByGt.set(gtId, (clustersByGt.get(gtId) ?? 0) + 1)
@@ -614,7 +649,8 @@ async function runProviderBenchmark(workerPath, models, dataset, executionProvid
         domain: 'human',
         entries: dataset.entries,
         perImageResults: humanResults,
-        evalOptions: appHumanOpts
+        evalOptions: appHumanOpts,
+        useAppMatchingCore: true
       }),
       humanClusteringApp: evaluateAutomaticClustering({
         domain: 'human',
@@ -626,14 +662,16 @@ async function runProviderBenchmark(workerPath, models, dataset, executionProvid
         domain: 'pet',
         entries: dataset.entries,
         perImageResults: petTightResults,
-        evalOptions: appPetOpts
+        evalOptions: appPetOpts,
+        useAppMatchingCore: true
       }),
       petEvalMultiReferenceApp: evaluateSpatialDomain({
         domain: 'pet',
         entries: dataset.entries,
         perImageResults: petTightResults,
         evalOptions: appPetOpts,
-        extraReferenceIds: ['bo_query_lawn', 'sunny_query_2013']
+        extraReferenceIds: ['bo_query_lawn', 'sunny_query_2013'],
+        useAppMatchingCore: true
       }),
       petClusteringApp: evaluateAutomaticClustering({
         domain: 'pet',

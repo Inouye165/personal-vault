@@ -69,6 +69,31 @@ export function findDuplicateNamedIdentity(
   )[0]!
 }
 
+export async function lookupDuplicateNamedIdentity(
+  fallbackIdentities: readonly IdentitySummaryDto[],
+  candidateName: string,
+  excludeIdentityId?: string,
+  candidateKind?: IdentityKind
+): Promise<IdentitySummaryDto | null> {
+  const cleanName = candidateName.trim().replace(/\s+/g, ' ')
+  if (!cleanName) return null
+  let pool: readonly IdentitySummaryDto[] = fallbackIdentities
+  if (typeof window !== 'undefined' && window.api?.listIdentities) {
+    try {
+      const allRes = await window.api.listIdentities({
+        filter: 'everyone',
+        query: cleanName,
+        includeHidden: true,
+        limit: 200
+      })
+      pool = allRes.items
+    } catch {
+      pool = fallbackIdentities
+    }
+  }
+  return findDuplicateNamedIdentity(pool, cleanName, excludeIdentityId, candidateKind)
+}
+
 export function formatContextualSubtitle(counts: {
   readonly everyone: number
   readonly people: number

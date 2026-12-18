@@ -32,12 +32,15 @@ import type {
   PeopleUpdateIdentityRequest
 } from '../../../../shared/validation/people-ipc-schemas'
 import { MediaViewerModal } from '../MediaViewerModal'
+import { DuplicateNameDialog } from './DuplicateNameDialog'
 import { PhotoThumbnailImg, PortraitCropImage } from './PeopleMedia'
 import {
   formatBirthdaySummary,
   formatSpeciesLabel,
   getIdentityHeading,
   getSubjectNoun,
+  lookupDuplicateNamedIdentity,
+  normalizeProfileName,
   RELATIONSHIP_PRESETS,
   SPECIES_PRESETS,
   toViewerPhotoItem
@@ -144,6 +147,16 @@ export function IdentityDetailView({
   const [splitNewName, setSplitNewName] = useState('')
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [mergeIntoId, setMergeIntoId] = useState('')
+  const [pendingDup, setPendingDup] = useState<{
+    readonly proposedName: string
+    readonly sourceIdentity: IdentitySummaryDto
+    readonly existingIdentity: IdentitySummaryDto
+    readonly combineLabel?: string
+    readonly keepSeparateLabel?: string
+    readonly sourceHeading?: string
+    readonly onCombine: () => Promise<void>
+    readonly onKeepSeparate: () => Promise<void>
+  } | null>(null)
 
   // Reassign picker in Review Queue or Photo Card
   const [reassignObsId, setReassignObsId] = useState<string | null>(null)
@@ -233,15 +246,56 @@ export function IdentityDetailView({
             }
           : { precision: 'unknown' }
 
-    const res = await onUpdateIdentity({
+    const cleanName = editName.trim().replace(/\s+/g, ' ')
+    const updateReq: PeopleUpdateIdentityRequest = {
       identityId: detail.id,
       kind: editKind,
       species: editKind === 'person' ? 'human' : editSpecies.trim() || 'pet',
-      displayName: editName.trim() || null,
+      displayName: cleanName || null,
       aliases,
       birthday,
       deathDateIso: editDeathDate.trim() || null
-    })
+    }
+
+    const nameOrKindChanged =
+      normalizeProfileName(cleanName) !== normalizeProfileName(detail.displayName ?? '') ||
+      editKind !== detail.kind
+
+    if (cleanName && nameOrKindChanged) {
+      const duplicate = await lookupDuplicateNamedIdentity(
+        allIdentities,
+        cleanName,
+        detail.id,
+        editKind
+      )
+      if (duplicate) {
+        setPendingDup({
+          proposedName: cleanName,
+          sourceIdentity: detail,
+          existingIdentity: duplicate,
+          onCombine: async () => {
+            const mergeRes = await onMergeIdentities({
+              sourceIdentityId: detail.id,
+              targetIdentityId: duplicate.id
+            })
+            setPendingDup(null)
+            if (mergeRes?.success) {
+              setShowProfileEditor(false)
+            }
+          },
+          onKeepSeparate: async () => {
+            const res = await onUpdateIdentity(updateReq)
+            setPendingDup(null)
+            if (res?.success) {
+              setShowProfileEditor(false)
+            }
+          }
+        })
+        return
+      }
+    }
+
+    const res = await onUpdateIdentity(updateReq)
     if (res?.success) {
       setShowProfileEditor(false)
     }
@@ -1259,18 +1313,78 @@ export function IdentityDetailView({
                 className="btn btn-primary btn-sm"
                 data-testid="people-split-submit-btn"
                 onClick={() => {
-                  void onSplitObservations({
-                    observationIds: [...splitObsIds],
-                    kind: detail.kind,
-                    species: detail.species,
-                    displayName: splitNewName.trim() || null
-                  }).then((res) => {
+                  const cleanName = splitNewName.trim().replace(/\s+/g, ' ')
+                  const runSplit = async (): Promise<void> => {
+                    const res = await onSplitObservations({
+                      observationIds: [...splitObsIds],
+                      kind: detail.kind,
+                      species: detail.species,
+                      displayName: cleanName || null
+                    })
                     if (res?.success) {
                       setSplitMode(false)
                       setSplitObsIds([])
                       setSplitNewName('')
                     }
-                  })
+                  }
+
+                  void (async () => {
+                    if (cleanName) {
+                      const duplicate = await lookupDuplicateNamedIdentity(
+                        allIdentities,
+                        cleanName,
+                        '',
+                        detail.kind
+                      )
+                      if (duplicate) {
+                        const firstPhoto =
+                          [...datedPhotos, ...unknownDatePhotos].find((p) =>
+                            splitObsIds.includes(p.observationId)
+                          ) ?? null
+                        const splitPreview: IdentitySummaryDto = {
+                          ...detail,
+                          id: '__split__',
+                          displayName: cleanName,
+                          isNamed: true,
+                          preferredObservationId: firstPhoto?.observationId ?? null,
+                          preferredFileLocationId:
+                            firstPhoto?.fileLocationId ?? detail.preferredFileLocationId,
+                          preferredBbox: firstPhoto?.bbox ?? detail.preferredBbox,
+                          photoCount: splitObsIds.length,
+                          confirmedCount: splitObsIds.length,
+                          needsReviewCount: 0
+                        }
+                        setPendingDup({
+                          proposedName: cleanName,
+                          sourceIdentity: splitPreview,
+                          existingIdentity: duplicate,
+                          sourceHeading: 'Selected photos',
+                          combineLabel: 'Move selected photos into existing profile',
+                          keepSeparateLabel: 'Create separate profile',
+                          onCombine: async () => {
+                            for (const observationId of splitObsIds) {
+                              await onAssignObservation({
+                                observationId,
+                                action: 'reassign',
+                                identityId: duplicate.id
+                              })
+                            }
+                            setPendingDup(null)
+                            setSplitMode(false)
+                            setSplitObsIds([])
+                            setSplitNewName('')
+                            await onRefreshAll()
+                          },
+                          onKeepSeparate: async () => {
+                            setPendingDup(null)
+                            await runSplit()
+                          }
+                        })
+                        return
+                      }
+                    }
+                    await runSplit()
+                  })()
                 }}
               >
                 Move {splitObsIds.length} to new profile
@@ -1332,6 +1446,20 @@ export function IdentityDetailView({
         onOpenDetails={() => setViewerIndex(null)}
         onPeopleUpdated={() => void onRefreshAll()}
       />
+
+      {pendingDup && (
+        <DuplicateNameDialog
+          proposedName={pendingDup.proposedName}
+          sourceIdentity={pendingDup.sourceIdentity}
+          existingIdentity={pendingDup.existingIdentity}
+          combineLabel={pendingDup.combineLabel}
+          keepSeparateLabel={pendingDup.keepSeparateLabel}
+          sourceHeading={pendingDup.sourceHeading}
+          onCombine={pendingDup.onCombine}
+          onKeepSeparate={pendingDup.onKeepSeparate}
+          onCancel={() => setPendingDup(null)}
+        />
+      )}
     </div>
   )
 }

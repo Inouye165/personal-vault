@@ -1,6 +1,10 @@
 import { randomUUID } from 'node:crypto'
+import {
+  clusterObservationsIncremental,
+  computeMeanNormalized,
+  decideObservationMatch
+} from '../../../shared/people/matching-core.mjs'
 import recognitionThresholds from '../../../shared/people/recognition-thresholds.json'
-import { cosineSimilarityNormalized, l2NormalizeFloat32 } from './math'
 import type { IdentityRepository } from './identity-repository'
 import type { IdentityKind, MatchUpdateDecision, PendingMatchObservation } from './types'
 
@@ -67,80 +71,29 @@ export function recalculateMatchesAndClusters(
       if (obs.identityId && preservedUnnamedIds.has(obs.identityId)) {
         continue
       }
-      let bestId: string | null = null
-      let bestScore = -1
-      let secondScore = -1
 
-      for (const [identityId, idRefs] of refsByIdentity.entries()) {
-        if (rejected.has(identityId)) continue
-        let idMax = -1
-        for (const r of idRefs) {
-          if (r.vector.length !== obs.vector.length) continue
-          if (
-            subjectKind === 'pet' &&
-            obs.species !== 'animal' &&
-            r.species !== 'animal' &&
-            obs.species !== r.species
-          ) {
-            continue
-          }
-          const sim = cosineSimilarityNormalized(obs.vector, r.vector)
-          if (sim > idMax) idMax = sim
-        }
-        if (idMax > bestScore) {
-          secondScore = bestScore
-          bestScore = idMax
-          bestId = identityId
-        } else if (idMax > secondScore) {
-          secondScore = idMax
-        }
-      }
+      const matchDecision = decideObservationMatch({
+        subjectKind,
+        obs,
+        refsByIdentity,
+        thresholds,
+        birthdayByIdentity
+      })
 
-      if (bestId) {
-        const margin = secondScore > -1 ? bestScore - secondScore : 1.0
-        const bday = birthdayByIdentity.get(bestId)
-        const hasPreBirthConflict = Boolean(
-          obs.dateReliable &&
-          obs.captureDateIso &&
-          bday?.precision === 'exact' &&
-          bday.isoDate &&
-          obs.captureDateIso < bday.isoDate
-        )
-
-        if (
-          !hasPreBirthConflict &&
-          bestScore >= thresholds.autoSimilarity &&
-          margin >= thresholds.autoMargin
-        ) {
-          decisions.push({
-            observationId: obs.observationId,
-            identityId: bestId,
-            assignmentState: 'auto_matched',
-            suggestedIdentityId: null,
-            suggestionScore: bestScore,
-            suggestionMargin: margin,
-            suggestionReason: 'Matched confirmed photos'
-          })
-          continue
-        }
-
-        if (bestScore >= thresholds.reviewSimilarity) {
-          const reason = hasPreBirthConflict
-            ? 'Photo date appears earlier than saved birthday'
-            : secondScore > -1 && margin < thresholds.autoMargin
-              ? 'Similar match between two saved profiles'
-              : 'Possible match requiring review'
-          decisions.push({
-            observationId: obs.observationId,
-            identityId: null,
-            assignmentState: 'needs_review',
-            suggestedIdentityId: bestId,
-            suggestionScore: bestScore,
-            suggestionMargin: margin,
-            suggestionReason: reason
-          })
-          continue
-        }
+      if (
+        matchDecision.assignmentState === 'auto_matched' ||
+        matchDecision.assignmentState === 'needs_review'
+      ) {
+        decisions.push({
+          observationId: obs.observationId,
+          identityId: matchDecision.identityId,
+          assignmentState: matchDecision.assignmentState,
+          suggestedIdentityId: matchDecision.suggestedIdentityId,
+          suggestionScore: matchDecision.suggestionScore,
+          suggestionMargin: matchDecision.suggestionMargin,
+          suggestionReason: matchDecision.suggestionReason
+        })
+        continue
       }
 
       unmatchedForClustering.push(obs)
@@ -155,16 +108,17 @@ export function recalculateMatchesAndClusters(
       memberObs: PendingMatchObservation[]
     }
 
-    const clusters: ClusterState[] = []
+    const existingClusters: ClusterState[] = []
+    const toCluster: PendingMatchObservation[] = []
     for (const obs of unmatchedForClustering) {
       if (obs.identityId && activeUnnamedIds.has(obs.identityId)) {
-        const existingCluster = clusters.find((c) => c.identityId === obs.identityId)
+        const existingCluster = existingClusters.find((c) => c.identityId === obs.identityId)
         if (existingCluster) {
           existingCluster.vectors.push(obs.vector)
           existingCluster.memberObs.push(obs)
           continue
         }
-        clusters.push({
+        existingClusters.push({
           identityId: obs.identityId,
           clusterId: obs.clusterId ?? `cluster-${randomUUID().slice(0, 8)}`,
           species: obs.species,
@@ -172,52 +126,22 @@ export function recalculateMatchesAndClusters(
           centroid: obs.vector,
           memberObs: [obs]
         })
+      } else {
+        toCluster.push(obs)
       }
     }
 
-    for (const c of clusters) {
+    for (const c of existingClusters) {
       c.centroid = computeMeanNormalized(c.vectors)
     }
 
-    for (const obs of unmatchedForClustering) {
-      if (obs.identityId && activeUnnamedIds.has(obs.identityId)) continue
-      const rejected = new Set(obs.rejectedIdentityIds)
-      let matchedCluster: ClusterState | null = null
-      let bestSim = -1
-
-      for (const c of clusters) {
-        if (c.identityId && rejected.has(c.identityId)) continue
-        if (
-          subjectKind === 'pet' &&
-          obs.species !== 'animal' &&
-          c.species !== 'animal' &&
-          obs.species !== c.species
-        ) {
-          continue
-        }
-        if (c.centroid.length !== obs.vector.length) continue
-        const sim = cosineSimilarityNormalized(obs.vector, c.centroid)
-        if (sim >= thresholds.clusterSimilarity && sim > bestSim) {
-          bestSim = sim
-          matchedCluster = c
-        }
-      }
-
-      if (matchedCluster) {
-        matchedCluster.vectors.push(obs.vector)
-        matchedCluster.centroid = computeMeanNormalized(matchedCluster.vectors)
-        matchedCluster.memberObs.push(obs)
-      } else {
-        clusters.push({
-          identityId: null,
-          clusterId: obs.clusterId ?? `cluster-${randomUUID().slice(0, 8)}`,
-          species: obs.species,
-          vectors: [obs.vector],
-          centroid: obs.vector,
-          memberObs: [obs]
-        })
-      }
-    }
+    const { clusters } = clusterObservationsIncremental({
+      subjectKind,
+      existingClusters,
+      observations: toCluster,
+      clusterSimilarity: thresholds.clusterSimilarity,
+      createClusterId: () => `cluster-${randomUUID().slice(0, 8)}`
+    })
 
     const idKind: IdentityKind = subjectKind === 'human_face' ? 'person' : 'pet'
     for (const c of clusters) {
@@ -266,18 +190,4 @@ export function recalculateMatchesAndClusters(
   }
 
   return updatedTotal
-}
-
-function computeMeanNormalized(vectors: readonly Float32Array[]): Float32Array {
-  const first = vectors[0]
-  if (!first) return new Float32Array(0)
-  if (vectors.length === 1) return first
-  const sum = new Float32Array(first.length)
-  for (const v of vectors) {
-    if (v.length !== sum.length) continue
-    for (let i = 0; i < sum.length; i++) {
-      sum[i]! += v[i]!
-    }
-  }
-  return l2NormalizeFloat32(sum)
 }
