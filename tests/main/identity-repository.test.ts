@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CatalogDatabase, CURRENT_SCHEMA_VERSION } from '../../src/main/services/catalog'
 import { MIGRATIONS } from '../../src/main/services/catalog/migrations'
 
@@ -361,5 +361,95 @@ describe('Stage 2 Identity Foundation — Migration 25 & IdentityRepository', ()
     expect(restored!.relationships).toHaveLength(1)
     expect(restored!.relationships[0]?.relatedToIdentityId).toBe(mom.id)
     expect(repo.getIdentityDetail(mom.id)!.relationships).toHaveLength(1)
+  })
+
+  it('batches rejection lookups in getObservationsPendingMatching instead of N+1 queries', () => {
+    const { f1, f2 } = seedSamplePhotos()
+    const repo = catalog.getPeopleRepository()
+
+    const dobby = repo.createIdentity({ kind: 'pet', species: 'dog', displayName: 'Dobby' })
+    const molly = repo.createIdentity({ kind: 'pet', species: 'dog', displayName: 'Molly' })
+
+    const vec = new Float32Array(384)
+    vec[0] = 1
+    const embed = {
+      modelId: 'onnx-community/dinov2-small-ONNX',
+      modelCommit: '08c606e3123472a388efa59181b727d428f69bbd',
+      modelManifestSha256: 'test-manifest',
+      preprocessingVersion: 'rtdetr-640-tight-dinov2-center-patch-cls@v1',
+      vector: vec
+    }
+
+    const [obs1Id] = repo.saveAutoObservationsForPhoto({
+      fileLocationId: f1.id,
+      discoveryObservationId: f1.discoveryObservationId,
+      contentSha256: null,
+      contentRevision: 'rev-1',
+      humanModelVersion: null,
+      petModelVersion: 'rtdetr-r50vd-q+dinov2-small@v1',
+      status: 'analyzed',
+      observations: [
+        {
+          fileLocationId: f1.id,
+          discoveryObservationId: f1.discoveryObservationId,
+          contentSha256: null,
+          contentRevision: 'rev-1',
+          subjectKind: 'pet',
+          species: 'dog',
+          bbox: { x: 0.1, y: 0.1, w: 0.4, h: 0.4 },
+          detectorModelId: 'onnx-community/rtdetr_r50vd',
+          detectorVersion: 'b5266597ef253407995497df94da34f244bbec05',
+          detectionConfidence: 0.95,
+          qualityScore: 0.9,
+          embedding: embed
+        }
+      ]
+    })
+    const [obs2Id] = repo.saveAutoObservationsForPhoto({
+      fileLocationId: f2.id,
+      discoveryObservationId: f2.discoveryObservationId,
+      contentSha256: null,
+      contentRevision: 'rev-2',
+      humanModelVersion: null,
+      petModelVersion: 'rtdetr-r50vd-q+dinov2-small@v1',
+      status: 'analyzed',
+      observations: [
+        {
+          fileLocationId: f2.id,
+          discoveryObservationId: f2.discoveryObservationId,
+          contentSha256: null,
+          contentRevision: 'rev-2',
+          subjectKind: 'pet',
+          species: 'dog',
+          bbox: { x: 0.2, y: 0.2, w: 0.4, h: 0.4 },
+          detectorModelId: 'onnx-community/rtdetr_r50vd',
+          detectorVersion: 'b5266597ef253407995497df94da34f244bbec05',
+          detectionConfidence: 0.94,
+          qualityScore: 0.85,
+          embedding: embed
+        }
+      ]
+    })
+
+    // Record rejections on obs1 for both identities, none on obs2
+    repo.assignObservation({
+      observationId: obs1Id!,
+      action: 'reject',
+      identityId: dobby.id
+    })
+    repo.assignObservation({
+      observationId: obs1Id!,
+      action: 'reject',
+      identityId: molly.id
+    })
+
+    const spy = vi.spyOn(repo, 'getRejectedIdentityIds')
+    const pending = repo.getObservationsPendingMatching({ subjectKind: 'pet' })
+    expect(spy).not.toHaveBeenCalled()
+
+    const p1 = pending.find((p) => p.observationId === obs1Id)
+    const p2 = pending.find((p) => p.observationId === obs2Id)
+    expect(p1?.rejectedIdentityIds).toEqual([dobby.id, molly.id].sort())
+    expect(p2?.rejectedIdentityIds).toEqual([])
   })
 })

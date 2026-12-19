@@ -2618,6 +2618,26 @@ export class IdentityRepository {
       )
       .all(...args) as Array<Record<string, unknown>>
 
+    const rejectionsByObs = new Map<string, string[]>()
+    if (rows.length > 0) {
+      const rejRows = this.db
+        .prepare(
+          `SELECT DISTINCT r.observation_id, r.identity_id
+           FROM identity_observation_rejections r
+           JOIN identity_observations o ON o.id = r.observation_id
+           JOIN identity_embeddings e ON e.observation_id = o.id
+           WHERE ${conditions.join(' AND ')}
+           ORDER BY r.observation_id ASC, r.identity_id ASC;`
+        )
+        .all(...args) as Array<{ observation_id: string; identity_id: string }>
+      for (const rr of rejRows) {
+        const key = String(rr.observation_id)
+        const list = rejectionsByObs.get(key)
+        if (list) list.push(String(rr.identity_id))
+        else rejectionsByObs.set(key, [String(rr.identity_id)])
+      }
+    }
+
     return rows.map((r) => {
       const obsId = String(r.observation_id)
       return {
@@ -2631,7 +2651,7 @@ export class IdentityRepository {
         vector: bufferToFloat32(r.vector_blob as Uint8Array),
         captureDateIso: r.effective_date ? String(r.effective_date) : null,
         dateReliable: Number(r.date_reliable) === 1,
-        rejectedIdentityIds: this.getRejectedIdentityIds(obsId)
+        rejectedIdentityIds: rejectionsByObs.get(obsId) ?? []
       }
     })
   }
