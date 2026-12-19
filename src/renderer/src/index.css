@@ -777,6 +777,7 @@ select:focus-visible {
 
 .backup-page-header {
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-start;
   justify-content: space-between;
   gap: 16px;
@@ -784,6 +785,7 @@ select:focus-visible {
 
 .backup-page-title-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 10px;
 }
@@ -2538,7 +2540,7 @@ select:focus-visible {
 }
 
 .photos-status-chip:hover {
-  border-color: var(--border-strong, var(--accent));
+  border-color: var(--border-strong, var(--accent-primary));
 }
 
 .photos-status-chip.photos-status-warning {
@@ -8704,7 +8706,7 @@ select:focus-visible {
 }
 
 .backup-choice-card:focus-visible {
-  outline: 2px solid var(--accent-primary);
+  outline: 2px solid var(--border-focus);
   outline-offset: 2px;
 }
 

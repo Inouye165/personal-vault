@@ -1301,7 +1301,7 @@ export function BackupRestorePanel({
       if (driveRateCapMiB.trim() !== '') {
         const parsedMiB = Number(driveRateCapMiB)
         if (!Number.isFinite(parsedMiB) || parsedMiB <= 0) {
-          setErrorMessage('Google Drive upload speed limit must be a positive number (MiB/s).')
+          setErrorMessage('Google Drive upload speed limit must be a positive number (MB/s).')
           return
         }
         maxBytesPerSecond = Math.max(65536, Math.round(parsedMiB * 1024 * 1024))
@@ -1310,7 +1310,7 @@ export function BackupRestorePanel({
       if (driveDailyBudgetMiB.trim() !== '') {
         const parsedBudgetMiB = Number(driveDailyBudgetMiB)
         if (!Number.isFinite(parsedBudgetMiB) || parsedBudgetMiB < 16) {
-          setErrorMessage('Rolling 24-hour upload budget must be at least 16 MiB.')
+          setErrorMessage('Daily upload budget must be at least 16 MB.')
           return
         }
         dailyBudgetBytes = Math.round(parsedBudgetMiB * 1024 * 1024)
@@ -1366,7 +1366,7 @@ export function BackupRestorePanel({
     if (storageType === 'nas' && nasRateCapMiB.trim() !== '') {
       const parsedMiB = Number(nasRateCapMiB)
       if (!Number.isFinite(parsedMiB) || parsedMiB <= 0) {
-        setErrorMessage('NAS transfer rate limit must be a positive number (MiB/s).')
+        setErrorMessage('Backup speed limit must be a positive number (MB/s).')
         setErrorDetail(null)
         return
       }
@@ -3167,7 +3167,7 @@ export function BackupRestorePanel({
                                   <summary>Advanced settings</summary>
                                   <div className="backup-field-row" style={{ marginTop: '10px' }}>
                                     <label style={{ flex: 1, minWidth: '180px' }}>
-                                      Upload Speed Limit (MiB/s, optional)
+                                      Upload Speed Limit (MB/s, optional)
                                       <input
                                         type="number"
                                         min="0.0625"
@@ -3179,7 +3179,7 @@ export function BackupRestorePanel({
                                       />
                                     </label>
                                     <label style={{ flex: 1, minWidth: '180px' }}>
-                                      Daily Upload Budget (MiB, optional)
+                                      Daily Upload Budget (MB, optional)
                                       <input
                                         type="number"
                                         min="16"
@@ -3540,7 +3540,7 @@ export function BackupRestorePanel({
                           >
                             <summary>Advanced settings</summary>
                             <label style={{ display: 'block', marginTop: '10px' }}>
-                              Transfer Speed Limit (MiB/s, optional)
+                              Transfer Speed Limit (MB/s, optional)
                               <input
                                 type="number"
                                 min="0.0625"
