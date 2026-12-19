@@ -1201,7 +1201,7 @@ describe('BackupRestorePanel — Redesigned everyday view', () => {
     expect(screen.getByTestId('backup-prestart-files')).toHaveTextContent(
       /4 library files are outside vault storage \(excluded\)/i
     )
-    expect(screen.getByTestId('backup-prestart-size')).toHaveTextContent(/257\.0 KiB/i)
+    expect(screen.getByTestId('backup-prestart-size')).toHaveTextContent(/~257 KB/i)
     expect(screen.getByTestId('backup-prestart-catalog-only-warning')).toHaveTextContent(
       /Only files copied into vault storage are backed up/i
     )
@@ -1222,7 +1222,7 @@ describe('BackupRestorePanel — Redesigned everyday view', () => {
     expect(screen.getByTestId('backup-prestart-destination')).toHaveTextContent('D:\\Backups\\PV')
     expect(screen.getByTestId('backup-prestart-files')).toHaveTextContent(/3 files included/i)
     expect(screen.getByTestId('backup-prestart-files')).toHaveTextContent(/1 file still excluded/i)
-    expect(screen.getByTestId('backup-prestart-size')).toHaveTextContent(/3\.50 MiB/i)
+    expect(screen.getByTestId('backup-prestart-size')).toHaveTextContent(/~3\.5 MB/i)
     expect(screen.queryByTestId('backup-prestart-catalog-only-warning')).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: /Back up now/i })).toHaveClass('btn-primary')
   })

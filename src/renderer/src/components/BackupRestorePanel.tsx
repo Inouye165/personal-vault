@@ -23,8 +23,19 @@ import {
   XCircle
 } from 'lucide-react'
 import { VaultImportPanel } from './VaultImportPanel'
+import { GuidedRestoreWizard } from './backup/GuidedRestoreWizard'
+import { RecoveryKeySetupCard } from './backup/RecoveryKeySetupCard'
+import {
+  formatMediaBreakdown,
+  formatStorageSize,
+  getOverviewStatusSummary,
+  isSimulatedDriveDestination
+} from './backup/backup-utils'
+import { HelpPill } from './HelpPill'
 import type {
+  AttachedUsbDriveDto,
   BackupDestinationRecordDto,
+  BackupDestinationStatusDto,
   BackupGoogleDriveAuthStatusDto,
   BackupGoogleDriveFolderDto,
   BackupInspectLocalDestinationResponse,
@@ -34,6 +45,7 @@ import type {
   BackupRecoveryPointSummary,
   BackupRestoreResponse,
   BackupSummaryDto,
+  BackupVerifyProgressEvent,
   BackupVerifyRecoveryPointResponse
 } from '../../../shared/validation/backup-ipc-schemas'
 import type { VaultImportJobRecord } from '../../../shared/validation/ipc-schemas'
@@ -632,9 +644,20 @@ function getStatusPillClass(status: BackupJobStatusDto): string {
 export interface BackupRestorePanelProps {
   readonly onBack?: () => void
   readonly backLabel?: string
+  readonly initialMode?: 'backup' | 'restore'
 }
 
-export function BackupRestorePanel({ onBack, backLabel }: BackupRestorePanelProps = {}) {
+export function BackupRestorePanel({
+  onBack,
+  backLabel,
+  initialMode = 'backup'
+}: BackupRestorePanelProps = {}) {
+  const [showGuidedRestore, setShowGuidedRestore] = useState<boolean>(initialMode === 'restore')
+  const [usbDrives, setUsbDrives] = useState<readonly AttachedUsbDriveDto[]>([])
+  const [destinationStatuses, setDestinationStatuses] = useState<
+    readonly BackupDestinationStatusDto[]
+  >([])
+  const [verifyProgress, setVerifyProgress] = useState<BackupVerifyProgressEvent | null>(null)
   const [storageType, setStorageType] = useState<StorageType>('usb')
   const [destName, setDestName] = useState<string>('Local Backup Folder')
   const [destPath, setDestPath] = useState<string>('')
@@ -1010,9 +1033,25 @@ export function BackupRestorePanel({ onBack, backLabel }: BackupRestorePanelProp
       })
       void refreshState(controller.signal)
     })
+    const unsubscribeVerify = window.api?.onBackupVerifyProgress?.((evt) => {
+      setVerifyProgress(evt.phase === 'completed' || evt.phase === 'failed' ? null : evt)
+    })
+    if (typeof window.api?.listUsbDrives === 'function') {
+      void window.api
+        .listUsbDrives({ forceRefresh: false })
+        .then((res) => setUsbDrives(res.drives))
+        .catch(() => {})
+    }
+    if (typeof window.api?.getBackupDestinationStatuses === 'function') {
+      void window.api
+        .getBackupDestinationStatuses()
+        .then((res) => setDestinationStatuses(res))
+        .catch(() => {})
+    }
     return () => {
       controller.abort()
       unsubscribe?.()
+      unsubscribeVerify?.()
     }
   }, [refreshState])
 
@@ -2075,7 +2114,43 @@ export function BackupRestorePanel({ onBack, backLabel }: BackupRestorePanelProp
               Drive, a USB drive, or another folder.
             </p>
           </div>
+          {!showGuidedRestore && (
+            <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                data-testid="open-guided-restore-btn"
+                onClick={() => setShowGuidedRestore(true)}
+              >
+                <RotateCcw size={14} aria-hidden="true" /> Restore from a backup
+              </button>
+            </div>
+          )}
         </header>
+
+        {verifyProgress && (
+          <div
+            className="notice backup-callout"
+            role="status"
+            aria-live="polite"
+            data-testid="backup-verify-progress-banner"
+          >
+            <RefreshCw size={16} className="spin" aria-hidden="true" />
+            <div style={{ flex: 1 }}>
+              <strong>{verifyProgress.statusText}</strong>
+              {verifyProgress.totalCount && verifyProgress.totalCount > 0 && (
+                <div className="backup-progress-bar-track" style={{ marginTop: '6px' }}>
+                  <div
+                    className="backup-progress-bar-fill"
+                    style={{
+                      width: `${Math.min(100, Math.round((verifyProgress.completedCount / verifyProgress.totalCount) * 100))}%`
+                    }}
+                  />
+                </div>
+              )}
+            </div>
+          </div>
+        )}
 
         {testModeEnabled && (
           <div
@@ -2138,7 +2213,19 @@ export function BackupRestorePanel({ onBack, backLabel }: BackupRestorePanelProp
           </div>
         )}
 
-        {isAddingFilesToBackup ? (
+        {showGuidedRestore ? (
+          <GuidedRestoreWizard
+            destinations={destinations}
+            destinationStatuses={destinationStatuses}
+            googleDriveAuth={gdriveAuth}
+            testModeEnabled={testModeEnabled}
+            onConnectGoogleDrive={handleConnectGoogleDrive}
+            onClose={() => {
+              setShowGuidedRestore(false)
+              void refreshState()
+            }}
+          />
+        ) : isAddingFilesToBackup ? (
           <article
             className="backup-card"
             aria-label="Add library files to backup"
@@ -2219,14 +2306,62 @@ export function BackupRestorePanel({ onBack, backLabel }: BackupRestorePanelProp
                     </div>
                   )}
 
-                  {latestVerifiedInfo && (
-                    <div>
+                  {latestVerifiedInfo && !verifyProgress && (
+                    <div
+                      style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}
+                      data-testid="backup-complete-verified-status"
+                    >
                       <span className="backup-verified-pill">
                         <ShieldCheck size={14} aria-hidden="true" />
                         Verified on {formatTimestamp(latestVerifiedInfo.verifiedAtMs)}
                       </span>
+                      {isLatestCompleted && (
+                        <span style={{ fontSize: '13px', color: 'var(--success-text)', fontWeight: 500 }}>
+                          Your backup is complete and verified.
+                        </span>
+                      )}
                     </div>
                   )}
+                  {!isLatestRunning &&
+                    !isLatestResumable &&
+                    !isLatestFailed &&
+                    !verifyProgress &&
+                    selectedDestination &&
+                    (() => {
+                      const destStatus = destinationStatuses.find(
+                        (s) => s.destinationId === selectedDestination.id
+                      )
+                      const overview = getOverviewStatusSummary({
+                        activeJob: isLatestRunning ? latestJob : null,
+                        latestJob,
+                        selectedDest: selectedDestination,
+                        selectedStatus: destStatus,
+                        googleDriveAuth: gdriveAuth,
+                        summary: backupSummary,
+                        isSimulatedDrive: isSimulatedDriveDestination(selectedDestination, gdriveAuth)
+                      })
+                      if (!overview.headline || (isLatestCompleted && latestVerifiedInfo && overview.tone === 'success')) {
+                        return null
+                      }
+                      return (
+                        <p
+                          className="backup-summary-overview-note"
+                          data-testid="backup-overview-status-note"
+                          style={{
+                            margin: '4px 0 0',
+                            fontSize: '13px',
+                            color:
+                              overview.tone === 'danger'
+                                ? 'var(--danger-text)'
+                                : overview.tone === 'warning'
+                                  ? 'var(--warning-text)'
+                                  : 'var(--text-secondary)'
+                          }}
+                        >
+                          <strong>{overview.headline}</strong> {overview.detail}
+                        </p>
+                      )
+                    })()}
                 </div>
 
                 <div className="backup-summary-actions">
@@ -2404,75 +2539,24 @@ export function BackupRestorePanel({ onBack, backLabel }: BackupRestorePanelProp
                     recoveryPoints.length === 0 &&
                     !latestJob
                   return isFirstTimeSetup ? (
-                    <div
-                      className="backup-callout"
-                      data-testid="backup-recovery-key-setup"
-                      style={{
-                        marginTop: '8px',
-                        flexDirection: 'column',
-                        alignItems: 'stretch',
-                        gap: '10px'
+                    <RecoveryKeySetupCard
+                      isFirstTime
+                      destinationName={selectedDestination?.name ?? destName}
+                      recoverySecret={backupRecoverySecret}
+                      recoverySecretConfirm={backupRecoverySecretConfirm}
+                      keySavedAck={recoveryKeySavedAck}
+                      isBusy={isBusy}
+                      secretInputRef={recoveryKeyInputRef}
+                      confirmInputRef={recoveryKeyConfirmInputRef}
+                      ackCheckboxRef={recoveryKeyAckCheckboxRef}
+                      onChangeSecret={setBackupRecoverySecret}
+                      onChangeConfirm={setBackupRecoverySecretConfirm}
+                      onChangeSavedAck={setRecoveryKeySavedAck}
+                      onError={(msg) => {
+                        setErrorMessage(msg)
+                        setErrorDetail(null)
                       }}
-                    >
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                        <KeyRound size={16} aria-hidden="true" />
-                        <strong>Create a recovery key for this encrypted backup</strong>
-                      </div>
-                      <p style={{ margin: 0, fontSize: '13px', color: 'var(--text-muted)' }}>
-                        Your files will be encrypted before leaving this computer. Keep this
-                        recovery key in a safe place — a lost recovery key may make your backup
-                        unrecoverable.
-                      </p>
-                      <div
-                        className="backup-field-row"
-                        style={{ alignItems: 'flex-end', flexWrap: 'wrap' }}
-                      >
-                        <label style={{ flex: 1, minWidth: '210px' }}>
-                          Create recovery key
-                          <input
-                            ref={recoveryKeyInputRef}
-                            type="password"
-                            autoComplete="new-password"
-                            data-testid="backup-recovery-secret-input"
-                            value={backupRecoverySecret}
-                            onChange={(e) => setBackupRecoverySecret(e.target.value)}
-                            placeholder="Enter a strong recovery key"
-                            style={{ width: '100%' }}
-                          />
-                        </label>
-                        <label style={{ flex: 1, minWidth: '210px' }}>
-                          Confirm recovery key
-                          <input
-                            ref={recoveryKeyConfirmInputRef}
-                            type="password"
-                            autoComplete="new-password"
-                            data-testid="backup-recovery-secret-confirm-input"
-                            value={backupRecoverySecretConfirm}
-                            onChange={(e) => setBackupRecoverySecretConfirm(e.target.value)}
-                            placeholder="Re-enter your recovery key"
-                            style={{ width: '100%' }}
-                          />
-                        </label>
-                      </div>
-                      <label
-                        style={{
-                          display: 'flex',
-                          alignItems: 'center',
-                          gap: '8px',
-                          fontSize: '13px',
-                          cursor: 'pointer'
-                        }}
-                      >
-                        <input
-                          ref={recoveryKeyAckCheckboxRef}
-                          type="checkbox"
-                          data-testid="backup-recovery-key-saved-checkbox"
-                          checked={recoveryKeySavedAck}
-                          onChange={(e) => setRecoveryKeySavedAck(e.target.checked)}
-                        />
-                        <span>I have saved this recovery key in a safe place</span>
-                      </label>
-                    </div>
+                    />
                   ) : (
                     <div
                       className="backup-field-row"
@@ -2692,19 +2776,43 @@ export function BackupRestorePanel({ onBack, backLabel }: BackupRestorePanelProp
                     </div>
 
                     <div className="backup-metric" data-testid="backup-prestart-size">
-                      <span className="backup-metric-label">Approximate backup size</span>
+                      <span className="backup-metric-label">Estimated backup size</span>
                       <span className="backup-metric-value">
-                        ~{formatBytes(backupSummary.estimatedTotalBytes)}
+                        ~{formatStorageSize(backupSummary.estimatedTotalBytes)}
                       </span>
                       <span className="backup-metric-sub">
-                        Vault files: {formatBytes(backupSummary.vaultLogicalBytes)} • Catalog &amp;
-                        annotations:{' '}
-                        {formatBytes(
+                        {formatMediaBreakdown(
+                          backupSummary.photoCount ?? 0,
+                          backupSummary.videoCount ?? 0,
+                          backupSummary.documentCount ?? 0
+                        )}{' '}
+                        • Vault: {formatStorageSize(backupSummary.vaultLogicalBytes)} • Catalog:{' '}
+                        {formatStorageSize(
                           backupSummary.catalogApproxBytes + backupSummary.annotationsApproxBytes
                         )}
                       </span>
                     </div>
                   </div>
+
+                  {backupSummary.flaggedRecoveryKeyFiles &&
+                    backupSummary.flaggedRecoveryKeyFiles.length > 0 && (
+                      <div
+                        className="backup-callout backup-callout-warning"
+                        role="note"
+                        data-testid="backup-flagged-keys-warning"
+                      >
+                        <KeyRound size={16} aria-hidden="true" />
+                        <span>
+                          <strong>
+                            {backupSummary.flaggedRecoveryKeyFiles.length} saved recovery key{' '}
+                            {backupSummary.flaggedRecoveryKeyFiles.length === 1 ? 'file' : 'files'}{' '}
+                            excluded automatically:
+                          </strong>{' '}
+                          Personal Vault keeps recovery key files out of backups so they are never
+                          stored alongside your encrypted files.
+                        </span>
+                      </div>
+                    )}
 
                   {backupSummary.isCatalogOnly && (
                     <div
@@ -3082,6 +3190,25 @@ export function BackupRestorePanel({ onBack, backLabel }: BackupRestorePanelProp
                                       />
                                     </label>
                                   </div>
+                                  {testModeEnabled &&
+                                    gdriveAuth?.isSimulated &&
+                                    typeof window.api?.simulateGoogleDriveExpiry === 'function' && (
+                                      <div style={{ marginTop: '10px' }}>
+                                        <button
+                                          type="button"
+                                          className="btn btn-secondary btn-sm"
+                                          data-testid="backup-gdrive-simulate-expiry-btn"
+                                          onClick={() => {
+                                            void window.api
+                                              .simulateGoogleDriveExpiry()
+                                              .then((st) => setGdriveAuth(st))
+                                              .catch(() => {})
+                                          }}
+                                        >
+                                          Simulate sign-in expiry (TEST MODE)
+                                        </button>
+                                      </div>
+                                    )}
                                 </details>
                               </>
                             )}
@@ -3090,6 +3217,76 @@ export function BackupRestorePanel({ onBack, backLabel }: BackupRestorePanelProp
                       </div>
                     ) : (
                       <>
+                        {storageType === 'usb' && (
+                          <div
+                            className="backup-usb-discovery"
+                            data-testid="backup-usb-discovery"
+                          >
+                            <div
+                              style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'space-between',
+                                gap: '8px',
+                                flexWrap: 'wrap'
+                              }}
+                            >
+                              <strong style={{ fontSize: '13.5px' }}>
+                                Connected USB drives
+                              </strong>
+                              {typeof window.api?.listUsbDrives === 'function' && (
+                                <button
+                                  type="button"
+                                  className="btn btn-secondary btn-sm"
+                                  data-testid="backup-refresh-usb-btn"
+                                  onClick={() => {
+                                    void window.api
+                                      .listUsbDrives({ forceRefresh: true })
+                                      .then((r) => setUsbDrives(r.drives))
+                                      .catch(() => {})
+                                  }}
+                                >
+                                  <RefreshCw size={13} aria-hidden="true" /> Refresh drives
+                                </button>
+                              )}
+                            </div>
+                            {usbDrives.length === 0 ? (
+                              <p
+                                className="backup-card-subtitle"
+                                style={{ margin: '4px 0 0' }}
+                                data-testid="backup-no-usb-message"
+                              >
+                                No USB drive detected right now. Plug in a removable drive and click
+                                Refresh drives, or use Browse… to pick another folder.
+                              </p>
+                            ) : (
+                              <div className="backup-usb-drive-list">
+                                {usbDrives.map((drv) => (
+                                  <button
+                                    key={drv.driveLetter}
+                                    type="button"
+                                    className={`btn btn-sm ${destPath === drv.suggestedFolderPath ? 'btn-primary' : 'btn-secondary'}`}
+                                    data-testid={`backup-usb-drive-${drv.driveLetter.replace(':', '')}`}
+                                    onClick={() => {
+                                      setDestPath(drv.suggestedFolderPath)
+                                      setDestName(drv.friendlyName)
+                                      setLocalInspection(null)
+                                    }}
+                                  >
+                                    <HardDrive size={13} aria-hidden="true" />
+                                    <span>
+                                      {drv.friendlyName}
+                                      {drv.availableBytes !== null
+                                        ? ` · ${formatStorageSize(drv.availableBytes)} free`
+                                        : ''}
+                                    </span>
+                                  </button>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        )}
+
                         <div className="backup-field-row">
                           <label style={{ flex: 1, minWidth: '220px' }}>
                             Choose a backup folder
@@ -3137,7 +3334,13 @@ export function BackupRestorePanel({ onBack, backLabel }: BackupRestorePanelProp
                               checked={localProtectWithKey}
                               onChange={(e) => setLocalProtectWithKey(e.target.checked)}
                             />
-                            <span>Protect my backup with a recovery key (Recommended)</span>
+                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                              <span>Protect my backup with a recovery key (Recommended)</span>
+                              <HelpPill
+                                term="recovery key"
+                                explanation="Your recovery key encrypts your backup so only someone with the key can read your photos and documents."
+                              />
+                            </span>
                           </label>
                           <div style={{ fontSize: '13px', color: 'var(--text-muted)' }}>
                             Your backup will be encrypted. Anyone who finds or accesses the drive
@@ -4096,7 +4299,7 @@ export function BackupRestorePanel({ onBack, backLabel }: BackupRestorePanelProp
         )}
       </section>
 
-      {!isAddingFilesToBackup && (
+      {!isAddingFilesToBackup && !showGuidedRestore && (
         <details
           className="backup-restore-card backup-vault-disclosure"
           data-testid="backup-vault-export-section"

@@ -8882,3 +8882,341 @@ button.viewer-recognized-chip-name:hover {
 .viewer-recognized-chip-action:hover {
   background: var(--bg-hover);
 }
+
+
+/* ============================================================================
+ * Accessible "?" Help Pills & Recovered Backup/Restore Wizard Styles
+ * Uses shared design tokens for Light and Dark themes.
+ * ============================================================================ */
+
+.help-pill-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  vertical-align: middle;
+}
+
+.help-pill-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background-color: var(--bg-surface);
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.help-pill-btn:hover,
+.help-pill-btn[aria-expanded='true'] {
+  border-color: var(--accent-primary);
+  color: var(--accent-link);
+  background-color: var(--accent-glow);
+}
+
+.help-pill-btn:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 2px;
+}
+
+.help-pill-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 40;
+  width: min(300px, 80vw);
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-strong);
+  background-color: var(--bg-card);
+  color: var(--text-main);
+  box-shadow: var(--shadow-md);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 12.5px;
+  font-weight: 400;
+  line-height: 1.45;
+  text-align: left;
+}
+
+.help-pill-popover-text {
+  color: var(--text-main);
+}
+
+.help-pill-close {
+  align-self: flex-end;
+  padding: 3px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background-color: var(--bg-surface);
+  color: var(--text-main);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.help-pill-close:hover {
+  background-color: var(--bg-hover);
+}
+
+.help-pill-close:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 2px;
+}
+
+.backup-step-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  border: 1px solid transparent;
+  width: fit-content;
+}
+
+.backup-step-status-done {
+  background-color: var(--success-bg);
+  border-color: var(--success-border);
+  color: var(--success-text);
+}
+
+.backup-step-status-ready {
+  background-color: var(--info-bg);
+  border-color: var(--info-border);
+  color: var(--info-text);
+}
+
+.backup-step-status-action {
+  background-color: var(--warning-bg);
+  border-color: var(--warning-border);
+  color: var(--warning-text);
+}
+
+.backup-step-status-upcoming,
+.backup-step-status-neutral {
+  background-color: var(--surface-2);
+  border-color: var(--border-strong);
+  color: var(--text-main);
+}
+
+.backup-step-status-error {
+  background-color: var(--danger-bg);
+  border-color: var(--danger-border);
+  color: var(--danger-text);
+}
+
+.backup-guided-restore {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.backup-wizard-stepper {
+  list-style: none;
+  margin: 0;
+  padding: 10px 12px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-color);
+  background-color: var(--bg-panel);
+}
+
+.backup-wizard-step-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.backup-wizard-step-item.is-active {
+  color: var(--text-main);
+  font-weight: 600;
+}
+
+.backup-wizard-step-item.is-done {
+  color: var(--success-text);
+  font-weight: 500;
+}
+
+.backup-wizard-step-dot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  border: 1px solid var(--border-strong);
+  background-color: var(--bg-surface);
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.backup-wizard-step-item.is-active .backup-wizard-step-dot {
+  border-color: var(--accent-primary);
+  background-color: var(--accent-primary);
+  color: #ffffff;
+}
+
+.backup-wizard-step-item.is-done .backup-wizard-step-dot {
+  border-color: var(--success-solid);
+  background-color: var(--success-solid);
+  color: #ffffff;
+}
+
+.backup-wizard-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 4px 0;
+}
+
+.backup-wizard-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-color);
+}
+
+.backup-key-setup-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+  margin-top: 10px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-strong);
+  background-color: var(--bg-panel);
+}
+
+.backup-key-setup-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.backup-key-explain-list {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+
+.backup-key-explain-sub {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+
+.backup-key-inputs {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px;
+}
+
+.backup-key-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-main);
+}
+
+.backup-key-field input,
+.backup-key-field select {
+  min-height: 38px;
+  padding: 7px 11px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background-color: var(--bg-input);
+  color: var(--text-main);
+  font-size: 13.5px;
+}
+
+.backup-key-field input:focus-visible,
+.backup-key-field select:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 1px;
+}
+
+.backup-key-hint {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--warning-text);
+}
+
+.backup-key-saved-note {
+  padding: 8px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--success-border);
+  background-color: var(--success-bg);
+  color: var(--success-text);
+  font-size: 12.5px;
+  word-break: break-all;
+}
+
+.backup-key-confirm-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-color);
+  background-color: var(--bg-surface);
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--text-main);
+  cursor: pointer;
+}
+
+.backup-key-confirm-check input[type='checkbox'] {
+  margin-top: 3px;
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  accent-color: var(--accent-primary);
+}
+
+.backup-usb-discovery {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-color);
+  background-color: var(--bg-panel);
+}
+
+.backup-usb-drive-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.backup-summary-overview-note {
+  line-height: 1.45;
+}

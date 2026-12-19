@@ -39,6 +39,7 @@ export function App() {
     readonly origin: 'all' | 'photos' | 'settings'
   } | null>(null)
   const [backupOrigin, setBackupOrigin] = useState<NavigationTab>('settings')
+  const [backupInitialMode, setBackupInitialMode] = useState<'backup' | 'restore'>('backup')
   const [allFilesOrigin, setAllFilesOrigin] = useState<NavigationTab>('home')
   const [requestedIdentity, setRequestedIdentity] = useState<{
     readonly id: string
@@ -117,8 +118,9 @@ export function App() {
   )
 
   const handleOpenBackupRestore = useCallback(
-    (origin: NavigationTab) => {
+    (origin: NavigationTab, mode: 'backup' | 'restore' = 'backup') => {
       setBackupOrigin(origin)
+      setBackupInitialMode(mode)
       selectTab('backup')
     },
     [selectTab]
@@ -317,7 +319,7 @@ export function App() {
               onCancelScan={() => void scanJobs.cancelScan()}
               onRestoreBackup={() => {
                 setOnboardingSessionActive(false)
-                handleOpenBackupRestore('home')
+                handleOpenBackupRestore('home', 'restore')
               }}
               onExploreFirst={() => {
                 setOnboardingSessionActive(false)
@@ -414,6 +416,7 @@ export function App() {
           )}
           {state.phase === 'ready' && currentTab === 'backup' && (
             <BackupRestorePanel
+              initialMode={backupInitialMode}
               onBack={() => selectTab(backupOrigin)}
               backLabel={backupOrigin === 'home' ? 'Back to Home' : 'Back to Settings'}
             />
@@ -488,7 +491,7 @@ export function App() {
                 currentTab={currentTab}
                 scanJobsProps={scanPanelProps}
                 queuedSearchMessage={queuedSearchMessage}
-                onOpenRestoreBackup={() => handleOpenBackupRestore('home')}
+                onOpenRestoreBackup={() => handleOpenBackupRestore('home', 'restore')}
               />
             )}
           {photoSearchError && !isDuplicateReviewOpen && (
