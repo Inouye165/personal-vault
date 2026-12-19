@@ -125,19 +125,19 @@ describe('Local Backup Encryption UX in BackupRestorePanel', () => {
     const panelText = document.body.textContent ?? ''
     expect(panelText).not.toMatch(/\b(AES|GCM|KDF|encryptionMode)\b/)
 
-    // Switch to NAS -> checkbox still available and default checked
-    fireEvent.click(screen.getByLabelText(/NAS \/ Network Share/i))
+    // Switch to Another folder -> checkbox still available and default checked
+    fireEvent.click(screen.getByTestId('backup-choice-folder'))
     expect(
       (screen.getByTestId('local-protect-with-key-checkbox') as HTMLInputElement).checked
     ).toBe(true)
 
     // Google Drive keeps encryption mandatory without exposing an unencrypted toggle
-    fireEvent.click(screen.getByLabelText(/Google Drive \(Encrypted cloud\)/i))
+    fireEvent.click(screen.getByTestId('backup-choice-google-drive'))
     expect(screen.queryByTestId('local-protect-with-key-checkbox')).not.toBeInTheDocument()
 
-    // Switch back to Local/USB, enter path, save -> passes encryptionMode: 'aes-256-gcm-v1'
-    fireEvent.click(screen.getByLabelText(/Local folder or USB drive/i))
-    fireEvent.change(screen.getByPlaceholderText(/D:\\PersonalVaultBackup/i), {
+    // Switch back to USB drive, enter path, save -> passes encryptionMode: 'aes-256-gcm-v1'
+    fireEvent.click(screen.getByTestId('backup-choice-usb'))
+    fireEvent.change(screen.getByLabelText(/Choose a backup folder/i), {
       target: { value: 'E:\\BackupEnc' }
     })
     fireEvent.click(screen.getByRole('button', { name: /Save destination/i }))
@@ -193,7 +193,7 @@ describe('Local Backup Encryption UX in BackupRestorePanel', () => {
       )
     ).toBeInTheDocument()
 
-    fireEvent.change(screen.getByPlaceholderText(/D:\\PersonalVaultBackup/i), {
+    fireEvent.change(screen.getByLabelText(/Choose a backup folder/i), {
       target: { value: 'F:\\PlainBackup' }
     })
     fireEvent.click(screen.getByRole('button', { name: /Save destination/i }))
@@ -738,7 +738,7 @@ describe('Local Backup Encryption UX in BackupRestorePanel', () => {
     expect(document.activeElement).toBe(screen.getByTestId('restore-recovery-secret-input'))
 
     // Late onBlur inspection after user edits destPath must not overwrite checkbox state
-    const destPathInput = screen.getByPlaceholderText(/PersonalVaultBackup/i) as HTMLInputElement
+    const destPathInput = screen.getByLabelText(/Choose a backup folder/i) as HTMLInputElement
     fireEvent.change(destPathInput, { target: { value: 'G:\\OldTypedPath' } })
     fireEvent.blur(destPathInput)
     fireEvent.change(destPathInput, { target: { value: 'G:\\ExistingPlainConflict' } })
@@ -865,7 +865,7 @@ describe('Local Backup Encryption UX in BackupRestorePanel', () => {
     })
     fireEvent.click(screen.getByRole('button', { name: /Verify backup/i }))
     const invalidAlert = await screen.findByRole('alert')
-    expect(invalidAlert).toHaveTextContent(/damaged or unreadable backup repository/i)
+    expect(invalidAlert).toHaveTextContent(/damaged or unreadable backup information/i)
     expect(verifyRecoveryPoint).toHaveBeenCalledWith(
       expect.objectContaining({
         backupRepoDir: 'E:\\AUD22Repo',

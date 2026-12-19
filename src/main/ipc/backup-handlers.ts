@@ -43,6 +43,12 @@ import type { BackupCoordinator } from '../services/backup/coordinator'
 import type { GoogleDriveAuthService } from '../services/backup/google-drive-auth'
 import { GoogleDriveTransport } from '../services/backup/google-drive-transport'
 import {
+  isSimulatedGoogleDriveFolderId,
+  SIMULATED_DRIVE_API_BASE_URL,
+  SIMULATED_DRIVE_UPLOAD_BASE_URL,
+  type SimulatedGoogleDriveService
+} from '../services/backup/simulated-google-drive'
+import {
   listRecoveryPoints,
   listRemoteRecoveryPoints,
   restoreRecoveryPointToIsolatedProfile,
@@ -104,6 +110,7 @@ export interface BackupIpcHandlerDeps {
   readonly handle: RegisterHandleFn
   readonly backupCoordinator?: BackupCoordinator
   readonly googleDriveAuth?: GoogleDriveAuthService
+  readonly simulatedGoogleDrive?: SimulatedGoogleDriveService
   readonly createGoogleDriveTransport?: (folderId: string) => GoogleDriveTransport
   readonly catalog?: CatalogDatabase
   readonly userDataDir?: string
@@ -128,6 +135,7 @@ export function registerBackupIpcHandlers(deps: BackupIpcHandlerDeps): void {
     handle,
     backupCoordinator,
     googleDriveAuth,
+    simulatedGoogleDrive,
     createGoogleDriveTransport,
     catalog,
     userDataDir,
@@ -136,18 +144,38 @@ export function registerBackupIpcHandlers(deps: BackupIpcHandlerDeps): void {
     selectBackupDirectory
   } = deps
 
-  const assertGoogleDriveAllowed = (): void => {
+  const activeSimDrive = testModeConfig?.enabled ? simulatedGoogleDrive : undefined
+  const activeDriveService = activeSimDrive ?? googleDriveAuth
+
+  const assertGoogleDriveAllowed = (folderId?: string): void => {
     if (testModeConfig?.enabled && !createGoogleDriveTransport) {
-      throw new Error(
-        'TEST MODE blocks real Google Drive accounts and cloud backups. Use a local backup folder inside the test sandbox instead.'
-      )
+      if (!activeSimDrive) {
+        throw new Error(
+          'TEST MODE blocks real Google Drive accounts and cloud backups. Use a local backup folder inside the test sandbox instead.'
+        )
+      }
+      if (folderId !== undefined && !isSimulatedGoogleDriveFolderId(folderId)) {
+        throw new Error(
+          'TEST MODE blocks real Google Drive folders. Use Simulated Google Drive or a local folder inside the test sandbox instead.'
+        )
+      }
     }
   }
 
   const resolveDriveTransport = (folderId: string): GoogleDriveTransport => {
-    assertGoogleDriveAllowed()
+    assertGoogleDriveAllowed(folderId)
     if (createGoogleDriveTransport) {
       return createGoogleDriveTransport(folderId)
+    }
+    if (activeSimDrive) {
+      return new GoogleDriveTransport({
+        rootFolderId: folderId,
+        getAccessToken: () => activeSimDrive.getAccessToken(),
+        fetchFn: activeSimDrive.createFetch(),
+        apiBaseUrl: SIMULATED_DRIVE_API_BASE_URL,
+        uploadBaseUrl: SIMULATED_DRIVE_UPLOAD_BASE_URL,
+        retryDelaysMs: [0]
+      })
     }
     if (!googleDriveAuth) {
       throw new Error('Google Drive auth service is not initialized')
@@ -202,7 +230,7 @@ export function registerBackupIpcHandlers(deps: BackupIpcHandlerDeps): void {
     }
     const req = BackupConfigureDestinationRequestSchema.parse(rawPayload)
     if (testModeConfig?.enabled && req.kind === 'google_drive' && !createGoogleDriveTransport) {
-      assertGoogleDriveAllowed()
+      assertGoogleDriveAllowed(req.targetPath)
     }
     if (testModeConfig?.enabled && req.kind === 'local_fs' && req.targetPath) {
       testModeConfig.assertPathAllowed(req.targetPath, 'backup destination')
@@ -418,28 +446,35 @@ export function registerBackupIpcHandlers(deps: BackupIpcHandlerDeps): void {
   })
 
   handle(IPC_CHANNELS.BACKUP_GDRIVE_GET_STATUS, () => {
-    if (!googleDriveAuth) {
+    if (!activeDriveService) {
       return BackupGoogleDriveAuthStatusSchema.parse({
         status: 'disconnected',
         accountEmail: null,
         accountDisplayName: null,
-        lastError: null
+        lastError: null,
+        ...(testModeConfig?.enabled
+          ? {
+              isSimulated: false,
+              realDriveBlockedReason:
+                'Real Google Drive accounts are disabled in TEST MODE so your personal cloud storage is never touched.'
+            }
+          : {})
       })
     }
-    return BackupGoogleDriveAuthStatusSchema.parse(googleDriveAuth.getStatus())
+    return BackupGoogleDriveAuthStatusSchema.parse(activeDriveService.getStatus())
   })
 
   handle(IPC_CHANNELS.BACKUP_GDRIVE_CONNECT, async () => {
     assertGoogleDriveAllowed()
-    if (!googleDriveAuth) {
+    if (!activeDriveService) {
       throw new Error('Google Drive auth service is not initialized')
     }
-    const status = await googleDriveAuth.connect()
+    const status = await activeDriveService.connect()
     return BackupGoogleDriveAuthStatusSchema.parse(status)
   })
 
   handle(IPC_CHANNELS.BACKUP_GDRIVE_DISCONNECT, () => {
-    if (!googleDriveAuth) {
+    if (!activeDriveService) {
       return BackupGoogleDriveAuthStatusSchema.parse({
         status: 'disconnected',
         accountEmail: null,
@@ -447,27 +482,27 @@ export function registerBackupIpcHandlers(deps: BackupIpcHandlerDeps): void {
         lastError: null
       })
     }
-    return BackupGoogleDriveAuthStatusSchema.parse(googleDriveAuth.disconnect())
+    return BackupGoogleDriveAuthStatusSchema.parse(activeDriveService.disconnect())
   })
 
   handle(IPC_CHANNELS.BACKUP_GDRIVE_LIST_FOLDERS, async (rawPayload) => {
     assertGoogleDriveAllowed()
-    if (!googleDriveAuth) {
+    if (!activeDriveService) {
       throw new Error('Google Drive auth service is not initialized')
     }
     const req =
       rawPayload === undefined ? {} : BackupGoogleDriveListFoldersRequestSchema.parse(rawPayload)
-    const folders = await googleDriveAuth.listFolders(req.parentId)
+    const folders = await activeDriveService.listFolders(req.parentId)
     return BackupGoogleDriveListFoldersResponseSchema.parse(folders)
   })
 
   handle(IPC_CHANNELS.BACKUP_GDRIVE_CREATE_FOLDER, async (rawPayload) => {
     assertGoogleDriveAllowed()
-    if (!googleDriveAuth) {
+    if (!activeDriveService) {
       throw new Error('Google Drive auth service is not initialized')
     }
     const req = BackupGoogleDriveCreateFolderRequestSchema.parse(rawPayload)
-    const created = await googleDriveAuth.createFolder(req.name, req.parentId)
+    const created = await activeDriveService.createFolder(req.name, req.parentId)
     return BackupGoogleDriveFolderSchema.parse(created)
   })
 

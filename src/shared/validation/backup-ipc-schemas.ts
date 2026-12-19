@@ -371,7 +371,9 @@ export const BackupGoogleDriveAuthStatusSchema = z
     status: z.enum(['disconnected', 'connected', 'expired']),
     accountEmail: z.string().nullable(),
     accountDisplayName: z.string().nullable(),
-    lastError: z.string().nullable()
+    lastError: z.string().nullable(),
+    isSimulated: z.boolean().optional(),
+    realDriveBlockedReason: z.string().nullable().optional()
   })
   .strict()
 export type BackupGoogleDriveAuthStatusDto = z.infer<typeof BackupGoogleDriveAuthStatusSchema>

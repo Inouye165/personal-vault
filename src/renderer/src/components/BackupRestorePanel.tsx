@@ -85,8 +85,16 @@ interface VerifiedSnapshotInfo {
   readonly result: BackupVerifyRecoveryPointResponse
 }
 
-function getDestinationLocationLabel(dest: BackupDestinationRecordDto): string {
+function getDestinationLocationLabel(
+  dest: BackupDestinationRecordDto,
+  isSimulatedDrive = false
+): string {
   if (dest.kind === 'google_drive') {
+    if (isSimulatedDrive || dest.targetPath?.startsWith('pv-sim-drive-')) {
+      return dest.targetPath
+        ? `Simulated Google Drive — local sandbox (${dest.targetPath})`
+        : 'Simulated Google Drive (local sandbox)'
+    }
     return dest.targetPath ? `Google Drive folder (${dest.targetPath})` : 'Google Drive'
   }
   return dest.targetPath ?? '—'
@@ -267,35 +275,67 @@ function getTrustedExpectedRepositoryId(
 function formatBackupError(
   err: unknown,
   fallback: string
-): { readonly message: string; readonly rawDetail: string | null } {
+): { readonly message: string; readonly rawDetail: string | null; readonly retryable: boolean } {
   if (!(err instanceof Error)) {
-    return { message: fallback, rawDetail: null }
+    return { message: fallback, rawDetail: null, retryable: true }
   }
   const raw = err.message
   const stripped = raw
     .replace(/^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/i, '')
+    .replace(/^Error:\s*/i, '')
     .trim()
   const lower = stripped.toLowerCase()
 
+  if (lower.includes('test mode') && (lower.includes('google drive') || lower.includes('cloud'))) {
+    return {
+      message:
+        'Real Google Drive accounts are disabled in TEST MODE so your personal cloud storage is never touched. Use Simulated Google Drive or choose a folder inside the test sandbox.',
+      rawDetail: raw !== stripped ? raw : null,
+      retryable: false
+    }
+  }
+  if (lower.includes('test mode')) {
+    return {
+      message:
+        'This action is not allowed in TEST MODE. Choose a folder inside the test sandbox instead.',
+      rawDetail: raw !== stripped ? raw : null,
+      retryable: false
+    }
+  }
+  if (
+    lower.includes('oauth client id is not configured') ||
+    lower.includes('google drive auth service is not initialized') ||
+    lower.includes('google drive backup is disabled')
+  ) {
+    return {
+      message:
+        'Google Drive is unavailable in this copy of Personal Vault. You can still back up to a USB drive or another folder.',
+      rawDetail: raw,
+      retryable: false
+    }
+  }
   if (lower.includes('non-empty and does not contain a valid repository.json')) {
     return {
       message:
         'This folder contains other files. Choose an empty folder, an existing Personal Vault backup, or let Personal Vault create a dedicated folder.',
-      rawDetail: raw
+      rawDetail: raw,
+      retryable: false
     }
   }
   if (lower.includes('erofs') || lower.includes('read-only')) {
     return {
       message:
         'This drive or folder is read-only. Unlock the drive or choose another writable folder.',
-      rawDetail: raw
+      rawDetail: raw,
+      retryable: false
     }
   }
   if (lower.includes('eacces') || lower.includes('eperm') || lower.includes('permission')) {
     return {
       message:
         'Personal Vault does not have permission to write to this folder. Choose another folder or check folder permissions.',
-      rawDetail: raw
+      rawDetail: raw,
+      retryable: false
     }
   }
   if (
@@ -308,15 +348,17 @@ function formatBackupError(
   ) {
     return {
       message:
-        'This drive or folder is unavailable. Reconnect the drive and try again, or choose another folder.',
-      rawDetail: raw
+        'This drive or folder is unavailable. Reconnect the drive, or choose another folder.',
+      rawDetail: raw,
+      retryable: true
     }
   }
   if (lower.includes('overlaps with')) {
     return {
       message:
-        'Backup destination cannot overlap with your scanned folders, vault storage, or app data. Choose a separate folder.',
-      rawDetail: raw
+        'Choose a separate backup folder that is not inside your connected folders, vault storage, or app data.',
+      rawDetail: raw,
+      retryable: false
     }
   }
   if (
@@ -329,7 +371,8 @@ function formatBackupError(
     return {
       message:
         'That recovery key did not match this backup. Check your recovery key and try again.',
-      rawDetail: raw
+      rawDetail: raw,
+      retryable: true
     }
   }
   if (
@@ -338,8 +381,9 @@ function formatBackupError(
     lower.includes('enter an encryption recovery')
   ) {
     return {
-      message: 'Enter your recovery key and try again.',
-      rawDetail: raw
+      message: 'Enter your recovery key to continue.',
+      rawDetail: raw,
+      retryable: true
     }
   }
   if (
@@ -349,8 +393,9 @@ function formatBackupError(
   ) {
     return {
       message:
-        'This backup folder belongs to a different Personal Vault backup. Choose the matching backup destination and try again.',
-      rawDetail: raw
+        'This backup folder belongs to a different Personal Vault backup. Choose the matching backup destination.',
+      rawDetail: raw,
+      retryable: false
     }
   }
   if (
@@ -360,21 +405,24 @@ function formatBackupError(
   ) {
     return {
       message:
-        'This folder contains damaged or unreadable backup repository information. Existing backup files were left untouched. Choose another folder or inspect the drive before retrying.',
-      rawDetail: raw
+        'This folder contains damaged or unreadable backup information. Existing backup files were left untouched. Choose another folder or inspect the drive.',
+      rawDetail: raw,
+      retryable: false
     }
   }
   if (lower.includes('snapshot_id_invalid') || lower.includes('snapshot identifier is invalid')) {
     return {
-      message: 'That backup snapshot identifier is invalid and cannot be opened safely.',
-      rawDetail: raw
+      message: 'That backup snapshot cannot be opened safely.',
+      rawDetail: raw,
+      retryable: false
     }
   }
   if (lower.includes('restore_cleanup_refused') || lower.includes('restore folder because its')) {
     return {
       message:
         'Personal Vault could not safely clean up the previous restore folder because its status information is unreadable. Choose a new empty restore folder so existing files stay protected.',
-      rawDetail: raw
+      rawDetail: raw,
+      retryable: false
     }
   }
   if (
@@ -383,24 +431,27 @@ function formatBackupError(
   ) {
     return {
       message: stripped,
-      rawDetail: raw !== stripped ? raw : null
+      rawDetail: raw !== stripped ? raw : null,
+      retryable: false
     }
   }
   const looksTechnical =
     raw !== stripped ||
-    /\b(sqlite_[a-z0-9_]+|database is locked|typeerror|referenceerror|syntaxerror|rangeerror|errno|ebusy|enospc|econn[a-z]*|ipc)\b/i.test(
+    /\b(sqlite_[a-z0-9_]+|database is locked|typeerror|referenceerror|syntaxerror|rangeerror|errno|ebusy|enospc|econn[a-z]*|ipc|error invoking remote method)\b/i.test(
       stripped
     ) ||
     /\n\s*at\s+/.test(stripped)
   if (looksTechnical) {
     return {
       message: fallback,
-      rawDetail: raw
+      rawDetail: raw,
+      retryable: false
     }
   }
   return {
     message: stripped || fallback,
-    rawDetail: null
+    rawDetail: null,
+    retryable: true
   }
 }
 
@@ -595,6 +646,7 @@ export function BackupRestorePanel({ onBack, backLabel }: BackupRestorePanelProp
 
   // Google Drive account & folder state
   const [gdriveAuth, setGdriveAuth] = useState<BackupGoogleDriveAuthStatusDto | null>(null)
+  const [testModeEnabled, setTestModeEnabled] = useState<boolean>(false)
   const [gdriveFolders, setGdriveFolders] = useState<readonly BackupGoogleDriveFolderDto[]>([])
   const [selectedDriveFolderId, setSelectedDriveFolderId] = useState<string>('')
   const [newDriveFolderName, setNewDriveFolderName] = useState<string>('')
@@ -819,7 +871,7 @@ export function BackupRestorePanel({ onBack, backLabel }: BackupRestorePanelProp
       }
       const version = ++refreshVersion.current
       try {
-        const [destList, jobPage, currentActive, authStatus, summary] = await Promise.all([
+        const [destList, jobPage, currentActive, authStatus, summary, appInfo] = await Promise.all([
           window.api.listBackupDestinations(),
           window.api.listBackupJobs({ limit: 25, offset: 0 }),
           typeof window.api?.getActiveBackupJob === 'function'
@@ -830,9 +882,15 @@ export function BackupRestorePanel({ onBack, backLabel }: BackupRestorePanelProp
             : Promise.resolve(null),
           typeof window.api?.getBackupSummary === 'function'
             ? window.api.getBackupSummary()
+            : Promise.resolve(null),
+          typeof window.api?.getAppInfo === 'function'
+            ? window.api.getAppInfo().catch(() => null)
             : Promise.resolve(null)
         ])
         if (signal?.aborted || version !== refreshVersion.current) return null
+        if (appInfo?.testMode) {
+          setTestModeEnabled(Boolean(appInfo.testMode.enabled))
+        }
         const nextItems = jobPage?.items ?? []
         const nextActive = currentActive ?? null
         setDestinations(Array.isArray(destList) ? destList : [])
@@ -1138,7 +1196,7 @@ export function BackupRestorePanel({ onBack, backLabel }: BackupRestorePanelProp
       }
       await refreshState()
     } catch (err) {
-      applyFormattedError(err, 'Could not connect Google Drive right now. Please try again.')
+      applyFormattedError(err, 'Could not connect Google Drive right now.')
     } finally {
       setIsBusy(false)
     }
@@ -1155,7 +1213,7 @@ export function BackupRestorePanel({ onBack, backLabel }: BackupRestorePanelProp
       setGdriveFolders([])
       setSelectedDriveFolderId('')
     } catch (err) {
-      applyFormattedError(err, 'Could not disconnect Google Drive right now. Please try again.')
+      applyFormattedError(err, 'Could not disconnect Google Drive right now.')
     } finally {
       setIsBusy(false)
     }
@@ -2006,13 +2064,36 @@ export function BackupRestorePanel({ onBack, backLabel }: BackupRestorePanelProp
             <div className="backup-page-title-row">
               <HardDrive size={22} aria-hidden="true" />
               <h2 id="backup-restore-heading">Backup &amp; Restore</h2>
+              {testModeEnabled && (
+                <span className="badge badge-warn" data-testid="backup-test-mode-badge">
+                  TEST MODE
+                </span>
+              )}
             </div>
             <p className="backup-page-subtitle">
-              Keep a safe copy of your vault photos, documents, and catalog in a local folder, on a
-              USB drive, or on a network folder.
+              Keep a safe, encrypted copy of your vault photos, documents, and catalog on Google
+              Drive, a USB drive, or another folder.
             </p>
           </div>
         </header>
+
+        {testModeEnabled && (
+          <div
+            className="notice backup-callout backup-callout-warning"
+            role="note"
+            data-testid="backup-test-mode-notice"
+          >
+            <ShieldAlert size={18} aria-hidden="true" />
+            <div style={{ flex: 1 }}>
+              <strong>Real Google Drive accounts are disabled in TEST MODE.</strong>
+              <p style={{ margin: '4px 0 0', fontSize: '13px' }}>
+                {gdriveAuth?.isSimulated
+                  ? 'You can safely test the full Google Drive backup, verification, reconnect, and restore flow using Simulated Google Drive — everything stays inside this local test folder and never connects to Google.'
+                  : 'Choose a USB drive or another folder inside the test sandbox to test backup and restore safely.'}
+              </p>
+            </div>
+          </div>
+        )}
 
         {errorMessage && (
           <div className="notice notice-error backup-callout backup-callout-error" role="alert">
@@ -2684,14 +2765,22 @@ export function BackupRestorePanel({ onBack, backLabel }: BackupRestorePanelProp
                                 onChange={() => handleSelectDestination(d)}
                               />
                               <span>
-                                <strong>{d.name}</strong> —{' '}
-                                <code>{getDestinationLocationLabel(d)}</code>{' '}
-                                {d.maxBytesPerSecond !== null
-                                  ? `(${formatBytes(d.maxBytesPerSecond)}/s limit)`
-                                  : '(full speed)'}
-                                {d.dailyBudgetBytes !== null
-                                  ? ` • ${formatBytes(d.dailyBudgetBytes)}/24h budget`
-                                  : ''}{' '}
+                                <strong>{d.name}</strong>
+                                {d.kind === 'google_drive' &&
+                                  (gdriveAuth?.isSimulated ||
+                                    d.targetPath?.startsWith('pv-sim-drive-')) && (
+                                    <span
+                                      className="badge badge-warn"
+                                      data-testid={`backup-dest-simulated-badge-${d.id}`}
+                                      style={{ marginLeft: '6px', fontSize: '11px' }}
+                                    >
+                                      Simulated (TEST MODE)
+                                    </span>
+                                  )}{' '}
+                                —{' '}
+                                <code>
+                                  {getDestinationLocationLabel(d, Boolean(gdriveAuth?.isSimulated))}
+                                </code>{' '}
                                 •{' '}
                                 {d.encryptionMode === 'aes-256-gcm-v1'
                                   ? 'Protected with recovery key'
@@ -2711,68 +2800,110 @@ export function BackupRestorePanel({ onBack, backLabel }: BackupRestorePanelProp
                         : 'Add or update backup location'}
                     </strong>
 
-                    <div className="backup-radio-group">
-                      <label className="backup-radio-option">
-                        <input
-                          type="radio"
-                          name="backup-storage-type"
-                          checked={storageType === 'usb'}
-                          onChange={() => {
-                            setStorageType('usb')
-                            if (
-                              destName === 'NAS Backup Share' ||
-                              destName === 'Google Drive Backup'
-                            ) {
-                              setDestName('Local Backup Folder')
-                            }
-                          }}
-                        />
-                        Local folder or USB drive (Full speed)
-                      </label>
-                      <label className="backup-radio-option">
-                        <input
-                          type="radio"
-                          name="backup-storage-type"
-                          checked={storageType === 'nas'}
-                          onChange={() => {
-                            setStorageType('nas')
-                            if (
-                              destName === 'Local Backup Folder' ||
-                              destName === 'USB Backup Drive' ||
-                              destName === 'Google Drive Backup'
-                            ) {
-                              setDestName('NAS Backup Share')
-                            }
-                          }}
-                        />
-                        NAS / Network Share (Speed-limited)
-                      </label>
-                      <label className="backup-radio-option">
-                        <input
-                          type="radio"
-                          name="backup-storage-type"
-                          checked={storageType === 'google_drive'}
-                          onChange={() => {
-                            setStorageType('google_drive')
-                            if (
-                              destName === 'Local Backup Folder' ||
-                              destName === 'USB Backup Drive' ||
-                              destName === 'NAS Backup Share'
-                            ) {
-                              setDestName('Google Drive Backup')
-                            }
-                            if (gdriveAuth?.status === 'connected' && gdriveFolders.length === 0) {
-                              void loadGoogleDriveFolders()
-                            }
-                          }}
-                        />
-                        <Cloud size={14} aria-hidden="true" style={{ marginRight: '4px' }} />
-                        Google Drive (Encrypted cloud)
-                      </label>
+                    <div
+                      className="backup-destination-cards"
+                      role="radiogroup"
+                      aria-label="Backup destination type"
+                      data-testid="backup-destination-cards"
+                    >
+                      <button
+                        type="button"
+                        role="radio"
+                        aria-checked={storageType === 'google_drive'}
+                        data-testid="backup-choice-google-drive"
+                        className={`backup-choice-card${storageType === 'google_drive' ? ' is-selected' : ''}`}
+                        onClick={() => {
+                          setStorageType('google_drive')
+                          if (
+                            destName === 'Local Backup Folder' ||
+                            destName === 'USB Backup Drive' ||
+                            destName === 'NAS Backup Share'
+                          ) {
+                            setDestName(
+                              gdriveAuth?.isSimulated
+                                ? 'Simulated Google Drive Backup'
+                                : 'Google Drive Backup'
+                            )
+                          }
+                          if (gdriveAuth?.status === 'connected' && gdriveFolders.length === 0) {
+                            void loadGoogleDriveFolders()
+                          }
+                        }}
+                      >
+                        <Cloud size={20} aria-hidden="true" />
+                        <span className="backup-choice-card-title">
+                          Google Drive
+                          {gdriveAuth?.isSimulated && (
+                            <span
+                              className="badge badge-warn"
+                              data-testid="backup-simulated-badge"
+                              style={{ marginLeft: '6px', fontSize: '11px' }}
+                            >
+                              Simulated
+                            </span>
+                          )}
+                        </span>
+                        <span className="backup-choice-card-desc">
+                          {gdriveAuth?.isSimulated
+                            ? 'Local test-mode sandbox simulating Google Drive (no real account)'
+                            : testModeEnabled
+                              ? 'Disabled in TEST MODE — use a local folder instead'
+                              : 'Encrypted cloud backup stored in your Google Drive'}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        role="radio"
+                        aria-checked={storageType === 'usb'}
+                        data-testid="backup-choice-usb"
+                        className={`backup-choice-card${storageType === 'usb' ? ' is-selected' : ''}`}
+                        onClick={() => {
+                          setStorageType('usb')
+                          if (
+                            destName === 'NAS Backup Share' ||
+                            destName === 'Google Drive Backup' ||
+                            destName === 'Simulated Google Drive Backup'
+                          ) {
+                            setDestName('USB Backup Drive')
+                          }
+                        }}
+                      >
+                        <HardDrive size={20} aria-hidden="true" />
+                        <span className="backup-choice-card-title">USB drive</span>
+                        <span className="backup-choice-card-desc">
+                          Portable backup you can unplug and store safely
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        role="radio"
+                        aria-checked={storageType === 'nas'}
+                        data-testid="backup-choice-folder"
+                        className={`backup-choice-card${storageType === 'nas' ? ' is-selected' : ''}`}
+                        onClick={() => {
+                          setStorageType('nas')
+                          if (
+                            destName === 'Local Backup Folder' ||
+                            destName === 'USB Backup Drive' ||
+                            destName === 'Google Drive Backup' ||
+                            destName === 'Simulated Google Drive Backup'
+                          ) {
+                            setDestName('Local Backup Folder')
+                          }
+                        }}
+                      >
+                        <FolderOpen size={20} aria-hidden="true" />
+                        <span className="backup-choice-card-title">Another folder</span>
+                        <span className="backup-choice-card-desc">
+                          Save to a folder on this computer or network
+                        </span>
+                      </button>
                     </div>
 
                     <label>
-                      Destination Name
+                      Backup name
                       <input
                         type="text"
                         value={destName}
@@ -2780,7 +2911,9 @@ export function BackupRestorePanel({ onBack, backLabel }: BackupRestorePanelProp
                         placeholder={
                           storageType === 'google_drive'
                             ? 'e.g. Google Drive Backup'
-                            : 'e.g. Local Backup Folder, USB Backup Drive, or \\NAS\\Backups\\PersonalVault'
+                            : storageType === 'usb'
+                              ? 'e.g. Family USB Backup'
+                              : 'e.g. Backup Folder'
                         }
                         style={{ width: '100%' }}
                       />
@@ -2791,123 +2924,167 @@ export function BackupRestorePanel({ onBack, backLabel }: BackupRestorePanelProp
                         className="backup-gdrive-panel"
                         style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}
                       >
-                        <div
-                          className="backup-field-row"
-                          style={{ justifyContent: 'space-between', alignItems: 'center' }}
-                        >
-                          <div>
-                            <strong>Google Drive Account</strong>
-                            <div style={{ fontSize: '13px', color: 'var(--text-muted)' }}>
-                              {gdriveAuth?.status === 'connected'
-                                ? `Connected as ${gdriveAuth.accountEmail ?? gdriveAuth.accountDisplayName ?? 'Google Account'}`
-                                : gdriveAuth?.status === 'expired'
-                                  ? `Authorization expired${gdriveAuth.accountEmail ? ` (${gdriveAuth.accountEmail})` : ''} — reconnect to continue`
-                                  : 'Not connected'}
+                        {testModeEnabled && !gdriveAuth?.isSimulated ? (
+                          <div
+                            className="notice backup-callout backup-callout-warning"
+                            role="note"
+                            data-testid="backup-gdrive-blocked-notice"
+                          >
+                            <ShieldAlert size={18} aria-hidden="true" />
+                            <div style={{ flex: 1 }}>
+                              <strong>Real Google Drive is disabled in TEST MODE.</strong>
+                              <p style={{ margin: '4px 0 0', fontSize: '13px' }}>
+                                {gdriveAuth?.realDriveBlockedReason ??
+                                  'Your personal cloud storage is protected during testing. Choose USB drive or Another folder inside the test sandbox instead.'}
+                              </p>
                             </div>
                           </div>
-                          <div style={{ display: 'flex', gap: '8px' }}>
-                            {gdriveAuth?.status === 'connected' ? (
-                              <button
-                                type="button"
-                                className="btn btn-secondary"
-                                disabled={isBusy}
-                                onClick={() => void handleDisconnectGoogleDrive()}
-                              >
-                                <LogOut size={14} aria-hidden="true" /> Disconnect
-                              </button>
-                            ) : (
-                              <button
-                                type="button"
-                                className="btn btn-primary"
-                                disabled={isBusy}
-                                onClick={() => void handleConnectGoogleDrive()}
-                              >
-                                <LogIn size={14} aria-hidden="true" />{' '}
-                                {gdriveAuth?.status === 'expired'
-                                  ? 'Reconnect Google Drive'
-                                  : 'Connect Google Drive'}
-                              </button>
-                            )}
-                          </div>
-                        </div>
-
-                        {gdriveAuth?.status === 'connected' && (
+                        ) : (
                           <>
-                            <div className="backup-field-row" style={{ alignItems: 'flex-end' }}>
-                              <label style={{ flex: 1, minWidth: '220px' }}>
-                                Google Drive Backup Folder
-                                <select
-                                  value={selectedDriveFolderId}
-                                  onChange={(e) => setSelectedDriveFolderId(e.target.value)}
-                                  style={{ width: '100%' }}
+                            <div
+                              className="backup-field-row"
+                              style={{ justifyContent: 'space-between', alignItems: 'center' }}
+                            >
+                              <div>
+                                <strong>
+                                  {gdriveAuth?.isSimulated
+                                    ? 'Simulated Google Drive Account (TEST MODE)'
+                                    : 'Google Drive Account'}
+                                </strong>
+                                <div style={{ fontSize: '13px', color: 'var(--text-muted)' }}>
+                                  {gdriveAuth?.status === 'connected'
+                                    ? gdriveAuth.isSimulated
+                                      ? 'Connected to local sandbox — no real Google account is used'
+                                      : `Connected as ${gdriveAuth.accountEmail ?? gdriveAuth.accountDisplayName ?? 'Google Account'}`
+                                    : gdriveAuth?.status === 'expired'
+                                      ? `Sign-in expired${gdriveAuth.accountEmail ? ` (${gdriveAuth.accountEmail})` : ''} — reconnect to continue`
+                                      : gdriveAuth?.isSimulated
+                                        ? 'Not connected. Click below to test the guided flow offline inside this sandbox.'
+                                        : 'Not connected'}
+                                </div>
+                              </div>
+                              <div style={{ display: 'flex', gap: '8px' }}>
+                                {gdriveAuth?.status === 'connected' ? (
+                                  <button
+                                    type="button"
+                                    className="btn btn-secondary"
+                                    disabled={isBusy}
+                                    onClick={() => void handleDisconnectGoogleDrive()}
+                                  >
+                                    <LogOut size={14} aria-hidden="true" /> Disconnect
+                                  </button>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    className="btn btn-primary"
+                                    data-testid="backup-gdrive-connect-btn"
+                                    disabled={isBusy}
+                                    onClick={() => void handleConnectGoogleDrive()}
+                                  >
+                                    <LogIn size={14} aria-hidden="true" />{' '}
+                                    {gdriveAuth?.status === 'expired'
+                                      ? gdriveAuth.isSimulated
+                                        ? 'Reconnect Simulated Drive'
+                                        : 'Reconnect Google Drive'
+                                      : gdriveAuth?.isSimulated
+                                        ? 'Connect Simulated Google Drive'
+                                        : 'Connect Google Drive'}
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+
+                            {gdriveAuth?.status === 'connected' && (
+                              <>
+                                <div
+                                  className="backup-field-row"
+                                  style={{ alignItems: 'flex-end' }}
                                 >
-                                  {gdriveFolders.length === 0 ? (
-                                    <option value="">No folders loaded</option>
-                                  ) : (
-                                    gdriveFolders.map((folder) => (
-                                      <option key={folder.id} value={folder.id}>
-                                        {folder.name}
-                                      </option>
-                                    ))
-                                  )}
-                                </select>
-                              </label>
-                              <button
-                                type="button"
-                                className="btn btn-secondary"
-                                disabled={isBusy || isLoadingDriveFolders}
-                                onClick={() => void loadGoogleDriveFolders()}
-                              >
-                                <RefreshCw size={14} aria-hidden="true" /> Refresh folders
-                              </button>
-                            </div>
+                                  <label style={{ flex: 1, minWidth: '220px' }}>
+                                    Choose backup folder
+                                    <select
+                                      value={selectedDriveFolderId}
+                                      onChange={(e) => setSelectedDriveFolderId(e.target.value)}
+                                      style={{ width: '100%' }}
+                                    >
+                                      {gdriveFolders.length === 0 ? (
+                                        <option value="">No folders yet — create one below</option>
+                                      ) : (
+                                        gdriveFolders.map((folder) => (
+                                          <option key={folder.id} value={folder.id}>
+                                            {folder.name}
+                                          </option>
+                                        ))
+                                      )}
+                                    </select>
+                                  </label>
+                                  <button
+                                    type="button"
+                                    className="btn btn-secondary"
+                                    disabled={isBusy || isLoadingDriveFolders}
+                                    onClick={() => void loadGoogleDriveFolders()}
+                                  >
+                                    <RefreshCw size={14} aria-hidden="true" /> Refresh folders
+                                  </button>
+                                </div>
 
-                            <div className="backup-field-row" style={{ alignItems: 'flex-end' }}>
-                              <label style={{ flex: 1, minWidth: '220px' }}>
-                                Or Create New Folder
-                                <input
-                                  type="text"
-                                  value={newDriveFolderName}
-                                  onChange={(e) => setNewDriveFolderName(e.target.value)}
-                                  placeholder="PersonalVault Backups"
-                                  style={{ width: '100%' }}
-                                />
-                              </label>
-                              <button
-                                type="button"
-                                className="btn btn-secondary"
-                                disabled={isBusy || !newDriveFolderName.trim()}
-                                onClick={() => void handleCreateDriveFolder()}
-                              >
-                                <FolderPlus size={14} aria-hidden="true" /> Create folder
-                              </button>
-                            </div>
+                                <div
+                                  className="backup-field-row"
+                                  style={{ alignItems: 'flex-end' }}
+                                >
+                                  <label style={{ flex: 1, minWidth: '220px' }}>
+                                    Or create a new folder
+                                    <input
+                                      type="text"
+                                      value={newDriveFolderName}
+                                      onChange={(e) => setNewDriveFolderName(e.target.value)}
+                                      placeholder="Personal Vault Backups"
+                                      style={{ width: '100%' }}
+                                    />
+                                  </label>
+                                  <button
+                                    type="button"
+                                    className="btn btn-secondary"
+                                    disabled={isBusy || !newDriveFolderName.trim()}
+                                    onClick={() => void handleCreateDriveFolder()}
+                                  >
+                                    <FolderPlus size={14} aria-hidden="true" /> Create folder
+                                  </button>
+                                </div>
 
-                            <div className="backup-field-row">
-                              <label style={{ flex: 1, minWidth: '180px' }}>
-                                Upload Speed Limit (MiB/s, optional)
-                                <input
-                                  type="number"
-                                  min="0.0625"
-                                  step="0.5"
-                                  value={driveRateCapMiB}
-                                  onChange={(e) => setDriveRateCapMiB(e.target.value)}
-                                  placeholder="Unlimited"
-                                  style={{ width: '100%' }}
-                                />
-                              </label>
-                              <label style={{ flex: 1, minWidth: '180px' }}>
-                                Rolling 24h Upload Budget (MiB, min 16)
-                                <input
-                                  type="number"
-                                  min="16"
-                                  step="64"
-                                  value={driveDailyBudgetMiB}
-                                  onChange={(e) => setDriveDailyBudgetMiB(e.target.value)}
-                                  style={{ width: '100%' }}
-                                />
-                              </label>
-                            </div>
+                                <details
+                                  className="backup-advanced-settings"
+                                  data-testid="backup-advanced-settings"
+                                >
+                                  <summary>Advanced settings</summary>
+                                  <div className="backup-field-row" style={{ marginTop: '10px' }}>
+                                    <label style={{ flex: 1, minWidth: '180px' }}>
+                                      Upload Speed Limit (MiB/s, optional)
+                                      <input
+                                        type="number"
+                                        min="0.0625"
+                                        step="0.5"
+                                        value={driveRateCapMiB}
+                                        onChange={(e) => setDriveRateCapMiB(e.target.value)}
+                                        placeholder="Unlimited"
+                                        style={{ width: '100%' }}
+                                      />
+                                    </label>
+                                    <label style={{ flex: 1, minWidth: '180px' }}>
+                                      Daily Upload Budget (MiB, optional)
+                                      <input
+                                        type="number"
+                                        min="16"
+                                        step="64"
+                                        value={driveDailyBudgetMiB}
+                                        onChange={(e) => setDriveDailyBudgetMiB(e.target.value)}
+                                        style={{ width: '100%' }}
+                                      />
+                                    </label>
+                                  </div>
+                                </details>
+                              </>
+                            )}
                           </>
                         )}
                       </div>
@@ -2915,7 +3092,7 @@ export function BackupRestorePanel({ onBack, backLabel }: BackupRestorePanelProp
                       <>
                         <div className="backup-field-row">
                           <label style={{ flex: 1, minWidth: '220px' }}>
-                            Destination Folder (Any local drive or network path)
+                            Choose a backup folder
                             <input
                               type="text"
                               value={destPath}
@@ -2924,7 +3101,7 @@ export function BackupRestorePanel({ onBack, backLabel }: BackupRestorePanelProp
                                 setLocalInspection(null)
                               }}
                               onBlur={() => void handleInspectTypedDestinationPath()}
-                              placeholder="D:\PersonalVaultBackup or \\NAS\Backups\PersonalVault"
+                              placeholder="Choose an empty folder or an existing Personal Vault backup"
                               style={{ width: '100%' }}
                             />
                           </label>
@@ -3154,17 +3331,23 @@ export function BackupRestorePanel({ onBack, backLabel }: BackupRestorePanelProp
                         )}
 
                         {storageType === 'nas' && (
-                          <label>
-                            NAS Transfer Speed Limit (MiB/s, min 64 KiB/s)
-                            <input
-                              type="number"
-                              min="0.0625"
-                              step="0.5"
-                              value={nasRateCapMiB}
-                              onChange={(e) => setNasRateCapMiB(e.target.value)}
-                              style={{ width: '180px' }}
-                            />
-                          </label>
+                          <details
+                            className="backup-advanced-settings"
+                            data-testid="backup-advanced-settings"
+                          >
+                            <summary>Advanced settings</summary>
+                            <label style={{ display: 'block', marginTop: '10px' }}>
+                              Transfer Speed Limit (MiB/s, optional)
+                              <input
+                                type="number"
+                                min="0.0625"
+                                step="0.5"
+                                value={nasRateCapMiB}
+                                onChange={(e) => setNasRateCapMiB(e.target.value)}
+                                style={{ width: '180px' }}
+                              />
+                            </label>
+                          </details>
                         )}
                       </>
                     )}
@@ -3174,7 +3357,11 @@ export function BackupRestorePanel({ onBack, backLabel }: BackupRestorePanelProp
                         type="button"
                         className="btn btn-primary"
                         disabled={
-                          isBusy || (storageType !== 'google_drive' && hasEncryptionMismatch)
+                          isBusy ||
+                          (storageType !== 'google_drive' && hasEncryptionMismatch) ||
+                          (storageType === 'google_drive' &&
+                            testModeEnabled &&
+                            !gdriveAuth?.isSimulated)
                         }
                         onClick={() => void handleSaveDestination()}
                       >
