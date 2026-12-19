@@ -1,7 +1,15 @@
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  readFileSync,
+  rmSync,
+  writeFileSync
+} from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import {
   copyExternalTestFolder,
@@ -96,7 +104,10 @@ describe('TEST MODE safe external test folder import', () => {
     expect(res.skippedCount).toBe(1)
     expect(res.verifiedHashesCount).toBe(2)
     expect(res.destinationDir).toBeTruthy()
-    expect(res.destinationDir!.startsWith(join(testRoot, 'sources', 'user-test-files'))).toBe(true)
+    // Windows can return an 8.3 alias for tmpdir(). Require the exact canonical parent.
+    expect(dirname(realpathSync.native(res.destinationDir!))).toBe(
+      join(realpathSync.native(testRoot), 'sources', 'user-test-files')
+    )
     expect(existsSync(join(res.destinationDir!, 'script.bat'))).toBe(false)
     expect(sha256(readFileSync(join(res.destinationDir!, 'beach.jpg')))).toBe(sha256(photoBytes))
     expect(sha256(readFileSync(join(res.destinationDir!, 'warranty.txt')))).toBe(sha256(docBytes))

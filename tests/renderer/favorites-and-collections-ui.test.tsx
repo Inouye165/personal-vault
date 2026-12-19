@@ -124,7 +124,7 @@ describe('FavoritesPanel and CollectionsPanel', () => {
     await waitFor(() => {
       expect(screen.getByTestId('collections-panel')).toBeTruthy()
     })
-    expect(screen.getByText('Summer Vacation')).toBeTruthy()
+    expect(await screen.findByText('Summer Vacation')).toBeTruthy()
 
     // Create collection
     fireEvent.click(screen.getByTestId('collections-create-toggle-btn'))
