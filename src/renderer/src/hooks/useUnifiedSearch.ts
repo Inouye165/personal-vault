@@ -128,6 +128,7 @@ function mapRejectedErrorToPhase(err: unknown): {
 }
 
 interface InternalPhotosState {
+  readonly matchedSubjects?: boolean
   readonly semanticPhase: UnifiedModalityPhase
   readonly semanticResponse: UnifiedSearchPhotosResponse | null
   readonly semanticItems: readonly SemanticSearchResultItem[]
@@ -200,6 +201,7 @@ function createIdleDocsState(): InternalDocsState {
 }
 
 export interface UnifiedPhotosViewState {
+  readonly matchedSubjects?: boolean
   readonly semanticPhase: UnifiedModalityPhase
   readonly semanticResponse: UnifiedSearchPhotosResponse | null
   readonly semanticErrorMessage: string | null
@@ -482,6 +484,7 @@ export function useUnifiedSearch({
                     return
                   }
                   setPhotosState((prev) => {
+                    if (prev.matchedSubjects) return prev
                     if (res.status === 'ready') {
                       if (!res.result) {
                         return {
@@ -539,11 +542,15 @@ export function useUnifiedSearch({
                     return
                   }
                   const mapped = mapRejectedErrorToPhase(err)
-                  setPhotosState((prev) => ({
-                    ...prev,
-                    semanticPhase: mapped.phase,
-                    semanticErrorMessage: mapped.errorMessage
-                  }))
+                  setPhotosState((prev) =>
+                    prev.matchedSubjects
+                      ? prev
+                      : {
+                          ...prev,
+                          semanticPhase: mapped.phase,
+                          semanticErrorMessage: mapped.errorMessage
+                        }
+                  )
                 })
             : Promise.resolve()
 
@@ -574,6 +581,7 @@ export function useUnifiedSearch({
                 fileTypeBasis: filters.fileTypeBasis,
                 fileTypeValue: filters.fileTypeValue,
                 onlyUnknownDetectedFormat: filters.onlyUnknownDetectedFormat,
+                matchNamedSubjects: query.trim().length <= 200,
                 filenameQuery: filenameTrimmed
               })
                 .then((res) => {
@@ -591,6 +599,24 @@ export function useUnifiedSearch({
                       typeof res.hasMore === 'boolean'
                         ? res.hasMore
                         : nextNameItems.length < res.totalCount
+                    if (res.matchedSubjects) {
+                      return {
+                        ...prev,
+                        matchedSubjects: true,
+                        namePhase: 'ready',
+                        nameItems: nextNameItems,
+                        nameTotal: res.totalCount,
+                        nameHasMore: hasMore,
+                        nameErrorMessage: null,
+                        orderedIds: nextNameItems.map((item) => item.id),
+                        semanticPhase: 'ready',
+                        semanticResponse: null,
+                        semanticErrorMessage: null,
+                        semanticItems: [],
+                        semanticHasMore: false,
+                        semanticTotal: 0
+                      }
+                    }
                     const merged = mergePhotoMatches({
                       previousOrderedIds: prev.orderedIds,
                       nameItems: nextNameItems,
@@ -1506,6 +1532,7 @@ export function useUnifiedSearch({
 
   const photosView: UnifiedPhotosViewState = useMemo(
     () => ({
+      matchedSubjects: photosState.matchedSubjects,
       semanticPhase: photosState.semanticPhase,
       semanticResponse: photosState.semanticResponse,
       semanticErrorMessage: photosState.semanticErrorMessage,
@@ -1526,6 +1553,7 @@ export function useUnifiedSearch({
       mergedPhotos.exactTotal,
       mergedPhotos.items,
       photosHasMore,
+      photosState.matchedSubjects,
       photosState.isLoadingMore,
       photosState.nameErrorMessage,
       photosState.namePhase,

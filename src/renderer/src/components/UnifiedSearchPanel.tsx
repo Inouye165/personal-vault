@@ -92,7 +92,7 @@ function ModalitySetupOrErrorNotice({
           </strong>
           <p>
             {kind === 'photos'
-              ? 'Filename matches are shown. Turn on Smart Photo Search once to find pictures by what they show (about 156 MB, works offline, stays on this computer).'
+              ? 'Matches by file name or recognized people and pets are shown. Turn on Smart Photo Search once to find pictures by what they show (about 156 MB, works offline, stays on this computer).'
               : 'Filename matches are shown. Turn on Smart Document Search once to search words inside PDFs, Word files, and scanned pages (about 39 MB, works offline, stays on this computer).'}
           </p>
         </div>
@@ -996,9 +996,11 @@ export function UnifiedSearchPanel({
                       <div className="unified-diagnostics-body">
                         <p>
                           Matched by:{' '}
-                          {selectedPhotoItem.matchedBy === 'both'
-                            ? 'filename and photo content'
-                            : selectedPhotoItem.matchedBy}
+                          {search.photos.matchedSubjects
+                            ? 'recognized people or pets'
+                            : selectedPhotoItem.matchedBy === 'both'
+                              ? 'filename and photo content'
+                              : selectedPhotoItem.matchedBy}
                         </p>
                         {typeof selectedPhotoItem.score === 'number' && (
                           <p>

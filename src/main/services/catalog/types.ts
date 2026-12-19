@@ -155,6 +155,7 @@ export interface GpsBoundingBox {
 }
 
 export interface QueryFileLocationsOptions extends PaginationOptions {
+  readonly subjectIds?: readonly string[]
   readonly sourceId?: number
   readonly category?: 'photo' | 'document'
   readonly mediaKindFilter?: MediaKindFilter

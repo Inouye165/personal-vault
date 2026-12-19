@@ -557,6 +557,7 @@ export const GetPhotosPageRequestSchema = z
     fileTypeBasis: PhotoFileTypeBasisSchema.default('detected_format'),
     fileTypeValue: z.string().max(32).nullable().default(null),
     onlyUnknownDetectedFormat: z.boolean().default(false),
+    matchNamedSubjects: z.boolean().optional(),
     filenameQuery: z.string().max(200).optional(),
     onlyFavorites: z.boolean().optional(),
     orderBy: z.enum(['id_asc', 'favorited_desc', 'added_desc', 'capture_desc']).optional()
@@ -565,6 +566,7 @@ export const GetPhotosPageRequestSchema = z
 export type GetPhotosPageRequest = z.input<typeof GetPhotosPageRequestSchema>
 
 export const GetPhotosPageResponseSchema = z.object({
+  matchedSubjects: z.boolean().optional(),
   items: z.array(PhotoItemSchema),
   totalCount: z.number().int().nonnegative(),
   photoCount: z.number().int().nonnegative().optional(),

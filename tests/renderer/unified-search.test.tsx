@@ -525,6 +525,31 @@ describe('All Items Library Search Redesign & Regressions', () => {
     expect(screen.getByTestId('unified-search-panel')).toBeInTheDocument()
   })
 
+  it('keeps unrelated visual guesses out of a recognized name search', async () => {
+    installMockApi({
+      getPhotosPage: vi.fn(async () => ({
+        matchedSubjects: true,
+        items: [makePhoto(1, { fileName: 'portrait.jpg' })],
+        totalCount: 1,
+        offset: 0,
+        limit: 20,
+        hasMore: false
+      })),
+      searchUnifiedPhotos: vi.fn(async () =>
+        makePhotosResponse({
+          items: [makePhotoResult(2, 0.77, 1, { fileName: 'unrelated.jpg' })],
+          totalMatched: 1
+        })
+      )
+    })
+    await mountApp()
+    await act(async () => {
+      submitHeaderSearch('photos of Bo')
+    })
+    expect(screen.getByTestId('unified-photo-result-1')).toBeInTheDocument()
+    expect(screen.queryByTestId('unified-photo-result-2')).toBeNull()
+  })
+
   it('deduplicates files matching both filename and content and reports one accurate total heading', async () => {
     installMockApi({
       getVaultStatus: vi.fn(async () => ({ sourceCount: 1, itemCount: 150, isReady: true })),

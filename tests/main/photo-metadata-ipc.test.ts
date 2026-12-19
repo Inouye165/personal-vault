@@ -208,6 +208,27 @@ describe('Stage 6C — Photo Metadata & SQL Filter IPC Boundary Validation', () 
     expect(allPage.totalCount).toBe(2)
     const canonId = allPage.items.find((i) => i.fileName === 'canon.jpg')!.id
 
+    const people = catalog.getPeopleRepository()
+    for (const [idx, displayName] of ['Dobby', 'Molly'].entries()) {
+      const dog = people.createIdentity({ kind: 'pet', species: 'dog', displayName })
+      people.createManualObservation({
+        fileLocationId: canonId,
+        subjectKind: 'pet',
+        species: 'dog',
+        bbox: { x: 0.1 + idx * 0.5, y: 0.2, w: 0.3, h: 0.4 },
+        identityId: dog.id
+      })
+    }
+    const query = { filenameQuery: 'Dobby and Molly together', offset: 0, limit: 50 }
+    expect(await invoke(IPC_CHANNELS.PHOTOS_GET_PAGE, trustedEvent, query)).toMatchObject({
+      totalCount: 0
+    })
+    expect(
+      await invoke(IPC_CHANNELS.PHOTOS_GET_PAGE, trustedEvent, {
+        ...query,
+        matchNamedSubjects: true
+      })
+    ).toMatchObject({ matchedSubjects: true, totalCount: 1, items: [{ id: canonId }] })
     const detailRes = (await invoke(IPC_CHANNELS.METADATA_GET_PHOTO_DETAIL, trustedEvent, {
       fileLocationId: canonId
     })) as {

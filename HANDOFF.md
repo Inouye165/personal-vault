@@ -2,6 +2,9 @@
 
 ## Current state
 
+- **Stage 6 initial search** on `feat/stage6-identity-search`, based on merged PR #30. Photos and the photo section of Search support exact names, aliases and groups. Document queries are unchanged. See TODO for remaining work.
+- Built with locally installed Electron 45.2.3. The packaged JavaScript matched the build. Typecheck, lint and 23 focused tests passed. The full suite before the final renderer and IPC regression checks had 2,558 passes, 24 skips and 25 Windows link or junction failures. Repository formatting has existing differences. Electron failed its Windows directory access check before startup. Rerun the full suite, unpacked smoke, People & Pets and unified search verifiers on Windows before merge. No production changes.
+
 - **Backup & Restore UX Recovery, App-Wide Consistency, Branch Audit, Stage 5 Naming Learning & PR CI Gates (`feat/people-and-pets` PR `#30`, stacked on `2628414`)**:
   - **Recovered Backup & Restore Experience (`6896c49`, `7eb2215`, `6aeba4b`)**: Selectively recovered the previously approved `feat/backup-restore-ux` (`6b2aa8e`, PR `#20`, still open/unmerged) while preserving all Batch A / `AUD-22` / encryption / containment / TEST MODE / `SimulatedGoogleDriveService` protections. Added Migration `27` (freshness, exclusions, snapshot verifications), `location-info.ts`, `recovery-key-files.ts`, `HelpPill.tsx`, `RecoveryKeySetupCard.tsx`, `GuidedRestoreWizard.tsx` (8-step flow with pre-restore key check), USB drive auto-discovery, live verification progress distinct from green verified completion, and plain-language KB/MB/GB/TB units (see `docs/backup-restore-recovery-comparison.md`).
   - **Read-Only Branch & PR Audit (`7c64852`)**: Added `docs/branch-audit-report.md` auditing all local/remote branches, worktrees, PRs `#1`–`#30`, and read-only `D:\organizer` branches. Confirmed PR `#20` was unmerged and `chore/local-closeout-combined-trial` has exact `patch-id` equivalence to merged PR `#19`.

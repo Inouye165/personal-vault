@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { PhotoSearchCoordinator } from '../../src/main/services/search/photo-search-coordinator'
+import { MetadataAwarePhotoSearchRequestSchema } from '../../src/shared/validation/ipc-schemas'
 import { CatalogDatabase } from '../../src/main/services/catalog/database'
 import { recalculateMatchesAndClusters } from '../../src/main/services/people/clustering'
 
@@ -150,7 +152,7 @@ afterEach(() => {
 })
 
 describe('People & Pets naming -> safe single-anchor recognition learning', () => {
-  it('names unnamed dog group Dobby, persists across DB reopen, recognizes unseen Dobby, and rejects lookalike contamination', () => {
+  it('names unnamed dog group Dobby, persists across DB reopen, recognizes unseen Dobby, and rejects lookalike contamination', async () => {
     const dobby1 = seedObservation({
       fileName: 'dobby_1.jpg',
       subjectKind: 'pet',
@@ -186,6 +188,40 @@ describe('People & Pets naming -> safe single-anchor recognition learning', () =
     expect(repo1.getObservationById(dobby1.obsId)!.assignmentState).toBe('confirmed')
     expect(repo1.getObservationById(dobby2.obsId)!.assignmentState).toBe('auto_matched')
     expect(repo1.getConfirmedReferenceVectors({ subjectKind: 'pet' })).toHaveLength(1)
+
+    const ids = repo1.resolvePhotoSubjects('Show me photos of DOBBY')
+    expect(ids).toEqual([dobbyId])
+    expect(repo1.resolvePhotoSubjects('Dob')).toEqual([])
+    expect(repo1.resolvePhotoSubjects('Dobby and missing together')).toEqual([])
+    expect(catalog.queryFileLocations({ subjectIds: ids, offset: 0, limit: 1 }).totalCount).toBe(2)
+    expect(
+      catalog.queryFileLocations({ subjectIds: [dobbyId, 'missing'], offset: 0, limit: 1 })
+        .totalCount
+    ).toBe(0)
+
+    const molly = repo1.createIdentity({
+      kind: 'pet',
+      species: 'dog',
+      displayName: 'Molly',
+      aliases: ['Molls']
+    })
+    expect(repo1.resolvePhotoSubjects('Dobby and Molls together')).toEqual([dobbyId, molly.id])
+    const search = new PhotoSearchCoordinator({
+      catalog,
+      semanticModelManager: null,
+      unifiedSearchCoordinator: null
+    })
+    const result = await search.search(
+      MetadataAwarePhotoSearchRequestSchema.parse({ queryText: 'Photos of Dobby', limit: 1 })
+    )
+    expect(result).toMatchObject({
+      mode: 'metadata_only',
+      totalMatched: 2,
+      hasMore: true,
+      visualModelRequired: false
+    })
+    repo1.createIdentity({ kind: 'person', displayName: 'Other', aliases: ['Molls'] })
+    expect(repo1.resolvePhotoSubjects('Molls')).toEqual([])
 
     // Close and reopen the catalog database to simulate app restart
     catalog.close()

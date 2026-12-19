@@ -54,6 +54,16 @@ export function buildPhotoFilterClauses(options: QueryFileLocationsOptions): Pho
     params.push(options.sha256.toLowerCase())
   }
 
+  for (const id of options.subjectIds ?? []) {
+    conditions.push(`EXISTS (SELECT 1 FROM identity_observations obs
+      JOIN identities person ON person.id = obs.identity_id
+      WHERE obs.file_location_id = f.id AND obs.identity_id = ? AND obs.is_active = 1
+      AND obs.assignment_state IN ('confirmed','auto_matched')
+      AND person.is_named = 1 AND person.is_hidden = 0 AND person.is_ignored_unknown = 0
+      AND person.merged_into_identity_id IS NULL)`)
+    params.push(id)
+  }
+
   if (options.filenameQuery !== undefined) {
     const trimmed = options.filenameQuery.trim()
     if (trimmed.length > 0) {
