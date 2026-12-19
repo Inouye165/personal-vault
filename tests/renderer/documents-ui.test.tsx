@@ -295,8 +295,8 @@ describe('Stage 7A — DocumentsPanel UI', () => {
     fireEvent.click(screen.getByRole('button', { name: 'List' }))
     expect(screen.getByRole('button', { name: 'List' })).toHaveAttribute('aria-pressed', 'true')
     expect(screen.getByRole('searchbox', { name: 'Filter documents by filename' })).toBeVisible()
-    expect(screen.getByText('Document tools')).toBeVisible()
-    expect(screen.getByTestId('documents-ocr-panel')).not.toBeVisible()
+    expect(screen.getByText('Organize by category (optional)')).toBeVisible()
+    expect(screen.queryByTestId('documents-ocr-panel')).toBeNull()
 
     // Select document and verify detail drawer shows explicit Unknown and provenance
     fireEvent.click(screen.getByRole('button', { name: /tax_receipt_2025\.pdf/i }))
@@ -936,26 +936,13 @@ describe('Stage 7A — DocumentsPanel UI', () => {
 
     render(<DocumentsPanel />)
 
-    // Async coverage loading state is shown before coverage warms
+    // Technical OCR coverage/model controls moved to Settings -> Advanced (DocumentMaintenancePanel)
     await waitFor(() => {
-      expect(screen.getByTestId('documents-ocr-coverage-status')).toHaveTextContent(
-        /Calculating OCR coverage/i
-      )
+      expect(screen.queryByTestId('documents-ocr-coverage-status')).toBeNull()
+      expect(screen.queryByTestId('documents-ocr-scope-btn')).toBeNull()
     })
-
-    // Start OCR and pause
-    fireEvent.click(screen.getByTestId('documents-ocr-scope-btn'))
-    await waitFor(() => {
-      expect(startDocumentOcr).toHaveBeenCalledWith(
-        expect.objectContaining({ scope: 'ocr_needed' })
-      )
-      expect(screen.getByTestId('documents-ocr-progress')).toHaveTextContent('running')
-    })
-
-    fireEvent.click(screen.getByTestId('ocr-pause-btn'))
-    await waitFor(() => {
-      expect(pauseDocumentOcr).toHaveBeenCalled()
-    })
+    expect(startDocumentOcr).not.toHaveBeenCalled()
+    expect(pauseDocumentOcr).not.toHaveBeenCalled()
 
     // Open document details and verify native "Extracted text" is separate from inert OCR <pre>
     fireEvent.click(screen.getByRole('button', { name: /mixed_invoice\.pdf/i }))

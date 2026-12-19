@@ -181,12 +181,8 @@ describe('Stage 7D Slice 3 — DocumentsPanel Semantic Search & Indexing UI', ()
 
     render(<DocumentsPanel />)
 
-    await waitFor(() => {
-      expect(screen.getByTestId('doc-semantic-model-state-badge').textContent).toBe('ready')
-    })
-    expect(screen.getByTestId('doc-semantic-coverage').textContent).toContain('1 partial')
-
-    const input = screen.getByTestId('doc-semantic-search-input')
+    // Wait for search bar to become ready (model state badge now lives in Settings -> Advanced)
+    const input = await screen.findByTestId('doc-semantic-search-input')
     const form = screen.getByTestId('doc-semantic-search-form')
 
     // First slow query
@@ -267,11 +263,7 @@ describe('Stage 7D Slice 3 — DocumentsPanel Semantic Search & Indexing UI', ()
     })
 
     render(<DocumentsPanel />)
-    await waitFor(() => {
-      expect(screen.getByTestId('doc-semantic-model-state-badge').textContent).toBe('ready')
-    })
-
-    const input = screen.getByTestId('doc-semantic-search-input')
+    const input = await screen.findByTestId('doc-semantic-search-input')
     const form = screen.getByTestId('doc-semantic-search-form')
 
     fireEvent.change(input, { target: { value: 'boom' } })

@@ -816,7 +816,10 @@ describe('Documents simplified search setup and primary search box', () => {
 
     await waitFor(() => {
       expect(screen.getByTestId('documents-setup-complete')).toHaveTextContent(
-        '58 of 62 documents are searchable · 4 couldn’t be prepared'
+        /58 of 62 documents are ready\./
+      )
+      expect(screen.getByTestId('documents-setup-complete')).toHaveTextContent(
+        /4 documents couldn’t be read\./
       )
     })
     const details = screen.getByTestId('documents-setup-details')

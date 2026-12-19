@@ -36,6 +36,7 @@ import type { FeatureReadinessState } from '../hooks/useFeatureReadiness'
 import type { ThemeMode } from '../hooks/useTheme'
 import { formatApproxSize, formatCount, statusKindLabel } from '../utils/feature-status'
 import { SemanticIndexPanel } from './SemanticIndexPanel'
+import { DocumentMaintenancePanel } from './DocumentMaintenancePanel'
 
 export type SettingsCategory = 'general' | 'library' | 'search' | 'backup' | 'privacy' | 'advanced'
 
@@ -215,6 +216,7 @@ export function SettingsPanel({
   const [restoringMemories, setRestoringMemories] = useState(false)
   const [memoriesRestoredNote, setMemoriesRestoredNote] = useState<string | null>(null)
   const [showAdvancedIndexPanel, setShowAdvancedIndexPanel] = useState(false)
+  const [showAdvancedDocPanel, setShowAdvancedDocPanel] = useState(false)
 
   const loadSources = useCallback(async () => {
     if (typeof window.api?.listSources !== 'function') return
@@ -892,10 +894,25 @@ export function SettingsPanel({
                       ? 'Hide photo model manager'
                       : 'Manage photo search models'}
                   </button>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    data-testid="settings-open-doc-maintenance-btn"
+                    onClick={() => setShowAdvancedDocPanel((v) => !v)}
+                  >
+                    {showAdvancedDocPanel
+                      ? 'Hide document maintenance'
+                      : 'Manage document search & OCR models'}
+                  </button>
                 </div>
                 {showAdvancedIndexPanel && (
                   <div className="settings-advanced-embed">
                     <SemanticIndexPanel onClose={() => setShowAdvancedIndexPanel(false)} />
+                  </div>
+                )}
+                {showAdvancedDocPanel && (
+                  <div className="settings-advanced-embed">
+                    <DocumentMaintenancePanel onClose={() => setShowAdvancedDocPanel(false)} />
                   </div>
                 )}
                 <div className="settings-diagnostics-list">
