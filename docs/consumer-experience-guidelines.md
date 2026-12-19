@@ -138,7 +138,6 @@ Before merging any feature:
 - Does it work cleanly in both themes, narrow and wide windows, Windows scaling equivalents (100%, 125%, 150%), and with the keyboard?
 - Have all affected rows of the [Consumer UX Acceptance Matrix](consumer-ux-acceptance-matrix.md) been reviewed and verified with automated tests?
 
-
 ## 10. Guided Backup, Recovery Key & Safe Restore UX
 
 - Always distinguish **uploading/copying**, **verifying**, and **complete and verified**. Never render a green verified badge while verification is still running.

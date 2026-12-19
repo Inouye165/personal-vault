@@ -613,8 +613,18 @@ describe('People & Pets Naming & Identity Lifecycle', () => {
     await coordinator.waitForIdle()
 
     const alicePhotosAfterNaming = await invoke<{
-      datedPhotos: Array<{ fileName: string; observationId: string; fileLocationId: number; assignmentState: string }>
-      unknownDatePhotos: Array<{ fileName: string; observationId: string; fileLocationId: number; assignmentState: string }>
+      datedPhotos: Array<{
+        fileName: string
+        observationId: string
+        fileLocationId: number
+        assignmentState: string
+      }>
+      unknownDatePhotos: Array<{
+        fileName: string
+        observationId: string
+        fileLocationId: number
+        assignmentState: string
+      }>
     }>(IPC_CHANNELS.PEOPLE_GET_IDENTITY_PHOTOS, { identityId: aliceId })
     const aliceAllAfterNaming = [
       ...alicePhotosAfterNaming.datedPhotos,

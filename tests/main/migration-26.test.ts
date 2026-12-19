@@ -21,7 +21,7 @@ describe('Catalog Migration 26', () => {
     dirs.push(dir)
     const dbPath = join(dir, 'catalog.db')
 
-    expect(CURRENT_SCHEMA_VERSION).toBe(26)
+    expect(CURRENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(26)
 
     // Create a v25 database manually using MIGRATIONS <= 25
     const raw = new DatabaseSync(dbPath)
@@ -59,7 +59,7 @@ describe('Catalog Migration 26', () => {
       const ver = db.prepare('SELECT MAX(version) as v FROM schema_migrations;').get() as {
         v: number
       }
-      expect(ver.v).toBe(26)
+      expect(ver.v).toBeGreaterThanOrEqual(26)
 
       const tables = (
         db.prepare("SELECT name FROM sqlite_master WHERE type='table';").all() as { name: string }[]

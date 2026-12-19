@@ -82,7 +82,7 @@ import {
 import { BackupRestoreCompleteMarkerV1Schema } from '../../shared/validation/backup-schemas'
 import { canonicalizeWithAncestorPolicySync } from '../services/annotations/journal'
 import type { BackupCoordinator } from '../services/backup/coordinator'
-import { BackupSnapshotError } from '../services/backup/errors'
+import { BackupRestoreError, BackupSnapshotError } from '../services/backup/errors'
 import type { GoogleDriveAuthService } from '../services/backup/google-drive-auth'
 import {
   GoogleDriveTransport,
@@ -138,32 +138,43 @@ function resolveExpectedRepositoryId(
   },
   backupCoordinator?: BackupCoordinator
 ): string | undefined {
-  if (req.expectedRepositoryId) {
-    return req.expectedRepositoryId
-  }
-  if (!backupCoordinator) {
-    return undefined
-  }
-  for (const dest of backupCoordinator.listDestinations()) {
-    if (!dest.repositoryId || !UUID_REGEX.test(dest.repositoryId)) {
-      continue
-    }
-    if (req.destinationKind === 'google_drive' && dest.kind === 'google_drive') {
-      if (req.driveFolderId && dest.targetPath === req.driveFolderId) {
-        return dest.repositoryId
+  let boundRepositoryId: string | undefined
+  if (backupCoordinator) {
+    for (const dest of backupCoordinator.listDestinations()) {
+      if (!dest.repositoryId || !UUID_REGEX.test(dest.repositoryId)) {
+        continue
       }
-    } else if (
-      req.destinationKind === 'local_fs' &&
-      (dest.kind === 'local_fs' || dest.kind === 'drive_for_desktop') &&
-      req.backupRepoDir &&
-      dest.targetPath
+      if (req.destinationKind === 'google_drive' && dest.kind === 'google_drive') {
+        if (req.driveFolderId && dest.targetPath === req.driveFolderId) {
+          boundRepositoryId = dest.repositoryId
+          break
+        }
+      } else if (
+        req.destinationKind === 'local_fs' &&
+        (dest.kind === 'local_fs' || dest.kind === 'drive_for_desktop') &&
+        req.backupRepoDir &&
+        dest.targetPath
+      ) {
+        if (normalizePathForLookup(dest.targetPath) === normalizePathForLookup(req.backupRepoDir)) {
+          boundRepositoryId = dest.repositoryId
+          break
+        }
+      }
+    }
+  }
+  if (boundRepositoryId) {
+    if (
+      req.expectedRepositoryId &&
+      req.expectedRepositoryId.toLowerCase() !== boundRepositoryId.toLowerCase()
     ) {
-      if (normalizePathForLookup(dest.targetPath) === normalizePathForLookup(req.backupRepoDir)) {
-        return dest.repositoryId
-      }
+      throw new BackupRestoreError(
+        'repository_mismatch',
+        'This backup location is bound to a different Personal Vault library.'
+      )
     }
+    return boundRepositoryId
   }
-  return undefined
+  return req.expectedRepositoryId
 }
 
 type RegisterHandleFn = (
@@ -643,8 +654,7 @@ export function registerBackupIpcHandlers(deps: BackupIpcHandlerDeps): void {
   })
 
   handle(IPC_CHANNELS.BACKUP_LIST_USB_DRIVES, async (rawPayload) => {
-    const req =
-      rawPayload === undefined ? {} : BackupListUsbDrivesRequestSchema.parse(rawPayload)
+    const req = rawPayload === undefined ? {} : BackupListUsbDrivesRequestSchema.parse(rawPayload)
     const drives = listUsbDrives
       ? await listUsbDrives(Boolean(req.forceRefresh))
       : await detectAttachedUsbDrives(Boolean(req.forceRefresh))
@@ -688,10 +698,21 @@ export function registerBackupIpcHandlers(deps: BackupIpcHandlerDeps): void {
         isSameOrDescendantPath(rootPath, targetFolderPath) ||
         isSameOrDescendantPath(targetFolderPath, rootPath)
     )
-    const isWritable = !isProtectedSystemFolder && isFolderWritableBestEffort(targetFolderPath)
+    const probeDir = findNearestExistingDir(targetFolderPath)
+    const isProbeInsideSourceFolder =
+      probeDir !== null &&
+      sourceRoots.some(
+        (rootPath) =>
+          isSameOrDescendantPath(rootPath, probeDir) || isSameOrDescendantPath(probeDir, rootPath)
+      )
+    // Never write a temporary probe file inside a protected system folder or read-only source root.
+    const isWritable =
+      !isProtectedSystemFolder &&
+      !isInsideSourceFolder &&
+      !isProbeInsideSourceFolder &&
+      isFolderWritableBestEffort(targetFolderPath)
     let availableBytes: number | null = null
     try {
-      const probeDir = findNearestExistingDir(targetFolderPath)
       if (probeDir) {
         const stats = statfsSync(probeDir)
         availableBytes = Math.max(0, Number(stats.bavail) * Number(stats.bsize))
@@ -1035,7 +1056,7 @@ export function registerBackupIpcHandlers(deps: BackupIpcHandlerDeps): void {
       emitVerifyProgress({
         ...lastProgress,
         phase: 'failed',
-        statusText: err instanceof Error ? err.message : 'Verification check failed.'
+        statusText: 'Could not verify this backup.'
       })
       throw err
     }
@@ -1088,14 +1109,15 @@ export function registerBackupIpcHandlers(deps: BackupIpcHandlerDeps): void {
 
   handle(IPC_CHANNELS.BACKUP_RESTORE_RECOVERY_POINT, async (rawPayload) => {
     const req = BackupRestoreRequestSchema.parse(rawPayload)
-    const defaultDirs = !req.targetProfileDir
-      ? resolveDefaultRestoreDirs(
-          userDataDir,
-          req.snapshotId,
-          req.targetVaultDir !== null,
-          testModeConfig
-        )
-      : null
+    const defaultDirs =
+      !req.targetProfileDir || req.targetVaultDir === undefined
+        ? resolveDefaultRestoreDirs(
+            userDataDir,
+            req.snapshotId,
+            req.targetVaultDir !== null,
+            testModeConfig
+          )
+        : null
     const targetProfileDir = req.targetProfileDir ?? defaultDirs!.targetProfileDir
     const targetVaultDir =
       req.targetVaultDir !== undefined
@@ -1335,7 +1357,11 @@ export function registerBackupIpcHandlers(deps: BackupIpcHandlerDeps): void {
         accountDisplayName: null,
         lastError: null,
         isConfigured: false,
-        isFeatureEnabled: false
+        isFeatureEnabled: false,
+        isSimulated: false,
+        realDriveBlockedReason: testModeConfig?.enabled
+          ? 'Real Google Drive accounts are disabled in TEST MODE.'
+          : null
       })
     }
     return BackupGoogleDriveAuthStatusSchema.parse(activeDriveService.disconnect())

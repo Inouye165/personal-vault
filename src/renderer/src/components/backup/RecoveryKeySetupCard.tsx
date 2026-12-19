@@ -1,7 +1,11 @@
 import { useState, type ReactElement, type RefObject } from 'react'
-import { Check, Copy, Download, KeyRound, RefreshCw, ShieldAlert } from 'lucide-react'
+import { Check, Copy, Download, Eye, EyeOff, KeyRound, RefreshCw, ShieldAlert } from 'lucide-react'
 import { HelpPill } from '../HelpPill'
-import { generateReadableRecoveryKey, getGeneratedKeyTypoHint } from './backup-utils'
+import {
+  formatBackupError,
+  generateReadableRecoveryKey,
+  getGeneratedKeyTypoHint
+} from './backup-utils'
 
 export interface RecoveryKeySetupCardProps {
   readonly isFirstTime: boolean
@@ -38,6 +42,7 @@ export function RecoveryKeySetupCard({
   ackCheckboxRef
 }: RecoveryKeySetupCardProps): ReactElement {
   const [copied, setCopied] = useState(false)
+  const [showKey, setShowKey] = useState(false)
   const [savingFile, setSavingFile] = useState(false)
   const [savedPath, setSavedPath] = useState<string | null>(null)
   const [saveWarning, setSaveWarning] = useState<string | null>(null)
@@ -104,7 +109,7 @@ export function RecoveryKeySetupCard({
         }
       }
     } catch (err) {
-      onError?.(err instanceof Error ? err.message : String(err))
+      onError?.(formatBackupError(err).message)
     } finally {
       setSavingFile(false)
     }
@@ -119,9 +124,7 @@ export function RecoveryKeySetupCard({
       <div className="backup-key-setup-header">
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
           <KeyRound size={17} aria-hidden="true" />
-          <strong>
-            {isFirstTime ? 'Create your recovery key' : 'Enter your recovery key'}
-          </strong>
+          <strong>{isFirstTime ? 'Create your recovery key' : 'Enter your recovery key'}</strong>
           <HelpPill
             term="recovery key"
             explanation="Your recovery key locks and unlocks your backup so only you can open it. Personal Vault never stores this key online and cannot reset it for you."
@@ -129,6 +132,20 @@ export function RecoveryKeySetupCard({
         </div>
         {isFirstTime && (
           <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              data-testid="backup-toggle-key-visibility-btn"
+              disabled={isBusy}
+              onClick={() => setShowKey((prev) => !prev)}
+            >
+              {showKey ? (
+                <EyeOff size={13} aria-hidden="true" />
+              ) : (
+                <Eye size={13} aria-hidden="true" />
+              )}
+              <span>{showKey ? 'Hide key' : 'Show key'}</span>
+            </button>
             <button
               type="button"
               className="btn btn-secondary btn-sm"
@@ -146,7 +163,11 @@ export function RecoveryKeySetupCard({
               disabled={isBusy || !recoverySecret.trim()}
               onClick={() => void handleCopy()}
             >
-              {copied ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
+              {copied ? (
+                <Check size={13} aria-hidden="true" />
+              ) : (
+                <Copy size={13} aria-hidden="true" />
+              )}
               <span>{copied ? 'Copied' : 'Copy key'}</span>
             </button>
             {typeof window.api?.saveBackupRecoveryKeyFile === 'function' && (
@@ -186,8 +207,8 @@ export function RecoveryKeySetupCard({
         </ul>
       ) : (
         <p className="backup-key-explain-sub">
-          Use the same recovery key you created for this backup location. Recovery keys are kept only
-          in memory for this session and are never logged.
+          Use the same recovery key you created for this backup location. Recovery keys are kept
+          only in memory for this session and are never logged.
         </p>
       )}
 
@@ -197,7 +218,7 @@ export function RecoveryKeySetupCard({
             <span>Recovery key</span>
             <input
               ref={secretInputRef}
-              type="password"
+              type={showKey ? 'text' : 'password'}
               autoComplete="new-password"
               data-testid="backup-recovery-secret-input"
               value={recoverySecret}
@@ -213,7 +234,7 @@ export function RecoveryKeySetupCard({
             <span>Confirm recovery key</span>
             <input
               ref={confirmInputRef}
-              type="password"
+              type={showKey ? 'text' : 'password'}
               autoComplete="new-password"
               data-testid="backup-recovery-secret-confirm-input"
               value={recoverySecretConfirm}

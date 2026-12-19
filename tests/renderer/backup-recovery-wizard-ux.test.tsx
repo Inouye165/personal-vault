@@ -78,7 +78,9 @@ describe('RecoveryKeySetupCard UX', () => {
     fireEvent.click(helpBtn)
     expect(screen.getByRole('region', { name: /recovery key explanation/i })).toBeInTheDocument()
     fireEvent.keyDown(document, { key: 'Escape' })
-    expect(screen.queryByRole('region', { name: /recovery key explanation/i })).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('region', { name: /recovery key explanation/i })
+    ).not.toBeInTheDocument()
 
     // Generate readable key
     fireEvent.click(screen.getByTestId('backup-generate-key-btn'))
@@ -110,9 +112,7 @@ describe('RecoveryKeySetupCard UX', () => {
     expect(screen.getByText(/never use the letters I or O/i)).toBeInTheDocument()
 
     // Confirm checkbox toggles cleanly
-    const ackCheckbox = screen.getByTestId(
-      'backup-recovery-key-saved-checkbox'
-    ) as HTMLInputElement
+    const ackCheckbox = screen.getByTestId('backup-recovery-key-saved-checkbox') as HTMLInputElement
     expect(ackCheckbox.checked).toBe(false)
     fireEvent.click(ackCheckbox)
     expect(ackCheckbox.checked).toBe(true)

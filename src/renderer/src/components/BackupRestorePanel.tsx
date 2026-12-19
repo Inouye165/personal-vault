@@ -136,10 +136,7 @@ function getConfiguredDestinationMatchKey(
 
 function formatBytes(bytes: number | null): string {
   if (bytes === null) return '—'
-  if (bytes < 1024) return `${bytes} B`
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`
-  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MiB`
-  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GiB`
+  return formatStorageSize(bytes)
 }
 
 function formatTimestamp(ms: number | null | undefined): string {
@@ -1437,8 +1434,7 @@ export function BackupRestorePanel({
     setIsBusy(true)
     try {
       const created = await window.api.configureBackupDestination({
-        name:
-          destName.trim() || (storageType === 'nas' ? 'NAS Backup Share' : 'Local Backup Folder'),
+        name: destName.trim() || (storageType === 'nas' ? 'Backup Folder' : 'Local Backup Folder'),
         kind: 'local_fs',
         targetPath: targetPathToSave,
         createDirectory: createDirectory || undefined,
@@ -2316,7 +2312,13 @@ export function BackupRestorePanel({
                         Verified on {formatTimestamp(latestVerifiedInfo.verifiedAtMs)}
                       </span>
                       {isLatestCompleted && (
-                        <span style={{ fontSize: '13px', color: 'var(--success-text)', fontWeight: 500 }}>
+                        <span
+                          style={{
+                            fontSize: '13px',
+                            color: 'var(--success-text)',
+                            fontWeight: 500
+                          }}
+                        >
                           Your backup is complete and verified.
                         </span>
                       )}
@@ -2338,9 +2340,15 @@ export function BackupRestorePanel({
                         selectedStatus: destStatus,
                         googleDriveAuth: gdriveAuth,
                         summary: backupSummary,
-                        isSimulatedDrive: isSimulatedDriveDestination(selectedDestination, gdriveAuth)
+                        isSimulatedDrive: isSimulatedDriveDestination(
+                          selectedDestination,
+                          gdriveAuth
+                        )
                       })
-                      if (!overview.headline || (isLatestCompleted && latestVerifiedInfo && overview.tone === 'success')) {
+                      if (
+                        !overview.headline ||
+                        (isLatestCompleted && latestVerifiedInfo && overview.tone === 'success')
+                      ) {
                         return null
                       }
                       return (
@@ -3218,10 +3226,7 @@ export function BackupRestorePanel({
                     ) : (
                       <>
                         {storageType === 'usb' && (
-                          <div
-                            className="backup-usb-discovery"
-                            data-testid="backup-usb-discovery"
-                          >
+                          <div className="backup-usb-discovery" data-testid="backup-usb-discovery">
                             <div
                               style={{
                                 display: 'flex',
@@ -3231,9 +3236,7 @@ export function BackupRestorePanel({
                                 flexWrap: 'wrap'
                               }}
                             >
-                              <strong style={{ fontSize: '13.5px' }}>
-                                Connected USB drives
-                              </strong>
+                              <strong style={{ fontSize: '13.5px' }}>Connected USB drives</strong>
                               {typeof window.api?.listUsbDrives === 'function' && (
                                 <button
                                   type="button"
@@ -3334,7 +3337,9 @@ export function BackupRestorePanel({
                               checked={localProtectWithKey}
                               onChange={(e) => setLocalProtectWithKey(e.target.checked)}
                             />
-                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                            <span
+                              style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+                            >
                               <span>Protect my backup with a recovery key (Recommended)</span>
                               <HelpPill
                                 term="recovery key"

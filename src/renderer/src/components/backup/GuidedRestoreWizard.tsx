@@ -36,14 +36,7 @@ import {
 } from './backup-utils'
 
 export type GuidedRestoreStep =
-  | 'find'
-  | 'connect'
-  | 'pick_point'
-  | 'key'
-  | 'location'
-  | 'review'
-  | 'restoring'
-  | 'done'
+  'find' | 'connect' | 'pick_point' | 'key' | 'location' | 'review' | 'restoring' | 'done'
 
 const STEP_LABELS: readonly { readonly id: GuidedRestoreStep; readonly label: string }[] = [
   { id: 'find', label: 'Find backup' },
@@ -86,7 +79,9 @@ export function GuidedRestoreWizard({
   const [recoveryPoints, setRecoveryPoints] = useState<BackupRecoveryPointSummary[]>([])
   const [selectedSnapshotId, setSelectedSnapshotId] = useState('')
   const [recoverySecret, setRecoverySecret] = useState('')
-  const [keyCheckState, setKeyCheckState] = useState<'not_checked' | 'checking' | 'verified' | 'failed'>('not_checked')
+  const [keyCheckState, setKeyCheckState] = useState<
+    'not_checked' | 'checking' | 'verified' | 'failed'
+  >('not_checked')
   const [keyCheckResult, setKeyCheckResult] = useState<BackupCheckRecoveryKeyResponse | null>(null)
   const [targetProfileDir, setTargetProfileDir] = useState('')
   const [targetVaultDir, setTargetVaultDir] = useState('')
@@ -96,7 +91,9 @@ export function GuidedRestoreWizard({
   const [errorDetail, setErrorDetail] = useState<string | null>(null)
 
   const selectedPoint = recoveryPoints.find((rp) => rp.snapshotId === selectedSnapshotId) ?? null
-  const isSimDrive = Boolean(googleDriveAuth?.isSimulated || driveFolderId.startsWith('pv-sim-drive-'))
+  const isSimDrive = Boolean(
+    googleDriveAuth?.isSimulated || driveFolderId.startsWith('pv-sim-drive-')
+  )
   const statusByDestId = new Map(destinationStatuses.map((s) => [s.destinationId, s]))
 
   const refreshUsbDrives = useCallback(async () => {
@@ -233,7 +230,8 @@ export function GuidedRestoreWizard({
     clearError()
     setStep('restoring')
     try {
-      const hasVault = keyCheckResult?.vaultCopyCount !== null && (keyCheckResult?.vaultCopyCount ?? 0) > 0
+      const hasVault =
+        keyCheckResult?.vaultCopyCount !== null && (keyCheckResult?.vaultCopyCount ?? 0) > 0
       const res = await window.api.restoreRecoveryPoint({
         destinationKind: sourceKind,
         backupRepoDir: sourceKind === 'local_fs' ? repoDir : undefined,
@@ -241,7 +239,8 @@ export function GuidedRestoreWizard({
         snapshotId: selectedSnapshotId,
         expectedRepositoryId: expectedRepoId,
         recoverySecret: recoverySecret.trim() || undefined,
-        targetProfileDir: !useDefaultLocation && targetProfileDir.trim() ? targetProfileDir.trim() : undefined,
+        targetProfileDir:
+          !useDefaultLocation && targetProfileDir.trim() ? targetProfileDir.trim() : undefined,
         targetVaultDir:
           !useDefaultLocation && targetVaultDir.trim()
             ? targetVaultDir.trim()
@@ -319,7 +318,10 @@ export function GuidedRestoreWizard({
         </button>
       </div>
 
-      <ol className="backup-wizard-stepper" aria-label={`Restore step ${currentIdx + 1} of ${STEP_LABELS.length}`}>
+      <ol
+        className="backup-wizard-stepper"
+        aria-label={`Restore step ${currentIdx + 1} of ${STEP_LABELS.length}`}
+      >
         {STEP_LABELS.map((item, idx) => {
           const isCurrent = idx === currentIdx
           const isDone = idx < currentIdx
@@ -415,7 +417,10 @@ export function GuidedRestoreWizard({
               <span className="backup-choice-card-title">
                 Google Drive
                 {googleDriveAuth?.isSimulated && (
-                  <span className="badge badge-warn" style={{ marginLeft: '6px', fontSize: '11px' }}>
+                  <span
+                    className="badge badge-warn"
+                    style={{ marginLeft: '6px', fontSize: '11px' }}
+                  >
                     Simulated
                   </span>
                 )}
@@ -523,7 +528,9 @@ export function GuidedRestoreWizard({
                         if (f) {
                           setDriveFolderName(f.name)
                           setSourceLabel(
-                            isSimDrive ? `Google Drive (Simulated) · ${f.name}` : `Google Drive · ${f.name}`
+                            isSimDrive
+                              ? `Google Drive (Simulated) · ${f.name}`
+                              : `Google Drive · ${f.name}`
                           )
                         }
                       }}
@@ -560,7 +567,9 @@ export function GuidedRestoreWizard({
                         }}
                       >
                         {drv.friendlyName}
-                        {drv.availableBytes !== null ? ` (${formatStorageSize(drv.availableBytes)} free)` : ''}
+                        {drv.availableBytes !== null
+                          ? ` (${formatStorageSize(drv.availableBytes)} free)`
+                          : ''}
                       </button>
                     ))}
                   </div>
@@ -633,14 +642,23 @@ export function GuidedRestoreWizard({
               </span>
             </div>
           ) : (
-            <div className="backup-recovery-point-list" role="radiogroup" aria-label="Available backups">
+            <div
+              className="backup-recovery-point-list"
+              role="radiogroup"
+              aria-label="Available backups"
+            >
               {recoveryPoints.map((rp) => {
                 const isSelected = rp.snapshotId === selectedSnapshotId
                 return (
                   <label
                     key={rp.snapshotId}
                     className={`backup-choice-card${isSelected ? ' is-selected' : ''}`}
-                    style={{ cursor: 'pointer', flexDirection: 'row', alignItems: 'center', gap: '10px' }}
+                    style={{
+                      cursor: 'pointer',
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      gap: '10px'
+                    }}
                   >
                     <input
                       type="radio"
@@ -708,7 +726,11 @@ export function GuidedRestoreWizard({
 
           <label className="backup-key-field">
             <span>
-              <KeyRound size={14} aria-hidden="true" style={{ marginRight: '6px', verticalAlign: 'text-bottom' }} />
+              <KeyRound
+                size={14}
+                aria-hidden="true"
+                style={{ marginRight: '6px', verticalAlign: 'text-bottom' }}
+              />
               Recovery key (leave blank only if unencrypted)
             </span>
             <input
@@ -727,31 +749,48 @@ export function GuidedRestoreWizard({
           </label>
 
           {keyCheckState === 'not_checked' && recoverySecret.trim() && (
-            <div className="backup-step-status backup-step-status-neutral" data-testid="guided-restore-key-status">
+            <div
+              className="backup-step-status backup-step-status-neutral"
+              data-testid="guided-restore-key-status"
+            >
               Key entered — not checked yet
             </div>
           )}
           {keyCheckState === 'checking' && (
-            <div className="backup-step-status backup-step-status-neutral" data-testid="guided-restore-key-status">
+            <div
+              className="backup-step-status backup-step-status-neutral"
+              data-testid="guided-restore-key-status"
+            >
               <Loader2 size={13} className="spin" aria-hidden="true" /> Checking your key…
             </div>
           )}
           {keyCheckState === 'verified' && (
-            <div className="backup-step-status backup-step-status-done" data-testid="guided-restore-key-status">
+            <div
+              className="backup-step-status backup-step-status-done"
+              data-testid="guided-restore-key-status"
+            >
               <CheckCircle2 size={13} aria-hidden="true" /> Key verified
-              {keyCheckResult?.vaultCopyCount !== null && keyCheckResult?.vaultCopyCount !== undefined
+              {keyCheckResult?.vaultCopyCount !== null &&
+              keyCheckResult?.vaultCopyCount !== undefined
                 ? ` — ${formatCount(keyCheckResult.vaultCopyCount, 'file')} ready to restore`
                 : ''}
             </div>
           )}
           {keyCheckState === 'failed' && (
-            <div className="backup-step-status backup-step-status-error" data-testid="guided-restore-key-status">
+            <div
+              className="backup-step-status backup-step-status-error"
+              data-testid="guided-restore-key-status"
+            >
               <XCircle size={13} aria-hidden="true" /> Key could not unlock this backup
             </div>
           )}
 
           <div className="backup-wizard-actions">
-            <button type="button" className="btn btn-secondary" onClick={() => setStep('pick_point')}>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => setStep('pick_point')}
+            >
               <ArrowLeft size={14} aria-hidden="true" /> Back
             </button>
             <button
@@ -856,7 +895,13 @@ export function GuidedRestoreWizard({
               type="button"
               className="btn btn-primary"
               data-testid="guided-restore-to-review-btn"
-              disabled={!useDefaultLocation && !targetProfileDir.trim()}
+              disabled={
+                !useDefaultLocation &&
+                (!targetProfileDir.trim() ||
+                  (((keyCheckResult?.vaultCopyCount ?? 0) > 0 ||
+                    (selectedPoint?.vaultCopyCount ?? 0) > 0) &&
+                    !targetVaultDir.trim()))
+              }
               onClick={() => {
                 clearError()
                 setStep('review')
@@ -887,7 +932,8 @@ export function GuidedRestoreWizard({
             <div className="backup-metric">
               <span className="backup-metric-label">Files included</span>
               <span className="backup-metric-value" style={{ fontSize: '15px' }}>
-                {keyCheckResult?.vaultCopyCount !== null && keyCheckResult?.vaultCopyCount !== undefined
+                {keyCheckResult?.vaultCopyCount !== null &&
+                keyCheckResult?.vaultCopyCount !== undefined
                   ? formatCount(keyCheckResult.vaultCopyCount, 'file')
                   : selectedPoint
                     ? getSnapshotCountLabel(selectedPoint)
@@ -952,14 +998,20 @@ export function GuidedRestoreWizard({
           <div className="backup-summary-grid">
             <div className="backup-metric">
               <span className="backup-metric-label">Restored library folder</span>
-              <span className="backup-metric-value" style={{ fontSize: '12.5px', wordBreak: 'break-all' }}>
+              <span
+                className="backup-metric-value"
+                style={{ fontSize: '12.5px', wordBreak: 'break-all' }}
+              >
                 {restoreResult.restoredProfilePath}
               </span>
             </div>
             {restoreResult.restoredVaultPath && (
               <div className="backup-metric">
                 <span className="backup-metric-label">Restored files folder</span>
-                <span className="backup-metric-value" style={{ fontSize: '12.5px', wordBreak: 'break-all' }}>
+                <span
+                  className="backup-metric-value"
+                  style={{ fontSize: '12.5px', wordBreak: 'break-all' }}
+                >
                   {restoreResult.restoredVaultPath}
                 </span>
               </div>
@@ -972,11 +1024,13 @@ export function GuidedRestoreWizard({
                 type="button"
                 className="btn btn-secondary"
                 data-testid="guided-restore-show-folder-btn"
-                onClick={() =>
-                  void window.api.showItemInFolder({
-                    filePath: restoreResult.restoredVaultPath || restoreResult.restoredProfilePath
-                  })
-                }
+                onClick={() => {
+                  void window.api
+                    .showItemInFolder({
+                      filePath: restoreResult.restoredVaultPath || restoreResult.restoredProfilePath
+                    })
+                    .catch(setFormattedError)
+                }}
               >
                 <FolderOpen size={14} aria-hidden="true" /> Show in folder
               </button>
@@ -986,11 +1040,13 @@ export function GuidedRestoreWizard({
                 type="button"
                 className="btn btn-secondary"
                 data-testid="guided-restore-open-library-btn"
-                onClick={() =>
-                  void window.api.openRecoveredLibrary({
-                    restoredProfilePath: restoreResult.restoredProfilePath
-                  })
-                }
+                onClick={() => {
+                  void window.api
+                    .openRecoveredLibrary({
+                      restoredProfilePath: restoreResult.restoredProfilePath
+                    })
+                    .catch(setFormattedError)
+                }}
               >
                 Open restored library
               </button>

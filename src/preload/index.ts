@@ -2704,9 +2704,7 @@ const api: VaultApi = {
     }
   },
 
-  async listUsbDrives(
-    request?: BackupListUsbDrivesRequest
-  ): Promise<BackupListUsbDrivesResponse> {
+  async listUsbDrives(request?: BackupListUsbDrivesRequest): Promise<BackupListUsbDrivesResponse> {
     const parsed = validatePayload(BackupListUsbDrivesRequestSchema, request ?? {})
     if (!parsed.success) {
       throw new Error(`Invalid listUsbDrives request: ${parsed.error}`)

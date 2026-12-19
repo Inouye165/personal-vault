@@ -2675,10 +2675,7 @@ async function checkRecoveryPointKeyWithReader(
     const repository = await reader.readRepository()
     detectedEncryptionMode = repository.encryptionMode
 
-    if (
-      options?.expectedRepositoryId &&
-      repository.repositoryId !== options.expectedRepositoryId
-    ) {
+    if (options?.expectedRepositoryId && repository.repositoryId !== options.expectedRepositoryId) {
       throw new BackupRestoreError(
         'repository_mismatch',
         `Backup repository "${repository.repositoryId}" does not match expected "${options.expectedRepositoryId}"`

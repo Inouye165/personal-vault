@@ -75,11 +75,7 @@ export function formatShortDate(ms: number | null | undefined): string {
   })
 }
 
-export function formatMediaBreakdown(
-  photos: number,
-  videos: number,
-  documents: number
-): string {
+export function formatMediaBreakdown(photos: number, videos: number, documents: number): string {
   const parts: string[] = []
   if (photos > 0) parts.push(formatCount(photos, 'photo'))
   if (videos > 0) parts.push(formatCount(videos, 'video'))
@@ -190,7 +186,11 @@ export function formatBackupError(rawErr: unknown): FormattedBackupError {
       retryable: false
     }
   }
-  if (lower.includes('enospc') || lower.includes('disk full') || lower.includes('not enough free space')) {
+  if (
+    lower.includes('enospc') ||
+    lower.includes('disk full') ||
+    lower.includes('not enough free space')
+  ) {
     return {
       message:
         'There is not enough free space at this destination. Free up space or choose a larger drive.',
@@ -213,12 +213,18 @@ export function formatBackupError(rawErr: unknown): FormattedBackupError {
     lower.includes('not connected')
   ) {
     return {
-      message: 'Your Google Drive connection needs to be renewed. Reconnect to continue your backup.',
+      message:
+        'Your Google Drive connection needs to be renewed. Reconnect to continue your backup.',
       technicalDetail: raw !== cleaned ? raw : null,
       retryable: false
     }
   }
-  if (lower.includes('overlaps') || lower.includes('containment') || lower.includes('symlink') || lower.includes('junction')) {
+  if (
+    lower.includes('overlaps') ||
+    lower.includes('containment') ||
+    lower.includes('symlink') ||
+    lower.includes('junction')
+  ) {
     return {
       message:
         'Choose a separate folder outside your scanned photos, vault, and app profile folders.',
@@ -226,7 +232,12 @@ export function formatBackupError(rawErr: unknown): FormattedBackupError {
       retryable: false
     }
   }
-  if (lower.includes('enoent') || lower.includes('not found') || lower.includes('unavailable') || lower.includes('device is not ready')) {
+  if (
+    lower.includes('enoent') ||
+    lower.includes('not found') ||
+    lower.includes('unavailable') ||
+    lower.includes('device is not ready')
+  ) {
     return {
       message:
         'That backup location cannot be reached right now. Check that the drive is plugged in or the folder still exists.',
@@ -242,7 +253,12 @@ export function formatBackupError(rawErr: unknown): FormattedBackupError {
       retryable: false
     }
   }
-  if (lower.includes('eacces') || lower.includes('eperm') || lower.includes('permission denied') || lower.includes('read-only')) {
+  if (
+    lower.includes('eacces') ||
+    lower.includes('eperm') ||
+    lower.includes('permission denied') ||
+    lower.includes('read-only')
+  ) {
     return {
       message:
         'Personal Vault does not have permission to write to this folder. Choose a folder you can save files into.',
@@ -310,8 +326,15 @@ export function getOverviewStatusSummary(params: {
   readonly headline: string
   readonly detail: string
 } {
-  const { activeJob, latestJob, selectedDest, selectedStatus, googleDriveAuth, summary, isSimulatedDrive } =
-    params
+  const {
+    activeJob,
+    latestJob,
+    selectedDest,
+    selectedStatus,
+    googleDriveAuth,
+    summary,
+    isSimulatedDrive
+  } = params
 
   if (activeJob && (activeJob.status === 'running' || activeJob.status === 'capturing')) {
     return {
@@ -388,10 +411,9 @@ export function getOverviewStatusSummary(params: {
     return {
       tone: 'danger',
       headline: 'Your last backup needs attention.',
-      detail:
-        latestJob.errorMessage
-          ? formatBackupError(latestJob.errorMessage).message
-          : 'Open backup details or try running the backup again.'
+      detail: latestJob.errorMessage
+        ? formatBackupError(latestJob.errorMessage).message
+        : 'Open backup details or try running the backup again.'
     }
   }
 

@@ -786,13 +786,15 @@ export function IdentityDetailView({
             {detail.deathDateIso ? ` · Passed ${detail.deathDateIso}` : ''}
           </p>
 
-          {detail.isNamed && detail.photoCount > detail.confirmedCount && allSelectedPhotos.length > 0 && (
-            <p className="sub-text" data-testid="identity-confirm-more-hint">
-              {detail.confirmedCount === 0
-                ? `Confirm a photo below so Personal Vault can match ${shortTargetName} in new photos without guessing from unconfirmed groupings.`
-                : `${detail.confirmedCount} ${detail.confirmedCount === 1 ? 'photo is' : 'photos are'} confirmed to guide matching. Confirming a few more photos below helps Personal Vault recognize ${shortTargetName} accurately without accidentally including lookalikes.`}
-            </p>
-          )}
+          {detail.isNamed &&
+            detail.photoCount > detail.confirmedCount &&
+            allSelectedPhotos.length > 0 && (
+              <p className="sub-text" data-testid="identity-confirm-more-hint">
+                {detail.confirmedCount === 0
+                  ? `Confirm a photo below so Personal Vault can match ${shortTargetName} in new photos without guessing from unconfirmed groupings.`
+                  : `${detail.confirmedCount} ${detail.confirmedCount === 1 ? 'photo is' : 'photos are'} confirmed to guide matching. Confirming a few more photos below helps Personal Vault recognize ${shortTargetName} accurately without accidentally including lookalikes.`}
+              </p>
+            )}
 
           {detail.aliases.length > 0 && (
             <p className="sub-text">Also called: {detail.aliases.map((a) => a.alias).join(', ')}</p>

@@ -645,7 +645,7 @@ export class IdentityRepository {
              ${currentTechMetaJoin('o.file_location_id')}
              WHERE o.identity_id = ?
                AND o.is_active = 1
-               AND o.assignment_state IN ('auto_matched', 'unknown', 'needs_review')
+               AND o.assignment_state IN ('auto_matched', 'unknown')
                AND e.vector_blob IS NOT NULL
              ORDER BY COALESCE(o.quality_score, 0) DESC, COALESCE(o.detection_confidence, 0) DESC, o.created_at_ms ASC;`
           )
@@ -1959,8 +1959,7 @@ export class IdentityRepository {
             .run(prev.id, aliasObj.alias, normalizeText(aliasObj.alias), now)
         }
         const seeded = snap.seededReference as
-          | { observationId: string; previousAssignmentState: IdentityAssignmentState }
-          | undefined
+          { observationId: string; previousAssignmentState: IdentityAssignmentState } | undefined
         if (seeded && seeded.observationId) {
           this.db
             .prepare(

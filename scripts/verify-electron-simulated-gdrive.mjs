@@ -269,8 +269,14 @@ async function main() {
     const scanDeadline = Date.now() + 30000
     while (Date.now() < scanDeadline) {
       const latest = await evaluate('window.api.getLatestScanJob()')
-      if (latest?.job?.jobId === scanJobId && ['completed', 'failed', 'cancelled'].includes(latest.job.status)) {
-        assert(latest.job.status === 'completed', `Scan failed: ${latest.job.errorMessage || latest.job.status}`)
+      if (
+        latest?.job?.jobId === scanJobId &&
+        ['completed', 'failed', 'cancelled'].includes(latest.job.status)
+      ) {
+        assert(
+          latest.job.status === 'completed',
+          `Scan failed: ${latest.job.errorMessage || latest.job.status}`
+        )
         break
       }
       await sleep(250)
@@ -288,7 +294,10 @@ async function main() {
     const impDeadline = Date.now() + 30000
     while (Date.now() < impDeadline) {
       const latest = await evaluate('window.api.getLatestImportJob()')
-      if (latest?.job?.id === imp1Id && ['completed', 'failed', 'cancelled'].includes(latest.job.status)) {
+      if (
+        latest?.job?.id === imp1Id &&
+        ['completed', 'failed', 'cancelled'].includes(latest.job.status)
+      ) {
         assert(latest.job.status === 'completed', `Vault import 1 failed: ${latest.job.status}`)
         break
       }
@@ -306,7 +315,9 @@ async function main() {
       }
       throw new Error(`Timed out waiting for UI selector: ${sel}`)
     }
-    await evaluate(`document.querySelector('[data-testid="onboarding-explore-first-btn"]')?.click()`)
+    await evaluate(
+      `document.querySelector('[data-testid="onboarding-explore-first-btn"]')?.click()`
+    )
     await waitUi('[data-testid="nav-settings"]', 15000)
     await evaluate(`document.querySelector('[data-testid="nav-settings"]').click()`)
     await waitUi('[data-testid="settings-cat-backup"]', 10000)
@@ -325,9 +336,14 @@ async function main() {
     const dest = defaultPrep?.destination
     const driveFolderId = dest?.targetPath
     assert(dest?.id, 'Expected configured Simulated Drive destination ID')
-    assert(driveFolderId?.startsWith('pv-sim-drive-'), `Expected simulated folder ID, got ${driveFolderId}`)
+    assert(
+      driveFolderId?.startsWith('pv-sim-drive-'),
+      `Expected simulated folder ID, got ${driveFolderId}`
+    )
     assert(defaultPrep?.writeCheckPassed === true, 'Expected write check to pass on default folder')
-    console.log(`✓ 4. Connected Simulated Google Drive & prepared folder (${defaultPrep.folderName})`)
+    console.log(
+      `✓ 4. Connected Simulated Google Drive & prepared folder (${defaultPrep.folderName})`
+    )
 
     // 5. Generate recovery key (never log the key itself)
     const recoveryKey = 'PVK-TEST-GDRV-9K4M-7P2Q-5R8W'
@@ -338,7 +354,10 @@ async function main() {
       })`
     )
     const job1 = await waitForJobCompletion(evaluate, job1Start.id)
-    assert(job1.status === 'completed', `Initial Drive backup failed: ${job1.errorMessage || job1.status}`)
+    assert(
+      job1.status === 'completed',
+      `Initial Drive backup failed: ${job1.errorMessage || job1.status}`
+    )
     console.log('✓ 5. Initial encrypted backup to Simulated Google Drive completed')
 
     // 6. Verify initial backup
@@ -367,14 +386,15 @@ async function main() {
     writeFileSync(photo2Path, photo2Buf)
     const photo2Hash = sha256File(photo2Path)
 
-    const scan2 = await evaluate(
-      `window.api.startScan({ roots: [${JSON.stringify(sourcesDir)}] })`
-    )
+    const scan2 = await evaluate(`window.api.startScan({ roots: [${JSON.stringify(sourcesDir)}] })`)
     const scan2Id = scan2?.job?.jobId
     const scan2Deadline = Date.now() + 30000
     while (Date.now() < scan2Deadline) {
       const latest = await evaluate('window.api.getLatestScanJob()')
-      if (latest?.job?.jobId === scan2Id && ['completed', 'failed', 'cancelled'].includes(latest.job.status)) {
+      if (
+        latest?.job?.jobId === scan2Id &&
+        ['completed', 'failed', 'cancelled'].includes(latest.job.status)
+      ) {
         assert(latest.job.status === 'completed', `Scan 2 failed: ${latest.job.status}`)
         break
       }
@@ -392,7 +412,10 @@ async function main() {
     const imp2Deadline = Date.now() + 30000
     while (Date.now() < imp2Deadline) {
       const latest = await evaluate('window.api.getLatestImportJob()')
-      if (latest?.job?.id === imp2Id && ['completed', 'failed', 'cancelled'].includes(latest.job.status)) {
+      if (
+        latest?.job?.id === imp2Id &&
+        ['completed', 'failed', 'cancelled'].includes(latest.job.status)
+      ) {
         assert(latest.job.status === 'completed', `Vault import 2 failed: ${latest.job.status}`)
         break
       }
@@ -406,14 +429,20 @@ async function main() {
       })`
     )
     const job2 = await waitForJobCompletion(evaluate, job2Start.id)
-    assert(job2.status === 'completed', `Incremental Drive backup failed: ${job2.errorMessage || job2.status}`)
+    assert(
+      job2.status === 'completed',
+      `Incremental Drive backup failed: ${job2.errorMessage || job2.status}`
+    )
     console.log('✓ 7. Added new photo and completed incremental Simulated Drive backup')
 
     // 8. Simulate authorization expiry and confirm reconnect works
     const expired = await evaluate('window.api.simulateGoogleDriveExpiry()')
     assert(expired?.status === 'expired', `Expected expired status, got ${expired?.status}`)
     const reconnected = await evaluate('window.api.connectGoogleDrive()')
-    assert(reconnected?.status === 'connected', `Expected reconnected status, got ${reconnected?.status}`)
+    assert(
+      reconnected?.status === 'connected',
+      `Expected reconnected status, got ${reconnected?.status}`
+    )
     console.log('✓ 8. Simulated sign-in expiry and reconnected cleanly')
 
     // 9. Drive Guided Restore Wizard in the real UI: wrong key rejected -> valid key accepted -> restore -> done
@@ -461,7 +490,9 @@ async function main() {
     const wrongDeadline = Date.now() + 15000
     let wrongRejected = false
     while (Date.now() < wrongDeadline) {
-      const txt = await evaluate(`document.querySelector('[data-testid="guided-restore-key-status"]')?.textContent || ''`)
+      const txt = await evaluate(
+        `document.querySelector('[data-testid="guided-restore-key-status"]')?.textContent || ''`
+      )
       if (/could not unlock/i.test(txt)) {
         wrongRejected = true
         break
@@ -487,12 +518,23 @@ async function main() {
     await evaluate(`document.querySelector('[data-testid="guided-restore-start-btn"]').click()`)
     await waitSelector('[data-testid="restore-step-done"]', 60000)
 
-    const doneText = await evaluate(`document.querySelector('[data-testid="restore-step-done"]')?.textContent || ''`)
-    assert(/restored and verified/i.test(doneText), `Expected verified restore completion message, got: ${doneText}`)
+    const doneText = await evaluate(
+      `document.querySelector('[data-testid="restore-step-done"]')?.textContent || ''`
+    )
+    assert(
+      /restored and verified/i.test(doneText),
+      `Expected verified restore completion message, got: ${doneText}`
+    )
 
     const restoredVaultHashes = new Set(collectFileHashes(restoreVaultDir).values())
-    assert(restoredVaultHashes.has(initialSourceHashes.get('family_park.jpg')), 'family_park.jpg SHA-256 missing in restored vault')
-    assert(restoredVaultHashes.has(initialSourceHashes.get('vacation_notes.txt')), 'vacation_notes.txt SHA-256 missing in restored vault')
+    assert(
+      restoredVaultHashes.has(initialSourceHashes.get('family_park.jpg')),
+      'family_park.jpg SHA-256 missing in restored vault'
+    )
+    assert(
+      restoredVaultHashes.has(initialSourceHashes.get('vacation_notes.txt')),
+      'vacation_notes.txt SHA-256 missing in restored vault'
+    )
     assert(restoredVaultHashes.has(photo2Hash), 'dog_beach.jpg SHA-256 missing in restored vault')
     console.log('✓ 10. Guided Restore UI completed and all 3 restored files match SHA-256 100%')
 
@@ -501,7 +543,10 @@ async function main() {
     for (const [rel, origHash] of initialSourceHashes.entries()) {
       assert(afterSourceHashes.get(rel) === origHash, `Original source modified: ${rel}`)
     }
-    assert(cdp.runtimeErrors.length === 0, `Unexpected runtime errors: ${cdp.runtimeErrors.join('; ')}`)
+    assert(
+      cdp.runtimeErrors.length === 0,
+      `Unexpected runtime errors: ${cdp.runtimeErrors.join('; ')}`
+    )
     console.log('✓ 11. Source files unchanged and zero renderer runtime errors')
     console.log(`PASS: verify-electron-simulated-gdrive (${mode})`)
   } finally {
