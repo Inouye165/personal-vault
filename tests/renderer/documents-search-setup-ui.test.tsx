@@ -819,7 +819,7 @@ describe('Documents simplified search setup and primary search box', () => {
         /58 of 62 documents are ready\./
       )
       expect(screen.getByTestId('documents-setup-complete')).toHaveTextContent(
-        /4 documents couldn’t be read\./
+        /4 documents couldn’t be prepared\./
       )
     })
     const details = screen.getByTestId('documents-setup-details')

@@ -790,7 +790,9 @@ export function DocumentsPanel({ scanJobs }: { readonly scanJobs?: ScanJobsPanel
                       </p>
                       <p className="documents-subtitle" style={{ marginTop: '2px' }}>
                         {unpreparedCount > 0
-                          ? `${unpreparedCount === 1 ? 'One document' : `${unpreparedCount} documents`} couldn’t be read.`
+                          ? failedCount === unpreparedCount
+                            ? `${unpreparedCount === 1 ? 'One document' : `${unpreparedCount} documents`} couldn’t be read.`
+                            : `${unpreparedCount === 1 ? 'One document' : `${unpreparedCount} documents`} couldn’t be prepared.`
                           : `${ocrPendingCount} ${ocrPendingCount === 1 ? 'document has' : 'documents have'} scanned pages ready to read.`}
                       </p>
                     </div>

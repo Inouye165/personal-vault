@@ -8,7 +8,7 @@ function buildDocsApi(overrides: Record<string, unknown> = {}) {
     getDocumentsPage: vi.fn(async () => ({
       items: [
         {
-          id: 1,
+          fileLocationId: 1,
           sourceId: 1,
           originalPath: 'D:\\docs\\warranty.pdf',
           fileName: 'warranty.pdf',

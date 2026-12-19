@@ -364,75 +364,75 @@ function PhotoCardCell({
         </button>
       )}
       <div className="photo-card-info">
-        <div className="photo-card-meta-text">
-          <span className="photo-filename" title={photo.fileName}>
-            {photo.fileName}
-          </span>
-          {showRecognizedNames &&
-            photo.recognizedSubjects &&
-            photo.recognizedSubjects.length > 0 &&
-            (() => {
-              const named = photo.recognizedSubjects.filter((s) => Boolean(s.displayName))
-              if (named.length === 0) return null
-              const primary = named[0]!
-              const extraCount = named.length - 1
-              const targetId = primary.identityId ?? primary.suggestedIdentityId
-              const isSuggestion = primary.assignmentState === 'needs_review'
-              const displayLabel = isSuggestion
-                ? `Might be ${primary.displayName}?`
-                : primary.displayName!
-              const fullTooltip = named
-                .map((s) =>
-                  s.assignmentState === 'needs_review'
-                    ? `Might be ${s.displayName}?`
-                    : s.displayName!
-                )
-                .join(', ')
-              return (
-                <div
-                  className="photo-card-people-row"
-                  data-testid={`photo-card-people-${photo.id}`}
-                  title={fullTooltip}
-                >
-                  {targetId && onSelectIdentity ? (
-                    <button
-                      type="button"
-                      className={`photo-card-person-link${isSuggestion ? ' is-suggestion' : primary.assignmentState === 'auto_matched' ? ' is-matched' : ' is-confirmed'}`}
-                      data-testid={`photo-card-person-link-${photo.id}`}
-                      onClick={(e) => {
-                        e.stopPropagation()
-                        onSelectIdentity(targetId)
-                      }}
-                    >
-                      {displayLabel}
-                    </button>
-                  ) : (
-                    <span
-                      className={`photo-card-person-label${isSuggestion ? ' is-suggestion' : ''}`}
-                    >
-                      {displayLabel}
-                    </span>
-                  )}
-                  {extraCount > 0 && (
-                    <span className="photo-card-person-more" title={fullTooltip}>
-                      +{extraCount}
-                    </span>
-                  )}
-                </div>
-              )
-            })()}
-          <span className="photo-size">{formatBytes(photo.byteSize)}</span>
+        <div className="photo-card-meta-row">
+          <div className="photo-card-meta-text">
+            <span className="photo-filename" title={photo.fileName}>
+              {photo.fileName}
+            </span>
+            <span className="photo-size">{formatBytes(photo.byteSize)}</span>
+          </div>
+          <PhotoCardActionsMenu
+            fileName={photo.fileName}
+            isVideo={isVideo}
+            isDetailsSelected={isSelected}
+            onFindSimilar={!isVideo && onFindSimilar ? () => onFindSimilar(photo) : undefined}
+            onOpenDetails={() => onSelectDetails(photo.id)}
+            detailsTestId={`photo-details-btn-${photo.id}`}
+            menuTestId={`photo-card-menu-btn-${photo.id}`}
+            findSimilarTestId={`photo-find-similar-btn-${photo.id}`}
+          />
         </div>
-        <PhotoCardActionsMenu
-          fileName={photo.fileName}
-          isVideo={isVideo}
-          isDetailsSelected={isSelected}
-          onFindSimilar={!isVideo && onFindSimilar ? () => onFindSimilar(photo) : undefined}
-          onOpenDetails={() => onSelectDetails(photo.id)}
-          detailsTestId={`photo-details-btn-${photo.id}`}
-          menuTestId={`photo-card-menu-btn-${photo.id}`}
-          findSimilarTestId={`photo-find-similar-btn-${photo.id}`}
-        />
+        {showRecognizedNames &&
+          photo.recognizedSubjects &&
+          photo.recognizedSubjects.length > 0 &&
+          (() => {
+            const named = photo.recognizedSubjects.filter((s) => Boolean(s.displayName))
+            if (named.length === 0) return null
+            const primary = named[0]!
+            const extraCount = named.length - 1
+            const targetId = primary.identityId ?? primary.suggestedIdentityId
+            const isSuggestion = primary.assignmentState === 'needs_review'
+            const displayLabel = isSuggestion
+              ? `Might be ${primary.displayName}?`
+              : primary.displayName!
+            const fullTooltip = named
+              .map((s) =>
+                s.assignmentState === 'needs_review' ? `Might be ${s.displayName}?` : s.displayName!
+              )
+              .join(', ')
+            return (
+              <div
+                className="photo-card-people-row"
+                data-testid={`photo-card-people-${photo.id}`}
+                title={fullTooltip}
+              >
+                {targetId && onSelectIdentity ? (
+                  <button
+                    type="button"
+                    className={`photo-card-person-link${isSuggestion ? ' is-suggestion' : primary.assignmentState === 'auto_matched' ? ' is-matched' : ' is-confirmed'}`}
+                    data-testid={`photo-card-person-link-${photo.id}`}
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      onSelectIdentity(targetId)
+                    }}
+                  >
+                    {displayLabel}
+                  </button>
+                ) : (
+                  <span
+                    className={`photo-card-person-label${isSuggestion ? ' is-suggestion' : ''}`}
+                  >
+                    {displayLabel}
+                  </span>
+                )}
+                {extraCount > 0 && (
+                  <span className="photo-card-person-more" title={fullTooltip}>
+                    +{extraCount}
+                  </span>
+                )}
+              </div>
+            )
+          })()}
       </div>
     </div>
   )
