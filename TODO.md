@@ -400,7 +400,7 @@ Track remaining audit and independent PR #23 review findings below without expan
 - [x] **Stage 3 — Automatic Human Recognition (YuNet + SFace, Conservative Clustering & Worker Budget)** (`bb2e514`)
 - [x] **Stage 4 — Automatic Pet Recognition (RT-DETR R50vd + DINOv2 ViT-S/14, Multi-Pet & Manual Species)** (`c86084e`)
 - [x] **Home Landing Page, Navigation Redesign & People & Pets Integration** (`feat/people-and-pets` PR `#30`: Home overview/memories, 6-item sidebar + Settings/Backup route, startup preference, Favorites, Collections, Viewer `"People & Pets"` overlay, unified duplicate-name & Undo fixes, shared `matching-core.mjs` parity)
-- [ ] **Stage 5 — Age-Aware Identity Recognition & Reference Selection Refinement** (Deferred pending Stage 1–4 + Home Redesign trial approval)
+- [x] **Stage 5 — Age-Aware Identity Recognition, Safe Single-Anchor Naming Learning & Reference Selection Refinement** (Completed on `feat/people-and-pets` PR `#30` pending Ron's final review and approval; `dinov2-small` remains default)
 - [ ] **Stage 6 — Natural-Language Search & Filter Integration** (Deferred)
 - [ ] **Stage 7 — Life Story Timelines & Watch-Them-Grow Selection** (Deferred)
 - [ ] **Stage 8 — Backup & Restore Integration, Scale & Hardening** (Deferred)

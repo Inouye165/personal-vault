@@ -100,6 +100,11 @@ npm run verify:semantic-search:unpacked # real Electron natural-language photo s
 npm run verify:documents # real Electron document browsing, local extraction & preview verification
 npm run verify:documents:unpacked # real Electron document browsing & extraction verification in unpacked binary
 npm run verify:documents-setup # real Electron unified Documents search setup UI verification
+npm run verify:backup:unpacked # real Electron local backup & restore verification in unpacked desktop binary
+npm run verify:simulated-gdrive:unpacked # real Electron Simulated Google Drive backup/expiry/reconnect/restore verification in TEST MODE
+npm run verify:recovery:unpacked # real Electron surviving-vault catalog recovery verification in unpacked desktop binary
+npm run verify:people-pets:unpacked # real Electron People & Pets naming & UI verification in unpacked desktop binary
+npm run verify:consumer-ux:unpacked # real Electron onboarding, Home & usability verification (auto-generates CI fixtures when host samples are absent)
 npm run verify:ocr-foundation # real Electron Stage 7C Slice 1 offline OCR foundation verification
 npm run verify:ocr-foundation:unpacked # real Electron OCR foundation verification in isolated unpacked binary
 npm run verify:ocr-persistence # real Electron Stage 7C Slice 2 OCR persistence & resumable jobs verification

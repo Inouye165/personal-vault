@@ -137,3 +137,17 @@ Before merging any feature:
 - Does it stay accurate across restarts and partial/failed states?
 - Does it work cleanly in both themes, narrow and wide windows, Windows scaling equivalents (100%, 125%, 150%), and with the keyboard?
 - Have all affected rows of the [Consumer UX Acceptance Matrix](consumer-ux-acceptance-matrix.md) been reviewed and verified with automated tests?
+
+
+## 10. Guided Backup, Recovery Key & Safe Restore UX
+
+- Always distinguish **uploading/copying**, **verifying**, and **complete and verified**. Never render a green verified badge while verification is still running.
+- Use `RecoveryKeySetupCard` for first-time encrypted backups (plain-language why/when/lost/storage, Generate key, Copy key, Save key file outside scanned folders, typo hints, and explicit confirmation checkbox). Never log recovery keys or include them in diagnostic output.
+- Provide the 8-step **Guided Restore** wizard (`Find backup → Connect → Recovery point → Recovery key → Save to → Review → Restore → Done`) with pre-restore key validation and isolated target folders so existing libraries and original files are never overwritten.
+- Offer accessible `?` `HelpPill` inline explanations for unfamiliar terms (keyboard-toggleable, dismissed with `Escape` or outside click).
+- Express backup sizes and speed limits in familiar units (`KB`, `MB`, `GB`, `TB`, `MB/s`), never `KiB`/`MiB`/`GiB` or `NAS` jargon in ordinary setup.
+
+## 11. Continuous PR Regression Protection
+
+- `.github/workflows/pr-verify-windows.yml` runs on pull requests to `main` with `contents: read` (never publishing releases or accessing real Google accounts), verifying `build`, `typecheck`, `lint`, `npm test`, `build:unpack`, `smoke:built`, `smoke:unpacked`, and deterministic unpacked Electron verifiers (`consumer-ux`, `home`, `backup`, `recovery`, `simulated-gdrive`, `documents`, `unified-search`).
+- Model-weight-dependent verifiers (`verify:people-pets:unpacked`, `verify:documents-setup:unpacked`) run explicitly when pre-downloaded caches are present and log clearly when skipped on clean CI runners.

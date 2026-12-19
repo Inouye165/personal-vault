@@ -27,6 +27,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import electronPath from 'electron'
+import sharp from 'sharp'
 
 const __dirname = resolve(fileURLToPath(import.meta.url), '..')
 const rootDir = resolve(__dirname, '..')
@@ -242,11 +243,50 @@ async function runSession({ userDataDir, extraFlags = [], extraEnv = {}, fn }) {
   }
 }
 
-async function main() {
-  if (!existsSync(SAMPLE_SRC_ROOT)) {
-    throw new Error(`Sample source directory missing: ${SAMPLE_SRC_ROOT}`)
-  }
+async function generateFallbackConsumerFixtures(sourcesDir) {
+  const photosDir = join(sourcesDir, 'sample-photos')
+  const docsDir = join(sourcesDir, 'sample-documents')
+  const videosDir = join(sourcesDir, 'sample-videos')
+  mkdirSync(photosDir, { recursive: true })
+  mkdirSync(docsDir, { recursive: true })
+  mkdirSync(videosDir, { recursive: true })
 
+  const sampleSpecs = [
+    ['pet_bo_ref_portrait.jpg', { r: 60, g: 120, b: 180 }],
+    ['pet_bo_query_lawn.jpg', { r: 75, g: 145, b: 95 }],
+    ['pet_sunny_ref_2013.jpg', { r: 210, g: 160, b: 80 }],
+    ['human_obama_ref_2012.jpg', { r: 120, g: 100, b: 140 }],
+    ['memory_one_year_ago.jpg', { r: 190, g: 90, b: 90 }],
+    ['memory_two_years_ago.jpg', { r: 90, g: 160, b: 190 }],
+    ['negative_utah_dunes.jpg', { r: 220, g: 195, b: 150 }]
+  ]
+  for (const [name, bg] of sampleSpecs) {
+    const buf = await sharp({
+      create: { width: 240, height: 180, channels: 3, background: bg }
+    })
+      .jpeg({ quality: 88 })
+      .toBuffer()
+    writeFileSync(join(photosDir, name), buf)
+  }
+  writeFileSync(
+    join(docsDir, 'trip_checklist.txt'),
+    'Family trip checklist: passport, camera charger, sunscreen.\n',
+    'utf8'
+  )
+  writeFileSync(
+    join(docsDir, 'family_notes.md'),
+    '# Family Notes\nWeekend hike plan and picnic details.\n',
+    'utf8'
+  )
+  // Minimal MP4 ftyp header stub so discovery detects exactly 1 video in CI when trial media is absent
+  const minimalMp4 = Buffer.from([
+    0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x6d, 0x70, 0x34, 0x32,
+    0x00, 0x00, 0x00, 0x00, 0x6d, 0x70, 0x34, 0x32, 0x69, 0x73, 0x6f, 0x6d
+  ])
+  writeFileSync(join(videosDir, 'motion-and-sound.mp4'), minimalMp4)
+}
+
+async function main() {
   const workRoot = mkdtempSync(join(tmpdir(), 'pv-consumer-ux-'))
   const profileDir = join(workRoot, 'profile')
   const sourcesDir = join(workRoot, 'sources')
@@ -263,8 +303,16 @@ async function main() {
   mkdirSync(docsOnlyProfileDir, { recursive: true })
   mkdirSync(noDocsProfileDir, { recursive: true })
 
-  // Read-only copy from preserved diagnostic trial sources (never modifies source!)
-  cpSync(SAMPLE_SRC_ROOT, sourcesDir, { recursive: true })
+  // Read-only copy from preserved diagnostic trial sources when present;
+  // otherwise generate deterministic isolated CI fixtures and disclose clearly.
+  if (existsSync(SAMPLE_SRC_ROOT)) {
+    cpSync(SAMPLE_SRC_ROOT, sourcesDir, { recursive: true })
+  } else {
+    console.log(
+      `[CI-FIXTURE] Sample trial folder not found (${SAMPLE_SRC_ROOT}); generating deterministic isolated fixtures.`
+    )
+    await generateFallbackConsumerFixtures(sourcesDir)
+  }
   // Create synthetic app-internal clutter files to prove discovery excludes them
   writeFileSync(join(clutterDir, 'LICENSE.electron.txt'), 'electron license', 'utf8')
   writeFileSync(join(clutterDir, 'THIRD_PARTY_NOTICES.md'), 'third party notices', 'utf8')
