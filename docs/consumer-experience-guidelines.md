@@ -135,4 +135,5 @@ Before merging any feature:
 - Does it add unnecessary buttons, warnings, or jargon to ordinary views?
 - Does it respect existing opt-in, privacy, and skip choices?
 - Does it stay accurate across restarts and partial/failed states?
-- Does it work cleanly in both themes, narrow and wide windows, and with the keyboard?
+- Does it work cleanly in both themes, narrow and wide windows, Windows scaling equivalents (100%, 125%, 150%), and with the keyboard?
+- Have all affected rows of the [Consumer UX Acceptance Matrix](consumer-ux-acceptance-matrix.md) been reviewed and verified with automated tests?

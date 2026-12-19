@@ -9,7 +9,7 @@ Work from the active repository checkout. Use an isolated checkout for new work 
 
 ## User experience
 
-- For tasks that change the UI or user-facing wording, read [UI Design Guide](docs/ui-design-guide.md) and [Consumer Experience Guidelines](docs/consumer-experience-guidelines.md) before making changes.
+- For tasks that change the UI or user-facing wording, read [UI Design Guide](docs/ui-design-guide.md), [Consumer Experience Guidelines](docs/consumer-experience-guidelines.md), and [Consumer UX Acceptance Matrix](docs/consumer-ux-acceptance-matrix.md) before making changes, and review the acceptance matrix before finishing.
 
 - Write for first-time, nontechnical users. Use plain language that explains what they can do, what is happening, and what to do next.
 - Prioritize personal content over administration.

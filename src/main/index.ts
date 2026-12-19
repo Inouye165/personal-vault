@@ -30,6 +30,7 @@ import {
   PhotoMetadataCoordinator
 } from './services/metadata'
 import { DocumentExtractionCoordinator } from './services/documents'
+import { attachAutoDocumentProcessingScheduler } from './services/documents/auto-document-scheduler'
 import { DocumentClassificationCoordinator } from './services/documents/classification/coordinator'
 import { DocumentGalleryPreviewCoordinator } from './services/documents/gallery-preview-coordinator'
 import {
@@ -48,6 +49,12 @@ import { PhotoSearchCoordinator } from './services/search'
 import { ExportCoordinator } from './services/export'
 import { BackupCoordinator } from './services/backup/coordinator'
 import { GoogleDriveAuthService } from './services/backup/google-drive-auth'
+import {
+  isSimulatedGoogleDriveFolderId,
+  SIMULATED_DRIVE_API_BASE_URL,
+  SIMULATED_DRIVE_UPLOAD_BASE_URL,
+  SimulatedGoogleDriveService
+} from './services/backup/simulated-google-drive'
 import { RestoreIncompleteError } from './services/backup/errors'
 import { inspectRestoredProfileStatus } from './services/backup/restore'
 import { withProfileStartupCoordination } from './services/backup/catalog-recovery'
@@ -160,6 +167,7 @@ let semanticSearchCoordinator: SemanticSearchCoordinator | null = null
 let photoMetadataCoordinator: PhotoMetadataCoordinator | null = null
 let disposeAutoMetadataScheduler: (() => void) | null = null
 let disposeAutoSemanticScheduler: (() => void) | null = null
+let disposeAutoDocumentScheduler: (() => void) | null = null
 let documentExtractionCoordinator: DocumentExtractionCoordinator | null = null
 let ocrModelManager: OcrModelManager | null = null
 let documentOcrCoordinator: DocumentOcrCoordinator | null = null
@@ -295,6 +303,10 @@ if (testModeFatalError) {
         if (disposeAutoSemanticScheduler) {
           disposeAutoSemanticScheduler()
           disposeAutoSemanticScheduler = null
+        }
+        if (disposeAutoDocumentScheduler) {
+          disposeAutoDocumentScheduler()
+          disposeAutoDocumentScheduler = null
         }
         if (disposeScanThumbPrep) {
           disposeScanThumbPrep()
@@ -466,9 +478,12 @@ if (testModeFatalError) {
           }
           for (const dest of db.getBackupRepository().listDestinations({ enabledOnly: false })) {
             if (dest.kind === 'google_drive') {
-              throw new Error(
-                'TEST MODE refuses catalog containing a real Google Drive backup destination.'
-              )
+              if (!isSimulatedGoogleDriveFolderId(dest.targetPath)) {
+                throw new Error(
+                  'TEST MODE refuses catalog containing a real Google Drive backup destination.'
+                )
+              }
+              continue
             }
             if (dest.targetPath) {
               testModeConfig.assertPathAllowed(dest.targetPath, 'persisted backup destination')
@@ -728,6 +743,20 @@ if (testModeFatalError) {
       docSemanticCoordinator.initialize()
       logStartup('docSemanticCoordinator initialized')
 
+      const attachedDocScheduler = attachAutoDocumentProcessingScheduler({
+        scanCoordinator: coordinator,
+        extractionCoordinator: documentExtractionCoordinator,
+        ocrCoordinator: documentOcrCoordinator,
+        ocrModelManager,
+        semanticCoordinator: docSemanticCoordinator,
+        semanticModelManager: docSemanticModelManager,
+        isCatalogClosed: () => !catalog || catalog.isClosed(),
+        isDisabled: () => process.env.PV_DISABLE_AUTO_DOCUMENT_PROCESSING === '1',
+        log: logStartup
+      })
+      disposeAutoDocumentScheduler = attachedDocScheduler.dispose
+      logStartup('autoDocumentProcessingScheduler attached')
+
       docSearchCoordinator = new DocumentSearchCoordinator({
         catalog,
         modelManager: docSemanticModelManager,
@@ -779,10 +808,15 @@ if (testModeFatalError) {
       const recoveredExportJobs = exportCoordinator.initialize()
       logStartup(`exportCoordinator initialized (recovered=${recoveredExportJobs})`)
 
-      const googleDriveAuth = new GoogleDriveAuthService({
-        tokenFilePath: join(userDataDir, 'google-drive-auth.enc'),
-        safeStorage
-      })
+      const simulatedGoogleDrive = testModeConfig.enabled
+        ? new SimulatedGoogleDriveService({ testModeConfig })
+        : undefined
+      const googleDriveAuth = testModeConfig.enabled
+        ? undefined
+        : new GoogleDriveAuthService({
+            tokenFilePath: join(userDataDir, 'google-drive-auth.enc'),
+            safeStorage
+          })
 
       backupCoordinator = new BackupCoordinator({
         catalog,
@@ -791,10 +825,21 @@ if (testModeFatalError) {
         vaultImportCoordinator: vaultCoordinator,
         appPath: app.getAppPath(),
         isPackaged: app.isPackaged,
-        googleDrive: {
-          getAccessToken: () => googleDriveAuth.getAccessToken(),
-          isAvailable: () => googleDriveAuth.getStatus().status === 'connected'
-        }
+        googleDrive: simulatedGoogleDrive
+          ? {
+              getAccessToken: () => simulatedGoogleDrive.getAccessToken(),
+              fetchFn: simulatedGoogleDrive.createFetch(),
+              apiBaseUrl: SIMULATED_DRIVE_API_BASE_URL,
+              uploadBaseUrl: SIMULATED_DRIVE_UPLOAD_BASE_URL,
+              retryDelaysMs: [0],
+              isAvailable: () => simulatedGoogleDrive.getStatus().status === 'connected'
+            }
+          : googleDriveAuth
+            ? {
+                getAccessToken: () => googleDriveAuth.getAccessToken(),
+                isAvailable: () => googleDriveAuth.getStatus().status === 'connected'
+              }
+            : undefined
       })
       const backupInit = backupCoordinator.initialize()
       logStartup(
@@ -935,6 +980,7 @@ if (testModeFatalError) {
         backupCoordinator,
         videoPlaybackCoordinator,
         googleDriveAuth,
+        simulatedGoogleDrive,
         updateCoordinator,
         userDataDir,
         testModeConfig,

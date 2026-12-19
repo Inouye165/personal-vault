@@ -139,7 +139,10 @@ async function evaluate(cdp, expression) {
 async function waitForSelector(cdp, selector, label, timeoutMs = 15_000) {
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
-    const found = await evaluate(cdp, `Boolean(document.querySelector(${JSON.stringify(selector)}))`)
+    const found = await evaluate(
+      cdp,
+      `Boolean(document.querySelector(${JSON.stringify(selector)}))`
+    )
     if (found) return
     await sleep(100)
   }
@@ -189,7 +192,11 @@ async function capture(cdp, filename) {
 }
 
 function launchArgs(port, userDataDir, extraFlags = []) {
-  const common = [`--remote-debugging-port=${port}`, `--user-data-dir=${userDataDir}`, ...extraFlags]
+  const common = [
+    `--remote-debugging-port=${port}`,
+    `--user-data-dir=${userDataDir}`,
+    ...extraFlags
+  ]
   if (mode === 'built') {
     const mainJs = join(rootDir, 'out', 'main', 'index.js')
     if (!existsSync(mainJs)) throw new Error('out/main/index.js missing. Run npm run build first.')
@@ -307,10 +314,7 @@ async function main() {
         }
 
         // Click "Add photos and documents" -> Step 2 Choose folders
-        await evaluate(
-          cdp,
-          `document.querySelector('[data-testid="onboarding-add-btn"]')?.click()`
-        )
+        await evaluate(cdp, `document.querySelector('[data-testid="onboarding-add-btn"]')?.click()`)
         await waitForSelector(cdp, '[data-testid="onboarding-folders"]', 'Step 2 Choose folders')
 
         // Verify Back works & returns to Welcome, then proceed forward again via keyboard Enter
@@ -455,7 +459,11 @@ async function main() {
 
         // Reload cleanly (verifies onboarding does NOT repeat after completion!)
         await cdp.send('Page.reload', { ignoreCache: false })
-        await waitForSelector(cdp, '[data-testid="home-search-input"]', 'Home on reload (no repeat onboarding)')
+        await waitForSelector(
+          cdp,
+          '[data-testid="home-search-input"]',
+          'Home on reload (no repeat onboarding)'
+        )
         await waitForSelector(cdp, '[data-testid="home-people-row"]', 'Home People & Pets row')
         await waitForCondition(
           cdp,
@@ -470,7 +478,9 @@ async function main() {
           throw new Error('Home still displays administrative unknown capture date counter')
         }
         if (/Needs attention/i.test(homeText) && /Retry photo search/i.test(homeText)) {
-          throw new Error('Skipped optional setup must not appear as a Needs attention failure on Home')
+          throw new Error(
+            'Skipped optional setup must not appear as a Needs attention failure on Home'
+          )
         }
         // Verify backup bar is honest (NOT green protected on catalog-only)
         const backupBarClass = await evaluate(
@@ -501,11 +511,12 @@ async function main() {
         await checkNoHorizontalOverflow(cdp, 'Home 1440x900 Light')
         await capture(cdp, '06-home-populated-light.png')
 
-        // Capture responsive widths + 1024x768 & 2560x1440
+        // Capture responsive widths covering 100%, 125%, 150% Windows scaling equivalents
         for (const [w, h] of [
           [1024, 768],
           [1280, 720],
           [1366, 768],
+          [1536, 864],
           [1920, 1080],
           [2560, 1440]
         ]) {
@@ -550,6 +561,13 @@ async function main() {
         if (hasSemanticToolbarBtn) {
           throw new Error('Semantic Index button must not appear on ordinary Photos toolbar')
         }
+        // Acceptance Matrix: recognized names must be visible beneath Photos thumbnails by default
+        await waitForCondition(
+          cdp,
+          `Array.from(document.querySelectorAll('[data-testid^="photo-card-people-"]')).some((el) => (el.textContent || '').includes('Albert Einstein'))`,
+          'Photos gallery displays Albert Einstein name beneath thumbnail automatically',
+          10_000
+        )
         await capture(cdp, '09-photos-grid.png')
 
         if (seeded.videoId) {
@@ -587,17 +605,68 @@ async function main() {
           await sleep(200)
         }
 
-        // Documents screenshot
+        // Documents screenshot + Acceptance Matrix check (zero legacy technical controls)
         await evaluate(cdp, `document.querySelector('[data-testid="nav-documents"]')?.click()`)
         await waitForSelector(cdp, '[data-testid="documents-total-count"]', 'Documents panel')
         await sleep(500)
+        const docToolsText = await evaluate(
+          cdp,
+          `document.querySelector('[data-testid="documents-tools"]')?.textContent || ''`
+        )
+        if (
+          /Extract All Text|Run OCR|Prepare documents for search|Re-import Offline Model|Re-import Model Folder|bge-small-en-v1\.5|tessdata_fast_eng/i.test(
+            docToolsText
+          )
+        ) {
+          throw new Error(`Documents view leaked legacy technical tools: ${docToolsText}`)
+        }
         await capture(cdp, '10-documents.png')
 
-        // Settings screenshot (show 6-category layout)
+        // Settings -> Backup & Restore screenshot + Acceptance Matrix check
         await evaluate(cdp, `document.querySelector('[data-testid="nav-settings"]')?.click()`)
         await waitForSelector(cdp, '[data-testid="settings-panel"]', 'Settings panel')
         await sleep(300)
         await capture(cdp, '11-settings.png')
+        await evaluate(
+          cdp,
+          `document.querySelector('[data-testid="settings-cat-backup"]')?.click()`
+        )
+        await waitForSelector(
+          cdp,
+          '[data-testid="settings-open-backup-btn"]',
+          'Backup button in Settings'
+        )
+        await evaluate(
+          cdp,
+          `document.querySelector('[data-testid="settings-open-backup-btn"]')?.click()`
+        )
+        await waitForSelector(
+          cdp,
+          '[data-testid="backup-test-mode-notice"]',
+          'TEST MODE notice in Backup & Restore'
+        )
+        await waitForSelector(
+          cdp,
+          '[data-testid="backup-choice-google-drive"]',
+          'Friendly Google Drive choice card'
+        )
+        await waitForSelector(
+          cdp,
+          '[data-testid="backup-simulated-badge"]',
+          'Simulated badge on Google Drive card'
+        )
+        const backupVisibleText = await evaluate(
+          cdp,
+          `document.querySelector('[data-testid="backup-restore-panel"]')?.innerText || ''`
+        )
+        if (
+          /Upload Speed Limit|Rolling 24h Upload Budget|NAS Transfer Speed Limit/i.test(
+            backupVisibleText
+          )
+        ) {
+          throw new Error('Backup setup exposed throttling fields outside Advanced settings')
+        }
+        await capture(cdp, '15-backup-test-mode.png')
 
         // Measure memory
         const heapBytes = await evaluate(
@@ -672,7 +741,10 @@ async function main() {
     mkdirSync(corruptModelDir, { recursive: true })
     writeFileSync(
       join(corruptModelDir, '.install_complete.json'),
-      JSON.stringify({ modelId: 'Xenova/clip-vit-base-patch32@6b7c5237', installedAtMs: Date.now() }),
+      JSON.stringify({
+        modelId: 'Xenova/clip-vit-base-patch32@6b7c5237',
+        installedAtMs: Date.now()
+      }),
       'utf8'
     )
     writeFileSync(join(corruptModelDir, 'config.json'), '{broken', 'utf8')
@@ -705,8 +777,15 @@ async function main() {
       userDataDir: failProfileDir,
       fn: async (cdp) => {
         await setViewport(cdp, 1440, 900)
-        await waitForSelector(cdp, '[data-testid="nav-photos"]', 'Navigation ready for failure check')
-        await evaluate(cdp, `document.querySelector('[data-testid="scan-continue-to-library-btn"]')?.click()`)
+        await waitForSelector(
+          cdp,
+          '[data-testid="nav-photos"]',
+          'Navigation ready for failure check'
+        )
+        await evaluate(
+          cdp,
+          `document.querySelector('[data-testid="scan-continue-to-library-btn"]')?.click()`
+        )
         await evaluate(cdp, `document.querySelector('[data-testid="nav-photos"]')?.click()`)
         await waitForSelector(cdp, '[data-testid="photos-search-bar"]', 'Photos search bar')
         await waitForSelector(
@@ -756,8 +835,15 @@ async function main() {
         )
         await cdp.send('Page.reload', { ignoreCache: false })
         await waitForSelector(cdp, '[data-testid="nav-home"]', 'Nav ready for docs-only Home')
-        await evaluate(cdp, `document.querySelector('[data-testid="scan-continue-to-library-btn"]')?.click()`)
-        await waitForSelector(cdp, '[data-testid="home-recent-documents-section"]', 'Docs-only Home shows documents')
+        await evaluate(
+          cdp,
+          `document.querySelector('[data-testid="scan-continue-to-library-btn"]')?.click()`
+        )
+        await waitForSelector(
+          cdp,
+          '[data-testid="home-recent-documents-section"]',
+          'Docs-only Home shows documents'
+        )
       }
     })
 
@@ -784,8 +870,15 @@ async function main() {
         )
         await cdp.send('Page.reload', { ignoreCache: false })
         await waitForSelector(cdp, '[data-testid="nav-home"]', 'Nav ready for no-docs Home')
-        await evaluate(cdp, `document.querySelector('[data-testid="scan-continue-to-library-btn"]')?.click()`)
-        await waitForSelector(cdp, '[data-testid="home-recent-media-section"]', 'No-docs Home shows photos')
+        await evaluate(
+          cdp,
+          `document.querySelector('[data-testid="scan-continue-to-library-btn"]')?.click()`
+        )
+        await waitForSelector(
+          cdp,
+          '[data-testid="home-recent-media-section"]',
+          'No-docs Home shows photos'
+        )
         const hasDocs = await evaluate(
           cdp,
           `Boolean(document.querySelector('[data-testid="home-recent-documents-section"]'))`
@@ -820,16 +913,24 @@ async function main() {
           throw new Error(`Expected TEST MODE enabled: ${JSON.stringify(tmCheck.info)}`)
         }
         if (!tmCheck.sample?.available || !tmCheck.sample?.sampleDir) {
-          throw new Error(`Expected sample folder path in TEST MODE: ${JSON.stringify(tmCheck.sample)}`)
+          throw new Error(
+            `Expected sample folder path in TEST MODE: ${JSON.stringify(tmCheck.sample)}`
+          )
         }
         if (tmCheck.prodRes?.success !== false) {
-          throw new Error(`TEST MODE must reject production profile root: ${JSON.stringify(tmCheck.prodRes)}`)
+          throw new Error(
+            `TEST MODE must reject production profile root: ${JSON.stringify(tmCheck.prodRes)}`
+          )
         }
         if (
           tmCheck.rootRes?.success !== false ||
-          !/Choose the sample photos and documents folder instead/i.test(String(tmCheck.rootRes?.error || ''))
+          !/Choose the sample photos and documents folder instead/i.test(
+            String(tmCheck.rootRes?.error || '')
+          )
         ) {
-          throw new Error(`TEST MODE must reject test root with sample-folder hint: ${JSON.stringify(tmCheck.rootRes)}`)
+          throw new Error(
+            `TEST MODE must reject test root with sample-folder hint: ${JSON.stringify(tmCheck.rootRes)}`
+          )
         }
         // Check one-click sample folder button on Step 2 Choose folders
         await waitForSelector(cdp, '[data-testid="onboarding-add-btn"]', 'TEST MODE Welcome')

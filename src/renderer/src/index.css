@@ -8660,3 +8660,217 @@ select:focus-visible {
     position: static;
   }
 }
+
+/* Guided Backup destination cards & advanced disclosure */
+.backup-destination-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 12px;
+}
+
+.backup-choice-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 14px 16px;
+  text-align: left;
+  border-radius: var(--radius-md);
+  border: 1.5px solid var(--border-color);
+  background: var(--bg-card);
+  color: var(--text-main);
+  cursor: pointer;
+  transition:
+    border-color 0.15s ease,
+    background 0.15s ease;
+}
+
+.backup-choice-card:hover {
+  border-color: var(--border-strong);
+  background: var(--surface-2);
+}
+
+.backup-choice-card.is-selected {
+  border-color: var(--accent-primary);
+  background: var(--accent-soft-bg);
+}
+
+.backup-choice-card:focus-visible {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 2px;
+}
+
+.backup-choice-card-title {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  font-weight: 600;
+  font-size: 0.96rem;
+}
+
+.backup-choice-card-desc {
+  font-size: 0.84rem;
+  color: var(--text-muted);
+  line-height: 1.35;
+}
+
+.backup-advanced-settings {
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  padding: 10px 12px;
+  background: var(--surface-2);
+}
+
+.backup-advanced-settings > summary {
+  cursor: pointer;
+  font-size: 0.88rem;
+  font-weight: 500;
+  color: var(--text-muted);
+}
+
+/* Recognized People & Pets names under gallery thumbnails and in Media Viewer */
+.photo-card-people-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+  margin-top: 2px;
+}
+
+.photo-card-person-link,
+.photo-card-person-label {
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.25;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.photo-card-person-link {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--accent-link);
+  cursor: pointer;
+  text-align: left;
+}
+
+.photo-card-person-link:hover {
+  text-decoration: underline;
+}
+
+.photo-card-person-link:focus-visible {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 1px;
+  border-radius: 3px;
+}
+
+.photo-card-person-link.is-suggestion,
+.photo-card-person-label.is-suggestion {
+  font-weight: 500;
+  font-style: italic;
+  color: var(--warning-text);
+}
+
+.photo-card-person-more {
+  flex-shrink: 0;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+  background: var(--surface-2);
+  border-radius: 999px;
+  padding: 0 5px;
+}
+
+.viewer-recognized-names-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--border-color);
+  background: var(--bg-card);
+  font-size: 13px;
+}
+
+.viewer-recognized-strip-label {
+  font-weight: 600;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.viewer-recognized-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.viewer-recognized-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border-color);
+  background: var(--surface-2);
+  max-width: 320px;
+}
+
+.viewer-recognized-chip.is-confirmed {
+  border-color: var(--accent-soft-border);
+  background: var(--accent-soft-bg);
+}
+
+.viewer-recognized-chip.is-review {
+  border-color: var(--warning-border, var(--warning-solid));
+  background: var(--warning-bg);
+}
+
+.viewer-recognized-chip-name {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--text-main);
+  font-size: 13px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 180px;
+}
+
+button.viewer-recognized-chip-name {
+  color: var(--accent-link);
+  cursor: pointer;
+}
+
+button.viewer-recognized-chip-name:hover {
+  text-decoration: underline;
+}
+
+.viewer-recognized-chip-state {
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.viewer-recognized-chip-action {
+  border: 0;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--bg-card);
+  color: var(--text-main);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.viewer-recognized-chip-action:hover {
+  background: var(--bg-hover);
+}

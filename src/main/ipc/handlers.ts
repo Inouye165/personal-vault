@@ -231,6 +231,7 @@ import type { ExportCoordinator } from '../services/export/coordinator'
 import type { BackupCoordinator } from '../services/backup/coordinator'
 import type { VideoPlaybackCoordinator } from '../services/video'
 import type { GoogleDriveAuthService } from '../services/backup/google-drive-auth'
+import type { SimulatedGoogleDriveService } from '../services/backup/simulated-google-drive'
 import type { UpdateCoordinator } from '../services/updater'
 import { resolveReadableFileLocation } from '../services/backup/recovered-file-resolver'
 import type { IpcSenderEvent, SenderValidator } from './sender'
@@ -284,6 +285,7 @@ export interface IpcHandlerOptions {
   readonly backupCoordinator?: BackupCoordinator
   readonly videoPlaybackCoordinator?: VideoPlaybackCoordinator
   readonly googleDriveAuth?: GoogleDriveAuthService
+  readonly simulatedGoogleDrive?: SimulatedGoogleDriveService
   readonly updateCoordinator?: UpdateCoordinator
   readonly userDataDir?: string
   readonly testModeConfig?: TestModeConfig
@@ -333,6 +335,7 @@ export function registerIpcHandlers({
   backupCoordinator,
   videoPlaybackCoordinator,
   googleDriveAuth,
+  simulatedGoogleDrive,
   updateCoordinator,
   userDataDir,
   testModeConfig,
@@ -1089,9 +1092,17 @@ export function registerIpcHandlers({
       offset: parsed.data.offset,
       limit: parsed.data.limit
     })
+    const subjectsByPhoto = catalog
+      .getPeopleRepository()
+      .getRecognizedSubjectsForPhotos(res.items.map((item) => item.id))
+    const itemsWithSubjects = res.items.map((item) => {
+      const subjects = subjectsByPhoto.get(item.id)
+      return subjects && subjects.length > 0 ? { ...item, recognizedSubjects: subjects } : item
+    })
     const mediaCounts = catalog.getVisualLibraryMediaCounts(filterArgs)
     const validated = validatePayload(GetPhotosPageResponseSchema, {
       ...res,
+      items: itemsWithSubjects,
       photoCount: mediaCounts.photoCount,
       videoCount: mediaCounts.videoCount
     })
@@ -2756,6 +2767,7 @@ export function registerIpcHandlers({
     handle,
     backupCoordinator,
     googleDriveAuth,
+    simulatedGoogleDrive,
     catalog,
     userDataDir,
     testModeConfig,
