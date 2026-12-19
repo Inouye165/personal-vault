@@ -1024,6 +1024,10 @@ export function IdentityDetailView({
                 <option value="approximate">Approximate date</option>
                 <option value="year">Birth year only</option>
               </select>
+              <span className="sub-text" style={{ fontSize: '12px' }}>
+                Optional — helps Personal Vault recognize {shortTargetName} at different ages, from
+                puppyhood or childhood through later years.
+              </span>
             </label>
 
             {(editBirthdayPrecision === 'exact' || editBirthdayPrecision === 'approximate') && (

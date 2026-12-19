@@ -1,8 +1,12 @@
 import { randomUUID } from 'node:crypto'
 import {
   clusterObservationsIncremental,
+  computeLookalikePairs,
   computeMeanNormalized,
-  decideObservationMatch
+  cosineSimilarityNormalized,
+  decideObservationMatch,
+  resolveSamePhotoSiblingConflicts,
+  selectStratifiedReferenceBank
 } from '../../../shared/people/matching-core.mjs'
 import recognitionThresholds from '../../../shared/people/recognition-thresholds.json'
 import type { IdentityRepository } from './identity-repository'
@@ -53,19 +57,42 @@ export function recalculateMatchesAndClusters(
     const decisions: MatchUpdateDecision[] = []
     const unmatchedForClustering: PendingMatchObservation[] = []
 
-    // Group references by identityId so each identity competes cleanly on its strongest confirmed reference
-    const refsByIdentity = new Map<string, (typeof refs)[number][]>()
+    // Track (fileLocationId, identityId) pairs already occupied by confirmed references
+    // or preserved named observations so a second subject in the same photo never gets
+    // auto-assigned the same name.
+    const occupiedPhotoIdentities = new Set<string>()
+    const rawRefsByIdentity = new Map<string, (typeof refs)[number][]>()
     for (const ref of refs) {
-      const list = refsByIdentity.get(ref.identityId)
+      if (ref.fileLocationId !== undefined && ref.fileLocationId !== null) {
+        occupiedPhotoIdentities.add(`${ref.fileLocationId}::${ref.identityId}`)
+      }
+      const list = rawRefsByIdentity.get(ref.identityId)
       if (list) list.push(ref)
-      else refsByIdentity.set(ref.identityId, [ref])
+      else rawRefsByIdentity.set(ref.identityId, [ref])
     }
+    const maxRefsPerBucket = recognitionThresholds.ageAware.maxRefsPerBucket
+    const refsByIdentity = new Map<string, (typeof refs)[number][]>()
+    for (const [identityId, idRefs] of rawRefsByIdentity.entries()) {
+      refsByIdentity.set(identityId, selectStratifiedReferenceBank(idRefs, maxRefsPerBucket))
+    }
+    const domainAgeCfg =
+      subjectKind === 'human_face'
+        ? recognitionThresholds.ageAware.human
+        : recognitionThresholds.ageAware.pet
+    const lookalikePairs = computeLookalikePairs(
+      refsByIdentity,
+      subjectKind,
+      domainAgeCfg.lookalikeCentroidThreshold
+    )
+    const obsById = new Map(pending.map((o) => [o.observationId, o]))
+    const matchDecisions: MatchUpdateDecision[] = []
 
     for (const obs of pending) {
       const rejected = new Set(obs.rejectedIdentityIds)
       // Preserve existing group membership for observations already belonging to a named identity,
       // or a hidden, ignored, or recognition-disabled unnamed group.
       if (obs.identityId && namedIdentityIds.has(obs.identityId) && !rejected.has(obs.identityId)) {
+        occupiedPhotoIdentities.add(`${obs.fileLocationId}::${obs.identityId}`)
         continue
       }
       if (obs.identityId && preservedUnnamedIds.has(obs.identityId)) {
@@ -77,14 +104,16 @@ export function recalculateMatchesAndClusters(
         obs,
         refsByIdentity,
         thresholds,
-        birthdayByIdentity
+        birthdayByIdentity,
+        ageAwareConfig: recognitionThresholds.ageAware,
+        lookalikePairs
       })
 
       if (
         matchDecision.assignmentState === 'auto_matched' ||
         matchDecision.assignmentState === 'needs_review'
       ) {
-        decisions.push({
+        matchDecisions.push({
           observationId: obs.observationId,
           identityId: matchDecision.identityId,
           assignmentState: matchDecision.assignmentState,
@@ -98,6 +127,16 @@ export function recalculateMatchesAndClusters(
 
       unmatchedForClustering.push(obs)
     }
+
+    // Prevent two distinct observations in the same photo from both auto-matching
+    // the same identity (e.g., Dobby and Molly side by side).
+    const siblingResolved = resolveSamePhotoSiblingConflicts(
+      matchDecisions,
+      obsById,
+      thresholds.autoMargin,
+      occupiedPhotoIdentities
+    )
+    decisions.push(...siblingResolved)
 
     interface ClusterState {
       identityId: string | null
@@ -173,12 +212,16 @@ export function recalculateMatchesAndClusters(
         if (obs.identityId === targetIdentityId && obs.assignmentState === 'auto_matched') {
           continue
         }
+        const actualSim =
+          c.centroid.length === obs.vector.length && c.centroid.length > 0
+            ? cosineSimilarityNormalized(obs.vector, c.centroid)
+            : null
         decisions.push({
           observationId: obs.observationId,
           identityId: targetIdentityId,
           assignmentState: 'auto_matched',
           suggestedIdentityId: null,
-          suggestionScore: 1,
+          suggestionScore: actualSim,
           suggestionMargin: null,
           suggestionReason: 'Grouped similar appearance automatically',
           clusterId: c.clusterId

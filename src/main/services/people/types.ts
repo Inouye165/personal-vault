@@ -107,12 +107,19 @@ export interface AssignObservationInput {
 
 export interface IdentityReferenceVector {
   readonly observationId: string
+  readonly fileLocationId?: number
   readonly identityId: string
   readonly kind: IdentityKind
   readonly species: string
   readonly ageBucket: string
+  readonly ageAtPhotoYears?: number | null
   readonly vector: Float32Array
   readonly captureTimeMs: number | null
+  readonly captureDateIso?: string | null
+  readonly dateReliable?: boolean
+  readonly qualityScore?: number | null
+  readonly modelId?: string | null
+  readonly preprocessingVersion?: string | null
 }
 
 export interface PendingMatchObservation {
@@ -126,6 +133,8 @@ export interface PendingMatchObservation {
   readonly vector: Float32Array
   readonly captureDateIso: string | null
   readonly dateReliable: boolean
+  readonly modelId?: string | null
+  readonly preprocessingVersion?: string | null
   readonly rejectedIdentityIds: readonly string[]
 }
 

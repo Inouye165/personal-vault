@@ -2680,15 +2680,26 @@ export class IdentityRepository {
       .prepare(
         `SELECT
            r.observation_id,
+           o.file_location_id,
            r.identity_id,
            r.age_bucket,
+           r.age_at_photo_years,
+           o.quality_score,
            i.kind,
            CASE
              WHEN i.kind = 'pet' THEN COALESCE(NULLIF(LOWER(i.species), 'animal'), LOWER(o.species))
              ELSE LOWER(o.species)
            END AS species,
+           e.model_id,
+           e.preprocessing_version,
            e.vector_blob,
-           ${EFFECTIVE_DATE_EXPR} AS effective_date
+           ${EFFECTIVE_DATE_EXPR} AS effective_date,
+           CASE
+             WHEN uda.date_precision = 'unreliable_exif' AND uda.date_from IS NULL THEN 0
+             WHEN uda.file_location_id IS NOT NULL THEN 1
+             WHEN tm.capture_calendar_date IS NOT NULL THEN 1
+             ELSE 0
+           END AS date_reliable
          FROM identity_references r
          JOIN identity_observations o ON o.id = r.observation_id
          JOIN identities i ON i.id = r.identity_id
@@ -2701,11 +2712,22 @@ export class IdentityRepository {
 
     return rows.map((r) => ({
       observationId: String(r.observation_id),
+      fileLocationId: Number(r.file_location_id),
       identityId: String(r.identity_id),
       kind: r.kind as IdentityKind,
       species: String(r.species),
       ageBucket: String(r.age_bucket),
+      ageAtPhotoYears:
+        r.age_at_photo_years === null || r.age_at_photo_years === undefined
+          ? null
+          : Number(r.age_at_photo_years),
+      qualityScore:
+        r.quality_score === null || r.quality_score === undefined ? null : Number(r.quality_score),
+      modelId: r.model_id ? String(r.model_id) : null,
+      preprocessingVersion: r.preprocessing_version ? String(r.preprocessing_version) : null,
       vector: bufferToFloat32(r.vector_blob as Uint8Array),
+      captureDateIso: r.effective_date ? String(r.effective_date) : null,
+      dateReliable: Number(r.date_reliable) === 1,
       captureTimeMs: r.effective_date
         ? Date.parse(`${String(r.effective_date)}T12:00:00.000Z`)
         : null
@@ -2740,6 +2762,8 @@ export class IdentityRepository {
            o.assignment_state,
            o.identity_id,
            o.cluster_id,
+           e.model_id,
+           e.preprocessing_version,
            e.vector_blob,
            ${EFFECTIVE_DATE_EXPR} AS effective_date,
            CASE
@@ -2789,6 +2813,8 @@ export class IdentityRepository {
         vector: bufferToFloat32(r.vector_blob as Uint8Array),
         captureDateIso: r.effective_date ? String(r.effective_date) : null,
         dateReliable: Number(r.date_reliable) === 1,
+        modelId: r.model_id ? String(r.model_id) : null,
+        preprocessingVersion: r.preprocessing_version ? String(r.preprocessing_version) : null,
         rejectedIdentityIds: rejectionsByObs.get(obsId) ?? []
       }
     })
