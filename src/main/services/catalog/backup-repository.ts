@@ -60,6 +60,8 @@ export interface BackupDestinationRecord {
   readonly isEnabled: boolean
   readonly lastVerifiedSnapshotId: string | null
   readonly lastVerifiedAtMs: number | null
+  readonly lastVerifiedFingerprint?: string | null
+  readonly verifiedSnapshots?: Readonly<Record<string, number>>
   readonly createdAtMs: number
   readonly updatedAtMs: number
 }
@@ -81,6 +83,7 @@ export interface BackupJobRecord {
   readonly totalStoredBytes: number
   readonly transferredBytes: number
   readonly manifestSha256: string | null
+  readonly lastVerifiedFingerprint?: string | null
   readonly abandonedFromJobId: string | null
   readonly errorCode: string | null
   readonly errorMessage: string | null
@@ -88,6 +91,7 @@ export interface BackupJobRecord {
   readonly startedAtMs: number | null
   readonly updatedAtMs: number
   readonly completedAtMs: number | null
+  readonly verifiedAtMs?: number | null
 }
 
 export interface BackupJobUnitRecord {
@@ -135,6 +139,7 @@ export interface UpdateBackupDestinationInput {
   readonly isEnabled?: boolean
   readonly lastVerifiedSnapshotId?: string | null
   readonly lastVerifiedAtMs?: number | null
+  readonly lastVerifiedFingerprint?: string | null
   readonly nowMs?: number
 }
 
@@ -146,6 +151,7 @@ export interface CreateBackupJobInput {
   readonly status: BackupJobStatus
   readonly pauseReason?: BackupPauseReason | null
   readonly stagingDir?: string | null
+  readonly lastVerifiedFingerprint?: string | null
   readonly abandonedFromJobId?: string | null
   readonly createdAtMs?: number
   readonly startedAtMs?: number | null
@@ -165,10 +171,12 @@ export interface UpdateBackupJobStateInput {
   readonly totalStoredBytes?: number
   readonly transferredBytes?: number
   readonly manifestSha256?: string | null
+  readonly lastVerifiedFingerprint?: string | null
   readonly errorCode?: string | null
   readonly errorMessage?: string | null
   readonly startedAtMs?: number | null
   readonly completedAtMs?: number | null
+  readonly verifiedAtMs?: number | null
   readonly nowMs?: number
 }
 
@@ -223,6 +231,10 @@ function mapDestinationRow(row: Record<string, unknown>): BackupDestinationRecor
     lastVerifiedSnapshotId:
       row.last_verified_snapshot_id !== null ? String(row.last_verified_snapshot_id) : null,
     lastVerifiedAtMs: row.last_verified_at_ms !== null ? Number(row.last_verified_at_ms) : null,
+    lastVerifiedFingerprint:
+      row.last_verified_fingerprint !== null && row.last_verified_fingerprint !== undefined
+        ? String(row.last_verified_fingerprint)
+        : null,
     createdAtMs: Number(row.created_at_ms),
     updatedAtMs: Number(row.updated_at_ms)
   }
@@ -247,6 +259,10 @@ function mapJobRow(row: Record<string, unknown>): BackupJobRecord {
     totalStoredBytes: Number(row.total_stored_bytes),
     transferredBytes: Number(row.transferred_bytes),
     manifestSha256: row.manifest_sha256 !== null ? String(row.manifest_sha256) : null,
+    lastVerifiedFingerprint:
+      row.last_verified_fingerprint !== null && row.last_verified_fingerprint !== undefined
+        ? String(row.last_verified_fingerprint)
+        : null,
     abandonedFromJobId:
       row.abandoned_from_job_id !== null ? String(row.abandoned_from_job_id) : null,
     errorCode: row.error_code !== null ? String(row.error_code) : null,
@@ -254,7 +270,11 @@ function mapJobRow(row: Record<string, unknown>): BackupJobRecord {
     createdAtMs: Number(row.created_at_ms),
     startedAtMs: row.started_at_ms !== null ? Number(row.started_at_ms) : null,
     updatedAtMs: Number(row.updated_at_ms),
-    completedAtMs: row.completed_at_ms !== null ? Number(row.completed_at_ms) : null
+    completedAtMs: row.completed_at_ms !== null ? Number(row.completed_at_ms) : null,
+    verifiedAtMs:
+      row.verified_at_ms !== null && row.verified_at_ms !== undefined
+        ? Number(row.verified_at_ms)
+        : null
   }
 }
 
@@ -351,10 +371,44 @@ export class BackupRepository {
     return created
   }
 
+  private loadVerifiedSnapshotsByDestination(
+    destinationIds?: readonly string[]
+  ): Map<string, Record<string, number>> {
+    const result = new Map<string, Record<string, number>>()
+    if (destinationIds && destinationIds.length === 0) return result
+    const rows = (
+      destinationIds
+        ? this.db
+            .prepare(
+              `SELECT destination_id, snapshot_id, verified_at_ms
+               FROM backup_snapshot_verifications
+               WHERE destination_id IN (${destinationIds.map(() => '?').join(', ')})`
+            )
+            .all(...destinationIds)
+        : this.db
+            .prepare(
+              `SELECT destination_id, snapshot_id, verified_at_ms
+               FROM backup_snapshot_verifications`
+            )
+            .all()
+    ) as Array<{ destination_id: string; snapshot_id: string; verified_at_ms: number }>
+    for (const row of rows) {
+      let mapForDest = result.get(row.destination_id)
+      if (!mapForDest) {
+        mapForDest = {}
+        result.set(row.destination_id, mapForDest)
+      }
+      mapForDest[row.snapshot_id] = Number(row.verified_at_ms)
+    }
+    return result
+  }
+
   public getDestination(id: string): BackupDestinationRecord | null {
     const row = this.db.prepare('SELECT * FROM backup_destinations WHERE id = ?').get(id) as
       Record<string, unknown> | undefined
-    return row ? mapDestinationRow(row) : null
+    if (!row) return null
+    const verifiedMap = this.loadVerifiedSnapshotsByDestination([id]).get(id) ?? {}
+    return { ...mapDestinationRow(row), verifiedSnapshots: verifiedMap }
   }
 
   public listDestinations(options?: { readonly enabledOnly?: boolean }): BackupDestinationRecord[] {
@@ -362,7 +416,12 @@ export class BackupRepository {
       ? 'SELECT * FROM backup_destinations WHERE is_enabled = 1 ORDER BY updated_at_ms DESC, id ASC'
       : 'SELECT * FROM backup_destinations ORDER BY updated_at_ms DESC, id ASC'
     const rows = this.db.prepare(sql).all() as Array<Record<string, unknown>>
-    return rows.map(mapDestinationRow)
+    const mapped = rows.map(mapDestinationRow)
+    const verifiedByDest = this.loadVerifiedSnapshotsByDestination(mapped.map((d) => d.id))
+    return mapped.map((dest) => ({
+      ...dest,
+      verifiedSnapshots: verifiedByDest.get(dest.id) ?? {}
+    }))
   }
 
   public updateDestination(
@@ -396,6 +455,7 @@ export class BackupRepository {
              is_enabled = ?,
              last_verified_snapshot_id = ?,
              last_verified_at_ms = ?,
+             last_verified_fingerprint = ?,
              updated_at_ms = ?
          WHERE id = ?`
       )
@@ -410,6 +470,9 @@ export class BackupRepository {
           ? patch.lastVerifiedSnapshotId
           : existing.lastVerifiedSnapshotId,
         patch.lastVerifiedAtMs !== undefined ? patch.lastVerifiedAtMs : existing.lastVerifiedAtMs,
+        patch.lastVerifiedFingerprint !== undefined
+          ? patch.lastVerifiedFingerprint
+          : (existing.lastVerifiedFingerprint ?? null),
         now,
         id
       )
@@ -435,8 +498,8 @@ export class BackupRepository {
       .prepare(
         `INSERT INTO backup_jobs (
           id, destination_id, snapshot_id, repository_id, status, pause_reason,
-          staging_dir, abandoned_from_job_id, created_at_ms, started_at_ms, updated_at_ms
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          staging_dir, last_verified_fingerprint, abandoned_from_job_id, created_at_ms, started_at_ms, updated_at_ms
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         id,
@@ -446,6 +509,7 @@ export class BackupRepository {
         input.status,
         input.pauseReason ?? null,
         input.stagingDir ?? null,
+        input.lastVerifiedFingerprint ?? null,
         input.abandonedFromJobId ?? null,
         now,
         input.startedAtMs ?? null,
@@ -549,10 +613,12 @@ export class BackupRepository {
         patch.totalStoredBytes !== undefined ||
         patch.transferredBytes !== undefined ||
         patch.manifestSha256 !== undefined ||
+        patch.lastVerifiedFingerprint !== undefined ||
         patch.errorCode !== undefined ||
         patch.errorMessage !== undefined ||
         patch.startedAtMs !== undefined ||
-        patch.completedAtMs !== undefined
+        patch.completedAtMs !== undefined ||
+        patch.verifiedAtMs !== undefined
       if (mutatesStatus || mutatesFields) {
         throw new Error(
           `Invalid backup job state transition from terminal status "${existing.status}" for job "${id}"`
@@ -577,11 +643,13 @@ export class BackupRepository {
              total_stored_bytes = ?,
              transferred_bytes = ?,
              manifest_sha256 = ?,
+             last_verified_fingerprint = ?,
              error_code = ?,
              error_message = ?,
              started_at_ms = ?,
              updated_at_ms = ?,
-             completed_at_ms = ?
+             completed_at_ms = ?,
+             verified_at_ms = ?
          WHERE id = ?`
       )
       .run(
@@ -600,11 +668,15 @@ export class BackupRepository {
         patch.totalStoredBytes ?? existing.totalStoredBytes,
         patch.transferredBytes ?? existing.transferredBytes,
         patch.manifestSha256 !== undefined ? patch.manifestSha256 : existing.manifestSha256,
+        patch.lastVerifiedFingerprint !== undefined
+          ? patch.lastVerifiedFingerprint
+          : (existing.lastVerifiedFingerprint ?? null),
         patch.errorCode !== undefined ? patch.errorCode : existing.errorCode,
         patch.errorMessage !== undefined ? patch.errorMessage : existing.errorMessage,
         patch.startedAtMs !== undefined ? patch.startedAtMs : existing.startedAtMs,
         now,
         patch.completedAtMs !== undefined ? patch.completedAtMs : existing.completedAtMs,
+        patch.verifiedAtMs !== undefined ? patch.verifiedAtMs : (existing.verifiedAtMs ?? null),
         id
       )
 
@@ -753,6 +825,8 @@ export class BackupRepository {
     readonly totalStoredBytes: number
     readonly manifestSha256: string
     readonly completedAtMs: number
+    readonly verifiedAtMs?: number | null
+    readonly lastVerifiedFingerprint?: string | null
   }): BackupJobRecord {
     return this.runInTransaction(() => {
       const existing = this.getJob(input.jobId)
@@ -769,6 +843,12 @@ export class BackupRepository {
       }
 
       const now = Date.now()
+      const resolvedVerifiedAtMs =
+        input.verifiedAtMs !== undefined ? input.verifiedAtMs : input.completedAtMs
+      const resolvedFingerprint =
+        input.lastVerifiedFingerprint !== undefined
+          ? input.lastVerifiedFingerprint
+          : (existing.lastVerifiedFingerprint ?? null)
       this.db
         .prepare(
           `UPDATE backup_jobs
@@ -784,10 +864,12 @@ export class BackupRepository {
                total_logical_bytes = ?,
                total_stored_bytes = ?,
                manifest_sha256 = ?,
+               last_verified_fingerprint = COALESCE(?, last_verified_fingerprint),
                error_code = NULL,
                error_message = NULL,
                updated_at_ms = ?,
-               completed_at_ms = ?
+               completed_at_ms = ?,
+               verified_at_ms = COALESCE(?, verified_at_ms)
            WHERE id = ?`
         )
         .run(
@@ -800,8 +882,10 @@ export class BackupRepository {
           input.totalLogicalBytes,
           input.totalStoredBytes,
           input.manifestSha256,
+          resolvedFingerprint,
           now,
           input.completedAtMs,
+          resolvedVerifiedAtMs,
           input.jobId
         )
 
@@ -811,10 +895,31 @@ export class BackupRepository {
            SET repository_id = ?,
                last_verified_snapshot_id = ?,
                last_verified_at_ms = ?,
+               last_verified_fingerprint = COALESCE(?, last_verified_fingerprint),
                updated_at_ms = ?
            WHERE id = ?`
         )
-        .run(input.repositoryId, input.snapshotId, input.completedAtMs, now, input.destinationId)
+        .run(
+          input.repositoryId,
+          input.snapshotId,
+          resolvedVerifiedAtMs ?? input.completedAtMs,
+          resolvedFingerprint,
+          now,
+          input.destinationId
+        )
+
+      if (resolvedVerifiedAtMs !== null) {
+        this.db
+          .prepare(
+            `INSERT INTO backup_snapshot_verifications (
+               destination_id, snapshot_id, repository_id, verified_at_ms
+             ) VALUES (?, ?, ?, ?)
+             ON CONFLICT (destination_id, snapshot_id) DO UPDATE SET
+               repository_id = COALESCE(excluded.repository_id, backup_snapshot_verifications.repository_id),
+               verified_at_ms = excluded.verified_at_ms`
+          )
+          .run(input.destinationId, input.snapshotId, input.repositoryId, resolvedVerifiedAtMs)
+      }
 
       const updated = this.getJob(input.jobId)
       if (!updated) {
@@ -822,6 +927,161 @@ export class BackupRepository {
       }
       return updated
     })
+  }
+
+  public recordSnapshotVerification(input: {
+    readonly destinationId: string
+    readonly snapshotId: string
+    readonly repositoryId?: string | null
+    readonly verifiedAtMs?: number
+  }): number {
+    const now = input.verifiedAtMs ?? Date.now()
+    return this.runInTransaction(() => {
+      const dest = this.getDestination(input.destinationId)
+      if (!dest) {
+        throw new Error(`Backup destination "${input.destinationId}" not found`)
+      }
+
+      this.db
+        .prepare(
+          `INSERT INTO backup_snapshot_verifications (
+             destination_id, snapshot_id, repository_id, verified_at_ms
+           ) VALUES (?, ?, ?, ?)
+           ON CONFLICT (destination_id, snapshot_id) DO UPDATE SET
+             repository_id = COALESCE(excluded.repository_id, backup_snapshot_verifications.repository_id),
+             verified_at_ms = excluded.verified_at_ms`
+        )
+        .run(input.destinationId, input.snapshotId, input.repositoryId ?? null, now)
+
+      this.db
+        .prepare(
+          `UPDATE backup_jobs
+           SET verified_at_ms = ?, updated_at_ms = ?
+           WHERE destination_id = ? AND snapshot_id = ? AND status = 'completed'`
+        )
+        .run(now, now, input.destinationId, input.snapshotId)
+
+      const targetJob = this.db
+        .prepare(
+          `SELECT completed_at_ms, last_verified_fingerprint
+           FROM backup_jobs
+           WHERE destination_id = ? AND snapshot_id = ? AND status = 'completed'
+           ORDER BY completed_at_ms DESC, updated_at_ms DESC
+           LIMIT 1`
+        )
+        .get(input.destinationId, input.snapshotId) as
+        { completed_at_ms: number | null; last_verified_fingerprint: string | null } | undefined
+
+      const currentVerifiedJob =
+        dest.lastVerifiedSnapshotId && dest.lastVerifiedSnapshotId !== input.snapshotId
+          ? (this.db
+              .prepare(
+                `SELECT completed_at_ms
+                 FROM backup_jobs
+                 WHERE destination_id = ? AND snapshot_id = ? AND status = 'completed'
+                 ORDER BY completed_at_ms DESC, updated_at_ms DESC
+                 LIMIT 1`
+              )
+              .get(input.destinationId, dest.lastVerifiedSnapshotId) as
+              { completed_at_ms: number | null } | undefined)
+          : undefined
+
+      const targetOrderMs = targetJob?.completed_at_ms ?? now
+      const currentOrderMs = currentVerifiedJob?.completed_at_ms ?? dest.lastVerifiedAtMs ?? 0
+      const shouldAdvanceLatest =
+        !dest.lastVerifiedSnapshotId ||
+        dest.lastVerifiedSnapshotId === input.snapshotId ||
+        targetOrderMs >= currentOrderMs
+
+      if (shouldAdvanceLatest) {
+        const nextFingerprint = targetJob
+          ? (targetJob.last_verified_fingerprint ?? null)
+          : dest.lastVerifiedSnapshotId === input.snapshotId
+            ? (dest.lastVerifiedFingerprint ?? null)
+            : null
+        this.db
+          .prepare(
+            `UPDATE backup_destinations
+             SET repository_id = COALESCE(?, repository_id),
+                 last_verified_snapshot_id = ?,
+                 last_verified_at_ms = ?,
+                 last_verified_fingerprint = ?,
+                 updated_at_ms = ?
+             WHERE id = ?`
+          )
+          .run(
+            input.repositoryId ?? null,
+            input.snapshotId,
+            now,
+            nextFingerprint,
+            now,
+            input.destinationId
+          )
+      } else {
+        this.db
+          .prepare(
+            `UPDATE backup_destinations
+             SET repository_id = COALESCE(?, repository_id),
+                 updated_at_ms = ?
+             WHERE id = ?`
+          )
+          .run(input.repositoryId ?? null, now, input.destinationId)
+      }
+
+      return now
+    })
+  }
+
+  public listExcludedVaultCopySha256s(vaultId: string): string[] {
+    const rows = this.db
+      .prepare(
+        `SELECT lower(sha256) AS sha256
+         FROM backup_excluded_vault_copies
+         WHERE vault_id = ?
+         ORDER BY sha256 ASC`
+      )
+      .all(vaultId) as Array<{ sha256: string }>
+    return rows.map((r) => r.sha256)
+  }
+
+  public setVaultCopyExclusion(input: {
+    readonly vaultId: string
+    readonly sha256: string
+    readonly excluded: boolean
+    readonly fileName?: string | null
+    readonly reason?: string
+    readonly nowMs?: number
+  }): void {
+    const normalizedSha = input.sha256.trim().toLowerCase()
+    if (!/^[0-9a-f]{64}$/.test(normalizedSha)) {
+      throw new Error('sha256 must be a 64-character hex digest')
+    }
+    if (!input.excluded) {
+      this.db
+        .prepare(
+          'DELETE FROM backup_excluded_vault_copies WHERE vault_id = ? AND lower(sha256) = ?'
+        )
+        .run(input.vaultId, normalizedSha)
+      return
+    }
+    const now = input.nowMs ?? Date.now()
+    this.db
+      .prepare(
+        `INSERT INTO backup_excluded_vault_copies (
+           vault_id, sha256, file_name, reason, excluded_at_ms
+         ) VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT (vault_id, sha256) DO UPDATE SET
+           file_name = COALESCE(excluded.file_name, backup_excluded_vault_copies.file_name),
+           reason = excluded.reason,
+           excluded_at_ms = excluded.excluded_at_ms`
+      )
+      .run(
+        input.vaultId,
+        normalizedSha,
+        input.fileName ?? null,
+        input.reason ?? 'user_excluded',
+        now
+      )
   }
 
   // ---------------------------------------------------------------------------

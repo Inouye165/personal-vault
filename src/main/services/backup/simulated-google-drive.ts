@@ -234,6 +234,8 @@ export class SimulatedGoogleDriveService {
       lastError: this.state.expired
         ? 'Simulated sign-in expired. Click Reconnect to continue testing.'
         : null,
+      isConfigured: true,
+      isFeatureEnabled: true,
       isSimulated: true,
       realDriveBlockedReason:
         'Real Google Drive accounts are disabled in TEST MODE so your personal cloud storage is never touched.'
@@ -323,6 +325,28 @@ export class SimulatedGoogleDriveService {
     this.state.entries[id] = entry
     this.saveState()
     return { id: entry.id, name: entry.name }
+  }
+
+  public async findOrCreateDefaultBackupFolder(
+    defaultName = 'Personal Vault Backup'
+  ): Promise<{ readonly folder: GoogleDriveFolderSummary; readonly reusedExisting: boolean }> {
+    await this.getAccessToken()
+    const folders = await this.listFolders('root')
+    const existing = folders.find((f) => f.name.toLowerCase() === defaultName.trim().toLowerCase())
+    if (existing) {
+      return { folder: existing, reusedExisting: true }
+    }
+    const created = await this.createFolder(defaultName, 'root')
+    return { folder: created, reusedExisting: false }
+  }
+
+  public async verifyFolderWritable(folderId: string): Promise<{ readonly name: string | null }> {
+    await this.getAccessToken()
+    const entry = this.state.entries[folderId]
+    if (!entry || entry.trashed || entry.mimeType !== DRIVE_FOLDER_MIME_TYPE) {
+      throw new Error('Simulated Google Drive folder could not be found.')
+    }
+    return { name: entry.name }
   }
 
   private assertAuthorized(init?: RequestInit): Response | null {

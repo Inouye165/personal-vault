@@ -13,13 +13,21 @@ import type {
   HomeSecondaryResponse
 } from '../shared/validation/home-ipc-schemas.js'
 import type {
+  BackupCheckRecoveryKeyRequest,
+  BackupCheckRecoveryKeyResponse,
   BackupConfigureDestinationRequest,
   BackupDestinationRecordDto,
+  BackupGetDestinationStatusesResponse,
   BackupGoogleDriveAuthStatusDto,
   BackupGoogleDriveCreateFolderRequest,
   BackupGoogleDriveFolderDto,
   BackupGoogleDriveListFoldersRequest,
   BackupGoogleDriveListFoldersResponse,
+  BackupGoogleDrivePrepareDefaultDestinationResponse,
+  BackupGoogleDriveVerifyDestinationAccessRequest,
+  BackupGoogleDriveVerifyDestinationAccessResponse,
+  BackupInspectCopyFolderRequest,
+  BackupInspectCopyFolderResponse,
   BackupInspectLocalDestinationRequest,
   BackupInspectLocalDestinationResponse,
   BackupJobActionResponse,
@@ -28,17 +36,29 @@ import type {
   BackupListDestinationsResponse,
   BackupListJobsRequest,
   BackupListJobsResponse,
+  BackupListRecoveredLibrariesResponse,
   BackupListRecoveryPointsRequest,
   BackupListRecoveryPointsResponse,
+  BackupListUsbDrivesRequest,
+  BackupListUsbDrivesResponse,
+  BackupOpenRecoveredLibraryRequest,
+  BackupOpenRecoveredLibraryResponse,
   BackupProgressEvent,
   BackupRecoverCatalogRequest,
   BackupRecoverCatalogResponse,
   BackupRestoreRequest,
   BackupRestoreResponse,
+  BackupSaveRecoveryKeyFileRequest,
+  BackupSaveRecoveryKeyFileResponse,
   BackupSelectDirectoryRequest,
   BackupSelectDirectoryResponse,
+  BackupSetVaultCopyExclusionRequest,
+  BackupSetVaultCopyExclusionResponse,
+  BackupShowItemInFolderRequest,
+  BackupShowItemInFolderResponse,
   BackupStartRequest,
   BackupSummaryDto,
+  BackupVerifyProgressEvent,
   BackupVerifyRecoveryPointRequest,
   BackupVerifyRecoveryPointResponse
 } from '../shared/validation/backup-ipc-schemas.js'
@@ -483,7 +503,34 @@ export interface VaultApi extends PeopleApi {
   createGoogleDriveFolder: (
     request: BackupGoogleDriveCreateFolderRequest
   ) => Promise<BackupGoogleDriveFolderDto>
+  listUsbDrives: (request?: BackupListUsbDrivesRequest) => Promise<BackupListUsbDrivesResponse>
+  getBackupDestinationStatuses: () => Promise<BackupGetDestinationStatusesResponse>
+  setVaultCopyExclusion: (
+    request: BackupSetVaultCopyExclusionRequest
+  ) => Promise<BackupSetVaultCopyExclusionResponse>
+  inspectCopyFolder: (
+    request?: BackupInspectCopyFolderRequest
+  ) => Promise<BackupInspectCopyFolderResponse>
+  checkBackupRecoveryKey: (
+    request: BackupCheckRecoveryKeyRequest
+  ) => Promise<BackupCheckRecoveryKeyResponse>
+  prepareDefaultGoogleDriveBackupDestination: () => Promise<BackupGoogleDrivePrepareDefaultDestinationResponse>
+  verifyGoogleDriveDestinationAccess: (
+    request: BackupGoogleDriveVerifyDestinationAccessRequest
+  ) => Promise<BackupGoogleDriveVerifyDestinationAccessResponse>
+  simulateGoogleDriveExpiry: () => Promise<BackupGoogleDriveAuthStatusDto>
+  saveBackupRecoveryKeyFile: (
+    request: BackupSaveRecoveryKeyFileRequest
+  ) => Promise<BackupSaveRecoveryKeyFileResponse>
+  showItemInFolder: (
+    request: BackupShowItemInFolderRequest
+  ) => Promise<BackupShowItemInFolderResponse>
+  listRecoveredLibraries: () => Promise<BackupListRecoveredLibrariesResponse>
+  openRecoveredLibrary: (
+    request: BackupOpenRecoveredLibraryRequest
+  ) => Promise<BackupOpenRecoveredLibraryResponse>
   onBackupProgress: (listener: (event: BackupProgressEvent) => void) => () => void
+  onBackupVerifyProgress: (listener: (event: BackupVerifyProgressEvent) => void) => () => void
   getUpdateState: () => Promise<UpdateStateDto>
   checkForUpdates: () => Promise<UpdateActionResponseDto>
   installUpdateNow: () => Promise<UpdateActionResponseDto>
