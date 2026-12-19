@@ -32,6 +32,9 @@ const HAS_LOCAL_CLIP_MODEL =
   existsSync(join(REAL_MODEL_DIR, 'tokenizer.json')) &&
   existsSync(join(REAL_MODEL_DIR, 'onnx', 'text_model_quantized.onnx'))
 
+// Large disk-backed integration case on shared Windows CI volumes.
+const diskTestTimeoutMs = process.env.GITHUB_ACTIONS === 'true' ? 60_000 : 20_000
+
 describe('Stage 6D: SemanticSearchCoordinator - Lifecycle, Races, Cancellation', () => {
   let tempDir: string
   let modelsRootDir: string
@@ -681,5 +684,5 @@ describe('Stage 6D: SemanticSearchCoordinator - Lifecycle, Races, Cancellation',
     } finally {
       writer2.close()
     }
-  })
+  }, diskTestTimeoutMs)
 })

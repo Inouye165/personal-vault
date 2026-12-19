@@ -19,6 +19,9 @@ import { VaultImportCoordinator } from '../../src/main/services/vault/coordinato
 import { copyAndVerifyFileToVault } from '../../src/main/services/vault/copier'
 import { initializeVault } from '../../src/main/services/vault/identity'
 
+// Large disk-backed integration case on shared Windows CI volumes.
+const diskTestTimeoutMs = process.env.GITHUB_ACTIONS === 'true' ? 60_000 : 20_000
+
 describe('VaultImportCoordinator', () => {
   let tempDir: string
   let catalogPath: string
@@ -168,7 +171,7 @@ describe('VaultImportCoordinator', () => {
     ).toHaveLength(1)
     expect(readFileSync(fixtures[100]!.originalPath, 'utf8')).toBe('photo-100')
     expect(existsSync(fixtures[102]!.originalPath)).toBe(true)
-  })
+  }, diskTestTimeoutMs)
 
   it('handles cancellation gracefully with abort signal and marks job cancelled', async () => {
     const identity = initializeVault({ vaultPath: vaultDir, vaultName: 'My Vault' })
