@@ -156,6 +156,10 @@ export interface GpsBoundingBox {
 
 export interface QueryFileLocationsOptions extends PaginationOptions {
   readonly subjectIds?: readonly string[]
+  readonly subjectOrder?: 'asc' | 'desc'
+  readonly subjectAge?: { from: string; until: string }
+  readonly excludeOtherDogs?: boolean
+  readonly noSubjectResults?: boolean
   readonly sourceId?: number
   readonly category?: 'photo' | 'document'
   readonly mediaKindFilter?: MediaKindFilter

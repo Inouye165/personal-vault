@@ -288,6 +288,7 @@ export function PhotosSearchBar({
         </button>
       </form>
 
+      {interpretedFilters?.subjectNotice && <p role="status">{interpretedFilters.subjectNotice}</p>}
       {hasAnyInterpretedChip && interpretedFilters && (
         <div
           className="interpreted-filters-bar"

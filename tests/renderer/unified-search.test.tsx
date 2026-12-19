@@ -529,6 +529,7 @@ describe('All Items Library Search Redesign & Regressions', () => {
     installMockApi({
       getPhotosPage: vi.fn(async () => ({
         matchedSubjects: true,
+        subjectNotice: 'Recognition can miss dogs.',
         items: [makePhoto(1, { fileName: 'portrait.jpg' })],
         totalCount: 1,
         offset: 0,
@@ -544,8 +545,9 @@ describe('All Items Library Search Redesign & Regressions', () => {
     })
     await mountApp()
     await act(async () => {
-      submitHeaderSearch('photos of Bo')
+      submitHeaderSearch('photos of Bo without other dogs')
     })
+    expect(screen.getByText('Recognition can miss dogs.')).toBeInTheDocument()
     expect(screen.getByTestId('unified-photo-result-1')).toBeInTheDocument()
     expect(screen.queryByTestId('unified-photo-result-2')).toBeNull()
   })

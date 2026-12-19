@@ -82,11 +82,17 @@ export class PhotoSearchCoordinator {
     let interpretedFilters: InterpretedSearchFilters
     let clarification = null
 
-    const subjectIds = request.filterOverrides
-      ? []
-      : this.deps.catalog.getPeopleRepository().resolvePhotoSubjects(request.queryText ?? '')
-    if (subjectIds.length) {
-      interpretedFilters = { place: null, date: null, camera: null, visualTerms: null }
+    const subject = request.filterOverrides
+      ? null
+      : this.deps.catalog.getPeopleRepository().resolveSubjectSearch(request.queryText ?? '')
+    if (subject) {
+      interpretedFilters = {
+        subjectNotice: subject.subjectNotice,
+        place: null,
+        date: null,
+        camera: null,
+        visualTerms: null
+      }
     } else if (request.filterOverrides) {
       interpretedFilters = {
         place: request.filterOverrides.place ?? null,
@@ -167,7 +173,7 @@ export class PhotoSearchCoordinator {
     if (!hasVisualTerms || request.bypassVisualModel) {
       const page = this.deps.catalog.queryFileLocations({
         ...sqlFilters,
-        subjectIds,
+        ...subject,
         offset,
         limit
       })

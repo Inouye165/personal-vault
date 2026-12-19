@@ -501,6 +501,9 @@ export function UnifiedSearchPanel({
       data-testid="unified-search-panel"
       aria-label="Library search results"
     >
+      {search.photos.subjectNotice && search.modality !== 'documents' && (
+        <p role="status">{search.photos.subjectNotice}</p>
+      )}
       <div className="unified-search-header">
         <div className="unified-search-title-row">
           <h2 className="unified-search-heading" data-testid="unified-search-heading">

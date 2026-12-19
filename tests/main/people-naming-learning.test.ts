@@ -152,6 +152,65 @@ afterEach(() => {
 })
 
 describe('People & Pets naming -> safe single-anchor recognition learning', () => {
+  it('filters ages by calendar date, orders before paging, and excludes other detected dogs', async () => {
+    const repo = catalog.getPeopleRepository()
+    const dog = repo.createIdentity({
+      kind: 'pet',
+      species: 'dog',
+      displayName: 'Dobby',
+      birthday: { precision: 'exact', isoDate: '2020-02-29' },
+      relationships: [{ label: 'my dog' }]
+    })
+    const other = repo.createIdentity({ kind: 'pet', species: 'dog', displayName: 'Molly' })
+    const search = new PhotoSearchCoordinator({
+      catalog,
+      semanticModelManager: null,
+      unifiedSearchCoordinator: null
+    })
+    const run = (queryText: string, limit = 30, offset = 0) =>
+      search.search(MetadataAwarePhotoSearchRequestSchema.parse({ queryText, limit, offset }))
+    const dates = ['2021-02-28', '2020-08-29', '2020-02-29', null, '2020-02-28']
+    for (const [idx, captureCalendarDate] of dates.entries()) {
+      const photo = seedObservation({
+        fileName: idx + '.jpg',
+        subjectKind: 'pet',
+        species: 'dog',
+        vector: makeBasisVector(idx, 128),
+        qualityScore: 0.9,
+        confidence: 0.99,
+        captureCalendarDate
+      })
+      repo.assignObservation({ observationId: photo.obsId, action: 'confirm', identityId: dog.id })
+      if (idx === 1)
+        repo.createManualObservation({
+          fileLocationId: photo.fileLocationId,
+          subjectKind: 'pet',
+          species: 'dog',
+          bbox: { x: 0.7, y: 0.2, w: 0.2, h: 0.2 },
+          identityId: other.id
+        })
+    }
+    const names = async (q: string, limit = 30, offset = 0) =>
+      (await run(q, limit, offset)).items.map((item) => item.photo.fileName)
+    expect(await names('Show me Dobby as a puppy')).toEqual(['1.jpg', '2.jpg'])
+    expect(await names('Dobby between six months and one year old')).toEqual(['1.jpg'])
+    expect(await names('Dobby 6 months to 1 year')).toEqual(['1.jpg'])
+    expect(await names('Dobby without other dogs')).toEqual(['0.jpg', '2.jpg', '3.jpg', '4.jpg'])
+    expect(await names('Dobby and Molly together')).toEqual(['1.jpg'])
+    expect(await names('Dobby from earliest to latest', 2, 1)).toEqual(['2.jpg', '1.jpg'])
+    expect(await names('Photos of my dog latest to earliest')).toEqual([
+      '0.jpg',
+      '1.jpg',
+      '2.jpg',
+      '4.jpg',
+      '3.jpg'
+    ])
+    expect((await run('Molly as a puppy')).interpretedFilters.subjectNotice).toMatch(/birthday/i)
+    repo.createIdentity({ kind: 'person', displayName: 'Other', aliases: ['Dobby'] })
+    expect((await run('Dobby')).interpretedFilters.subjectNotice).toMatch(/alias/i)
+    expect(await names('Dobby')).toEqual([])
+  })
+
   it('names unnamed dog group Dobby, persists across DB reopen, recognizes unseen Dobby, and rejects lookalike contamination', async () => {
     const dobby1 = seedObservation({
       fileName: 'dobby_1.jpg',

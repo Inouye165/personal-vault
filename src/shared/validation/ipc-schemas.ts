@@ -567,6 +567,7 @@ export type GetPhotosPageRequest = z.input<typeof GetPhotosPageRequestSchema>
 
 export const GetPhotosPageResponseSchema = z.object({
   matchedSubjects: z.boolean().optional(),
+  subjectNotice: z.string().max(500).optional(),
   items: z.array(PhotoItemSchema),
   totalCount: z.number().int().nonnegative(),
   photoCount: z.number().int().nonnegative().optional(),
@@ -1916,6 +1917,7 @@ export type InterpretedCameraFilter = z.infer<typeof InterpretedCameraFilterSche
 export const InterpretedSearchFiltersSchema = z
   .object({
     place: InterpretedPlaceFilterSchema.nullable().default(null),
+    subjectNotice: z.string().max(500).optional(),
     date: InterpretedDateFilterSchema.nullable().default(null),
     camera: InterpretedCameraFilterSchema.nullable().default(null),
     visualTerms: z.string().max(500).nullable().default(null)

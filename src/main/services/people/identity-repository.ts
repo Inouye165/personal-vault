@@ -1,3 +1,4 @@
+import { resolveSubjectSearch } from './subject-search'
 import { randomUUID } from 'node:crypto'
 import type { DatabaseSync, SQLInputValue } from 'node:sqlite'
 import { evaluatePreBirthConflict } from '../../../shared/people/matching-core.mjs'
@@ -3278,28 +3279,12 @@ export class IdentityRepository {
     return rows.map((r) => this.mapIdentitySummary(r))
   }
 
-  /** Resolve only whole, unambiguous names. Never use suggestions as evidence. */
-  public resolvePhotoSubjects(query: string): string[] {
-    const text = normalizeText(query)
-    if (!text || text.length > 500) return []
-    const lookup = this.db.prepare(`
-      SELECT i.id FROM identities i
-      WHERE i.is_named = 1 AND i.is_hidden = 0 AND i.is_ignored_unknown = 0
-        AND i.merged_into_identity_id IS NULL AND (i.normalized_name = ?
-        OR EXISTS (SELECT 1 FROM identity_aliases a WHERE a.identity_id=i.id AND a.normalized_alias=?))
-      LIMIT 2`)
-    const exact = (name: string) => lookup.all(name, name).map((row) => String(row.id))
-    const direct = exact(text)
-    if (direct.length) return direct.length === 1 ? direct : []
-    const phrase = text.replace(/^(?:show me |find )?(?:photos|pictures|images) (?:of|with) /, '')
-    if (phrase !== text) {
-      const whole = exact(phrase)
-      if (whole.length) return whole.length === 1 ? whole : []
-    }
-    const parts = phrase.replace(/ together$/, '').split(/ (?:and|with|&) /)
-    if (parts.length < 2 || parts.length > 6) return []
-    const matches = parts.map(exact)
-    return matches.every((ids) => ids.length === 1) ? [...new Set(matches.flat())] : []
+  public resolveSubjectSearch(query: string) {
+    return resolveSubjectSearch(this.db, query)
+  }
+
+  public resolvePhotoSubjects(query: string) {
+    return this.resolveSubjectSearch(query)?.subjectIds ?? []
   }
 
   public lookupNamedIdentitiesByName(query: string, limit = 12): PeopleLookupMatchDto[] {

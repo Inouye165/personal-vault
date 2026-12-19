@@ -54,6 +54,25 @@ export function buildPhotoFilterClauses(options: QueryFileLocationsOptions): Pho
     params.push(options.sha256.toLowerCase())
   }
 
+  if (options.noSubjectResults) conditions.push('0')
+  if (options.excludeOtherDogs && options.subjectIds?.length) {
+    conditions.push(`NOT EXISTS (SELECT 1 FROM identity_observations dog
+      WHERE dog.file_location_id=f.id AND dog.is_active=1 AND dog.species='dog'
+      AND (dog.identity_id IS NULL OR dog.assignment_state NOT IN ('confirmed','auto_matched')
+      OR dog.identity_id NOT IN (${options.subjectIds.map(() => '?').join(',')})))`)
+    params.push(...options.subjectIds)
+  }
+  if (options.subjectAge) {
+    conditions.push(`EXISTS (SELECT 1 FROM (SELECT 1) seed
+      LEFT JOIN photo_user_date_annotations ad ON ad.file_location_id=f.id
+      LEFT JOIN photo_technical_metadata md ON md.id=(
+        SELECT t.id FROM photo_technical_metadata t WHERE t.file_location_id=f.id AND t.is_current=1
+        ORDER BY t.parser_recipe_version DESC,t.id DESC LIMIT 1)
+      WHERE (ad.date_precision IS NULL OR ad.date_precision='exact')
+      AND COALESCE(ad.date_from,md.capture_calendar_date)>=?
+      AND COALESCE(ad.date_from,md.capture_calendar_date)<?)`)
+    params.push(options.subjectAge.from, options.subjectAge.until)
+  }
   for (const id of options.subjectIds ?? []) {
     conditions.push(`EXISTS (SELECT 1 FROM identity_observations obs
       JOIN identities person ON person.id = obs.identity_id

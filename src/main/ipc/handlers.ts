@@ -1058,10 +1058,10 @@ export function registerIpcHandlers({
     }
     const activeRecipe =
       photoMetadataCoordinator?.getParserRecipeVersion() ?? METADATA_PARSER_RECIPE_VERSION
-    const subjectIds =
+    const subject =
       parsed.data.matchNamedSubjects && parsed.data.filenameQuery
-        ? catalog.getPeopleRepository().resolvePhotoSubjects(parsed.data.filenameQuery)
-        : []
+        ? catalog.getPeopleRepository().resolveSubjectSearch(parsed.data.filenameQuery)
+        : null
     const filterArgs = {
       category: 'photo' as const,
       ratingFilter: parsed.data.ratingFilter,
@@ -1088,8 +1088,8 @@ export function registerIpcHandlers({
       fileTypeBasis: parsed.data.fileTypeBasis,
       fileTypeValue: parsed.data.fileTypeValue,
       onlyUnknownDetectedFormat: parsed.data.onlyUnknownDetectedFormat,
-      subjectIds,
-      filenameQuery: subjectIds.length ? undefined : parsed.data.filenameQuery
+      ...subject,
+      filenameQuery: subject ? undefined : parsed.data.filenameQuery
     }
     const res = catalog.queryFileLocations({
       ...filterArgs,
@@ -1107,7 +1107,7 @@ export function registerIpcHandlers({
     const mediaCounts = catalog.getVisualLibraryMediaCounts(filterArgs)
     const validated = validatePayload(GetPhotosPageResponseSchema, {
       ...res,
-      ...(subjectIds.length ? { matchedSubjects: true } : {}),
+      ...(subject ? { matchedSubjects: true, subjectNotice: subject.subjectNotice } : {}),
       items: itemsWithSubjects,
       photoCount: mediaCounts.photoCount,
       videoCount: mediaCounts.videoCount

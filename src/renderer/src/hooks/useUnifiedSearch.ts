@@ -129,6 +129,7 @@ function mapRejectedErrorToPhase(err: unknown): {
 
 interface InternalPhotosState {
   readonly matchedSubjects?: boolean
+  readonly subjectNotice?: string
   readonly semanticPhase: UnifiedModalityPhase
   readonly semanticResponse: UnifiedSearchPhotosResponse | null
   readonly semanticItems: readonly SemanticSearchResultItem[]
@@ -202,6 +203,7 @@ function createIdleDocsState(): InternalDocsState {
 
 export interface UnifiedPhotosViewState {
   readonly matchedSubjects?: boolean
+  readonly subjectNotice?: string
   readonly semanticPhase: UnifiedModalityPhase
   readonly semanticResponse: UnifiedSearchPhotosResponse | null
   readonly semanticErrorMessage: string | null
@@ -603,6 +605,7 @@ export function useUnifiedSearch({
                       return {
                         ...prev,
                         matchedSubjects: true,
+                        subjectNotice: res.subjectNotice,
                         namePhase: 'ready',
                         nameItems: nextNameItems,
                         nameTotal: res.totalCount,
@@ -1533,6 +1536,7 @@ export function useUnifiedSearch({
   const photosView: UnifiedPhotosViewState = useMemo(
     () => ({
       matchedSubjects: photosState.matchedSubjects,
+      subjectNotice: photosState.subjectNotice,
       semanticPhase: photosState.semanticPhase,
       semanticResponse: photosState.semanticResponse,
       semanticErrorMessage: photosState.semanticErrorMessage,
@@ -1554,6 +1558,7 @@ export function useUnifiedSearch({
       mergedPhotos.items,
       photosHasMore,
       photosState.matchedSubjects,
+      photosState.subjectNotice,
       photosState.isLoadingMore,
       photosState.nameErrorMessage,
       photosState.namePhase,

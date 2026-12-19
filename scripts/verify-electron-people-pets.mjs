@@ -848,6 +848,10 @@ async function main() {
           const query = 'Show me photos of Bo'
           const photos = await window.api.searchPhotosMetadataAware({queryText: query})
           const unified = await window.api.getPhotosPage({filenameQuery: query, matchNamedSubjects:true, offset:0,limit:50})
+          const age = await window.api.searchPhotosMetadataAware({queryText:'Bo as a puppy'})
+          if(age.totalMatched !== 0 || !age.interpretedFilters.subjectNotice?.includes('birthday')) throw new Error('Missing birthday did not prompt for a date')
+          const sorted = await window.api.getPhotosPage({filenameQuery:'Bo without other dogs earliest to latest',matchNamedSubjects:true,offset:0,limit:50})
+          if(!sorted.matchedSubjects || !sorted.subjectNotice?.includes('miss dogs')) throw new Error('Missing exclusion coverage notice')
           return {ids: photos.items.map(item=>item.photo.id), unified:unified.items.map(item=>item.id), mode:photos.mode}
         })()`
         )

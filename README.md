@@ -212,3 +212,5 @@ The output executable is generated at:
 ## Searching by name
 
 After naming people or pets, try “photos of Dobby” or “Dobby and Molly together” in Photos or Search. Use the full name or a saved alias. Everyone named must appear in the same photo. This works without setting up Smart Photo Search. Recognition can miss a photo or match the wrong pet. Review matches in People & Pets. If two names overlap, use a unique alias.
+
+Try “Show me Dobby as a puppy”, “Dobby between six months and one year old”, “Dobby without other dogs” or “Dobby from earliest to latest”. An age search uses the exact birthday saved in People & Pets and photos with exact dates. A puppy is under one year old. The age range includes the younger age and stops just before the older one. Undated photos appear last when sorting by date. Searching without other dogs excludes other detected dogs, including unnamed ones. A dog that was missed during recognition may still appear.
