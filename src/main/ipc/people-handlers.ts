@@ -205,6 +205,7 @@ export function registerPeopleIpcHandlers(deps: RegisterPeopleIpcDeps): void {
     const repo = catalog.getPeopleRepository()
     const before = repo.getIdentityDetail(parsed.data.identityId)
     const identity = repo.updateIdentity(parsed.data)
+    const newlyNamed = Boolean(before && !before.isNamed && identity.isNamed)
     const birthdayChanged =
       parsed.data.birthday !== undefined &&
       (!before || !birthdaysEqual(before.birthday, identity.birthday))
@@ -213,7 +214,7 @@ export function registerPeopleIpcHandlers(deps: RegisterPeopleIpcDeps): void {
       (!before || before.recognitionEnabled !== identity.recognitionEnabled)
     const coordinator = deps.getRecognitionCoordinator?.()
     const updatedSuggestionsCount =
-      coordinator && (birthdayChanged || recognitionChanged)
+      coordinator && (newlyNamed || birthdayChanged || recognitionChanged)
         ? coordinator.recomputeSuggestions()
         : 0
     const summary =

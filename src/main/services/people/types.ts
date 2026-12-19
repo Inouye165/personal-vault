@@ -59,6 +59,7 @@ export interface UpdateIdentityInput {
   readonly isHidden?: boolean
   readonly isIgnoredUnknown?: boolean
   readonly isPinned?: boolean
+  readonly seedReferenceObservationId?: string
 }
 
 export interface InlineNewIdentityInput {

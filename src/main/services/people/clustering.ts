@@ -5,6 +5,7 @@ import {
   computeMeanNormalized,
   cosineSimilarityNormalized,
   decideObservationMatch,
+  evaluatePreBirthConflict,
   resolveSamePhotoSiblingConflicts,
   selectStratifiedReferenceBank
 } from '../../../shared/people/matching-core.mjs'
@@ -90,8 +91,24 @@ export function recalculateMatchesAndClusters(
     for (const obs of pending) {
       const rejected = new Set(obs.rejectedIdentityIds)
       // Preserve existing group membership for observations already belonging to a named identity,
-      // or a hidden, ignored, or recognition-disabled unnamed group.
+      // or a hidden, ignored, or recognition-disabled unnamed group — unless a reliable photo date
+      // now conflicts with the named identity's recorded birthday (auto_matched only; confirmed
+      // user observations are never in `pending`).
       if (obs.identityId && namedIdentityIds.has(obs.identityId) && !rejected.has(obs.identityId)) {
+        const birthday = birthdayByIdentity.get(obs.identityId)
+        const graceDays = recognitionThresholds.ageAware.preBirthGraceDays ?? 2
+        if (evaluatePreBirthConflict(obs.captureDateIso, obs.dateReliable, birthday, graceDays)) {
+          decisions.push({
+            observationId: obs.observationId,
+            identityId: null,
+            assignmentState: 'needs_review',
+            suggestedIdentityId: obs.identityId,
+            suggestionScore: null,
+            suggestionMargin: null,
+            suggestionReason: 'Photo date is earlier than the recorded birthday — please review.'
+          })
+          continue
+        }
         occupiedPhotoIdentities.add(`${obs.fileLocationId}::${obs.identityId}`)
         continue
       }

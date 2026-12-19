@@ -299,7 +299,7 @@ describe('People & Pets Naming & Identity Lifecycle', () => {
     expect(updateRes.identity.displayName).toBe('Barack Obama')
     expect(updateRes.identity.isNamed).toBe(true)
     expect(updateRes.identity.photoCount).toBe(4)
-    expect(updateRes.identity.confirmedCount).toBe(0)
+    expect(updateRes.identity.confirmedCount).toBe(1)
     expect(updateRes.identity.preferredFileLocationId).toBe(obamaBefore.preferredFileLocationId)
 
     // 2. Repeated save clicks must not create duplicate identities or lose photos
@@ -308,7 +308,7 @@ describe('People & Pets Naming & Identity Lifecycle', () => {
       displayName: 'Barack Obama'
     })
 
-    // 3. Recompute suggestions explicitly after naming (still 0 confirmed refs)
+    // 3. Recompute suggestions explicitly after naming (still only 1 confirmed anchor)
     expect(coordinator.recomputeSuggestions()).toBe(0)
 
     // 4. Edit birthday, aliases, relationships, and rename after naming
@@ -335,7 +335,7 @@ describe('People & Pets Naming & Identity Lifecycle', () => {
     }>(IPC_CHANNELS.PEOPLE_GET_IDENTITY_DETAIL, { identityId: obamaBefore.id })
     expect(detailAfterMeta.identity.displayName).toBe('President Obama')
     expect(detailAfterMeta.identity.photoCount).toBe(4)
-    expect(detailAfterMeta.identity.confirmedCount).toBe(0)
+    expect(detailAfterMeta.identity.confirmedCount).toBe(1)
     expect(detailAfterMeta.identity.aliases.map((a) => a.alias)).toEqual(['Barry'])
     expect(detailAfterMeta.identity.relationships.map((r) => r.label)).toEqual(['Father'])
 
@@ -598,44 +598,42 @@ describe('People & Pets Naming & Identity Lifecycle', () => {
     const aliceId = list1.items.find((i) => i.photoCount === 2)!.id
     const bobId = list1.items.find((i) => i.photoCount === 1)!.id
 
-    // Naming Alice does NOT add confirmed references yet
+    // Naming Alice and Bob promotes ONLY 1 safe representative anchor per newly named group
+    // (leaving alice_wrong.jpg auto_matched so cluster outliers never silently become references).
     await invoke(IPC_CHANNELS.PEOPLE_UPDATE_IDENTITY, { identityId: aliceId, displayName: 'Alice' })
     await invoke(IPC_CHANNELS.PEOPLE_UPDATE_IDENTITY, { identityId: bobId, displayName: 'Bob' })
-    expect(catalog.getPeopleRepository().getConfirmedReferenceVectors()).toHaveLength(0)
+    const refsAfterNaming = catalog.getPeopleRepository().getConfirmedReferenceVectors()
+    expect(refsAfterNaming).toHaveLength(2)
+    expect(refsAfterNaming.filter((r) => r.identityId === aliceId)).toHaveLength(1)
+    expect(refsAfterNaming.filter((r) => r.identityId === bobId)).toHaveLength(1)
 
-    // Add new photo alice_new.jpg while Alice has 0 confirmed references -> should NOT auto-match Alice
+    // Add new photo alice_new.jpg -> matches Alice immediately after naming via the single anchor!
     await addSamplePhoto('alice_new.jpg', { r: 230, g: 30, b: 30 })
     await coordinator.start({ scopeMode: 'incremental' })
     await coordinator.waitForIdle()
 
-    const alicePhotosBeforeConfirm = await invoke<{
-      datedPhotos: Array<{ fileName: string; observationId: string; fileLocationId: number }>
-      unknownDatePhotos: Array<{ fileName: string; observationId: string; fileLocationId: number }>
+    const alicePhotosAfterNaming = await invoke<{
+      datedPhotos: Array<{ fileName: string; observationId: string; fileLocationId: number; assignmentState: string }>
+      unknownDatePhotos: Array<{ fileName: string; observationId: string; fileLocationId: number; assignmentState: string }>
     }>(IPC_CHANNELS.PEOPLE_GET_IDENTITY_PHOTOS, { identityId: aliceId })
-    const aliceAllBefore = [
-      ...alicePhotosBeforeConfirm.datedPhotos,
-      ...alicePhotosBeforeConfirm.unknownDatePhotos
+    const aliceAllAfterNaming = [
+      ...alicePhotosAfterNaming.datedPhotos,
+      ...alicePhotosAfterNaming.unknownDatePhotos
     ]
-    expect(aliceAllBefore).toHaveLength(2)
+    expect(aliceAllAfterNaming.some((p) => p.fileName === 'alice_new.jpg')).toBe(true)
 
-    const alice1Obs = aliceAllBefore.find((p) => p.fileName === 'alice_1.jpg')!
-    const aliceWrongObs = aliceAllBefore.find((p) => p.fileName === 'alice_wrong.jpg')!
+    const alice1Obs = aliceAllAfterNaming.find((p) => p.fileName === 'alice_1.jpg')!
+    const aliceWrongObs = aliceAllAfterNaming.find((p) => p.fileName === 'alice_wrong.jpg')!
+    expect(alice1Obs.assignmentState).toBe('confirmed')
+    expect(aliceWrongObs.assignmentState).toBe('auto_matched')
 
-    // Confirm alice_1.jpg -> establishes trusted reference embedding
+    // Re-confirming alice_1.jpg is idempotent (still 1 confirmed ref for Alice, 2 total)
     await invoke(IPC_CHANNELS.PEOPLE_ASSIGN_OBSERVATION, {
       observationId: alice1Obs.observationId,
       action: 'confirm',
       identityId: aliceId
     })
-    expect(catalog.getPeopleRepository().getConfirmedReferenceVectors()).toHaveLength(1)
-
-    // Now alice_new.jpg's unnamed group matches Alice!
-    const alicePhotosAfterConfirm = await invoke<{
-      unknownDatePhotos: Array<{ fileName: string; assignmentState: string }>
-    }>(IPC_CHANNELS.PEOPLE_GET_IDENTITY_PHOTOS, { identityId: aliceId })
-    expect(
-      alicePhotosAfterConfirm.unknownDatePhotos.some((p) => p.fileName === 'alice_new.jpg')
-    ).toBe(true)
+    expect(catalog.getPeopleRepository().getConfirmedReferenceVectors()).toHaveLength(2)
 
     // Reject alice_wrong.jpg from Alice -> survives recomputation AND reindexing,
     // and clears preferred_observation_id if it had been the preferred portrait.

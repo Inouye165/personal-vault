@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { DatabaseSync, SQLInputValue } from 'node:sqlite'
+import { evaluatePreBirthConflict } from '../../../shared/people/matching-core.mjs'
+import recognitionThresholds from '../../../shared/people/recognition-thresholds.json'
 import { bufferToFloat32, computeAgeBucket, computeBboxIoU, float32ToBuffer } from './math'
 import type {
   AssignObservationInput,
@@ -616,6 +618,88 @@ export class IdentityRepository {
         }
       }
 
+      let seededReference: {
+        readonly observationId: string
+        readonly previousAssignmentState: IdentityAssignmentState
+      } | null = null
+
+      if (!before.isNamed && nextIsNamed && before.confirmedCount === 0) {
+        const graceDays = recognitionThresholds.ageAware.preBirthGraceDays ?? 2
+        const candidates = this.db
+          .prepare(
+            `SELECT
+               o.id,
+               o.assignment_state,
+               o.quality_score,
+               o.detection_confidence,
+               ${EFFECTIVE_DATE_EXPR} AS effective_date,
+               CASE
+                 WHEN uda.date_precision = 'unreliable_exif' AND uda.date_from IS NULL THEN 0
+                 WHEN uda.file_location_id IS NOT NULL THEN 1
+                 WHEN tm.capture_calendar_date IS NOT NULL THEN 1
+                 ELSE 0
+               END AS date_reliable
+             FROM identity_observations o
+             JOIN identity_embeddings e ON e.observation_id = o.id
+             LEFT JOIN photo_user_date_annotations uda ON uda.file_location_id = o.file_location_id
+             ${currentTechMetaJoin('o.file_location_id')}
+             WHERE o.identity_id = ?
+               AND o.is_active = 1
+               AND o.assignment_state IN ('auto_matched', 'unknown', 'needs_review')
+               AND e.vector_blob IS NOT NULL
+             ORDER BY COALESCE(o.quality_score, 0) DESC, COALESCE(o.detection_confidence, 0) DESC, o.created_at_ms ASC;`
+          )
+          .all(input.identityId) as Array<{
+          id: string
+          assignment_state: IdentityAssignmentState
+          quality_score: number | null
+          detection_confidence: number | null
+          effective_date: string | null
+          date_reliable: number
+        }>
+
+        const isSafeAnchor = (c: (typeof candidates)[number]): boolean =>
+          !evaluatePreBirthConflict(
+            c.effective_date,
+            Number(c.date_reliable) === 1,
+            nextBirthday,
+            graceDays
+          )
+
+        const preferredIds = [
+          input.seedReferenceObservationId,
+          nextPreferred,
+          before.preferredObservationId
+        ].filter((v): v is string => Boolean(v))
+
+        let anchor: (typeof candidates)[number] | undefined
+        for (const prefId of preferredIds) {
+          const match = candidates.find((c) => c.id === prefId && isSafeAnchor(c))
+          if (match) {
+            anchor = match
+            break
+          }
+        }
+        if (!anchor) {
+          anchor = candidates.find(isSafeAnchor)
+        }
+
+        if (anchor) {
+          this.db
+            .prepare(
+              `UPDATE identity_observations
+               SET assignment_state = 'confirmed', updated_at_ms = ?
+               WHERE id = ?;`
+            )
+            .run(now, anchor.id)
+          this.syncReferenceRow(anchor.id, now)
+          seededReference = {
+            observationId: anchor.id,
+            previousAssignmentState: anchor.assignment_state
+          }
+        }
+      }
+
       if (input.birthday !== undefined || input.kind !== undefined) {
         this.syncAllReferencesForIdentity(input.identityId, now)
       }
@@ -631,7 +715,12 @@ export class IdentityRepository {
             ? `Renamed ${before.displayName} to ${nextDisplayName}`
             : `Updated ${nextDisplayName || before.displayName || 'unnamed profile'}`
 
-      this.recordUndoAction('update_identity', undoSummary, { previous: before }, now)
+      this.recordUndoAction(
+        'update_identity',
+        undoSummary,
+        seededReference ? { previous: before, seededReference } : { previous: before },
+        now
+      )
     })
 
     const updated = this.getIdentityDetail(input.identityId)
@@ -1868,6 +1957,19 @@ export class IdentityRepository {
                VALUES (?, ?, ?, ?);`
             )
             .run(prev.id, aliasObj.alias, normalizeText(aliasObj.alias), now)
+        }
+        const seeded = snap.seededReference as
+          | { observationId: string; previousAssignmentState: IdentityAssignmentState }
+          | undefined
+        if (seeded && seeded.observationId) {
+          this.db
+            .prepare(
+              `UPDATE identity_observations
+               SET assignment_state = ?, updated_at_ms = ?
+               WHERE id = ? AND identity_id = ?;`
+            )
+            .run(seeded.previousAssignmentState, now, seeded.observationId, prev.id)
+          this.syncReferenceRow(seeded.observationId, now)
         }
         this.syncAllReferencesForIdentity(prev.id, now)
       } else if (row.action_kind === 'delete_identity') {

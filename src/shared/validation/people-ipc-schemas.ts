@@ -216,7 +216,8 @@ export const PeopleUpdateIdentityRequestSchema = z.object({
   recognitionEnabled: z.boolean().optional(),
   isHidden: z.boolean().optional(),
   isIgnoredUnknown: z.boolean().optional(),
-  isPinned: z.boolean().optional()
+  isPinned: z.boolean().optional(),
+  seedReferenceObservationId: z.string().min(1).max(128).optional()
 })
 export type PeopleUpdateIdentityRequest = z.infer<typeof PeopleUpdateIdentityRequestSchema>
 
