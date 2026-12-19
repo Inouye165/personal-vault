@@ -538,7 +538,9 @@ async function main() {
         throw new Error('Expected local backup encryption checkbox to default to checked');
       }
       const destInput = await waitFor(
-        () => document.querySelector('input[placeholder*="PersonalVaultBackup"]'),
+        () =>
+          document.querySelector('input[placeholder*="empty folder"]') ||
+          document.querySelector('input[placeholder*="PersonalVaultBackup"]'),
         'destination path input'
       );
       setReactInput(destInput, ${JSON.stringify(encryptedBackupRepoDir)});

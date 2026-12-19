@@ -364,6 +364,7 @@ function launchElectron(userDataDir, port, extraEnv = {}) {
     PV_TEST_DOC_MODEL_IMPORT_DIR: cachedBgeModelDir,
     PV_TEST_OCR_MODEL_IMPORT_DIR: cachedOcrModelDir,
     PV_DISABLE_AUTO_SEMANTIC_INDEX: '1',
+    PV_DISABLE_AUTO_DOCUMENT_PROCESSING: '1',
     ...extraEnv
   }
 

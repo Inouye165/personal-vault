@@ -634,6 +634,91 @@ async function main() {
           await captureScreenshot(cdp, join(screenshotsDir, '03-detail-named-obama.png'))
         }
 
+        // Verify recognized name appears automatically in Photos gallery & Media Viewer
+        // with face boxes hidden by default and independently toggleable!
+        await evaluate(
+          cdp,
+          `(() => {
+            const btn = document.querySelector('[data-testid="nav-photos"]') || [...document.querySelectorAll('nav button')].find(b => b.textContent?.includes('Photos'));
+            btn?.click();
+          })()`
+        )
+        await sleep(800)
+        const photosNamesCheck = await evaluate(
+          cdp,
+          `(() => {
+            const peopleEls = [...document.querySelectorAll('[data-testid^="photo-card-people-"]')];
+            return {
+              count: peopleEls.length,
+              hasObama: peopleEls.some((el) => (el.textContent || '').includes('Barack Obama'))
+            };
+          })()`
+        )
+        if (!photosNamesCheck.hasObama) {
+          throw new Error(
+            `Photos gallery did not show Barack Obama name beneath thumbnails automatically: ${JSON.stringify(photosNamesCheck)}`
+          )
+        }
+        if (screenshotsDir) {
+          await captureScreenshot(cdp, join(screenshotsDir, '05-photos-with-names.png'))
+        }
+        // Open a named Barack Obama photo inside Media Viewer
+        await evaluate(
+          cdp,
+          `(() => {
+            const link = [...document.querySelectorAll('[data-testid^="photo-card-person-link-"]')].find((el) => (el.textContent || '').includes('Barack Obama'));
+            const card = link?.closest('.photo-card');
+            card?.querySelector('.photo-card-open-btn')?.click();
+          })()`
+        )
+        await sleep(600)
+        const viewerCheck = await evaluate(
+          cdp,
+          `(() => ({
+            stripText: document.querySelector('[data-testid="viewer-recognized-names-strip"]')?.textContent || '',
+            boxesVisibleByDefault: Boolean(document.querySelector('[data-testid="viewer-transform-frame"]'))
+          }))()`
+        )
+        if (!viewerCheck.stripText.includes('Barack Obama')) {
+          throw new Error(
+            `Media Viewer did not automatically show Barack Obama name strip: ${JSON.stringify(viewerCheck)}`
+          )
+        }
+        if (viewerCheck.boxesVisibleByDefault) {
+          throw new Error('Media Viewer must keep face boxes hidden by default')
+        }
+        if (screenshotsDir) {
+          await captureScreenshot(cdp, join(screenshotsDir, '06-viewer-name-strip-no-boxes.png'))
+        }
+        // Toggle boxes ON independently of names
+        await evaluate(
+          cdp,
+          `document.querySelector('[data-testid="viewer-toggle-people-btn"]')?.click()`
+        )
+        await sleep(250)
+        const afterBoxToggle = await evaluate(
+          cdp,
+          `({
+            boxesVisible: Boolean(document.querySelector('[data-testid="viewer-transform-frame"]')),
+            stripVisible: Boolean(document.querySelector('[data-testid="viewer-recognized-names-strip"]'))
+          })`
+        )
+        if (!afterBoxToggle.boxesVisible || !afterBoxToggle.stripVisible) {
+          throw new Error(
+            `Expected independent box toggle to keep names visible: ${JSON.stringify(afterBoxToggle)}`
+          )
+        }
+        // Reset boxes off so default state stays clean, then close viewer
+        await evaluate(
+          cdp,
+          `document.querySelector('[data-testid="viewer-toggle-people-btn"]')?.click()`
+        )
+        await evaluate(
+          cdp,
+          `document.querySelector('[data-testid="photos-original-close-btn"]')?.click()`
+        )
+        await sleep(250)
+
         // 6. Confirm identity "Bo", reject Bo on Sunny's observation, test merge + undo
         const boDet = boRefObs.observations.find((o) => o.subjectKind === 'pet')
         const sunnyDet = sunnyRefObs.observations.find((o) => o.subjectKind === 'pet')
