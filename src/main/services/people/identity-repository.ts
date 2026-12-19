@@ -810,6 +810,144 @@ export class IdentityRepository {
     return row ? this.mapObservationRow(row) : null
   }
 
+  public getRecognizedSubjectsForPhotos(fileLocationIds: readonly number[]): Map<
+    number,
+    Array<{
+      observationId: string
+      identityId: string | null
+      suggestedIdentityId: string | null
+      displayName: string | null
+      kind: 'person' | 'pet'
+      species: string
+      assignmentState: 'confirmed' | 'auto_matched' | 'needs_review' | 'unknown'
+      suggestionReason: string | null
+    }>
+  > {
+    const result = new Map<
+      number,
+      Array<{
+        observationId: string
+        identityId: string | null
+        suggestedIdentityId: string | null
+        displayName: string | null
+        kind: 'person' | 'pet'
+        species: string
+        assignmentState: 'confirmed' | 'auto_matched' | 'needs_review' | 'unknown'
+        suggestionReason: string | null
+      }>
+    >()
+    const uniqueIds = Array.from(
+      new Set(fileLocationIds.filter((id) => Number.isInteger(id) && id > 0))
+    )
+    if (uniqueIds.length === 0) return result
+
+    const placeholders = uniqueIds.map(() => '?').join(', ')
+    const rows = this.db
+      .prepare(
+        `
+        SELECT
+          o.id AS observation_id,
+          o.file_location_id,
+          o.subject_kind,
+          o.species,
+          o.identity_id,
+          o.suggested_identity_id,
+          o.assignment_state,
+          o.suggestion_reason,
+          i.display_name AS identity_name,
+          i.kind AS identity_kind,
+          i.is_hidden AS id_is_hidden,
+          i.is_ignored_unknown AS id_is_ignored,
+          i.merged_into_identity_id AS id_merged,
+          si.display_name AS suggested_identity_name,
+          si.kind AS suggested_identity_kind,
+          si.is_hidden AS sugg_is_hidden,
+          si.is_ignored_unknown AS sugg_is_ignored,
+          si.merged_into_identity_id AS sugg_merged
+        FROM identity_observations o
+        LEFT JOIN identities i ON i.id = o.identity_id
+        LEFT JOIN identities si ON si.id = o.suggested_identity_id
+        WHERE o.file_location_id IN (${placeholders}) AND o.is_active = 1
+        ORDER BY
+          o.file_location_id ASC,
+          CASE o.assignment_state
+            WHEN 'confirmed' THEN 0
+            WHEN 'auto_matched' THEN 1
+            WHEN 'needs_review' THEN 2
+            ELSE 3
+          END ASC,
+          COALESCE(i.display_name, si.display_name, '') COLLATE NOCASE ASC,
+          o.bbox_x ASC;
+      `
+      )
+      .all(...uniqueIds) as unknown as Array<{
+      observation_id: string
+      file_location_id: number
+      subject_kind: string
+      species: string
+      identity_id: string | null
+      suggested_identity_id: string | null
+      assignment_state: 'confirmed' | 'auto_matched' | 'needs_review' | 'unknown'
+      suggestion_reason: string | null
+      identity_name: string | null
+      identity_kind: string | null
+      id_is_hidden: number | null
+      id_is_ignored: number | null
+      id_merged: string | null
+      suggested_identity_name: string | null
+      suggested_identity_kind: string | null
+      sugg_is_hidden: number | null
+      sugg_is_ignored: number | null
+      sugg_merged: string | null
+    }>
+
+    for (const r of rows) {
+      const hideAssigned =
+        Boolean(r.id_is_hidden) || Boolean(r.id_is_ignored) || Boolean(r.id_merged)
+      const hideSuggested =
+        Boolean(r.sugg_is_hidden) || Boolean(r.sugg_is_ignored) || Boolean(r.sugg_merged)
+      if (hideAssigned && !r.suggested_identity_id) continue
+      if (hideAssigned && hideSuggested) continue
+
+      const effectiveIdentityId = hideAssigned ? null : r.identity_id
+      const effectiveSuggestedId = hideSuggested ? null : r.suggested_identity_id
+      const effectiveName = hideAssigned
+        ? hideSuggested
+          ? null
+          : r.suggested_identity_name
+        : (r.identity_name ?? (hideSuggested ? null : r.suggested_identity_name))
+      const rawKind = effectiveIdentityId
+        ? r.identity_kind
+        : effectiveSuggestedId
+          ? r.suggested_identity_kind
+          : r.subject_kind === 'pet'
+            ? 'pet'
+            : 'person'
+      const kind: 'person' | 'pet' = rawKind === 'pet' ? 'pet' : 'person'
+      const effectiveState: 'confirmed' | 'auto_matched' | 'needs_review' | 'unknown' =
+        hideAssigned && effectiveSuggestedId
+          ? 'needs_review'
+          : hideAssigned
+            ? 'unknown'
+            : r.assignment_state
+
+      const list = result.get(r.file_location_id) ?? []
+      list.push({
+        observationId: r.observation_id,
+        identityId: effectiveIdentityId,
+        suggestedIdentityId: effectiveSuggestedId,
+        displayName: effectiveName && effectiveName.trim().length > 0 ? effectiveName : null,
+        kind,
+        species: r.species,
+        assignmentState: effectiveState,
+        suggestionReason: hideSuggested ? null : r.suggestion_reason
+      })
+      result.set(r.file_location_id, list)
+    }
+
+    return result
+  }
+
   public getPhotoObservations(fileLocationId: number): readonly IdentityObservationDto[] {
     const rows = this.db
       .prepare(

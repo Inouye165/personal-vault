@@ -32,7 +32,8 @@ import {
   ArrowLeft,
   Film,
   ExternalLink,
-  Heart
+  Heart,
+  Users
 } from 'lucide-react'
 import {
   usePhotos,
@@ -40,6 +41,7 @@ import {
   countActiveMetadataFilters,
   hasActiveMetadataFilters
 } from '../hooks/usePhotos'
+import { usePeopleDisplayPreferences } from '../hooks/usePeopleDisplayPreferences'
 import { useFocusTrap } from '../hooks/useFocusTrap'
 import { useMediaQuery } from '../hooks/useMediaQuery'
 import { usePhotoReview } from '../hooks/usePhotoReview'
@@ -207,6 +209,8 @@ interface PhotoCardCellProps {
   onSelectDetails: (id: number) => void
   onFindSimilar?: (photo: PhotoItem) => void
   onToggleFavorite?: (photo: PhotoItem) => void
+  onSelectIdentity?: (identityId: string) => void
+  showRecognizedNames?: boolean
   onKeyDown: (e: KeyboardEvent<HTMLElement>, photo: PhotoItem, index: number) => void
 }
 
@@ -223,6 +227,8 @@ function PhotoCardCell({
   onSelectDetails,
   onFindSimilar,
   onToggleFavorite,
+  onSelectIdentity,
+  showRecognizedNames = true,
   onKeyDown
 }: PhotoCardCellProps): ReactElement {
   const isVideo = photo.mediaKind === 'video'
@@ -362,6 +368,59 @@ function PhotoCardCell({
           <span className="photo-filename" title={photo.fileName}>
             {photo.fileName}
           </span>
+          {showRecognizedNames &&
+            photo.recognizedSubjects &&
+            photo.recognizedSubjects.length > 0 &&
+            (() => {
+              const named = photo.recognizedSubjects.filter((s) => Boolean(s.displayName))
+              if (named.length === 0) return null
+              const primary = named[0]!
+              const extraCount = named.length - 1
+              const targetId = primary.identityId ?? primary.suggestedIdentityId
+              const isSuggestion = primary.assignmentState === 'needs_review'
+              const displayLabel = isSuggestion
+                ? `Might be ${primary.displayName}?`
+                : primary.displayName!
+              const fullTooltip = named
+                .map((s) =>
+                  s.assignmentState === 'needs_review'
+                    ? `Might be ${s.displayName}?`
+                    : s.displayName!
+                )
+                .join(', ')
+              return (
+                <div
+                  className="photo-card-people-row"
+                  data-testid={`photo-card-people-${photo.id}`}
+                  title={fullTooltip}
+                >
+                  {targetId && onSelectIdentity ? (
+                    <button
+                      type="button"
+                      className={`photo-card-person-link${isSuggestion ? ' is-suggestion' : primary.assignmentState === 'auto_matched' ? ' is-matched' : ' is-confirmed'}`}
+                      data-testid={`photo-card-person-link-${photo.id}`}
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        onSelectIdentity(targetId)
+                      }}
+                    >
+                      {displayLabel}
+                    </button>
+                  ) : (
+                    <span
+                      className={`photo-card-person-label${isSuggestion ? ' is-suggestion' : ''}`}
+                    >
+                      {displayLabel}
+                    </span>
+                  )}
+                  {extraCount > 0 && (
+                    <span className="photo-card-person-more" title={fullTooltip}>
+                      +{extraCount}
+                    </span>
+                  )}
+                </div>
+              )
+            })()}
           <span className="photo-size">{formatBytes(photo.byteSize)}</span>
         </div>
         <PhotoCardActionsMenu
@@ -390,6 +449,7 @@ export interface PhotosPanelProps {
   readonly onOpenLibraryPhotoPicker?: () => void
   readonly onPeopleUpdated?: () => void
   readonly onFavoriteUpdated?: () => void
+  readonly onSelectIdentity?: (identityId: string) => void
 }
 
 export function PhotosPanel({
@@ -402,8 +462,10 @@ export function PhotosPanel({
   onPickPhotoFromComputer,
   onOpenLibraryPhotoPicker,
   onPeopleUpdated,
-  onFavoriteUpdated
+  onFavoriteUpdated,
+  onSelectIdentity
 }: PhotosPanelProps = {}) {
+  const { showRecognizedNames, toggleShowRecognizedNames } = usePeopleDisplayPreferences()
   const {
     photos,
     cachedPageIndices,
@@ -1273,6 +1335,21 @@ export function PhotosPanel({
               <button
                 type="button"
                 className="btn btn-secondary btn-sm"
+                data-testid="photos-toggle-names-btn"
+                aria-pressed={showRecognizedNames}
+                onClick={toggleShowRecognizedNames}
+                title={
+                  showRecognizedNames
+                    ? 'Hide recognized people and pet names under photos'
+                    : 'Show recognized people and pet names under photos'
+                }
+              >
+                <Users size={14} aria-hidden="true" />
+                <span>{showRecognizedNames ? 'Hide names' : 'Show names'}</span>
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
                 onClick={() => void refresh()}
                 disabled={isLoading}
                 title="Refresh photo library"
@@ -1694,6 +1771,8 @@ export function PhotosPanel({
                         onOpenViewer={openViewerFromGrid}
                         onSelectDetails={selectPhoto}
                         onFindSimilar={onFindSimilarPhoto}
+                        onSelectIdentity={onSelectIdentity}
+                        showRecognizedNames={showRecognizedNames}
                         onToggleFavorite={(targetPhoto) => {
                           if (typeof window.api?.setPhotoFavorite !== 'function') return
                           void window.api
@@ -2806,7 +2885,11 @@ export function PhotosPanel({
         onClose={closeMediaViewer}
         onOpenDetails={handleOpenDetailsFromViewer}
         onFindSimilar={onFindSimilarPhoto}
-        onPeopleUpdated={onPeopleUpdated}
+        onSelectIdentity={onSelectIdentity}
+        onPeopleUpdated={() => {
+          void refresh()
+          onPeopleUpdated?.()
+        }}
         onFavoriteUpdated={() => {
           void refresh()
           onFavoriteUpdated?.()

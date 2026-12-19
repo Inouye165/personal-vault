@@ -43,7 +43,7 @@ export function App() {
   const [requestedIdentity, setRequestedIdentity] = useState<{
     readonly id: string
     readonly seq: number
-    readonly origin: 'home' | 'search'
+    readonly origin: 'home' | 'search' | 'photos'
   } | null>(null)
   const [peopleDataVersion, setPeopleDataVersion] = useState(0)
   const [favoritesDataVersion, setFavoritesDataVersion] = useState(0)
@@ -133,7 +133,7 @@ export function App() {
   )
 
   const handleOpenIdentityGallery = useCallback(
-    (identityId?: string, origin: 'home' | 'search' = 'home') => {
+    (identityId?: string, origin: 'home' | 'search' | 'photos' = 'home') => {
       if (identityId) {
         setRequestedIdentity((prev) => ({
           id: identityId,
@@ -453,14 +453,17 @@ export function App() {
                 requestedIdentity
                   ? requestedIdentity.origin === 'search'
                     ? 'Back to Search'
-                    : 'Back to Home'
+                    : requestedIdentity.origin === 'photos'
+                      ? 'Back to Photos'
+                      : 'Back to Home'
                   : null
               }
               onBackToOrigin={
                 requestedIdentity
                   ? () => {
+                      const backTab = requestedIdentity.origin === 'photos' ? 'photos' : 'home'
                       setRequestedIdentity(null)
-                      selectTab('home')
+                      selectTab(backTab)
                     }
                   : undefined
               }
@@ -527,6 +530,7 @@ export function App() {
                   }}
                   onPeopleUpdated={handlePeopleUpdated}
                   onFavoriteUpdated={handleFavoriteUpdated}
+                  onSelectIdentity={(id) => handleOpenIdentityGallery(id, 'photos')}
                 />
               </div>
             )}

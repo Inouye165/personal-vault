@@ -29,6 +29,7 @@ import {
   ZoomOut
 } from 'lucide-react'
 import { useFocusTrap } from '../hooks/useFocusTrap'
+import { usePeopleDisplayPreferences } from '../hooks/usePeopleDisplayPreferences'
 import type {
   OpenInDefaultPlayerResponse,
   OriginalPhotoResult,
@@ -126,6 +127,7 @@ export interface MediaViewerModalProps {
   readonly onClose: () => void
   readonly onOpenDetails: (item: PhotoItem) => void
   readonly onFindSimilar?: (item: PhotoItem) => void
+  readonly onSelectIdentity?: (identityId: string) => void
   readonly onPeopleUpdated?: () => void
   readonly onFavoriteUpdated?: (itemId: number, isFavorite: boolean) => void
   readonly ensureRangeLoaded?: (startIndex: number, endIndex: number) => void
@@ -143,6 +145,7 @@ interface MediaViewerItemContentProps {
   readonly onClose: () => void
   readonly onOpenDetails: (item: PhotoItem) => void
   readonly onFindSimilar?: (item: PhotoItem) => void
+  readonly onSelectIdentity?: (identityId: string) => void
   readonly onPeopleUpdated?: () => void
   readonly onFavoriteUpdated?: (itemId: number, isFavorite: boolean) => void
   readonly onNestedDialogChange?: (isOpen: boolean) => void
@@ -159,6 +162,7 @@ function MediaViewerItemContent({
   onClose,
   onOpenDetails,
   onFindSimilar,
+  onSelectIdentity,
   onPeopleUpdated,
   onFavoriteUpdated,
   onNestedDialogChange
@@ -198,8 +202,15 @@ function MediaViewerItemContent({
     height: 0
   })
 
-  // People & Pets overlay + manual tagging state
-  const [showPeopleOverlay, setShowPeopleOverlay] = useState(false)
+  // People & Pets display preferences (independent name & box visibility, persisted across restarts)
+  const {
+    showRecognizedNames,
+    toggleShowRecognizedNames,
+    showFaceBoxes,
+    setShowFaceBoxes,
+    toggleShowFaceBoxes
+  } = usePeopleDisplayPreferences()
+  // Manual tagging & overlay state
   const [isTaggingMode, setIsTaggingMode] = useState(false)
   const [photoObservations, setPhotoObservations] = useState<readonly IdentityObservationDto[]>([])
   const [knownIdentities, setKnownIdentities] = useState<readonly IdentitySummaryDto[]>([])
@@ -506,7 +517,7 @@ function MediaViewerItemContent({
         setDraftBox(null)
         if (box && box.w >= 0.015 && box.h >= 0.015) {
           setPendingManualBox(box)
-          setShowPeopleOverlay(true)
+          setShowFaceBoxes(true)
         }
         return
       }
@@ -514,7 +525,7 @@ function MediaViewerItemContent({
       dragRef.current = null
       setIsDragging(false)
     },
-    [draftBox]
+    [draftBox, setShowFaceBoxes]
   )
 
   const finishSaveManualObservation = useCallback(
@@ -550,7 +561,7 @@ function MediaViewerItemContent({
         setManualSelectedIdentityId('')
         setManualNewName('')
         setIsTaggingMode(false)
-        setShowPeopleOverlay(true)
+        setShowFaceBoxes(true)
         setTagFeedback(newNameTrimmed ? `Saved ${newNameTrimmed} tag.` : 'Saved tag on photo.')
         await reloadPeopleData()
         onPeopleUpdated?.()
@@ -567,7 +578,8 @@ function MediaViewerItemContent({
       manualNewName,
       item.id,
       reloadPeopleData,
-      onPeopleUpdated
+      onPeopleUpdated,
+      setShowFaceBoxes
     ]
   )
 
@@ -1092,15 +1104,25 @@ function MediaViewerItemContent({
             <>
               <button
                 type="button"
-                className={`btn btn-sm ${showPeopleOverlay ? 'btn-primary' : 'btn-secondary'}`}
-                data-testid="viewer-toggle-people-btn"
-                aria-pressed={showPeopleOverlay}
-                disabled={!readyPhoto}
-                onClick={() => setShowPeopleOverlay((v) => !v)}
+                className={`btn btn-sm ${showRecognizedNames ? 'btn-primary' : 'btn-secondary'}`}
+                data-testid="viewer-toggle-names-btn"
+                aria-pressed={showRecognizedNames}
+                onClick={toggleShowRecognizedNames}
               >
                 <Users size={14} aria-hidden="true" />
+                <span>{showRecognizedNames ? 'Hide names' : 'Show names'}</span>
+              </button>
+
+              <button
+                type="button"
+                className={`btn btn-sm ${showFaceBoxes ? 'btn-primary' : 'btn-secondary'}`}
+                data-testid="viewer-toggle-people-btn"
+                aria-pressed={showFaceBoxes}
+                disabled={!readyPhoto}
+                onClick={toggleShowFaceBoxes}
+              >
                 <span>
-                  People &amp; Pets
+                  {showFaceBoxes ? 'Hide boxes' : 'Show boxes'}
                   {photoObservations.length > 0 ? ` (${photoObservations.length})` : ''}
                 </span>
               </button>
@@ -1114,9 +1136,7 @@ function MediaViewerItemContent({
                 onClick={() => {
                   const next = !isTaggingMode
                   setIsTaggingMode(next)
-                  if (next) {
-                    setShowPeopleOverlay(true)
-                  } else {
+                  if (!next) {
                     setDraftBox(null)
                     setPendingManualBox(null)
                   }
@@ -1208,6 +1228,76 @@ function MediaViewerItemContent({
         </div>
       )}
 
+      {!isVideo && showRecognizedNames && photoObservations.length > 0 && (
+        <div
+          className="viewer-recognized-names-strip"
+          data-testid="viewer-recognized-names-strip"
+          aria-label="People and pets in this photograph"
+        >
+          <span className="viewer-recognized-strip-label">In this photo:</span>
+          <div className="viewer-recognized-chips">
+            {photoObservations.map((obs) => {
+              const targetId = obs.identityId ?? obs.suggestedIdentityId
+              const isConfirmed = obs.assignmentState === 'confirmed'
+              const isAutoMatched = obs.assignmentState === 'auto_matched'
+              const isSuggestion = obs.assignmentState === 'needs_review'
+              const rawName = obs.identityName ?? obs.suggestedIdentityName
+              const chipLabel = rawName
+                ? isSuggestion
+                  ? `Might be ${rawName}?`
+                  : rawName
+                : obs.subjectKind === 'human_face'
+                  ? 'Unnamed person'
+                  : `Unnamed ${obs.species}`
+              const stateText = isConfirmed
+                ? 'Confirmed'
+                : isAutoMatched
+                  ? 'Auto-matched'
+                  : isSuggestion
+                    ? 'Suggestion'
+                    : 'Not named yet'
+              const isActive = activeObs?.id === obs.id
+              return (
+                <div
+                  key={obs.id}
+                  className={`viewer-recognized-chip ${isConfirmed ? 'is-confirmed' : isAutoMatched ? 'is-matched' : isSuggestion ? 'is-review' : 'is-unknown'}${isActive ? ' is-selected' : ''}`}
+                  data-testid={`viewer-recognized-chip-${obs.id}`}
+                >
+                  {targetId && onSelectIdentity && !isSuggestion ? (
+                    <button
+                      type="button"
+                      className="viewer-recognized-chip-name"
+                      title={`View all photos of ${rawName ?? chipLabel}`}
+                      onClick={() => {
+                        onClose()
+                        onSelectIdentity(targetId)
+                      }}
+                    >
+                      {chipLabel}
+                    </button>
+                  ) : (
+                    <span className="viewer-recognized-chip-name">{chipLabel}</span>
+                  )}
+                  <span className="viewer-recognized-chip-state">{stateText}</span>
+                  <button
+                    type="button"
+                    className="viewer-recognized-chip-action"
+                    data-testid={`viewer-recognized-edit-${obs.id}`}
+                    aria-label={`Manage tag for ${chipLabel}`}
+                    onClick={() => {
+                      setActiveObs(obs)
+                      setActiveObsNameInput(obs.identityName ?? obs.suggestedIdentityName ?? '')
+                    }}
+                  >
+                    {rawName ? 'Edit' : 'Add name'}
+                  </button>
+                </div>
+              )
+            })}
+          </div>
+        </div>
+      )}
+
       <div className="original-photo-body media-viewer-body">
         {!isVideo && (
           <div
@@ -1269,7 +1359,7 @@ function MediaViewerItemContent({
                       }
 
                 const activeOverlayScale = zoomMode === 'zoom' ? Math.max(0.2, zoomScale) : 1
-                const canRenderOverlayFrame = showPeopleOverlay || isTaggingMode
+                const canRenderOverlayFrame = showFaceBoxes || isTaggingMode
 
                 const frameStyle =
                   zoomMode === 'fit'
@@ -1733,6 +1823,21 @@ function MediaViewerItemContent({
                     Yes, confirm
                   </button>
                 )}
+              {(activeObs.identityId || activeObs.suggestedIdentityId) && onSelectIdentity && (
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  data-testid="viewer-obs-view-gallery-btn"
+                  onClick={() => {
+                    const targetId = activeObs.identityId ?? activeObs.suggestedIdentityId
+                    if (!targetId) return
+                    onClose()
+                    onSelectIdentity(targetId)
+                  }}
+                >
+                  View all photos
+                </button>
+              )}
               {(activeObs.identityId || activeObs.suggestedIdentityId) && (
                 <button
                   type="button"
@@ -1745,7 +1850,7 @@ function MediaViewerItemContent({
                     )
                   }
                 >
-                  {activeObs.identityKind === 'pet' ? 'Not this pet' : 'Someone else'}
+                  {activeObs.identityKind === 'pet' ? 'Wrong pet' : 'Wrong person'}
                 </button>
               )}
               <input
@@ -1843,6 +1948,7 @@ export function MediaViewerModal({
   onClose,
   onOpenDetails,
   onFindSimilar,
+  onSelectIdentity,
   onPeopleUpdated,
   onFavoriteUpdated,
   ensureRangeLoaded,
@@ -1924,6 +2030,7 @@ export function MediaViewerModal({
           onClose={onClose}
           onOpenDetails={onOpenDetails}
           onFindSimilar={onFindSimilar}
+          onSelectIdentity={onSelectIdentity}
           onPeopleUpdated={onPeopleUpdated}
           onFavoriteUpdated={onFavoriteUpdated}
           onNestedDialogChange={setHasNestedDialog}

@@ -165,12 +165,20 @@ export class PhotoSearchCoordinator {
         offset,
         limit
       })
-      const items: MetadataAwareSearchResultItem[] = page.items.map((photo, idx) => ({
-        photo: photo as PhotoItem,
-        score: null,
-        rank: offset + idx + 1,
-        matchSource: 'metadata'
-      }))
+      const subjectsByPhoto = this.deps.catalog
+        .getPeopleRepository()
+        .getRecognizedSubjectsForPhotos(page.items.map((p) => p.id))
+      const items: MetadataAwareSearchResultItem[] = page.items.map((photo, idx) => {
+        const subjects = subjectsByPhoto.get(photo.id)
+        return {
+          photo: (subjects && subjects.length > 0
+            ? { ...photo, recognizedSubjects: subjects }
+            : photo) as PhotoItem,
+          score: null,
+          rank: offset + idx + 1,
+          matchSource: 'metadata'
+        }
+      })
 
       return {
         mode: 'metadata_only',
@@ -275,12 +283,21 @@ export class PhotoSearchCoordinator {
       ownerGen: request.ownerGen
     })
 
-    const items: MetadataAwareSearchResultItem[] = semanticResponse.items.map((item) => ({
-      photo: item.photo,
-      score: item.score,
-      rank: item.rank,
-      matchSource: hasStructuredFilters ? 'hybrid' : 'semantic'
-    }))
+    const subjectsByPhoto = this.deps.catalog
+      .getPeopleRepository()
+      .getRecognizedSubjectsForPhotos(semanticResponse.items.map((item) => item.photo.id))
+    const items: MetadataAwareSearchResultItem[] = semanticResponse.items.map((item) => {
+      const subjects = subjectsByPhoto.get(item.photo.id)
+      return {
+        photo:
+          subjects && subjects.length > 0
+            ? { ...item.photo, recognizedSubjects: subjects }
+            : item.photo,
+        score: item.score,
+        rank: item.rank,
+        matchSource: hasStructuredFilters ? 'hybrid' : 'semantic'
+      }
+    })
 
     return {
       mode,

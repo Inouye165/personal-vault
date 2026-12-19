@@ -447,6 +447,18 @@ export type MediaKindFilter = z.infer<typeof MediaKindFilterSchema>
 export const VideoContainerSchema = z.enum(['mp4', 'quicktime', 'webm'])
 export type VideoContainerDto = z.infer<typeof VideoContainerSchema>
 
+export const PhotoRecognizedSubjectSchema = z.object({
+  observationId: z.string().min(1),
+  identityId: z.string().min(1).nullable(),
+  suggestedIdentityId: z.string().min(1).nullable(),
+  displayName: z.string().min(1).nullable(),
+  kind: z.enum(['person', 'pet']),
+  species: z.string().min(1),
+  assignmentState: z.enum(['confirmed', 'auto_matched', 'needs_review', 'unknown']),
+  suggestionReason: z.string().nullable()
+})
+export type PhotoRecognizedSubject = z.infer<typeof PhotoRecognizedSubjectSchema>
+
 export const PhotoItemSchema = z.object({
   id: z.number().int().positive(),
   sourceId: z.number().int().positive(),
@@ -477,7 +489,8 @@ export const PhotoItemSchema = z.object({
   rating: z.number().int().min(1).max(5).nullable().default(null),
   flag: z.enum(['none', 'pick', 'reject']).default('none'),
   isFavorite: z.boolean().optional(),
-  annotationVersion: z.number().int().nonnegative().default(0)
+  annotationVersion: z.number().int().nonnegative().default(0),
+  recognizedSubjects: z.array(PhotoRecognizedSubjectSchema).optional()
 })
 export type PhotoItem = z.infer<typeof PhotoItemSchema>
 

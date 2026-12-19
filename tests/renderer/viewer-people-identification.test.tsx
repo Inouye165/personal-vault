@@ -178,11 +178,13 @@ describe('MediaViewerModal People & Pets direct identification', () => {
       expect(screen.getByTestId('viewer-toggle-people-btn')).toBeTruthy()
     })
 
-    // Overlay must NOT cover the photo automatically on open
+    // Bounding boxes must NOT cover the photo automatically on open
     expect(screen.queryByTestId('viewer-people-overlay-layer')).toBeNull()
-    expect(screen.getByTestId('viewer-toggle-people-btn').textContent).toMatch(/People & Pets/i)
+    expect(screen.getByTestId('viewer-toggle-people-btn').textContent).toMatch(/Show boxes/i)
+    // Recognized names strip is visible automatically when showNames is on
+    expect(screen.getByTestId('viewer-recognized-names-strip')).toBeTruthy()
 
-    // Toggle People & Pets ON
+    // Toggle boxes ON independently
     fireEvent.click(screen.getByTestId('viewer-toggle-people-btn'))
     await waitFor(() => {
       expect(screen.getByTestId('viewer-people-overlay-layer')).toBeTruthy()
