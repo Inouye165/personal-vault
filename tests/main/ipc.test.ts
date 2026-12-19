@@ -56,7 +56,7 @@ describe('IPC handlers: trusted sender', () => {
 
   it('acknowledges a valid tab and refuses an invalid one', async () => {
     await expect(invoke(IPC_CHANNELS.NAVIGATE_SET_TAB, trusted, 'photos')).resolves.toBe(true)
-    await expect(invoke(IPC_CHANNELS.NAVIGATE_SET_TAB, trusted, 'settings')).resolves.toBe(false)
+    await expect(invoke(IPC_CHANNELS.NAVIGATE_SET_TAB, trusted, 'bogus_tab')).resolves.toBe(false)
   })
 
   it('handles scan directory selection', async () => {

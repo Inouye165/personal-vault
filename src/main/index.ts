@@ -13,6 +13,7 @@ import {
 import { setupSecurityPolicies } from './security'
 import { CatalogDatabase } from './services/catalog'
 import { ScanJobCoordinator } from './services/jobs'
+import { resolveAppInternalExcludedPaths } from './services/discovery/app-exclusions'
 import { VaultImportCoordinator } from './services/vault'
 import { ThumbnailCoordinator, ThumbnailPrepCoordinator } from './services/thumbnails'
 import { SimilarityCoordinator } from './services/similarity'
@@ -29,6 +30,7 @@ import {
   PhotoMetadataCoordinator
 } from './services/metadata'
 import { DocumentExtractionCoordinator } from './services/documents'
+import { attachAutoDocumentProcessingScheduler } from './services/documents/auto-document-scheduler'
 import { DocumentClassificationCoordinator } from './services/documents/classification/coordinator'
 import { DocumentGalleryPreviewCoordinator } from './services/documents/gallery-preview-coordinator'
 import {
@@ -47,12 +49,24 @@ import { PhotoSearchCoordinator } from './services/search'
 import { ExportCoordinator } from './services/export'
 import { BackupCoordinator } from './services/backup/coordinator'
 import { GoogleDriveAuthService } from './services/backup/google-drive-auth'
+import {
+  isSimulatedGoogleDriveFolderId,
+  SIMULATED_DRIVE_API_BASE_URL,
+  SIMULATED_DRIVE_UPLOAD_BASE_URL,
+  SimulatedGoogleDriveService
+} from './services/backup/simulated-google-drive'
 import { RestoreIncompleteError } from './services/backup/errors'
 import { inspectRestoredProfileStatus } from './services/backup/restore'
 import { withProfileStartupCoordination } from './services/backup/catalog-recovery'
 import { createElectronUpdaterAdapter, UpdateCoordinator } from './services/updater'
 import { AppWorkerBudget } from './services/worker-budget'
 import { VideoMediaReconciler, VideoPlaybackCoordinator } from './services/video'
+import {
+  PEOPLE_APPROVED_DOWNLOAD_HOSTS,
+  PeopleModelManager,
+  PeopleRecognitionCoordinator,
+  PortraitCropService
+} from './services/people'
 
 protocol.registerSchemesAsPrivileged([
   {
@@ -60,6 +74,7 @@ protocol.registerSchemesAsPrivileged([
     privileges: {
       standard: true,
       secure: true,
+      corsEnabled: true,
       supportFetchAPI: false,
       stream: true
     }
@@ -152,6 +167,7 @@ let semanticSearchCoordinator: SemanticSearchCoordinator | null = null
 let photoMetadataCoordinator: PhotoMetadataCoordinator | null = null
 let disposeAutoMetadataScheduler: (() => void) | null = null
 let disposeAutoSemanticScheduler: (() => void) | null = null
+let disposeAutoDocumentScheduler: (() => void) | null = null
 let documentExtractionCoordinator: DocumentExtractionCoordinator | null = null
 let ocrModelManager: OcrModelManager | null = null
 let documentOcrCoordinator: DocumentOcrCoordinator | null = null
@@ -168,6 +184,11 @@ let updateCoordinator: UpdateCoordinator | null = null
 let videoPlaybackCoordinator: VideoPlaybackCoordinator | null = null
 let videoMediaReconciler: VideoMediaReconciler | null = null
 let disposeScanVideoReconcile: (() => void) | null = null
+let portraitCropService: PortraitCropService | null = null
+let peopleModelManager: PeopleModelManager | null = null
+let peopleRecognitionCoordinator: PeopleRecognitionCoordinator | null = null
+let disposeScanPeopleAuto: (() => void) | null = null
+let disposeImportPeopleAuto: (() => void) | null = null
 
 function createWindow(): BrowserWindow {
   logStartup('createWindow: initializing BrowserWindow')
@@ -178,7 +199,7 @@ function createWindow(): BrowserWindow {
     minHeight: 480,
     show: false,
     autoHideMenuBar: true,
-    title: testModeConfig.enabled ? 'Personal Vault — TEST MODE' : 'Personal Vault',
+    title: testModeConfig.enabled ? 'Personal Vault TEST — People & Pets' : 'Personal Vault',
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
       sandbox: true,
@@ -283,6 +304,10 @@ if (testModeFatalError) {
           disposeAutoSemanticScheduler()
           disposeAutoSemanticScheduler = null
         }
+        if (disposeAutoDocumentScheduler) {
+          disposeAutoDocumentScheduler()
+          disposeAutoDocumentScheduler = null
+        }
         if (disposeScanThumbPrep) {
           disposeScanThumbPrep()
           disposeScanThumbPrep = null
@@ -294,6 +319,24 @@ if (testModeFatalError) {
         if (disposeScanVideoReconcile) {
           disposeScanVideoReconcile()
           disposeScanVideoReconcile = null
+        }
+        if (disposeScanPeopleAuto) {
+          disposeScanPeopleAuto()
+          disposeScanPeopleAuto = null
+        }
+        if (disposeImportPeopleAuto) {
+          disposeImportPeopleAuto()
+          disposeImportPeopleAuto = null
+        }
+        if (peopleRecognitionCoordinator) {
+          logStartup('shutting down people recognition coordinator')
+          await peopleRecognitionCoordinator.shutdown()
+          logStartup('people recognition coordinator shutdown done')
+        }
+        if (peopleModelManager) {
+          logStartup('shutting down people model manager')
+          peopleModelManager.shutdown()
+          logStartup('people model manager shutdown done')
         }
         if (videoMediaReconciler) {
           logStartup('shutting down video media reconciler')
@@ -435,9 +478,12 @@ if (testModeFatalError) {
           }
           for (const dest of db.getBackupRepository().listDestinations({ enabledOnly: false })) {
             if (dest.kind === 'google_drive') {
-              throw new Error(
-                'TEST MODE refuses catalog containing a real Google Drive backup destination.'
-              )
+              if (!isSimulatedGoogleDriveFolderId(dest.targetPath)) {
+                throw new Error(
+                  'TEST MODE refuses catalog containing a real Google Drive backup destination.'
+                )
+              }
+              continue
             }
             if (dest.targetPath) {
               testModeConfig.assertPathAllowed(dest.targetPath, 'persisted backup destination')
@@ -460,7 +506,27 @@ if (testModeFatalError) {
       })
       catalog = openedCatalog
 
-      coordinator = new ScanJobCoordinator({ catalog })
+      coordinator = new ScanJobCoordinator({
+        catalog,
+        getExcludedPaths: () =>
+          resolveAppInternalExcludedPaths({
+            userDataDir: app.getPath('userData'),
+            appPath: app.getAppPath(),
+            execPath: process.execPath,
+            resourcesPath: process.resourcesPath,
+            testModeConfig,
+            activeVaultPath:
+              catalog && !catalog.isClosed() ? (catalog.getActiveVault()?.vaultPath ?? null) : null,
+            backupDestinations:
+              catalog && !catalog.isClosed()
+                ? catalog
+                    .getBackupRepository()
+                    .listDestinations({ enabledOnly: false })
+                    .map((d) => d.targetPath)
+                    .filter((p): p is string => typeof p === 'string' && p.length > 0)
+                : []
+          })
+      })
       await coordinator.initialize()
       logStartup('coordinator.initialize completed')
 
@@ -492,6 +558,9 @@ if (testModeFatalError) {
             return true
           }
           if ((await documentGalleryPreviewCoordinator?.releaseIdleWorker()) ?? false) {
+            return true
+          }
+          if ((await peopleRecognitionCoordinator?.releaseIdleWorker()) ?? false) {
             return true
           }
           return false
@@ -674,6 +743,20 @@ if (testModeFatalError) {
       docSemanticCoordinator.initialize()
       logStartup('docSemanticCoordinator initialized')
 
+      const attachedDocScheduler = attachAutoDocumentProcessingScheduler({
+        scanCoordinator: coordinator,
+        extractionCoordinator: documentExtractionCoordinator,
+        ocrCoordinator: documentOcrCoordinator,
+        ocrModelManager,
+        semanticCoordinator: docSemanticCoordinator,
+        semanticModelManager: docSemanticModelManager,
+        isCatalogClosed: () => !catalog || catalog.isClosed(),
+        isDisabled: () => process.env.PV_DISABLE_AUTO_DOCUMENT_PROCESSING === '1',
+        log: logStartup
+      })
+      disposeAutoDocumentScheduler = attachedDocScheduler.dispose
+      logStartup('autoDocumentProcessingScheduler attached')
+
       docSearchCoordinator = new DocumentSearchCoordinator({
         catalog,
         modelManager: docSemanticModelManager,
@@ -725,10 +808,15 @@ if (testModeFatalError) {
       const recoveredExportJobs = exportCoordinator.initialize()
       logStartup(`exportCoordinator initialized (recovered=${recoveredExportJobs})`)
 
-      const googleDriveAuth = new GoogleDriveAuthService({
-        tokenFilePath: join(userDataDir, 'google-drive-auth.enc'),
-        safeStorage
-      })
+      const simulatedGoogleDrive = testModeConfig.enabled
+        ? new SimulatedGoogleDriveService({ testModeConfig })
+        : undefined
+      const googleDriveAuth = testModeConfig.enabled
+        ? undefined
+        : new GoogleDriveAuthService({
+            tokenFilePath: join(userDataDir, 'google-drive-auth.enc'),
+            safeStorage
+          })
 
       backupCoordinator = new BackupCoordinator({
         catalog,
@@ -737,10 +825,21 @@ if (testModeFatalError) {
         vaultImportCoordinator: vaultCoordinator,
         appPath: app.getAppPath(),
         isPackaged: app.isPackaged,
-        googleDrive: {
-          getAccessToken: () => googleDriveAuth.getAccessToken(),
-          isAvailable: () => googleDriveAuth.getStatus().status === 'connected'
-        }
+        googleDrive: simulatedGoogleDrive
+          ? {
+              getAccessToken: () => simulatedGoogleDrive.getAccessToken(),
+              fetchFn: simulatedGoogleDrive.createFetch(),
+              apiBaseUrl: SIMULATED_DRIVE_API_BASE_URL,
+              uploadBaseUrl: SIMULATED_DRIVE_UPLOAD_BASE_URL,
+              retryDelaysMs: [0],
+              isAvailable: () => simulatedGoogleDrive.getStatus().status === 'connected'
+            }
+          : googleDriveAuth
+            ? {
+                getAccessToken: () => googleDriveAuth.getAccessToken(),
+                isAvailable: () => googleDriveAuth.getStatus().status === 'connected'
+              }
+            : undefined
       })
       const backupInit = backupCoordinator.initialize()
       logStartup(
@@ -777,6 +876,65 @@ if (testModeFatalError) {
       })
       videoMediaReconciler.initialize()
       logStartup('videoPlaybackCoordinator & videoMediaReconciler initialized')
+
+      portraitCropService = new PortraitCropService({
+        cacheDir: join(userDataDir, 'people-portraits'),
+        catalog,
+        assertPathAllowed: testModeConfig.enabled
+          ? (targetPath, purpose) => testModeConfig.assertPathAllowed(targetPath, purpose)
+          : undefined
+      })
+      logStartup('portraitCropService initialized')
+
+      const peopleModelsDir = join(userDataDir, 'people-models')
+      const customPeopleModelUrl =
+        allowLoopbackForTests && process.env.PV_PEOPLE_MODEL_BASE_URL
+          ? process.env.PV_PEOPLE_MODEL_BASE_URL
+          : undefined
+      const peopleAllowedHosts = allowLoopbackForTests
+        ? [...PEOPLE_APPROVED_DOWNLOAD_HOSTS, '127.0.0.1', 'localhost']
+        : PEOPLE_APPROVED_DOWNLOAD_HOSTS
+
+      peopleModelManager = new PeopleModelManager({
+        modelsRootDir: peopleModelsDir,
+        settingsPath: join(userDataDir, 'people-settings.json'),
+        autoDetectDirs: [join(userDataDir, 'models', 'people')],
+        baseDownloadUrl: customPeopleModelUrl,
+        allowedHosts: peopleAllowedHosts,
+        allowLoopbackHttpForTests: allowLoopbackForTests,
+        assertPathAllowed: testModeConfig.enabled
+          ? (targetPath, purpose) => testModeConfig.assertPathAllowed(targetPath, purpose)
+          : undefined
+      })
+      await peopleModelManager.initialize()
+      logStartup('peopleModelManager initialized')
+
+      peopleRecognitionCoordinator = new PeopleRecognitionCoordinator({
+        catalog,
+        modelManager: peopleModelManager,
+        workerBudget: appWorkerBudget,
+        tryReleaseExternalIdleWorker: () => tryReleaseExternalIdleWorker(),
+        assertPathAllowed: testModeConfig.enabled
+          ? (targetPath, purpose) => testModeConfig.assertPathAllowed(targetPath, purpose)
+          : undefined,
+        shouldYield: () =>
+          Boolean(thumbnailCoordinator?.hasInteractiveWorkPending()) ||
+          Boolean(semanticSearchCoordinator?.hasActiveSearch()),
+        log: logStartup
+      })
+      peopleRecognitionCoordinator.initialize()
+
+      disposeScanPeopleAuto = coordinator.onProgress((progress) => {
+        if (progress.status === 'completed' && process.env.PV_DISABLE_AUTO_PEOPLE_INDEX !== '1') {
+          void peopleRecognitionCoordinator?.triggerAutoIncrementalIfOptedIn()
+        }
+      })
+      disposeImportPeopleAuto = vaultCoordinator.onProgress((progress) => {
+        if (progress.status === 'completed' && process.env.PV_DISABLE_AUTO_PEOPLE_INDEX !== '1') {
+          void peopleRecognitionCoordinator?.triggerAutoIncrementalIfOptedIn()
+        }
+      })
+      logStartup('peopleRecognitionCoordinator initialized')
       updateCoordinator = new UpdateCoordinator({
         adapter: createElectronUpdaterAdapter(),
         currentVersion: app.getVersion(),
@@ -796,6 +954,9 @@ if (testModeFatalError) {
           location
         }),
         catalog,
+        portraitCropService,
+        peopleModelManager,
+        peopleRecognitionCoordinator,
         coordinator,
         vaultCoordinator,
         thumbnailCoordinator,
@@ -819,6 +980,7 @@ if (testModeFatalError) {
         backupCoordinator,
         videoPlaybackCoordinator,
         googleDriveAuth,
+        simulatedGoogleDrive,
         updateCoordinator,
         userDataDir,
         testModeConfig,

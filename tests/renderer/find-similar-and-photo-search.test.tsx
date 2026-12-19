@@ -203,9 +203,9 @@ describe('Find similar & Search with a photo UX flows', () => {
       render(<App />)
     })
 
-    // Pick a photo from this computer
+    // Pick a photo from this computer (via Home search bar)
     await act(async () => {
-      fireEvent.click(screen.getByTestId('search-with-photo-btn'))
+      fireEvent.click(screen.getByTestId('home-search-with-photo-btn'))
     })
     await act(async () => {
       fireEvent.click(screen.getByTestId('search-with-photo-computer-btn'))
@@ -271,7 +271,7 @@ describe('Find similar & Search with a photo UX flows', () => {
       render(<App />)
     })
     await act(async () => {
-      fireEvent.click(screen.getByTestId('search-with-photo-btn'))
+      fireEvent.click(screen.getByTestId('home-search-with-photo-btn'))
     })
     await act(async () => {
       fireEvent.click(screen.getByTestId('search-with-photo-computer-btn'))
@@ -314,7 +314,7 @@ describe('Find similar & Search with a photo UX flows', () => {
       render(<App />)
     })
     await act(async () => {
-      fireEvent.click(screen.getByTestId('search-with-photo-btn'))
+      fireEvent.click(screen.getByTestId('home-search-with-photo-btn'))
     })
     await act(async () => {
       fireEvent.click(screen.getByTestId('search-with-photo-computer-btn'))

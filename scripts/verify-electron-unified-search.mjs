@@ -364,6 +364,7 @@ function launchElectron(userDataDir, port, extraEnv = {}) {
     PV_TEST_DOC_MODEL_IMPORT_DIR: cachedBgeModelDir,
     PV_TEST_OCR_MODEL_IMPORT_DIR: cachedOcrModelDir,
     PV_DISABLE_AUTO_SEMANTIC_INDEX: '1',
+    PV_DISABLE_AUTO_DOCUMENT_PROCESSING: '1',
     ...extraEnv
   }
 
@@ -789,11 +790,27 @@ async function main() {
       throw new Error('Doc semantic indexing timed out');
     })()`)
 
-    // Navigate to All Items while CLIP is STILL missing -> verify partial availability + filename photo match + 0 auto-downloads
+    // Navigate to All Items (Home -> Continue to library if needed -> App menu -> Browse all files) while CLIP is STILL missing -> verify partial availability + filename photo match + 0 auto-downloads
     await cdp.evaluate(`(() => {
-      const btn = Array.from(document.querySelectorAll('.nav-item')).find((b) => b.textContent?.includes('All Items'));
-      btn?.click();
+      document.querySelector('[data-testid="onboarding-explore-first-btn"]')?.click();
+      const homeBtn = document.querySelector('[data-testid="nav-home"]') || Array.from(document.querySelectorAll('.nav-item')).find((b) => b.textContent?.includes('Home'));
+      homeBtn?.click();
+      document.querySelector('[data-testid="scan-continue-to-library-btn"]')?.click();
     })()`)
+    await waitForCondition(
+      cdp.evaluate,
+      `Boolean((() => { document.querySelector('[data-testid="scan-continue-to-library-btn"]')?.click(); return document.querySelector('[data-testid="app-menu-btn"]'); })())`,
+      'App menu button before first search'
+    )
+    await cdp.evaluate(`(() => {
+      document.querySelector('[data-testid="app-menu-btn"]')?.click();
+    })()`)
+    await waitForCondition(
+      cdp.evaluate,
+      `Boolean(document.querySelector('[data-testid="menu-browse-all-files"]'))`,
+      'Browse all files menu item'
+    )
+    await cdp.evaluate(`document.querySelector('[data-testid="menu-browse-all-files"]')?.click()`)
     await waitForCondition(
       cdp.evaluate,
       `Boolean(document.querySelector('header input[type="search"]:not(:disabled)'))`,
@@ -884,12 +901,36 @@ async function main() {
         if (p?.status === 'completed') break;
         await new Promise((r) => setTimeout(r, 100));
       }
-      const btn = Array.from(document.querySelectorAll('.nav-item')).find((b) => b.textContent?.includes('All Items'));
-      btn?.click();
+      const homeBtn = document.querySelector('[data-testid="nav-home"]') || Array.from(document.querySelectorAll('.nav-item')).find((b) => b.textContent?.includes('Home'));
+      homeBtn?.click();
+      const latestScan = await window.api.getLatestScanJob();
+      if (latestScan?.job?.id && latestScan.job.status === 'completed' && typeof window.api.dismissScanJob === 'function') {
+        await window.api.dismissScanJob({ jobId: latestScan.job.id });
+      }
+      document.querySelector('[data-testid="unified-search-clear-btn"]')?.click();
+      for (let i = 0; i < 60; i++) {
+        document.querySelector('[data-testid="scan-continue-to-library-btn"]')?.click();
+        const searchOpen = Boolean(document.querySelector('[data-testid="unified-search-panel"]'));
+        const completionOpen = Boolean(document.querySelector('[data-testid="scan-continue-to-library-btn"]'));
+        if (!searchOpen && !completionOpen) {
+          const browseItem = document.querySelector('[data-testid="menu-browse-all-files"]');
+          if (browseItem) {
+            browseItem.click();
+            break;
+          }
+          const menuBtn = document.querySelector('[data-testid="app-menu-btn"]');
+          if (menuBtn && menuBtn.getAttribute('aria-expanded') !== 'true') {
+            menuBtn.click();
+          }
+        } else if (searchOpen) {
+          document.querySelector('[data-testid="unified-search-clear-btn"]')?.click();
+        }
+        await new Promise((r) => setTimeout(r, 120));
+      }
     })()`)
     await waitForCondition(
       cdp.evaluate,
-      `Boolean(document.querySelector('header input[type="search"]:not(:disabled)'))`,
+      `Boolean(document.querySelector('[data-testid="all-items-library-view"]')) && Boolean(document.querySelector('header input[type="search"]:not(:disabled)'))`,
       'All Items ready after indexing'
     )
     const initialCatalogFacts = await cdp.evaluate(`(async () => {
@@ -1472,15 +1513,15 @@ async function main() {
     }
     writeFileSync(join(barrierDir, 'barriers.json'), '{}', 'utf8')
     await cdp.evaluate(`(() => {
-      const btn = Array.from(document.querySelectorAll('.nav-item')).find((b) => b.textContent?.includes('All Items'));
-      btn?.click();
+      const homeBtn = document.querySelector('[data-testid="nav-home"]') || Array.from(document.querySelectorAll('.nav-item')).find((b) => b.textContent?.includes('Home'));
+      homeBtn?.click();
     })()`)
     await waitForCondition(
       cdp.evaluate,
       `Boolean(document.querySelector('header input[type="search"]:not(:disabled)'))`,
       'Return to All Items'
     )
-    // Verify returning to All Items after nav-away cancellation shows cancelled state, Clear works, and remounted search works
+    // Verify returning after nav-away cancellation shows cancelled state, Clear returns to Home, then Browse all files opens All Items
     const navBackState = await cdp.evaluate(`(() => ({
       hasPanel: Boolean(document.querySelector('[data-testid="unified-search-panel"]')),
       text: document.querySelector('[data-testid="unified-search-panel"]')?.textContent ?? ''
@@ -1500,10 +1541,22 @@ async function main() {
       )
       await waitForCondition(
         cdp.evaluate,
-        `!document.querySelector('[data-testid="unified-search-panel"]') && (Boolean(document.querySelector('[data-testid="all-items-library-view"]')) || Boolean(document.querySelector('[data-testid="scan-completion-card"]')))`,
-        'Clear after returning from Photos tab'
+        `!document.querySelector('[data-testid="unified-search-panel"]') && Boolean(document.querySelector('[data-testid="app-menu-btn"]'))`,
+        'Clear returns to Home after returning from Photos tab'
       )
     }
+    await cdp.evaluate(`document.querySelector('[data-testid="app-menu-btn"]')?.click()`)
+    await waitForCondition(
+      cdp.evaluate,
+      `Boolean(document.querySelector('[data-testid="menu-browse-all-files"]'))`,
+      'Browse all files menu item after Clear'
+    )
+    await cdp.evaluate(`document.querySelector('[data-testid="menu-browse-all-files"]')?.click()`)
+    await waitForCondition(
+      cdp.evaluate,
+      `Boolean(document.querySelector('[data-testid="all-items-library-view"]')) && Boolean(document.querySelector('header input[type="search"]:not(:disabled)'))`,
+      'All Items ready after Clear and Browse all files'
+    )
     await submitHeaderQuery(cdp.evaluate, 'bicycle')
     await waitForCondition(
       cdp.evaluate,
@@ -1742,7 +1795,19 @@ async function main() {
 
     await waitForCondition(
       cdp2.evaluate,
-      `Boolean(window.api && document.querySelector('header input[type="search"]:not(:disabled)'))`,
+      `Boolean(window.api && document.querySelector('[data-testid="app-menu-btn"]'))`,
+      'App menu button after restart'
+    )
+    await cdp2.evaluate(`document.querySelector('[data-testid="app-menu-btn"]')?.click()`)
+    await waitForCondition(
+      cdp2.evaluate,
+      `Boolean(document.querySelector('[data-testid="menu-browse-all-files"]'))`,
+      'Browse all files menu item after restart'
+    )
+    await cdp2.evaluate(`document.querySelector('[data-testid="menu-browse-all-files"]')?.click()`)
+    await waitForCondition(
+      cdp2.evaluate,
+      `Boolean(document.querySelector('header input[type="search"]:not(:disabled)'))`,
       'enabled header search after restart'
     )
     const persisted = await cdp2.evaluate(`(async () => {

@@ -86,7 +86,7 @@ describe('Photos Review Persistence Propagation & Bounded UI (Findings 1 & 2)', 
 
     // Wait for photo to load and select it
     await waitFor(() => {
-      expect(screen.getByRole('heading', { name: /Photographs/i })).toBeInTheDocument()
+      expect(screen.getByRole('heading', { name: /^Photos$/i })).toBeInTheDocument()
     })
 
     const card = screen.getByRole('button', { name: /Details for photo1\.jpg/i })
@@ -166,7 +166,7 @@ describe('Photos Review Persistence Propagation & Bounded UI (Findings 1 & 2)', 
     })
 
     // Navigate to Next page (Page 2: 51 to 100)
-    const nextBtn = screen.getByRole('button', { name: /Next collections page/i })
+    const nextBtn = screen.getByRole('button', { name: /Next albums page/i })
     fireEvent.click(nextBtn)
 
     await waitFor(() => {
@@ -177,7 +177,7 @@ describe('Photos Review Persistence Propagation & Bounded UI (Findings 1 & 2)', 
     })
 
     // Navigate back to Previous page (Page 1: 1 to 50)
-    const prevBtn = screen.getByRole('button', { name: /Previous collections page/i })
+    const prevBtn = screen.getByRole('button', { name: /Previous albums page/i })
     fireEvent.click(prevBtn)
 
     await waitFor(() => {

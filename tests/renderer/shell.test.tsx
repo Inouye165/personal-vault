@@ -119,9 +119,21 @@ const mount = async () => {
   })
 }
 
-const emptyHeading = () => screen.queryByRole('heading', { name: /add folders to your library/i })
+const emptyHeading = () =>
+  screen.queryByRole('heading', { name: /welcome to personal vault|add folders to your library/i })
 
 beforeEach(() => {
+  window.localStorage.clear()
+  window.localStorage.setItem(
+    'pv.consumer.features.v1',
+    JSON.stringify({
+      onboardingStatus: 'skipped',
+      photoSearchEnabled: false,
+      peoplePetsEnabled: false,
+      documentSearchEnabled: false,
+      scannedOcrEnabled: false
+    })
+  )
   window.api = healthyApi()
 })
 
@@ -130,16 +142,26 @@ afterEach(() => {
 })
 
 describe('shell: confirmed empty state', () => {
-  it('shows the product name, the four views and an honest empty state', async () => {
+  it('shows the product name, the new primary views + Settings, and an honest empty state', async () => {
     await mount()
     expect(screen.getByRole('heading', { name: 'Personal Vault', level: 1 })).toBeInTheDocument()
-    for (const name of ['All Items', 'Photos', 'Documents', 'Backup & Restore']) {
+    for (const name of [
+      'Home',
+      'Photos',
+      'People & Pets',
+      'Documents',
+      'Favorites',
+      'Albums',
+      'Settings'
+    ]) {
       expect(screen.getByRole('button', { name })).toBeInTheDocument()
     }
+    expect(screen.queryByRole('button', { name: 'All Items' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Backup & Restore' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Duplicate files' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Similar photos' })).not.toBeInTheDocument()
     expect(emptyHeading()).toBeInTheDocument()
-    expect(screen.getByText(/leaves your original files as they are/i)).toBeInTheDocument()
+    expect(screen.getByText(/original files stay unchanged/i)).toBeInTheDocument()
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
     expect(screen.queryByRole('status')).not.toBeInTheDocument()
   })
@@ -151,11 +173,9 @@ describe('shell: confirmed empty state', () => {
     expect(screen.queryByText(/\b\d[\d,]*\s+(items|photos|documents)\b/i)).not.toBeInTheDocument()
   })
 
-  it('disables search and explains why', async () => {
+  it('hides the empty global search box until a folder has been connected', async () => {
     await mount()
-    const search = screen.getByRole('searchbox', { name: /search/i })
-    expect(search).toBeDisabled()
-    expect(search).toHaveAccessibleDescription(/unavailable until a source/i)
+    expect(screen.queryByRole('searchbox', { name: /search/i })).not.toBeInTheDocument()
   })
 
   it('switches views, names the current view, and tells the main process', async () => {
@@ -165,7 +185,7 @@ describe('shell: confirmed empty state', () => {
       fireEvent.click(photos)
     })
     expect(photos).toHaveAttribute('aria-current', 'page')
-    expect(screen.getByRole('button', { name: 'All Items' })).not.toHaveAttribute('aria-current')
+    expect(screen.getByRole('button', { name: 'Home' })).not.toHaveAttribute('aria-current')
     expect(emptyHeading()).toBeInTheDocument()
     expect(window.api.setTab).toHaveBeenCalledWith('photos')
   })

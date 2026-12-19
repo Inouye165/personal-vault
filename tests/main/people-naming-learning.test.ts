@@ -1,0 +1,354 @@
+// @vitest-environment node
+import { createHash } from 'node:crypto'
+import { mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { CatalogDatabase } from '../../src/main/services/catalog/database'
+import { recalculateMatchesAndClusters } from '../../src/main/services/people/clustering'
+
+function makeBasisVector(
+  index: number,
+  dim: number,
+  bleedIndex?: number,
+  bleedWeight = 0
+): Float32Array {
+  const vec = new Float32Array(dim)
+  vec[index] = 1
+  if (bleedIndex !== undefined && bleedWeight > 0) {
+    vec[bleedIndex] = bleedWeight
+  }
+  let sumSq = 0
+  for (let i = 0; i < dim; i++) sumSq += vec[i]! * vec[i]!
+  const norm = Math.sqrt(sumSq) || 1
+  for (let i = 0; i < dim; i++) vec[i] = vec[i]! / norm
+  return vec
+}
+
+let tmpRoot = ''
+let photosDir = ''
+let dbPath = ''
+let catalog: CatalogDatabase
+let seq = 0
+
+function seedObservation(params: {
+  fileName: string
+  subjectKind: 'human_face' | 'pet'
+  species: string
+  vector: Float32Array
+  qualityScore: number
+  confidence: number
+  captureCalendarDate?: string | null
+}): { obsId: string; fileLocationId: number } {
+  seq++
+  const filePath = join(photosDir, params.fileName)
+  const content = Buffer.from(`fixture-photo-${seq}-${params.fileName}`)
+  writeFileSync(filePath, content)
+  const st = statSync(filePath)
+  const sha = createHash('sha256').update(content).digest('hex')
+  const now = Date.now()
+
+  catalog.persistDiscoveryBatch(photosDir, [
+    {
+      originalPath: filePath,
+      fileName: params.fileName,
+      extension: '.jpg',
+      category: 'photo',
+      byteSize: content.length,
+      birthtimeMs: st.birthtimeMs,
+      mtimeMs: st.mtimeMs,
+      discoveredAtMs: now
+    }
+  ])
+  catalog.recordHashObservation({
+    originalPath: filePath,
+    sha256: sha,
+    observedByteSize: content.length,
+    observedMtimeMs: st.mtimeMs,
+    hashedAtMs: now
+  })
+
+  const rawDb = new DatabaseSync(dbPath)
+  let locId: number
+  let discId: number
+  try {
+    const locRow = rawDb
+      .prepare('SELECT id FROM file_locations WHERE original_path = ?;')
+      .get(filePath) as { id: number }
+    const discRow = rawDb
+      .prepare('SELECT id FROM discovery_observations WHERE file_location_id = ? LIMIT 1;')
+      .get(locRow.id) as { id: number }
+    locId = Number(locRow.id)
+    discId = Number(discRow.id)
+
+    if (params.captureCalendarDate) {
+      rawDb
+        .prepare(
+          `INSERT INTO photo_technical_metadata (
+             file_location_id, discovery_observation_id, parser_recipe_version,
+             extraction_status, content_sha256, content_revision, recorded_extension,
+             capture_calendar_date, created_at_ms, is_current
+           ) VALUES (?, ?, 'v1', 'extracted', ?, ?, '.jpg', ?, ?, 1);`
+        )
+        .run(locId, discId, sha, `rev-${seq}`, params.captureCalendarDate, now)
+    }
+  } finally {
+    rawDb.close()
+  }
+
+  const repo = catalog.getPeopleRepository()
+  const modelId = params.subjectKind === 'human_face' ? 'insightface-arcface' : 'dinov2-small'
+  const ids = repo.saveAutoObservationsForPhoto({
+    fileLocationId: locId,
+    discoveryObservationId: discId,
+    contentSha256: sha,
+    contentRevision: `rev-${seq}`,
+    humanModelVersion: params.subjectKind === 'human_face' ? '1' : null,
+    petModelVersion: params.subjectKind === 'pet' ? '1' : null,
+    status: 'analyzed',
+    observations: [
+      {
+        fileLocationId: locId,
+        discoveryObservationId: discId,
+        contentSha256: sha,
+        contentRevision: `rev-${seq}`,
+        subjectKind: params.subjectKind,
+        species: params.species,
+        bbox: { x: 0.2, y: 0.2, w: 0.4, h: 0.4 },
+        detectorModelId: 'yolo-test',
+        detectorVersion: '1',
+        detectionConfidence: params.confidence,
+        qualityScore: params.qualityScore,
+        embedding: {
+          modelId,
+          modelCommit: 'test-commit',
+          modelManifestSha256: 'a'.repeat(64),
+          preprocessingVersion: '1',
+          vector: params.vector
+        }
+      }
+    ]
+  })
+  return { obsId: ids[0]!, fileLocationId: locId }
+}
+
+beforeEach(() => {
+  tmpRoot = mkdtempSync(join(tmpdir(), 'pv-people-learn-'))
+  photosDir = join(tmpRoot, 'photos')
+  mkdirSync(photosDir, { recursive: true })
+  dbPath = join(tmpRoot, 'catalog.db')
+  catalog = CatalogDatabase.open({ catalogPath: dbPath })
+  seq = 0
+})
+
+afterEach(() => {
+  if (!catalog.isClosed()) {
+    catalog.close()
+  }
+  rmSync(tmpRoot, { recursive: true, force: true })
+})
+
+describe('People & Pets naming -> safe single-anchor recognition learning', () => {
+  it('names unnamed dog group Dobby, persists across DB reopen, recognizes unseen Dobby, and rejects lookalike contamination', () => {
+    const dobby1 = seedObservation({
+      fileName: 'dobby_1.jpg',
+      subjectKind: 'pet',
+      species: 'dog',
+      vector: makeBasisVector(10, 128),
+      qualityScore: 0.95,
+      confidence: 0.97
+    })
+    const dobby2 = seedObservation({
+      fileName: 'dobby_2.jpg',
+      subjectKind: 'pet',
+      species: 'dog',
+      vector: makeBasisVector(10, 128, 11, 0.2),
+      qualityScore: 0.85,
+      confidence: 0.91
+    })
+
+    const repo1 = catalog.getPeopleRepository()
+    recalculateMatchesAndClusters(repo1, { subjectKind: 'pet' })
+
+    const unnamedPets = repo1.listIdentities({ filter: 'pets' }).items
+    expect(unnamedPets).toHaveLength(1)
+    expect(unnamedPets[0]!.isNamed).toBe(false)
+    expect(unnamedPets[0]!.photoCount).toBe(2)
+    expect(unnamedPets[0]!.confirmedCount).toBe(0)
+
+    const dobbyId = unnamedPets[0]!.id
+    const named = repo1.updateIdentity({ identityId: dobbyId, displayName: 'Dobby' })
+    expect(named.isNamed).toBe(true)
+    expect(named.displayName).toBe('Dobby')
+    // Only ONE safe representative anchor is promoted (dobby_1.jpg); dobby_2.jpg stays auto_matched
+    expect(named.confirmedCount).toBe(1)
+    expect(repo1.getObservationById(dobby1.obsId)!.assignmentState).toBe('confirmed')
+    expect(repo1.getObservationById(dobby2.obsId)!.assignmentState).toBe('auto_matched')
+    expect(repo1.getConfirmedReferenceVectors({ subjectKind: 'pet' })).toHaveLength(1)
+
+    // Close and reopen the catalog database to simulate app restart
+    catalog.close()
+    catalog = CatalogDatabase.open({ catalogPath: dbPath })
+    const repo2 = catalog.getPeopleRepository()
+
+    // Add unseen photo of Dobby + a distinct lookalike dog photo
+    const dobbyNew = seedObservation({
+      fileName: 'dobby_unseen.jpg',
+      subjectKind: 'pet',
+      species: 'dog',
+      vector: makeBasisVector(10, 128, 12, 0.08),
+      qualityScore: 0.9,
+      confidence: 0.94
+    })
+    const lookalikeDog = seedObservation({
+      fileName: 'lookalike_dog.jpg',
+      subjectKind: 'pet',
+      species: 'dog',
+      vector: makeBasisVector(42, 128),
+      qualityScore: 0.92,
+      confidence: 0.95
+    })
+
+    recalculateMatchesAndClusters(repo2, { subjectKind: 'pet' })
+
+    const newObs = repo2.getObservationById(dobbyNew.obsId)!
+    const lookalikeObs = repo2.getObservationById(lookalikeDog.obsId)!
+    expect(newObs.identityId === dobbyId || newObs.suggestedIdentityId === dobbyId).toBe(true)
+    expect(lookalikeObs.identityId).not.toBe(dobbyId)
+    expect(lookalikeObs.suggestedIdentityId).not.toBe(dobbyId)
+  })
+
+  it('names unnamed human group, learns after restart, and reverts cleanly on undo', () => {
+    const maya1 = seedObservation({
+      fileName: 'maya_1.jpg',
+      subjectKind: 'human_face',
+      species: 'human',
+      vector: makeBasisVector(20, 128),
+      qualityScore: 0.94,
+      confidence: 0.98
+    })
+    const maya2 = seedObservation({
+      fileName: 'maya_2.jpg',
+      subjectKind: 'human_face',
+      species: 'human',
+      vector: makeBasisVector(20, 128, 21, 0.15),
+      qualityScore: 0.84,
+      confidence: 0.92
+    })
+
+    const repo = catalog.getPeopleRepository()
+    recalculateMatchesAndClusters(repo, { subjectKind: 'human_face' })
+
+    const unnamed = repo.listIdentities({ filter: 'people' }).items[0]!
+    const mayaId = unnamed.id
+    const named = repo.updateIdentity({ identityId: mayaId, displayName: 'Maya' })
+    expect(named.confirmedCount).toBe(1)
+    expect(repo.getObservationById(maya1.obsId)!.assignmentState).toBe('confirmed')
+    expect(repo.getObservationById(maya2.obsId)!.assignmentState).toBe('auto_matched')
+
+    // Undo naming cleanly reverts the single seeded reference
+    const undone = repo.undoLastAction()
+    expect(undone.undone).toBe(true)
+    const afterUndo = repo.getIdentityDetail(mayaId)!
+    expect(afterUndo.isNamed).toBe(false)
+    expect(afterUndo.confirmedCount).toBe(0)
+    expect(repo.getObservationById(maya1.obsId)!.assignmentState).toBe('auto_matched')
+
+    // Name again, reopen DB, add unseen Maya + different person
+    repo.updateIdentity({ identityId: mayaId, displayName: 'Maya' })
+    catalog.close()
+    catalog = CatalogDatabase.open({ catalogPath: dbPath })
+    const repo2 = catalog.getPeopleRepository()
+
+    const mayaNew = seedObservation({
+      fileName: 'maya_unseen.jpg',
+      subjectKind: 'human_face',
+      species: 'human',
+      vector: makeBasisVector(20, 128, 22, 0.05),
+      qualityScore: 0.91,
+      confidence: 0.95
+    })
+    const stranger = seedObservation({
+      fileName: 'stranger.jpg',
+      subjectKind: 'human_face',
+      species: 'human',
+      vector: makeBasisVector(60, 128),
+      qualityScore: 0.93,
+      confidence: 0.96
+    })
+
+    recalculateMatchesAndClusters(repo2, { subjectKind: 'human_face' })
+    const mayaNewObs = repo2.getObservationById(mayaNew.obsId)!
+    const strangerObs = repo2.getObservationById(stranger.obsId)!
+    expect(mayaNewObs.identityId === mayaId || mayaNewObs.suggestedIdentityId === mayaId).toBe(true)
+    expect(strangerObs.identityId).not.toBe(mayaId)
+  })
+
+  it('flags reliably-dated auto_matched observations on birthday change while preserving confirmed and undated photos', () => {
+    const confirmedObs = seedObservation({
+      fileName: 'child_confirmed.jpg',
+      subjectKind: 'human_face',
+      species: 'human',
+      vector: makeBasisVector(3, 128),
+      qualityScore: 0.96,
+      confidence: 0.98,
+      captureCalendarDate: '2018-01-10'
+    })
+    const autoPreBirth = seedObservation({
+      fileName: 'child_auto_prebirth.jpg',
+      subjectKind: 'human_face',
+      species: 'human',
+      vector: makeBasisVector(3, 128, 4, 0.05),
+      qualityScore: 0.85,
+      confidence: 0.9,
+      captureCalendarDate: '2017-05-01'
+    })
+    const autoUndated = seedObservation({
+      fileName: 'child_auto_undated.jpg',
+      subjectKind: 'human_face',
+      species: 'human',
+      vector: makeBasisVector(3, 128, 5, 0.05),
+      qualityScore: 0.82,
+      confidence: 0.88,
+      captureCalendarDate: null
+    })
+
+    const repo = catalog.getPeopleRepository()
+    recalculateMatchesAndClusters(repo, { subjectKind: 'human_face' })
+    const group = repo.listIdentities({ filter: 'people' }).items[0]!
+    repo.updateIdentity({
+      identityId: group.id,
+      displayName: 'Sam',
+      seedReferenceObservationId: confirmedObs.obsId
+    })
+
+    expect(repo.getObservationById(confirmedObs.obsId)!.assignmentState).toBe('confirmed')
+    expect(repo.getObservationById(autoPreBirth.obsId)!.assignmentState).toBe('auto_matched')
+    expect(repo.getObservationById(autoUndated.obsId)!.assignmentState).toBe('auto_matched')
+
+    // Record Sam's birthday as 2020-06-15 (after both 2017 and 2018 photos!)
+    repo.updateIdentity({
+      identityId: group.id,
+      birthday: { precision: 'exact', isoDate: '2020-06-15' }
+    })
+    recalculateMatchesAndClusters(repo, { subjectKind: 'human_face' })
+
+    // Explicit user confirmation stays untouched
+    const confAfter = repo.getObservationById(confirmedObs.obsId)!
+    expect(confAfter.assignmentState).toBe('confirmed')
+    expect(confAfter.identityId).toBe(group.id)
+
+    // Reliably-dated pre-birth auto_matched photo is moved to needs_review with a clear reason
+    const preAfter = repo.getObservationById(autoPreBirth.obsId)!
+    expect(preAfter.assignmentState).toBe('needs_review')
+    expect(preAfter.identityId).toBeNull()
+    expect(preAfter.suggestedIdentityId).toBe(group.id)
+    expect(preAfter.suggestionReason).toMatch(/earlier than the recorded birthday/i)
+
+    // Undated photo stays safely attached (no false conflict)
+    const undatedAfter = repo.getObservationById(autoUndated.obsId)!
+    expect(undatedAfter.assignmentState).toBe('auto_matched')
+    expect(undatedAfter.identityId).toBe(group.id)
+  })
+})

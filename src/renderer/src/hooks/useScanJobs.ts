@@ -137,6 +137,32 @@ export function useScanJobs() {
     await runScanRoots(selectedRoots, searchOptions)
   }, [runScanRoots, selectedRoots, searchOptions])
 
+  const startOnboardingScan = useCallback(async (): Promise<boolean> => {
+    if (selectedRoots.length === 0) return false
+    const api = window.api
+    if (!api) return false
+    setActionError(null)
+    try {
+      const res = await api.startScan({ roots: [...selectedRoots] })
+      if (res.success && res.job) {
+        const startedJob = res.job
+        const current = latestProgress.current
+        const progress =
+          current?.jobId === startedJob.jobId && current.updatedAtMs >= startedJob.updatedAtMs
+            ? current
+            : startedJob
+        applyProgress(progress)
+        setSelectedRoots((roots) => roots.filter((root) => !selectedRoots.includes(root)))
+        return true
+      }
+      if (res.error) setActionError(res.error)
+      return false
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err))
+      return false
+    }
+  }, [applyProgress, selectedRoots])
+
   const startScanForRoots = useCallback(
     async (roots: readonly string[]) => {
       if (roots.length > 0) {
@@ -210,6 +236,20 @@ export function useScanJobs() {
     }
   }, [])
 
+  const addExplicitRoot = useCallback((rootPath: string) => {
+    const trimmed = rootPath.trim()
+    if (!trimmed) return
+    setActionError(null)
+    setSelectedRoots((roots) => {
+      const exists = roots.some((r) => r.toLowerCase() === trimmed.toLowerCase())
+      return exists ? roots : [...roots, trimmed]
+    })
+  }, [])
+
+  const removeRoot = useCallback((rootPath: string) => {
+    setSelectedRoots((roots) => roots.filter((r) => r !== rootPath))
+  }, [])
+
   const clearRoots = useCallback(() => {
     setSelectedRoots([])
     setSearchOptions(RECOMMENDED_SEARCH)
@@ -249,11 +289,14 @@ export function useScanJobs() {
     actionError,
     selectRoots,
     startScan,
+    startOnboardingScan,
     startScanForRoots,
     pauseScan,
     resumeScan,
     cancelScan,
     dismissJob,
+    addExplicitRoot,
+    removeRoot,
     clearRoots,
     clearJob
   }

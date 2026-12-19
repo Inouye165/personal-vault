@@ -764,6 +764,7 @@ export async function recoverCatalogFromVaultManifests(
       currentVersionSelectionNote: 'inferred_from_manifest_evidence',
       omittedDataCategories: [
         'photo_annotations',
+        'photo_favorites',
         'collections',
         'collection_memberships',
         'similarity_decisions',

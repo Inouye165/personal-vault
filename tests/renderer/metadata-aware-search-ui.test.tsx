@@ -431,7 +431,9 @@ describe('Renderer Metadata-Aware Search, Clarifications & Provenance Separation
 
   it('runs "Yellowstone in 2025" without the visual model and shows editable place/date chips', async () => {
     render(<PhotosPanel />)
-    const input = await screen.findByPlaceholderText(/search photos by description, place, date/i)
+    const input = await screen.findByPlaceholderText(
+      /search photos by (?:description|filename), place, date/i
+    )
     fireEvent.change(input, { target: { value: 'Yellowstone in 2025' } })
     fireEvent.submit(input.closest('form')!)
 
@@ -468,7 +470,9 @@ describe('Renderer Metadata-Aware Search, Clarifications & Provenance Separation
 
   it('handles offline event definition, place disambiguation, visual-model-required fallback, and separated Photo Details sections', async () => {
     render(<PhotosPanel />)
-    const input = await screen.findByPlaceholderText(/search photos by description, place, date/i)
+    const input = await screen.findByPlaceholderText(
+      /search photos by (?:description|filename), place, date/i
+    )
 
     // 1. "My wedding week" -> prompt -> save -> re-search
     fireEvent.change(input, { target: { value: 'My wedding week' } })
@@ -560,7 +564,9 @@ describe('Renderer Metadata-Aware Search, Clarifications & Provenance Separation
       expect(screen.getByTestId('photo-search-download-progress')).toBeInTheDocument()
     )
 
-    const input = await screen.findByPlaceholderText(/search photos by description, place, date/i)
+    const input = await screen.findByPlaceholderText(
+      /search photos by (?:description|filename), place, date/i
+    )
     fireEvent.change(input, { target: { value: 'Yellowstone in 2025' } })
     fireEvent.submit(input.closest('form')!)
 

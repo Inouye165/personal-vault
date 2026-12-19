@@ -425,7 +425,15 @@ export class VideoPlaybackCoordinator {
     const baseHeaders: Record<string, string> = {
       'Content-Type': session.mimeType,
       'Accept-Ranges': 'bytes',
-      'Cache-Control': 'no-store'
+      'Cache-Control': 'no-store',
+      'Access-Control-Allow-Origin': '*',
+      'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
+      'Access-Control-Allow-Headers': 'Range',
+      'Access-Control-Expose-Headers': 'Content-Range, Content-Length, Accept-Ranges'
+    }
+
+    if (request.method === 'OPTIONS') {
+      return new Response(null, { status: 204, headers: baseHeaders })
     }
 
     if (request.method === 'HEAD') {

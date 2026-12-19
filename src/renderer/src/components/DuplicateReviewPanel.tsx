@@ -17,7 +17,7 @@ import type { DuplicateReviewFilter, ScanJobProgress } from '../../../shared/val
 
 export interface DuplicateReviewPanelProps {
   readonly initialTab?: 'exact' | 'similar'
-  readonly origin?: 'all' | 'photos'
+  readonly origin?: 'all' | 'photos' | 'settings'
   readonly onBack?: () => void
   readonly scanJob?: ScanJobProgress | null
   readonly onScanForDuplicates?: (roots: readonly string[]) => void
@@ -64,7 +64,13 @@ export function DuplicateReviewPanel({
   }
 
   const backLabel =
-    origin === 'all' ? 'Back to All Items' : origin === 'photos' ? 'Back to Photos' : 'Back'
+    origin === 'all'
+      ? 'Back to All Items'
+      : origin === 'photos'
+        ? 'Back to Photos'
+        : origin === 'settings'
+          ? 'Back to Settings'
+          : 'Back'
 
   const isScanActive = scanJob?.status === 'running' || scanJob?.status === 'paused'
   const needsScan =

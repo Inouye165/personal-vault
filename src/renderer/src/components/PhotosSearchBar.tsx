@@ -20,6 +20,7 @@ import {
   Calendar,
   Camera
 } from 'lucide-react'
+import { classifyFeatureError } from '../utils/feature-status'
 import type {
   InterpretedSearchFilters,
   SearchClarificationOption,
@@ -104,7 +105,7 @@ export interface PhotosSearchBarProps {
 }
 
 function formatMiB(bytes: number): string {
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`
+  return `${Math.round(bytes / (1024 * 1024))} MB`
 }
 
 export function PhotosSearchBar({
@@ -234,8 +235,16 @@ export function PhotosSearchBar({
           <input
             type="text"
             className="photos-search-input"
-            placeholder="Search photos by description, place, date, event, or camera..."
-            aria-label="Search photos by description, place, date, or camera"
+            placeholder={
+              isModelReady
+                ? 'Search photos by description, place, date, event, or camera...'
+                : 'Search photos by filename, place, date, or camera...'
+            }
+            aria-label={
+              isModelReady
+                ? 'Search photos by description, place, date, or camera'
+                : 'Search photos by filename, place, date, or camera'
+            }
             value={inputValue}
             maxLength={500}
             disabled={disabled || isSearching}
@@ -634,9 +643,9 @@ export function PhotosSearchBar({
           </div>
           <p className="search-onboarding-copy">
             Find photos by describing what&apos;s in them, such as &ldquo;sunset over ocean&rdquo;.
-            Place, date, event, and camera searches already work offline above. Turning on visual
-            search starts a one-time ~149 MiB download so visual ranking works privately on this
-            device.
+            Place, date, event, and camera searches already work above, even without internet.
+            Turning on photo search starts a one-time download of about 149 MB so everything works
+            privately on this computer.
           </p>
           {onEnablePhotoSearch && (
             <div className="search-onboarding-actions">
@@ -646,7 +655,7 @@ export function PhotosSearchBar({
                 data-testid="turn-on-photo-search-btn"
                 onClick={() => void onEnablePhotoSearch()}
               >
-                Download &amp; turn on (~149 MiB)
+                Download &amp; turn on (about 149 MB)
               </button>
             </div>
           )}
@@ -700,12 +709,13 @@ export function PhotosSearchBar({
         >
           <div className="search-onboarding-header">
             <AlertCircle size={16} className="notice-icon" aria-hidden="true" />
-            <strong>Couldn&apos;t turn on photo search</strong>
+            <strong>Photo search couldn&apos;t finish setting up</strong>
           </div>
           <p className="search-onboarding-copy">
             {isModelCorrupt
-              ? "The downloaded search files appear damaged and couldn't be verified. Try downloading again — your photos remain safe and browsable."
-              : "Photo search couldn't finish setting up right now. Check your connection and try again — your photos remain safe and browsable."}
+              ? classifyFeatureError('corrupt model integrity mismatch').userMessage
+              : classifyFeatureError(setupError).userMessage}{' '}
+            You can still browse your photos and search by filename, date, place, or camera.
           </p>
           {setupError && (
             <details className="search-error-details">

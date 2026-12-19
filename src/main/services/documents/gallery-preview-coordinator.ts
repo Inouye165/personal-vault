@@ -319,7 +319,7 @@ export class DocumentGalleryPreviewCoordinator {
       const w = this.worker
       this.worker = null
       this.detachWorkerListeners(w)
-      const term = w.terminate().catch(() => 0)
+      const term = this.retireWorkerGracefully(w)
       this.terminatingWorkers.add(term)
       void term.finally(() => this.terminatingWorkers.delete(term))
     }
@@ -338,7 +338,7 @@ export class DocumentGalleryPreviewCoordinator {
     const w = this.worker
     this.worker = null
     this.detachWorkerListeners(w)
-    const term = w.terminate().catch(() => 0)
+    const term = this.retireWorkerGracefully(w)
     this.terminatingWorkers.add(term)
     try {
       await term
@@ -768,6 +768,36 @@ export class DocumentGalleryPreviewCoordinator {
     worker.removeAllListeners('exit')
   }
 
+  private retireWorkerGracefully(worker: Worker): Promise<number> {
+    return new Promise((resolveExit) => {
+      let settled = false
+      const finish = (code: number): void => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        worker.off('exit', onExit)
+        resolveExit(code)
+      }
+      const onExit = (code: number): void => finish(code)
+      worker.once('exit', onExit)
+      const timer = setTimeout(() => {
+        worker
+          .terminate()
+          .then((code) => finish(code))
+          .catch(() => finish(0))
+      }, 500)
+      timer.unref?.()
+      try {
+        worker.postMessage({ id: 0, type: 'shutdown', bytes: new Uint8Array(0) })
+      } catch {
+        worker
+          .terminate()
+          .then((code) => finish(code))
+          .catch(() => finish(0))
+      }
+    })
+  }
+
   private clearIdleTimer(): void {
     if (this.idleTimer) {
       clearTimeout(this.idleTimer)
@@ -792,7 +822,7 @@ export class DocumentGalleryPreviewCoordinator {
       const w = this.worker
       this.worker = null
       this.detachWorkerListeners(w)
-      const term = w.terminate().catch(() => 0)
+      const term = this.retireWorkerGracefully(w)
       this.terminatingWorkers.add(term)
       void term.finally(() => this.terminatingWorkers.delete(term))
     }, this.idleWorkerTimeoutMs)

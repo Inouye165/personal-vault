@@ -62,6 +62,16 @@ describe('Appearance theme preference and menu', () => {
   })
 
   it('switches between Light and Dark via Appearance menu, persists across restarts, and supports Escape', async () => {
+    window.localStorage.setItem(
+      'pv.consumer.features.v1',
+      JSON.stringify({
+        onboardingStatus: 'skipped',
+        photoSearchEnabled: false,
+        peoplePetsEnabled: false,
+        documentSearchEnabled: false,
+        scannedOcrEnabled: false
+      })
+    )
     const view = await act(async () => render(<App />))
 
     const menuButton = screen.getByTestId('app-menu-btn')

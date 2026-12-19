@@ -39,6 +39,7 @@ export interface ScanJobCoordinatorOptions {
   readonly discoveryFsAdapter?: ReadOnlyFsAdapter
   readonly hashingFsAdapter?: ReadOnlyHashingFsAdapter
   readonly batchSize?: number
+  readonly getExcludedPaths?: () => readonly string[]
 }
 
 export type ScanJobProgressCallback = (progress: ScanJobProgress) => void

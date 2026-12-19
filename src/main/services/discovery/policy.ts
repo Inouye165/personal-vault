@@ -117,7 +117,9 @@ export const DEFAULT_SOFTWARE_CLUTTER_FILE_NAMES: readonly string[] = [
   'yarn.lock',
   'pnpm-lock.yaml',
   'cargo.lock',
-  'poetry.lock'
+  'poetry.lock',
+  'license.electron.txt',
+  'third_party_notices.md'
 ]
 
 export interface DiscoveryPolicyConfig {

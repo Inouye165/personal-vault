@@ -29,11 +29,11 @@ import {
   FolderPlus,
   Edit2,
   SlidersHorizontal,
-  Cpu,
   ArrowLeft,
-  Play,
   Film,
-  ExternalLink
+  ExternalLink,
+  Heart,
+  Users
 } from 'lucide-react'
 import {
   usePhotos,
@@ -41,6 +41,7 @@ import {
   countActiveMetadataFilters,
   hasActiveMetadataFilters
 } from '../hooks/usePhotos'
+import { usePeopleDisplayPreferences } from '../hooks/usePeopleDisplayPreferences'
 import { useFocusTrap } from '../hooks/useFocusTrap'
 import { useMediaQuery } from '../hooks/useMediaQuery'
 import { usePhotoReview } from '../hooks/usePhotoReview'
@@ -60,6 +61,8 @@ import {
   formatMediaDuration,
   hasMismatchedVideoExtension
 } from './MediaViewerModal'
+import { VideoThumbnail } from './VideoThumbnail'
+import { formatCount } from '../utils/feature-status'
 import {
   matchGpsToOfflinePlaces,
   resolveOfflinePlace
@@ -205,6 +208,9 @@ interface PhotoCardCellProps {
   onOpenViewer: (index: number, photo: PhotoItem) => void
   onSelectDetails: (id: number) => void
   onFindSimilar?: (photo: PhotoItem) => void
+  onToggleFavorite?: (photo: PhotoItem) => void
+  onSelectIdentity?: (identityId: string) => void
+  showRecognizedNames?: boolean
   onKeyDown: (e: KeyboardEvent<HTMLElement>, photo: PhotoItem, index: number) => void
 }
 
@@ -220,10 +226,12 @@ function PhotoCardCell({
   onOpenViewer,
   onSelectDetails,
   onFindSimilar,
+  onToggleFavorite,
+  onSelectIdentity,
+  showRecognizedNames = true,
   onKeyDown
 }: PhotoCardCellProps): ReactElement {
   const isVideo = photo.mediaKind === 'video'
-  const durationText = isVideo ? formatMediaDuration(photo.videoDurationMs) : null
   const containerShort = isVideo
     ? photo.videoContainer === 'quicktime'
       ? 'MOV'
@@ -268,14 +276,11 @@ function PhotoCardCell({
       >
         {isVideo ? (
           <div className="video-card-tile" data-testid={`video-card-tile-${photo.id}`}>
-            <span className="video-play-circle" aria-hidden="true">
-              <Play size={22} />
-            </span>
-            <div className="video-tile-badges">
-              <span className="video-kind-badge">VIDEO</span>
-              {containerShort && <span className="video-container-badge">{containerShort}</span>}
-              {durationText && <span className="video-duration-badge">{durationText}</span>}
-            </div>
+            <VideoThumbnail
+              locationId={photo.id}
+              fileName={photo.fileName}
+              durationMs={photo.videoDurationMs}
+            />
             {photo.videoStructureError && (
               <span className="thumbnail-status-badge" title={photo.videoStructureError}>
                 Unreadable video
@@ -343,23 +348,91 @@ function PhotoCardCell({
           )}
         </div>
       </button>
+      {onToggleFavorite && typeof window.api?.setPhotoFavorite === 'function' && (
+        <button
+          type="button"
+          className={`photo-card-fav-btn photo-card-fav-btn--overlay${photo.isFavorite ? ' is-favorite' : ''}`}
+          data-testid={`photo-fav-btn-${photo.id}`}
+          aria-pressed={Boolean(photo.isFavorite)}
+          aria-label={photo.isFavorite ? 'Remove from Favorites' : 'Add to Favorites'}
+          onClick={(e) => {
+            e.stopPropagation()
+            onToggleFavorite(photo)
+          }}
+        >
+          <Heart size={14} fill={photo.isFavorite ? 'currentColor' : 'none'} aria-hidden="true" />
+        </button>
+      )}
       <div className="photo-card-info">
-        <div className="photo-card-meta-text">
-          <span className="photo-filename" title={photo.fileName}>
-            {photo.fileName}
-          </span>
-          <span className="photo-size">{formatBytes(photo.byteSize)}</span>
+        <div className="photo-card-meta-row">
+          <div className="photo-card-meta-text">
+            <span className="photo-filename" title={photo.fileName}>
+              {photo.fileName}
+            </span>
+            <span className="photo-size">{formatBytes(photo.byteSize)}</span>
+          </div>
+          <PhotoCardActionsMenu
+            fileName={photo.fileName}
+            isVideo={isVideo}
+            isDetailsSelected={isSelected}
+            onFindSimilar={!isVideo && onFindSimilar ? () => onFindSimilar(photo) : undefined}
+            onOpenDetails={() => onSelectDetails(photo.id)}
+            detailsTestId={`photo-details-btn-${photo.id}`}
+            menuTestId={`photo-card-menu-btn-${photo.id}`}
+            findSimilarTestId={`photo-find-similar-btn-${photo.id}`}
+          />
         </div>
-        <PhotoCardActionsMenu
-          fileName={photo.fileName}
-          isVideo={isVideo}
-          isDetailsSelected={isSelected}
-          onFindSimilar={!isVideo && onFindSimilar ? () => onFindSimilar(photo) : undefined}
-          onOpenDetails={() => onSelectDetails(photo.id)}
-          detailsTestId={`photo-details-btn-${photo.id}`}
-          menuTestId={`photo-card-menu-btn-${photo.id}`}
-          findSimilarTestId={`photo-find-similar-btn-${photo.id}`}
-        />
+        {showRecognizedNames &&
+          photo.recognizedSubjects &&
+          photo.recognizedSubjects.length > 0 &&
+          (() => {
+            const named = photo.recognizedSubjects.filter((s) => Boolean(s.displayName))
+            if (named.length === 0) return null
+            const primary = named[0]!
+            const extraCount = named.length - 1
+            const targetId = primary.identityId ?? primary.suggestedIdentityId
+            const isSuggestion = primary.assignmentState === 'needs_review'
+            const displayLabel = isSuggestion
+              ? `Might be ${primary.displayName}?`
+              : primary.displayName!
+            const fullTooltip = named
+              .map((s) =>
+                s.assignmentState === 'needs_review' ? `Might be ${s.displayName}?` : s.displayName!
+              )
+              .join(', ')
+            return (
+              <div
+                className="photo-card-people-row"
+                data-testid={`photo-card-people-${photo.id}`}
+                title={fullTooltip}
+              >
+                {targetId && onSelectIdentity ? (
+                  <button
+                    type="button"
+                    className={`photo-card-person-link${isSuggestion ? ' is-suggestion' : primary.assignmentState === 'auto_matched' ? ' is-matched' : ' is-confirmed'}`}
+                    data-testid={`photo-card-person-link-${photo.id}`}
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      onSelectIdentity(targetId)
+                    }}
+                  >
+                    {displayLabel}
+                  </button>
+                ) : (
+                  <span
+                    className={`photo-card-person-label${isSuggestion ? ' is-suggestion' : ''}`}
+                  >
+                    {displayLabel}
+                  </span>
+                )}
+                {extraCount > 0 && (
+                  <span className="photo-card-person-more" title={fullTooltip}>
+                    +{extraCount}
+                  </span>
+                )}
+              </div>
+            )
+          })()}
       </div>
     </div>
   )
@@ -374,6 +447,9 @@ export interface PhotosPanelProps {
   readonly onClearSimilarityTarget?: () => void
   readonly onPickPhotoFromComputer?: () => void
   readonly onOpenLibraryPhotoPicker?: () => void
+  readonly onPeopleUpdated?: () => void
+  readonly onFavoriteUpdated?: () => void
+  readonly onSelectIdentity?: (identityId: string) => void
 }
 
 export function PhotosPanel({
@@ -384,8 +460,12 @@ export function PhotosPanel({
   onFindSimilarPhoto,
   onClearSimilarityTarget,
   onPickPhotoFromComputer,
-  onOpenLibraryPhotoPicker
+  onOpenLibraryPhotoPicker,
+  onPeopleUpdated,
+  onFavoriteUpdated,
+  onSelectIdentity
 }: PhotosPanelProps = {}) {
+  const { showRecognizedNames, toggleShowRecognizedNames } = usePeopleDisplayPreferences()
   const {
     photos,
     cachedPageIndices,
@@ -1135,15 +1215,15 @@ export function PhotosPanel({
         <div className="photos-toolbar">
           <div className="photos-header-row">
             <div className="photos-count-info">
-              <h2>Photographs</h2>
+              <h2>Photos</h2>
               <span className="count-badge" data-testid="photos-count-badge">
                 {mediaKindFilter === 'video'
-                  ? `${totalCount.toLocaleString()} ${totalCount === 1 ? 'video' : 'videos'}`
+                  ? formatCount(totalCount, 'video')
                   : mediaKindFilter === 'photo'
-                    ? `${totalCount.toLocaleString()} ${totalCount === 1 ? 'photo' : 'photos'}`
+                    ? formatCount(totalCount, 'photo')
                     : videoCount > 0
-                      ? `${totalCount.toLocaleString()} items (${photoCount.toLocaleString()} photos · ${videoCount.toLocaleString()} videos)`
-                      : `${totalCount.toLocaleString()} ${totalCount === 1 ? 'photo' : 'photos'}`}
+                      ? `${formatCount(totalCount, 'item')} (${formatCount(photoCount, 'photo')} · ${formatCount(videoCount, 'video')})`
+                      : formatCount(totalCount, 'photo')}
               </span>
               {thumbnailPrepProgress?.status === 'running' &&
                 thumbnailPrepProgress.pendingPhotos > 0 &&
@@ -1215,12 +1295,12 @@ export function PhotosPanel({
                   }
                   const semLabel =
                     sp.status === 'running'
-                      ? `Visual search: indexing ${sp.processedPhotos.toLocaleString()} of ${sp.totalPhotos.toLocaleString()}`
+                      ? `Photo search: preparing ${sp.processedPhotos.toLocaleString()} of ${sp.totalPhotos.toLocaleString()}`
                       : sp.status === 'paused' || sp.status === 'interrupted'
-                        ? `Visual search: paused (${sp.pendingPhotos.toLocaleString()} left)`
+                        ? `Photo search: paused (${sp.pendingPhotos.toLocaleString()} left)`
                         : semAttention > 0
-                          ? `Visual search: ${semAttention.toLocaleString()} need attention`
-                          : `Visual search: ${unindexed.toLocaleString()} not indexed yet`
+                          ? `Photo search: ${semAttention.toLocaleString()} need attention`
+                          : `Photo search: ${unindexed.toLocaleString()} left to prepare`
                   return (
                     <button
                       type="button"
@@ -1230,7 +1310,7 @@ export function PhotosPanel({
                         setShowSemanticPanel(true)
                         setShowMetadataPanel(false)
                       }}
-                      title="Inspect local visual search indexing status"
+                      title="Inspect photo search preparation status"
                     >
                       {semLabel}
                     </button>
@@ -1253,30 +1333,26 @@ export function PhotosPanel({
                 </button>
               )}
               <button
-                ref={semanticToggleBtnRef}
-                id="photos-toggle-semantic-index"
-                data-testid="photos-toggle-semantic-index"
                 type="button"
-                className={`btn btn-sm ${showSemanticPanel ? 'btn-primary' : 'btn-secondary'}`}
-                aria-expanded={showSemanticPanel}
-                onClick={() => {
-                  setShowSemanticPanel((prev) => {
-                    const next = !prev
-                    if (next) setShowMetadataPanel(false)
-                    return next
-                  })
-                }}
-                title="Manage offline search model and indexing"
+                className="btn btn-secondary btn-sm"
+                data-testid="photos-toggle-names-btn"
+                aria-pressed={showRecognizedNames}
+                onClick={toggleShowRecognizedNames}
+                title={
+                  showRecognizedNames
+                    ? 'Hide recognized people and pet names under photos'
+                    : 'Show recognized people and pet names under photos'
+                }
               >
-                <Cpu size={14} aria-hidden="true" />
-                <span>Semantic Index</span>
+                <Users size={14} aria-hidden="true" />
+                <span>{showRecognizedNames ? 'Hide names' : 'Show names'}</span>
               </button>
               <button
                 type="button"
                 className="btn btn-secondary btn-sm"
                 onClick={() => void refresh()}
                 disabled={isLoading}
-                title="Refresh photograph catalog"
+                title="Refresh photo library"
               >
                 <RefreshCw size={14} className={isLoading ? 'spin' : ''} aria-hidden="true" />
                 <span>Refresh</span>
@@ -1695,6 +1771,20 @@ export function PhotosPanel({
                         onOpenViewer={openViewerFromGrid}
                         onSelectDetails={selectPhoto}
                         onFindSimilar={onFindSimilarPhoto}
+                        onSelectIdentity={onSelectIdentity}
+                        showRecognizedNames={showRecognizedNames}
+                        onToggleFavorite={(targetPhoto) => {
+                          if (typeof window.api?.setPhotoFavorite !== 'function') return
+                          void window.api
+                            .setPhotoFavorite({
+                              fileLocationId: targetPhoto.id,
+                              isFavorite: !targetPhoto.isFavorite
+                            })
+                            .then(() => {
+                              void refresh()
+                              onFavoriteUpdated?.()
+                            })
+                        }}
                         onKeyDown={handleKeyDown}
                       />
                     )
@@ -2034,7 +2124,7 @@ export function PhotosPanel({
 
                 {/* Custom Collections */}
                 <div className="review-control-row collections-row">
-                  <span className="control-label">Collections:</span>
+                  <span className="control-label">Albums:</span>
                   <div className="collections-management">
                     {isLoadingMemberships ? (
                       <span className="sub-text loading-memberships">Loading memberships…</span>
@@ -2105,7 +2195,7 @@ export function PhotosPanel({
                         )}
                       </div>
                     ) : (
-                      <span className="sub-text no-memberships">Not in any collection</span>
+                      <span className="sub-text no-memberships">Not in any album</span>
                     )}
 
                     {/* Add to existing collection & Rename controls */}
@@ -2138,7 +2228,7 @@ export function PhotosPanel({
                                   <input
                                     type="text"
                                     className="input-collection-name"
-                                    aria-label={`New name for collection ${col.name}`}
+                                    aria-label={`New name for album ${col.name}`}
                                     value={renameInputValue}
                                     onChange={(e) => setRenameInputValue(e.target.value)}
                                     maxLength={80}
@@ -2147,7 +2237,7 @@ export function PhotosPanel({
                                   <button
                                     type="submit"
                                     className="btn btn-primary btn-xs"
-                                    aria-label="Save collection name"
+                                    aria-label="Save album name"
                                     disabled={!renameInputValue.trim()}
                                   >
                                     Save
@@ -2182,8 +2272,8 @@ export function PhotosPanel({
                                   <button
                                     type="button"
                                     className="btn-icon"
-                                    aria-label={`Rename collection ${col.name}`}
-                                    title={`Rename collection ${col.name}`}
+                                    aria-label={`Rename album ${col.name}`}
+                                    title={`Rename album ${col.name}`}
                                     onClick={() => {
                                       setRenamingCollectionId(col.id)
                                       setRenameInputValue(col.name)
@@ -2208,7 +2298,7 @@ export function PhotosPanel({
                               <button
                                 type="button"
                                 className="btn btn-secondary btn-xs"
-                                aria-label="Previous collections page"
+                                aria-label="Previous albums page"
                                 disabled={!hasPrevCollections}
                                 onClick={() => void goToPrevCollectionsPage()}
                               >
@@ -2220,7 +2310,7 @@ export function PhotosPanel({
                               <button
                                 type="button"
                                 className="btn btn-secondary btn-xs"
-                                aria-label="Next collections page"
+                                aria-label="Next albums page"
                                 disabled={!hasMoreCollections}
                                 onClick={() => void goToNextCollectionsPage()}
                               >
@@ -2237,8 +2327,8 @@ export function PhotosPanel({
                       <input
                         type="text"
                         className="input-collection-name"
-                        placeholder="New collection name…"
-                        aria-label="New collection name"
+                        placeholder="New album name…"
+                        aria-label="New album name"
                         value={newCollectionName}
                         onChange={(e) => setNewCollectionName(e.target.value)}
                         maxLength={80}
@@ -2247,7 +2337,7 @@ export function PhotosPanel({
                         type="submit"
                         className="btn btn-secondary btn-xs"
                         disabled={!newCollectionName.trim()}
-                        title="Create collection"
+                        title="Create album"
                       >
                         <FolderPlus size={12} />
                         <span>Create</span>
@@ -2795,6 +2885,15 @@ export function PhotosPanel({
         onClose={closeMediaViewer}
         onOpenDetails={handleOpenDetailsFromViewer}
         onFindSimilar={onFindSimilarPhoto}
+        onSelectIdentity={onSelectIdentity}
+        onPeopleUpdated={() => {
+          void refresh()
+          onPeopleUpdated?.()
+        }}
+        onFavoriteUpdated={() => {
+          void refresh()
+          onFavoriteUpdated?.()
+        }}
         ensureRangeLoaded={ensureRangeLoaded}
         restoreFocusTo={restoreViewerFocus}
       />

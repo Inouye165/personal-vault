@@ -9,12 +9,20 @@ Work from the active repository checkout. Use an isolated checkout for new work 
 
 ## User experience
 
-- For tasks that change the UI or user-facing wording, read [UI Design Guide](docs/ui-design-guide.md) before making changes.
+- For tasks that change the UI or user-facing wording, read [UI Design Guide](docs/ui-design-guide.md), [Consumer Experience Guidelines](docs/consumer-experience-guidelines.md), and [Consumer UX Acceptance Matrix](docs/consumer-ux-acceptance-matrix.md) before making changes, and review the acceptance matrix before finishing.
 
-- Write for someone using Personal Vault for the first time. Use plain language that tells them what they can do, what is happening, and what to do next.
-- Give each setup or recovery state one clear action where the user encounters it. Keep implementation terms in advanced settings or details. Distinguish optional setup, work in progress, and a failure that needs attention.
-- Show controls when they are usable. If a control must stay visible while unavailable, explain why and offer the next action. Keep already-available work accessible during setup.
-- Make status and recovery clear through text as well as visual styling. Check keyboard use, focus, and readability at narrow and normal window widths.
+- Write for first-time, nontechnical users. Use plain language that explains what they can do, what is happening, and what to do next.
+- Prioritize personal content over administration.
+- Give each task or setup state one clear primary action where the user encounters it.
+- Automate routine technical work once authorized; keep implementation terms inside advanced settings or details.
+- Explain optional features in terms of user benefits. Never make optional setup look like a critical failure, and never conceal genuine failures or data-protection risks.
+- Keep already-available content accessible during background work, and show accurate progress and completion feedback.
+- Preserve user choices across restarts.
+- Avoid redundant buttons, repeated messages, and duplicate navigation paths.
+- Clearly distinguish originals, managed vault copies, and backups.
+- Show controls when they are usable; if a control must remain visible while unavailable, explain why and offer the next action.
+- Communicate status and recovery through text as well as visual styling. Verify keyboard use, focus, contrast, and readability at ordinary desktop and laptop dimensions.
+- Evaluate every new feature for usability regressions before merging.
 
 ## Source files and privacy
 
@@ -40,3 +48,12 @@ Work from the active repository checkout. Use an isolated checkout for new work 
 - Run `npm run build`, `npm test`, `npm run typecheck`, `npm run lint` and `npm run format:check`. Build before testing in a clean checkout so the generated document classification worker exists. See [README.md](README.md) and [package.json](package.json) for specialized checks. For Windows line-ending mismatches, also check changed files with Prettier and report any baseline failures.
 - For runtime changes, verify the real Electron bridge with the applicable smoke check and exercise the changed user flow. Confirm IPC results and check for preload and renderer errors.
 - Keep architecture, handoff, task and README documentation accurate where the change affects them. Record which checks ran and any gaps.
+
+## Feature-completion checklist
+
+Before reporting any feature or approved improvement complete:
+
+1. **Branch inclusion:** Verify every approved commit or cherry-pick is actually present on the intended target branch (not stranded on an unmerged feature branch or superseded PR). Record branch/PR status in [docs/branch-audit-report.md](docs/branch-audit-report.md) when reconciling older branches.
+2. **Packaged app verification:** Rebuild (`npm run build:unpack`) and verify the real unpacked Electron executable (`smoke:unpacked` plus the relevant `verify:*:unpacked` scripts) — unit tests alone do not prove the packaged app contains the change.
+3. **CI regression gate:** Confirm `.github/workflows/pr-verify-windows.yml` runs the applicable deterministic check(s) on pull requests targeting `main` without exposing release credentials or real accounts.
+4. **Honest reporting:** Disclose any skipped checks (e.g., model-weight-dependent verifiers when weights are absent), simulated providers (never claim live Google Drive verification from TEST MODE simulations), and baseline formatting differences.

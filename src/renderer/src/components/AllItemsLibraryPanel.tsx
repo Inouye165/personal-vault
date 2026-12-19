@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
-import { ExternalLink, FolderPlus, LayoutGrid, List, X } from 'lucide-react'
+import { ArrowLeft, ExternalLink, FolderPlus, LayoutGrid, List, X } from 'lucide-react'
 import type { PhotoItem, VaultStatus } from '../../../shared/validation/ipc-schemas'
 import type { DocumentSummaryItem } from '../../../shared/validation/document-schemas'
 import { useFocusTrap } from '../hooks/useFocusTrap'
@@ -25,6 +25,10 @@ export interface AllItemsLibraryPanelProps {
   readonly isBackgroundHidden?: boolean
   readonly onFindSimilarPhoto?: (photo: PhotoItem) => void
   readonly onDismissPrepBanner?: () => void
+  readonly onBack?: () => void
+  readonly backLabel?: string
+  readonly onPeopleUpdated?: () => void
+  readonly onFavoriteUpdated?: () => void
 }
 
 type SelectedLibraryDetail =
@@ -70,7 +74,11 @@ export function AllItemsLibraryPanel({
   onSetViewMode,
   isBackgroundHidden = false,
   onFindSimilarPhoto,
-  onDismissPrepBanner
+  onDismissPrepBanner,
+  onBack,
+  backLabel,
+  onPeopleUpdated,
+  onFavoriteUpdated
 }: AllItemsLibraryPanelProps): ReactElement {
   const isNarrowViewport = useMediaQuery('(max-width: 900px)')
   const [photos, setPhotos] = useState<readonly PhotoItem[]>([])
@@ -340,6 +348,19 @@ export function AllItemsLibraryPanel({
       data-testid="all-items-library-view"
       aria-labelledby="all-items-library-heading"
     >
+      {onBack && (
+        <div className="subview-back-bar">
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            data-testid="subview-back-btn"
+            onClick={onBack}
+          >
+            <ArrowLeft size={15} aria-hidden="true" />
+            <span>{backLabel ?? 'Back'}</span>
+          </button>
+        </div>
+      )}
       {showScanControls && (
         <div className="all-items-scan-inline">
           <ScanJobsPanel {...scanJobs} queuedSearchMessage={queuedSearchMessage} />
@@ -593,6 +614,8 @@ export function AllItemsLibraryPanel({
           setSelectedDetail({ kind: 'photo', item: photo })
         }}
         onFindSimilar={onFindSimilarPhoto}
+        onPeopleUpdated={onPeopleUpdated}
+        onFavoriteUpdated={onFavoriteUpdated ? () => onFavoriteUpdated() : undefined}
       />
     </section>
   )

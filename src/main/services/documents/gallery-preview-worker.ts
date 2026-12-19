@@ -8,12 +8,19 @@ import { STRUCTURED_TEXT_TILE_EXTENSIONS } from '../../../shared/types/document-
 import { extractDocumentFromBuffer } from './extractor'
 import { renderDocxPicture, renderPdfCover } from './gallery-preview'
 
-export type GalleryPreviewWorkerRequestMessage = {
-  readonly id: number
-  readonly bytes: Uint8Array
-} & (
-  { readonly type: 'render_pdf' } | { readonly type: 'extract_text'; readonly extension: string }
-)
+export type GalleryPreviewWorkerRequestMessage =
+  | {
+      readonly id: number
+      readonly type: 'shutdown'
+      readonly bytes?: Uint8Array
+    }
+  | ({
+      readonly id: number
+      readonly bytes: Uint8Array
+    } & (
+      | { readonly type: 'render_pdf' }
+      | { readonly type: 'extract_text'; readonly extension: string }
+    ))
 
 export type GalleryPreviewWorkerResponseMessage =
   | {
@@ -32,11 +39,18 @@ export type GalleryPreviewWorkerResponseMessage =
 if (parentPort) {
   parentPort.on('message', async (rawMsg: unknown) => {
     const msg = rawMsg as Partial<GalleryPreviewWorkerRequestMessage> | null
+    if (msg?.type === 'shutdown') {
+      process.exit(0)
+      return
+    }
     const extension = msg?.type === 'extract_text' ? msg.extension : undefined
     if (
       !msg ||
       typeof msg.id !== 'number' ||
-      (msg.type !== 'render_pdf' && (!extension || !STRUCTURED_TEXT_TILE_EXTENSIONS.has(extension)))
+      (msg.type !== 'render_pdf' &&
+        (msg.type !== 'extract_text' ||
+          !extension ||
+          !STRUCTURED_TEXT_TILE_EXTENSIONS.has(extension)))
     ) {
       if (msg && typeof msg.id === 'number') {
         parentPort?.postMessage({

@@ -459,14 +459,34 @@ async function main() {
     )
     record('Single-document Extract text renders Extracted text preview for .txt', true)
 
-    // Explicit catalog-wide extraction via toolbar button
+    // Explicit catalog-wide extraction via Settings -> Advanced -> Document Search & Model Maintenance
     await evaluate(`
       (() => {
-        document.querySelector('[data-testid="documents-tools"] > summary')?.click();
-        const btn = document.querySelector('[data-testid="documents-extract-scope-btn"]');
-        btn?.click();
+        document.querySelector('[data-testid="nav-settings"]')?.click();
       })()
     `)
+    await waitForCondition(
+      evaluate,
+      `Boolean(document.querySelector('[data-testid="settings-cat-advanced"]'))`,
+      10000
+    )
+    await evaluate(`document.querySelector('[data-testid="settings-cat-advanced"]')?.click()`)
+    await waitForCondition(
+      evaluate,
+      `Boolean(document.querySelector('[data-testid="settings-open-doc-maintenance-btn"]'))`,
+      10000
+    )
+    await evaluate(
+      `document.querySelector('[data-testid="settings-open-doc-maintenance-btn"]')?.click()`
+    )
+    await waitForCondition(
+      evaluate,
+      `Boolean(document.querySelector('[data-testid="advanced-doc-extract-all-btn"]'))`,
+      10000
+    )
+    await evaluate(
+      `document.querySelector('[data-testid="advanced-doc-extract-all-btn"]')?.click()`
+    )
     await waitForCondition(
       evaluate,
       `(async () => {
@@ -474,6 +494,12 @@ async function main() {
         return Boolean(p && (p.status === 'completed' || p.status === 'idle') && p.processedDocuments >= 8);
       })()`,
       30000
+    )
+    await evaluate(`document.querySelector('[data-testid="nav-documents"]')?.click()`)
+    await waitForCondition(
+      evaluate,
+      `document.querySelectorAll('.documents-row-btn').length >= 9`,
+      10000
     )
     record('Explicit Extract all completes across all remaining documents', true)
 

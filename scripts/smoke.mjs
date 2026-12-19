@@ -231,6 +231,9 @@ async function main() {
     else {
       const expectMethods = [
         'addCollectionMember',
+        'addRelationship',
+        'assignObservation',
+        'bulkConfirmObservations',
         'cancelBackup',
         'cancelDocSemanticModel',
         'cancelDocumentClassification',
@@ -242,6 +245,8 @@ async function main() {
         'cancelExport',
         'cancelImport',
         'cancelOcrModel',
+        'cancelPeopleIndexing',
+        'cancelPeopleModelDownload',
         'cancelPhotoMetadataExtraction',
         'cancelPhotosSemanticSearch',
         'cancelScan',
@@ -250,15 +255,21 @@ async function main() {
         'cancelSimilarityAnalysis',
         'cancelThumbnail',
         'cancelUnifiedSearch',
+        'checkBackupRecoveryKey',
         'checkForUpdates',
         'classifySelectedDocuments',
         'clearPhotoUserPlace',
         'configureBackupDestination',
         'connectGoogleDrive',
+        'copyTestModeExternalImport',
         'createCollection',
         'createGoogleDriveFolder',
+        'createIdentity',
+        'createManualObservation',
         'deferUpdate',
         'deleteCameraLabel',
+        'deleteCollection',
+        'deleteIdentity',
         'deleteSavedEvent',
         'deleteSavedPlace',
         'disconnectGoogleDrive',
@@ -266,6 +277,7 @@ async function main() {
         'dismissUpdateError',
         'downloadDocSemanticModel',
         'downloadOcrModel',
+        'downloadPeopleModels',
         'downloadSemanticModel',
         'extractSelectedDocuments',
         'getActiveBackupJob',
@@ -274,6 +286,7 @@ async function main() {
         'getActiveScanJob',
         'getActiveVault',
         'getAppInfo',
+        'getBackupDestinationStatuses',
         'getBackupJob',
         'getBackupSummary',
         'getDocSemanticModelStatus',
@@ -295,17 +308,24 @@ async function main() {
         'getExportJob',
         'getExportJobItems',
         'getGoogleDriveAuthStatus',
+        'getIdentityDetail',
+        'getIdentityPhotos',
+        'getIdentityPortrait',
         'getImportCandidates',
         'getLatestImportJob',
         'getLatestScanJob',
         'getOcrModelStatus',
         'getOriginalPhoto',
+        'getPeopleIndexProgress',
+        'getPeopleModelStatus',
+        'getPeopleReviewQueue',
         'getPhotoAnnotation',
         'getPhotoMemberships',
         'getPhotoMetadataAttentionItems',
         'getPhotoMetadataDetail',
         'getPhotoMetadataFacets',
         'getPhotoMetadataProgress',
+        'getPhotoObservations',
         'getPhotosDiagnostics',
         'getPhotosPage',
         'getSemanticIndexJobItems',
@@ -313,15 +333,23 @@ async function main() {
         'getSemanticModelStatus',
         'getSimilarityPairs',
         'getSimilarityProgress',
+        'getTestModeSampleFolder',
         'getThumbnail',
         'getThumbnailPrepProgress',
         'getUpdateState',
         'getVaultStatus',
+        'homeDismissMemory',
+        'homeGetMemoryPhotos',
+        'homeGetOverview',
+        'homeGetSecondary',
+        'homeRestoreMemories',
         'importDocSemanticModel',
         'importOcrModel',
+        'importPeopleModelsFromFolder',
         'importSemanticModelFromFolder',
         'indexSelectedDocuments',
         'initializeVault',
+        'inspectCopyFolder',
         'inspectLocalBackupDestination',
         'installUpdateNow',
         'listBackupDestinations',
@@ -330,11 +358,19 @@ async function main() {
         'listCollections',
         'listExportJobs',
         'listGoogleDriveFolders',
+        'listIdentities',
+        'listRecoveredLibraries',
         'listRecoveryPoints',
         'listSavedEvents',
         'listSavedPlaces',
+        'listSources',
+        'listUsbDrives',
+        'lookupNamedIdentities',
+        'markIdentityViewed',
+        'mergeIdentities',
         'ocrSelectedDocuments',
         'onBackupProgress',
+        'onBackupVerifyProgress',
         'onDocSemanticModelStatus',
         'onDocumentClassificationProgress',
         'onDocumentExtractionProgress',
@@ -344,6 +380,8 @@ async function main() {
         'onImportProgress',
         'onMediaLibraryUpdated',
         'onOcrModelStatus',
+        'onPeopleIndexProgress',
+        'onPeopleModelStatus',
         'onPhotoMetadataProgress',
         'onScanProgress',
         'onSemanticIndexProgress',
@@ -352,21 +390,28 @@ async function main() {
         'onUpdateState',
         'openDocument',
         'openMediaInDefaultPlayer',
+        'openRecoveredLibrary',
+        'openTestModeSourcesFolder',
         'pauseBackup',
         'pauseDocumentClassification',
         'pauseDocumentExtraction',
         'pauseDocumentOcr',
         'pauseDocumentSemanticIndexing',
         'pauseImport',
+        'pausePeopleIndexing',
         'pausePhotoMetadataExtraction',
         'pauseScan',
         'pauseSemanticIndexing',
         'pickQueryPhoto',
+        'prepareDefaultGoogleDriveBackupDestination',
         'prepareVideoPlayback',
+        'previewTestModeExternalImport',
         'reconcileJournal',
         'reconcileSimilarity',
         'recoverCatalogFromVault',
         'removeCollectionMember',
+        'removeRelationship',
+        'removeSource',
         'renameCollection',
         'resetDocumentClassificationOverride',
         'restoreRecoveryPoint',
@@ -376,11 +421,13 @@ async function main() {
         'resumeDocumentOcr',
         'resumeDocumentSemanticIndexing',
         'resumeImport',
+        'resumePeopleIndexing',
         'resumePhotoMetadataExtraction',
         'resumeScan',
         'resumeSemanticIndexing',
         'resumeSimilarityAnalysis',
         'revokeVideoPlaybackToken',
+        'saveBackupRecoveryKeyFile',
         'searchByPhoto',
         'searchDocumentsSemantic',
         'searchPhotosMetadataAware',
@@ -394,10 +441,17 @@ async function main() {
         'setActiveVault',
         'setDocumentClassificationOverride',
         'setDuplicateReview',
+        'setPeopleExecutionProvider',
         'setPhotoAnnotation',
+        'setPhotoFavorite',
+        'setPhotoUserDate',
         'setPhotoUserPlace',
         'setSimilarityDecision',
         'setTab',
+        'setVaultCopyExclusion',
+        'showItemInFolder',
+        'simulateGoogleDriveExpiry',
+        'splitObservations',
         'startBackup',
         'startDocumentClassification',
         'startDocumentExtraction',
@@ -405,14 +459,18 @@ async function main() {
         'startDocumentSemanticIndexing',
         'startExport',
         'startImport',
+        'startPeopleIndexing',
         'startPhotoMetadataExtraction',
         'startScan',
         'startSemanticIndexing',
         'startSimilarityAnalysis',
+        'undoPeopleAction',
+        'updateIdentity',
         'upsertCameraLabel',
         'upsertSavedEvent',
         'upsertSavedPlace',
         'verifyExportJob',
+        'verifyGoogleDriveDestinationAccess',
         'verifyRecoveryPoint'
       ]
       if (JSON.stringify(bridge.methods) !== JSON.stringify(expectMethods)) {
@@ -442,16 +500,28 @@ async function main() {
     dom = await evaluate(cdp, DOM_PROBE)
     if (dom.alert !== null) fail(`UI shows an error: ${dom.alert}`)
     if (dom.status !== null) fail(`UI is still loading: ${dom.status}`)
-    if (dom.title !== 'Personal Vault') fail(`h1 was ${dom.title}`)
-    if (!/no sources connected|add folders to your library/i.test(dom.emptyHeading ?? ''))
+    if (!/welcome to personal vault/i.test(dom.emptyHeading ?? ''))
       fail(`empty heading was ${dom.emptyHeading}`)
+    // Click "Explore first" on the clean Welcome screen to enter the full app shell and verify navigation
+    const clickedExplore = await evaluate(
+      cdp,
+      `(() => {
+        const btn = document.querySelector('[data-testid="onboarding-explore-first-btn"]');
+        if (btn) { btn.click(); return true; }
+        return false;
+      })()`
+    )
+    if (clickedExplore) {
+      await sleep(250)
+      dom = await evaluate(cdp, DOM_PROBE)
+    }
+    if (dom.title !== 'Personal Vault') fail(`h1 was ${dom.title}`)
     if (
       JSON.stringify(dom.navigation) !==
-      JSON.stringify(['All Items', 'Photos', 'Documents', 'Backup & Restore'])
+      JSON.stringify(['Home', 'Photos', 'People & Pets', 'Documents', 'Favorites', 'Albums'])
     ) {
       fail(`navigation was ${JSON.stringify(dom.navigation)}`)
     }
-    if (dom.searchDisabled !== true) fail('search is not disabled')
 
     const probeStart = events.length
     const hostile = await evaluate(cdp, HOSTILE_PROBE)

@@ -223,11 +223,19 @@ async function main() {
     const session1 = await launchAndConnect(profileDir)
     activeChild = session1.child
 
-    // Verify Backup & Restore tab and exclusion notice in UI
+    // Verify Backup & Restore screen (via Settings -> Backup and restore -> Open Backup & Restore) and exclusion notice in UI
     const uiCheck = await session1.cdp.eval(`(async () => {
+      document.querySelector('[data-testid="onboarding-explore-first-btn"]')?.click();
+      await new Promise((r) => setTimeout(r, 100));
       const buttons = Array.from(document.querySelectorAll('#main-sidebar button'));
-      const backupBtn = buttons.find((b) => /Backup & Restore/i.test(b.textContent || ''));
-      if (!backupBtn) throw new Error('Backup & Restore nav button not found');
+      const settingsBtn = document.querySelector('[data-testid="nav-settings"]') || buttons.find((b) => /Settings/i.test(b.textContent || ''));
+      if (!settingsBtn) throw new Error('Settings nav button not found');
+      settingsBtn.click();
+      await new Promise((r) => setTimeout(r, 100));
+      document.querySelector('[data-testid="settings-cat-backup"]')?.click();
+      await new Promise((r) => setTimeout(r, 100));
+      const backupBtn = document.querySelector('[data-testid="settings-open-backup-btn"]');
+      if (!backupBtn) throw new Error('Open Backup & Restore button not found in Settings');
       backupBtn.click();
       await new Promise((r) => setTimeout(r, 150));
       const text = document.body.innerText;
@@ -351,9 +359,15 @@ async function main() {
         }
         await new Promise((r) => setTimeout(r, 150));
       }
-      const backupBtn = Array.from(document.querySelectorAll('#main-sidebar button'))
-        .find((button) => /Backup & Restore/i.test(button.textContent || ''));
-      if (!backupBtn) throw new Error('Backup & Restore nav button not found on restart');
+      const settingsBtn = document.querySelector('[data-testid="nav-settings"]') || Array.from(document.querySelectorAll('#main-sidebar button'))
+        .find((button) => /Settings/i.test(button.textContent || ''));
+      if (!settingsBtn) throw new Error('Settings nav button not found on restart');
+      settingsBtn.click();
+      await new Promise((r) => setTimeout(r, 100));
+      document.querySelector('[data-testid="settings-cat-backup"]')?.click();
+      await new Promise((r) => setTimeout(r, 100));
+      const backupBtn = document.querySelector('[data-testid="settings-open-backup-btn"]');
+      if (!backupBtn) throw new Error('Open Backup & Restore button not found in Settings on restart');
       backupBtn.click();
       const historyDeadline = Date.now() + 5000;
       while (Date.now() < historyDeadline) {
@@ -492,12 +506,24 @@ async function main() {
       const findButton = (re) =>
         Array.from(document.querySelectorAll('button')).find((b) => re.test((b.textContent || '').trim()));
 
-      // Navigate to Backup & Restore screen in UI
-      const navBtn = Array.from(document.querySelectorAll('#main-sidebar button')).find((b) =>
-        /Backup & Restore/i.test(b.textContent || '')
+      // Navigate to Backup & Restore screen in UI (Settings -> Backup and restore -> Open Backup & Restore)
+      document.querySelector('[data-testid="onboarding-explore-first-btn"]')?.click();
+      await new Promise((r) => setTimeout(r, 100));
+      const settingsBtn = document.querySelector('[data-testid="nav-settings"]') || Array.from(document.querySelectorAll('#main-sidebar button')).find((b) =>
+        /Settings/i.test(b.textContent || '')
       );
-      if (!navBtn) throw new Error('Backup & Restore sidebar button not found');
-      navBtn.click();
+      if (!settingsBtn) throw new Error('Settings sidebar button not found');
+      settingsBtn.click();
+      const backupCat = await waitFor(
+        () => document.querySelector('[data-testid="settings-cat-backup"]'),
+        'settings-cat-backup'
+      );
+      backupCat.click();
+      const backupBtn = await waitFor(
+        () => document.querySelector('[data-testid="settings-open-backup-btn"]'),
+        'settings-open-backup-btn'
+      );
+      backupBtn.click();
 
       // Open location editor via Change backup location
       const changeLocBtn = await waitFor(() => findButton(/Change backup location/i), 'Change backup location button');
@@ -512,7 +538,9 @@ async function main() {
         throw new Error('Expected local backup encryption checkbox to default to checked');
       }
       const destInput = await waitFor(
-        () => document.querySelector('input[placeholder*="PersonalVaultBackup"]'),
+        () =>
+          document.querySelector('input[placeholder*="empty folder"]') ||
+          document.querySelector('input[placeholder*="PersonalVaultBackup"]'),
         'destination path input'
       );
       setReactInput(destInput, ${JSON.stringify(encryptedBackupRepoDir)});

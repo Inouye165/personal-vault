@@ -490,6 +490,16 @@ describe('Post-scan handoff redesign', () => {
 
   beforeEach(() => {
     window.localStorage.clear()
+    window.localStorage.setItem(
+      'pv.consumer.features.v1',
+      JSON.stringify({
+        onboardingStatus: 'skipped',
+        photoSearchEnabled: false,
+        peoplePetsEnabled: false,
+        documentSearchEnabled: false,
+        scannedOcrEnabled: false
+      })
+    )
   })
 
   afterEach(() => {
@@ -531,7 +541,9 @@ describe('Post-scan handoff redesign', () => {
     await mountApp()
 
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: /select source folders/i }))
+      fireEvent.click(
+        screen.getByRole('button', { name: /add photos and documents|select source folders/i })
+      )
     })
     expect(screen.getByRole('checkbox', { name: /smart photo search/i })).toBeChecked()
     expect(screen.getByRole('checkbox', { name: /smart document search/i })).toBeChecked()
@@ -614,6 +626,13 @@ describe('Post-scan handoff redesign', () => {
     expect(h.api.dismissScanJob).toHaveBeenCalledWith(1)
     expect(screen.queryByTestId('scan-completion-card')).not.toBeInTheDocument()
 
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('app-menu-btn'))
+    })
+    await act(async () => {
+      fireEvent.click(await screen.findByTestId('menu-browse-all-files'))
+    })
+
     const libraryView = await screen.findByTestId('all-items-library-view')
     expect(within(libraryView).getByText('mountain_lake.jpg')).toBeInTheDocument()
     expect(within(libraryView).getByText('lease_agreement.txt')).toBeInTheDocument()
@@ -624,20 +643,22 @@ describe('Post-scan handoff redesign', () => {
       'Photo search is ready. We’re still preparing document search. You can browse while it finishes.'
     )
 
-    // Hidden on Backup & Restore and Review duplicates; 4-item sidebar preserved
+    // Hidden on Settings / Backup & Restore and Review duplicates; 6 primary + Settings in sidebar
     expect(
-      screen.getAllByRole('button', { name: /^(All Items|Photos|Documents|Backup & Restore)$/i })
-    ).toHaveLength(4)
+      screen.getAllByRole('button', {
+        name: /^(Home|Photos|People & Pets|Documents|Favorites|Albums|Settings)$/i
+      })
+    ).toHaveLength(7)
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Backup & Restore' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
     })
     expect(screen.queryByTestId('compact-search-prep-banner')).not.toBeInTheDocument()
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'All Items' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Home' }))
     })
-    expect(screen.getByTestId('compact-search-prep-banner')).toBeInTheDocument()
+    expect(screen.queryByTestId('compact-search-prep-banner')).not.toBeInTheDocument()
 
-    // Finish document indexing with verified coverage -> updates banner & enables content search
+    // Finish document indexing with verified coverage -> updates banner in unified search & enables content search
     const finishedDocSem = makeDocSemanticProgress({
       status: 'completed',
       indexedDocuments: 2,
@@ -649,6 +670,18 @@ describe('Post-scan handoff redesign', () => {
       resolveDocIndexing(finishedDocSem)
     })
 
+    // Searching via Settings -> Browse all files triggers real unified search while compact status stays available
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
+    })
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('settings-browse-all-btn'))
+    })
+    const searchBox = screen.getByRole('searchbox', { name: /search/i })
+    await act(async () => {
+      fireEvent.change(searchBox, { target: { value: 'lease' } })
+      fireEvent.submit(searchBox.closest('form')!)
+    })
     await waitFor(() => {
       expect(screen.getByTestId('compact-search-prep-banner')).toHaveTextContent(
         'Search setup complete.'
@@ -657,13 +690,6 @@ describe('Post-scan handoff redesign', () => {
     expect(screen.getByTestId('compact-search-prep-banner')).toHaveTextContent(
       '2 documents are searchable.'
     )
-
-    // Searching triggers real unified search while compact status stays available
-    const searchBox = screen.getByRole('searchbox', { name: /search/i })
-    await act(async () => {
-      fireEvent.change(searchBox, { target: { value: 'lease' } })
-      fireEvent.submit(searchBox.closest('form')!)
-    })
     expect(h.api.searchUnifiedDocuments).toHaveBeenCalledWith(
       expect.objectContaining({ query: 'lease' })
     )
@@ -684,7 +710,9 @@ describe('Post-scan handoff redesign', () => {
     await mountApp()
 
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: /select source folders/i }))
+      fireEvent.click(
+        screen.getByRole('button', { name: /add photos and documents|select source folders/i })
+      )
     })
     // Uncheck Photo search so only Document search runs
     await act(async () => {
@@ -738,7 +766,9 @@ describe('Post-scan handoff redesign', () => {
     await mountApp()
 
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: /select source folders/i }))
+      fireEvent.click(
+        screen.getByRole('button', { name: /add photos and documents|select source folders/i })
+      )
     })
     await act(async () => {
       fireEvent.click(screen.getByRole('checkbox', { name: /smart photo search/i }))
@@ -819,7 +849,9 @@ describe('Post-scan handoff redesign', () => {
     await mountApp()
 
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: /select source folders/i }))
+      fireEvent.click(
+        screen.getByRole('button', { name: /add photos and documents|select source folders/i })
+      )
     })
     expect(screen.getByRole('checkbox', { name: /smart photo search/i })).toBeChecked()
     expect(screen.getByRole('checkbox', { name: /smart document search/i })).toBeChecked()
@@ -1032,7 +1064,9 @@ describe('Post-scan handoff redesign', () => {
     await mountApp()
 
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: /select source folders/i }))
+      fireEvent.click(
+        screen.getByRole('button', { name: /add photos and documents|select source folders/i })
+      )
     })
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: /scan and set up smart search/i }))
@@ -1109,7 +1143,9 @@ describe('Post-scan handoff redesign', () => {
     await mountApp()
 
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: /select source folders/i }))
+      fireEvent.click(
+        screen.getByRole('button', { name: /add photos and documents|select source folders/i })
+      )
     })
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: /scan and set up smart search/i }))
@@ -1148,6 +1184,13 @@ describe('Post-scan handoff redesign', () => {
     h.setVaultStatus({ sourceCount: 1, itemCount: 2, isReady: true })
     window.api = h.api
     await mountApp()
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('app-menu-btn'))
+    })
+    await act(async () => {
+      fireEvent.click(await screen.findByTestId('menu-browse-all-files'))
+    })
 
     const libraryView = await screen.findByTestId('all-items-library-view')
     expect(within(libraryView).getByTestId('all-items-library-counts')).toHaveTextContent(

@@ -2,6 +2,14 @@
 
 This roadmap documents the staged implementation plan for Personal Vault (`personal-vault`).
 
+> **Stage 4C Usability Repairs, UX Regression Protection & Stage 5 (Age-Aware People & Pet Recognition)** completed on `feat/people-and-pets` (PR `#30`):
+>
+> - Repaired Stage 4C hands-on findings: guided Backup & Restore UX + TEST MODE `SimulatedGoogleDriveService` + non-retryable plain-language errors (`c17d16a`); batched automatic recognized names on Photos thumbnails & Media Viewer with independent persisted Show/Hide names & boxes toggles (`174b24d` + full-width footer polish); `AutoDocumentScheduler` + simplified DocumentsPanel + `DocumentMaintenancePanel` in **Settings → Advanced** (`a5a573a`).
+> - Added permanent regression protection (`38d3bac`): `docs/consumer-ux-acceptance-matrix.md`, updated `AGENTS.md` / `docs/consumer-experience-guidelines.md`, extended `verify-electron-consumer-ux.mjs` (`1536×864` scaling & Backup TEST MODE assertions).
+> - Implemented Stage 5 age-aware matching core (stratified 6/bucket reference bank, model/recipe isolation, multi-precision pre-birth guard strictly gated on `dateReliable`, life-stage temporal boost gated on `rawVisualFloor`, progressive bridge review routing, lookalike margin bump, same-photo sibling conflict resolution incl. confirmed occupancy, actual cluster cosine similarity, optional birthday guidance), Wikimedia parity benchmark (`100%` human P/R, `100%` pet precision / `60%` auto-recall / `100%` with review, `0%` FAR), isolated `dinov2-base` INT8 eval (kept `dinov2-small` default), and longitudinal eval kit (`D:\workspace\pv-stage5-longitudinal-eval\`). Stages 6–7 remain out of scope.
+>
+> **Stage 4C (Consumer Experience & Usability Redesign)** completed on `feat/people-and-pets` (PR `#30`): guided 5-step onboarding, full-width Home redesign with real video thumbnails, `Albums` UI rename, 6-category Settings, unified 8-state feature status & plain-language error recovery, app-internal discovery exclusions, safe TEST MODE sample/external import, permanent UX standards (`AGENTS.md`, `docs/consumer-experience-guidelines.md`), independent UX & engineering reviews completed and remediated, awaiting Ron's hands-on desktop trial before merge.
+
 ---
 
 ## Stage 1: Engineering Foundation and Desktop Shell
@@ -383,3 +391,18 @@ Track remaining audit and independent PR #23 review findings below without expan
 - [ ] **AUD-19**: Normalize repository-wide Prettier CRLF/LF baseline formatting (487 baseline files flagged by bare `npm run format:check` without `--end-of-line auto`).
 - [x] **AUD-24 (Moved to Batch A — Resolved)**: Legacy E2E verifier scripts (`verify-electron-documents-setup.mjs`, `verify-electron-photo-review.mjs`, `verify-electron-metadata.mjs`, `verify-electron-photos.mjs`) and `App.tsx`/`index.css` Photos scroll containment resolved above.
 - [ ] **AUD-25 (Platform Behavior Clarification)**: Confirm Windows `.pdf` action in `DocumentGalleryPreviewCoordinator` (`Open in LibreOffice Draw` vs `shell.openPath` fallback).
+
+---
+
+## People & Pets Milestone Tracker (`feat/people-and-pets`)
+
+- [x] **Stage 1 — Architecture, Research, Model Licensing & Evaluation Corrections** (`507852f`, `1f66eb0`)
+- [x] **Stage 2 — Identity Foundation, Schema Migration 26, Manual Regions, Portraits & Gallery UI** (`56be3a0`)
+- [x] **Stage 3 — Automatic Human Recognition (YuNet + SFace, Conservative Clustering & Worker Budget)** (`bb2e514`)
+- [x] **Stage 4 — Automatic Pet Recognition (RT-DETR R50vd + DINOv2 ViT-S/14, Multi-Pet & Manual Species)** (`c86084e`)
+- [x] **Home Landing Page, Navigation Redesign & People & Pets Integration** (`feat/people-and-pets` PR `#30`: Home overview/memories, 6-item sidebar + Settings/Backup route, startup preference, Favorites, Collections, Viewer `"People & Pets"` overlay, unified duplicate-name & Undo fixes, shared `matching-core.mjs` parity)
+- [x] **Stage 5 — Age-Aware Identity Recognition, Safe Single-Anchor Naming Learning & Reference Selection Refinement** (Completed on `feat/people-and-pets` PR `#30` pending Ron's final review and approval; `dinov2-small` remains default)
+- [ ] **Stage 6 — Natural-Language Search & Filter Integration** (Deferred)
+- [ ] **Stage 7 — Life Story Timelines & Watch-Them-Grow Selection** (Deferred)
+- [ ] **Stage 8 — Backup & Restore Integration, Scale & Hardening** (Deferred)
+- [ ] **Stage 9 — Final Independent Acceptance & Production Release Preparation** (Deferred)

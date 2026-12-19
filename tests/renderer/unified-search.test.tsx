@@ -470,17 +470,39 @@ describe('All Items Library Search Redesign & Regressions', () => {
     window.matchMedia = originalMatchMedia
   })
 
-  it('preserves sourceCount === 0 disabled search and submits on Enter only when sourceCount > 0', async () => {
+  it('hides empty global search when sourceCount === 0 and submits on Enter only when sourceCount > 0', async () => {
+    window.localStorage.setItem(
+      'pv.consumer.features.v1',
+      JSON.stringify({
+        onboardingStatus: 'skipped',
+        photoSearchEnabled: false,
+        peoplePetsEnabled: false,
+        documentSearchEnabled: false,
+        scannedOcrEnabled: false
+      })
+    )
     const emptyApi = installMockApi({
       getVaultStatus: vi.fn(async () => ({ sourceCount: 0, itemCount: 0, isReady: true }))
     })
-    const first = await mountApp()
-    expect(screen.getByRole('searchbox', { name: /search/i })).toBeDisabled()
+    let first!: ReturnType<typeof render>
+    await act(async () => {
+      first = render(<App />)
+    })
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Home' })).toBeInTheDocument()
+    })
+    expect(screen.queryByRole('searchbox', { name: /search/i })).not.toBeInTheDocument()
     expect(emptyApi.searchUnifiedPhotos).not.toHaveBeenCalled()
     first.unmount()
 
     const populatedApi = installMockApi()
     await mountApp()
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('app-menu-btn'))
+    })
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('menu-browse-all-files'))
+    })
     expect(screen.getByTestId('all-items-library-view')).toBeInTheDocument()
     expect(screen.getByRole('heading', { name: 'Your library' })).toBeInTheDocument()
 
@@ -737,7 +759,7 @@ describe('All Items Library Search Redesign & Regressions', () => {
       fireEvent.click(within(nav).getByRole('button', { name: 'Photos' }))
     })
     await act(async () => {
-      fireEvent.click(within(nav).getByRole('button', { name: 'All Items' }))
+      fireEvent.click(within(nav).getByRole('button', { name: 'Home' }))
     })
     expect(screen.getByText('stairs_ready.jpg')).toBeInTheDocument()
 
@@ -880,7 +902,6 @@ describe('All Items Library Search Redesign & Regressions', () => {
     await act(async () => fireEvent.click(screen.getByTestId('theme-option-dark')))
     expect(document.documentElement.getAttribute('data-theme')).toBe('dark')
 
-    const searchInput = screen.getByRole('searchbox', { name: /search/i })
     await act(async () => {
       submitHeaderSearch('unmatched-xyz')
     })
@@ -906,12 +927,13 @@ describe('All Items Library Search Redesign & Regressions', () => {
     expect(screen.getByTestId('unified-doc-hide-clutter')).toBeEnabled()
 
     // Escape clears search and returns focus to input
-    searchInput.focus()
+    const activeSearchInput = screen.getByRole('searchbox', { name: /search/i })
+    activeSearchInput.focus()
     await act(async () => {
-      fireEvent.keyDown(searchInput, { key: 'Escape' })
+      fireEvent.keyDown(activeSearchInput, { key: 'Escape' })
     })
     expect(screen.queryByTestId('unified-search-panel')).not.toBeInTheDocument()
-    expect(document.activeElement).toBe(searchInput)
+    expect(document.activeElement).toBe(screen.getByRole('searchbox', { name: /search/i }))
   })
 
   it('discards stale responses on rapid replacement and preserves monotonic ownerGen across tabs and remounts', async () => {

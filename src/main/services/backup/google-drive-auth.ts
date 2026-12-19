@@ -14,7 +14,12 @@ import { dirname } from 'node:path'
 import { shell } from 'electron'
 import { z } from 'zod'
 import { BackupSnapshotError } from './errors'
-import { GOOGLE_DRIVE_API_BASE_URL } from './google-drive-transport'
+import {
+  GOOGLE_DRIVE_API_BASE_URL,
+  isDriveQuotaExceededBody,
+  isDriveRateLimitBody,
+  parseRetryAfterSeconds
+} from './google-drive-transport'
 
 const GOOGLE_OAUTH_AUTH_URL = 'https://accounts.google.com/o/oauth2/v2/auth'
 const GOOGLE_OAUTH_TOKEN_URL = 'https://oauth2.googleapis.com/token'
@@ -29,6 +34,8 @@ export interface GoogleDriveAccountStatus {
   readonly accountEmail: string | null
   readonly accountDisplayName: string | null
   readonly lastError: string | null
+  readonly isConfigured: boolean
+  readonly isFeatureEnabled: boolean
 }
 
 export interface GoogleDriveFolderSummary {
@@ -178,22 +185,36 @@ export class GoogleDriveAuthService {
     this.cachedTokens = this.tokenStore.load()
   }
 
+  public isOAuthConfigured(): boolean {
+    return Boolean(this.clientId || this.signInFlow)
+  }
+
+  public isFeatureEnabled(): boolean {
+    return this.isOAuthConfigured() && process.env.PV_ENABLE_GOOGLE_DRIVE_BACKUP !== '0'
+  }
+
   public getStatus(): GoogleDriveAccountStatus {
     const tokens = this.cachedTokens ?? this.tokenStore.load()
     this.cachedTokens = tokens
+    const isConfigured = this.isOAuthConfigured()
+    const isFeatureEnabled = this.isFeatureEnabled()
     if (!tokens) {
       return {
         status: 'disconnected',
         accountEmail: null,
         accountDisplayName: null,
-        lastError: null
+        lastError: null,
+        isConfigured,
+        isFeatureEnabled
       }
     }
     return {
       status: tokens.status,
       accountEmail: tokens.accountEmail,
       accountDisplayName: tokens.accountDisplayName,
-      lastError: tokens.lastError
+      lastError: tokens.lastError,
+      isConfigured,
+      isFeatureEnabled
     }
   }
 
@@ -313,28 +334,42 @@ export class GoogleDriveAuthService {
   public async listFolders(parentId = 'root'): Promise<GoogleDriveFolderSummary[]> {
     const token = await this.getAccessToken()
     const q = `'${escapeDriveQuery(parentId)}' in parents and mimeType = '${DRIVE_FOLDER_MIME_TYPE}' and trashed = false`
-    const params = new URLSearchParams({
-      q,
-      fields: 'files(id,name)',
-      spaces: 'drive',
-      orderBy: 'name',
-      pageSize: '200'
-    })
-    const res = await this.fetchWithAuthRetry(
-      `${this.apiBaseUrl}/files?${params.toString()}`,
-      { method: 'GET' },
-      token
-    )
-    if (!res.ok) {
-      throw new BackupSnapshotError(
-        res.status === 401 || res.status === 403
-          ? 'destination_access_denied'
-          : 'destination_unavailable',
-        `Failed to list Google Drive folders (${res.status})`
+    const folders: GoogleDriveFolderSummary[] = []
+    let pageToken: string | undefined
+
+    for (let page = 0; page < 10; page++) {
+      const params = new URLSearchParams({
+        q,
+        fields: 'nextPageToken,files(id,name)',
+        spaces: 'drive',
+        orderBy: 'name',
+        pageSize: '200'
+      })
+      if (pageToken) {
+        params.set('pageToken', pageToken)
+      }
+      const res = await this.fetchWithAuthRetry(
+        `${this.apiBaseUrl}/files?${params.toString()}`,
+        { method: 'GET' },
+        token
       )
+      if (!res.ok) {
+        await this.throwDriveHttpError(res, 'list Google Drive folders', 'destination_unavailable')
+      }
+      const data = (await res.json()) as {
+        nextPageToken?: string
+        files?: Array<{ id: string; name: string }>
+      }
+      for (const f of data.files ?? []) {
+        folders.push({ id: f.id, name: f.name })
+      }
+      if (!data.nextPageToken) {
+        break
+      }
+      pageToken = data.nextPageToken
     }
-    const data = (await res.json()) as { files?: Array<{ id: string; name: string }> }
-    return (data.files ?? []).map((f) => ({ id: f.id, name: f.name }))
+
+    return folders
   }
 
   public async createFolder(name: string, parentId = 'root'): Promise<GoogleDriveFolderSummary> {
@@ -357,15 +392,95 @@ export class GoogleDriveAuthService {
       token
     )
     if (!res.ok) {
-      throw new BackupSnapshotError(
-        res.status === 401 || res.status === 403
-          ? 'destination_access_denied'
-          : 'destination_write_failed',
-        `Failed to create Google Drive folder "${trimmed}" (${res.status})`
+      await this.throwDriveHttpError(
+        res,
+        `create Google Drive folder "${trimmed}"`,
+        'destination_write_failed'
       )
     }
     const created = (await res.json()) as { id: string; name: string }
     return { id: created.id, name: created.name }
+  }
+
+  public async verifyFolderWritable(folderId: string): Promise<{
+    readonly id: string
+    readonly name: string
+    readonly writable: boolean
+  }> {
+    const token = await this.getAccessToken()
+    const params = new URLSearchParams({
+      fields: 'id,name,trashed,capabilities(canAddChildren)'
+    })
+    const res = await this.fetchWithAuthRetry(
+      `${this.apiBaseUrl}/files/${encodeURIComponent(folderId)}?${params.toString()}`,
+      { method: 'GET' },
+      token
+    )
+    if (!res.ok) {
+      await this.throwDriveHttpError(res, 'verify Google Drive folder', 'destination_unavailable')
+    }
+    const data = (await res.json()) as {
+      id?: string
+      name?: string
+      trashed?: boolean
+      capabilities?: { canAddChildren?: boolean }
+    }
+    if (data.trashed || data.capabilities?.canAddChildren === false) {
+      throw new BackupSnapshotError(
+        'destination_access_denied',
+        'Personal Vault cannot save to that Google Drive folder because it is read-only or in the trash.'
+      )
+    }
+    return {
+      id: data.id ?? folderId,
+      name: data.name ?? 'Personal Vault Backup',
+      writable: true
+    }
+  }
+
+  public async findOrCreateDefaultBackupFolder(
+    folderName = 'Personal Vault Backup'
+  ): Promise<{ readonly folder: GoogleDriveFolderSummary; readonly reusedExisting: boolean }> {
+    const normalizedTarget = folderName.trim().toLowerCase()
+    const existingFolders = await this.listFolders('root')
+    const existing = existingFolders.find((f) => f.name.trim().toLowerCase() === normalizedTarget)
+    if (existing) {
+      return { folder: existing, reusedExisting: true }
+    }
+    const created = await this.createFolder(folderName, 'root')
+    return { folder: created, reusedExisting: false }
+  }
+
+  private async throwDriveHttpError(
+    res: Response,
+    action: string,
+    fallbackCode: 'destination_unavailable' | 'destination_write_failed'
+  ): Promise<never> {
+    const bodyText = await res.text()
+    if (isDriveQuotaExceededBody(bodyText)) {
+      throw new BackupSnapshotError(
+        'destination_disk_full',
+        `Google Drive storage is full while trying to ${action}.`
+      )
+    }
+    if (isDriveRateLimitBody(res.status, bodyText)) {
+      const retryAfterSeconds = parseRetryAfterSeconds(res.headers.get('Retry-After'))
+      const retrySuffix = retryAfterSeconds !== null ? ` (retry after ${retryAfterSeconds}s)` : ''
+      throw new BackupSnapshotError(
+        'destination_rate_limited',
+        `Google Drive is temporarily limiting requests during ${action}${retrySuffix}`,
+        retryAfterSeconds
+      )
+    }
+    if (res.status === 401 || res.status === 403) {
+      throw new BackupSnapshotError(
+        'destination_access_denied',
+        action === 'verify Google Drive folder'
+          ? 'Personal Vault cannot save to that Google Drive folder. Check permissions or reconnect Google Drive.'
+          : `Failed to ${action} (${res.status})`
+      )
+    }
+    throw new BackupSnapshotError(fallbackCode, `Failed to ${action} (${res.status})`)
   }
 
   private async fetchWithAuthRetry(
@@ -404,7 +519,7 @@ export class GoogleDriveAuthService {
     readonly refreshToken?: string | null
   }> {
     if (!this.clientId) {
-      throw new Error('Google OAuth client ID is not configured (PV_GOOGLE_CLIENT_ID)')
+      throw new Error('Google Drive sign-in is not configured in this build.')
     }
     const body = new URLSearchParams({
       client_id: this.clientId,
@@ -438,7 +553,7 @@ export class GoogleDriveAuthService {
     if (!this.clientId) {
       throw new BackupSnapshotError(
         'destination_access_denied',
-        'Google Drive OAuth client ID is not configured (set PV_GOOGLE_CLIENT_ID)'
+        'Google Drive sign-in is not configured in this build.'
       )
     }
 

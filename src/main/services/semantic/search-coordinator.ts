@@ -278,11 +278,19 @@ export class SemanticSearchCoordinator {
     this.terminatingWorkers.add(target)
     const promise = (async () => {
       try {
-        await target.terminate()
+        target.postMessage({ id: 0, action: 'shutdown' })
       } catch {
-        // ignore termination errors
+        // fallback to terminate below
       }
-      await this.waitForWorkerExit(target, 1_500)
+      await this.waitForWorkerExit(target, 500)
+      if (!this.exitedWorkers.has(target)) {
+        try {
+          await target.terminate()
+        } catch {
+          // ignore termination errors
+        }
+        await this.waitForWorkerExit(target, 1_500)
+      }
     })().finally(() => {
       this.activeTerminations.delete(target)
     })

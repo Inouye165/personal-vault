@@ -46,9 +46,9 @@ function sha256Hex(buf) {
   return createHash('sha256').update(buf).digest('hex')
 }
 
-export async function ensureCandidateModels() {
+export async function ensureCandidateModels(models = CANDIDATE_MODELS) {
   const results = []
-  for (const model of CANDIDATE_MODELS) {
+  for (const model of models) {
     const dir = join(CACHE_ROOT, model.key)
     mkdirSync(join(dir, 'onnx'), { recursive: true })
     const files = []
@@ -92,6 +92,10 @@ export async function ensureCandidateModels() {
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const res = await ensureCandidateModels()
+  const res = await ensureCandidateModels(
+    process.argv.includes('--bge-only')
+      ? CANDIDATE_MODELS.filter((model) => model.key === 'bge-small-en-v1.5')
+      : CANDIDATE_MODELS
+  )
   console.log(JSON.stringify(res, null, 2))
 }

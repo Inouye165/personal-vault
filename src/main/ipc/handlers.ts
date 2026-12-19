@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { lstat } from 'node:fs/promises'
-import { basename } from 'node:path'
-import { app, dialog, ipcMain, type BrowserWindow } from 'electron'
+import { basename, join } from 'node:path'
+import { app, dialog, ipcMain, shell, type BrowserWindow } from 'electron'
 import sharp from 'sharp'
 import { IPC_CHANNELS } from '../../shared/contracts/channels'
 import {
@@ -88,10 +88,14 @@ import {
   SetPhotoAnnotationResponseSchema,
   GetPhotoAnnotationRequestSchema,
   GetPhotoAnnotationResponseSchema,
+  SetPhotoFavoriteRequestSchema,
+  SetPhotoFavoriteResponseSchema,
   CreateCollectionRequestSchema,
   CreateCollectionResponseSchema,
   RenameCollectionRequestSchema,
   RenameCollectionResponseSchema,
+  DeleteCollectionRequestSchema,
+  DeleteCollectionResponseSchema,
   ListCollectionsRequestSchema,
   ListCollectionsResponseSchema,
   AddCollectionMemberRequestSchema,
@@ -103,8 +107,10 @@ import {
   ReconcileJournalResponseSchema,
   type SetPhotoAnnotationResponse,
   type GetPhotoAnnotationResponse,
+  type SetPhotoFavoriteResponse,
   type CreateCollectionResponse,
   type RenameCollectionResponse,
+  type DeleteCollectionResponse,
   type ListCollectionsResponse,
   type AddCollectionMemberResponse,
   type RemoveCollectionMemberResponse,
@@ -168,7 +174,21 @@ import {
   CameraLabelsListResponseSchema,
   UpsertCameraLabelRequestSchema,
   CameraLabelSchema,
+  ListSourcesResponseSchema,
+  RemoveSourceRequestSchema,
+  RemoveSourceResponseSchema,
+  TestModeSampleFolderResponseSchema,
+  TestModePreviewImportResponseSchema,
+  TestModeCopyImportRequestSchema,
+  TestModeCopyImportResponseSchema,
+  TestModeOpenSourcesResponseSchema,
   type PhotoMetadataProgressResponse,
+  type ListSourcesResponse,
+  type RemoveSourceResponse,
+  type TestModeSampleFolderResponse,
+  type TestModePreviewImportResponse,
+  type TestModeCopyImportResponse,
+  type TestModeOpenSourcesResponse,
   type GetPhotoMetadataDetailResponse,
   type GetPhotoMetadataFacetsResponse,
   type GetPhotoMetadataAttentionItemsResponse,
@@ -211,6 +231,7 @@ import type { ExportCoordinator } from '../services/export/coordinator'
 import type { BackupCoordinator } from '../services/backup/coordinator'
 import type { VideoPlaybackCoordinator } from '../services/video'
 import type { GoogleDriveAuthService } from '../services/backup/google-drive-auth'
+import type { SimulatedGoogleDriveService } from '../services/backup/simulated-google-drive'
 import type { UpdateCoordinator } from '../services/updater'
 import { resolveReadableFileLocation } from '../services/backup/recovered-file-resolver'
 import type { IpcSenderEvent, SenderValidator } from './sender'
@@ -218,11 +239,29 @@ import { registerDocumentIpcHandlers } from './document-handlers'
 import { registerExportIpcHandlers } from './export-handlers'
 import { registerBackupIpcHandlers } from './backup-handlers'
 import { registerUpdateIpcHandlers } from './update-handlers'
+import {
+  registerPeopleIpcHandlers,
+  type PeopleModelManagerLike,
+  type PeopleRecognitionCoordinatorLike
+} from './people-handlers'
+import { registerHomeIpcHandlers } from './home-handlers'
+import { HomeService } from '../services/home/home-service'
+import type { PortraitCropService } from '../services/people/portrait-cache'
 import type { TestModeConfig } from '../test-mode'
+import { validateSourceRootNotAppInternal } from '../services/discovery/app-exclusions'
+import {
+  copyExternalTestFolder,
+  getTestModeSampleFolderInfo,
+  previewExternalTestFolder
+} from '../services/test-mode-import'
 
 export interface IpcHandlerOptions {
   readonly validateSender: SenderValidator
   readonly catalog?: CatalogDatabase
+  readonly portraitCropService?: PortraitCropService
+  readonly peopleModelManager?: PeopleModelManagerLike
+  readonly peopleRecognitionCoordinator?: PeopleRecognitionCoordinatorLike
+  readonly selectPeopleModelFolder?: () => Promise<string | null>
   readonly coordinator?: ScanJobCoordinator
   readonly vaultCoordinator?: VaultImportCoordinator
   readonly thumbnailCoordinator?: ThumbnailCoordinator
@@ -246,6 +285,7 @@ export interface IpcHandlerOptions {
   readonly backupCoordinator?: BackupCoordinator
   readonly videoPlaybackCoordinator?: VideoPlaybackCoordinator
   readonly googleDriveAuth?: GoogleDriveAuthService
+  readonly simulatedGoogleDrive?: SimulatedGoogleDriveService
   readonly updateCoordinator?: UpdateCoordinator
   readonly userDataDir?: string
   readonly testModeConfig?: TestModeConfig
@@ -268,6 +308,10 @@ export interface IpcHandlerOptions {
 export function registerIpcHandlers({
   validateSender,
   catalog,
+  portraitCropService,
+  peopleModelManager,
+  peopleRecognitionCoordinator,
+  selectPeopleModelFolder,
   coordinator,
   vaultCoordinator,
   thumbnailCoordinator,
@@ -291,6 +335,7 @@ export function registerIpcHandlers({
   backupCoordinator,
   videoPlaybackCoordinator,
   googleDriveAuth,
+  simulatedGoogleDrive,
   updateCoordinator,
   userDataDir,
   testModeConfig,
@@ -339,7 +384,70 @@ export function registerIpcHandlers({
     })
   }
 
+  const buildExclusionContext = () => {
+    const activeVaultPath =
+      catalog && !catalog.isClosed() ? (catalog.getActiveVault()?.vaultPath ?? null) : null
+    const backupDestinations =
+      catalog && !catalog.isClosed()
+        ? catalog
+            .getBackupRepository()
+            .listDestinations({ enabledOnly: false })
+            .map((d) => d.targetPath)
+            .filter((p): p is string => typeof p === 'string' && p.length > 0)
+        : []
+    const resolvedUserDataDir =
+      userDataDir ?? (typeof app?.getPath === 'function' ? app.getPath('userData') : '')
+    const resolvedAppPath = typeof app?.getAppPath === 'function' ? app.getAppPath() : ''
+    return {
+      userDataDir: resolvedUserDataDir,
+      appPath: resolvedAppPath,
+      execPath: process.execPath,
+      resourcesPath: process.resourcesPath,
+      testModeConfig,
+      activeVaultPath,
+      backupDestinations
+    }
+  }
+
+  const buildTestModeForbiddenRoots = (): string[] => {
+    const appDataDir = typeof app?.getPath === 'function' ? app.getPath('appData') : ''
+    const roots: string[] = ['D:\\pv-stage-8d-trial']
+    if (appDataDir) {
+      roots.unshift(join(appDataDir, 'personal-vault'))
+    }
+    const homeDir = typeof app?.getPath === 'function' ? app.getPath('home') : ''
+    if (homeDir) {
+      for (const sub of ['OneDrive', 'Pictures', 'Documents', 'Videos', 'Desktop', 'Downloads']) {
+        roots.push(join(homeDir, sub))
+      }
+    }
+    if (typeof app?.getPath === 'function') {
+      for (const name of ['pictures', 'documents', 'videos', 'desktop', 'downloads'] as const) {
+        try {
+          const p = app.getPath(name)
+          if (p) roots.push(p)
+        } catch {
+          // ignore unavailable known folder
+        }
+      }
+    }
+    for (const envVar of [
+      process.env.OneDrive,
+      process.env.OneDriveCommercial,
+      process.env.OneDriveConsumer
+    ]) {
+      if (envVar) roots.push(envVar)
+    }
+    if (process.env.LOCALAPPDATA) {
+      roots.push(join(process.env.LOCALAPPDATA, 'Programs', 'Personal Vault'))
+    }
+    return Array.from(new Set(roots))
+  }
+
   handle(IPC_CHANNELS.APP_GET_INFO, (): AppInfo => {
+    const sampleFolderPath = testModeConfig?.enabled
+      ? getTestModeSampleFolderInfo(testModeConfig).sampleDir
+      : null
     const result = validatePayload(AppInfoSchema, {
       name: testModeConfig?.enabled ? testModeConfig.appName : 'Personal Vault',
       version: app.getVersion(),
@@ -350,7 +458,8 @@ export function registerIpcHandlers({
             testMode: {
               enabled: true,
               rootDir: testModeConfig.rootDir,
-              label: testModeConfig.label
+              label: testModeConfig.label,
+              sampleFolderPath
             }
           }
         : {})
@@ -436,6 +545,13 @@ export function registerIpcHandlers({
         })
       }
     }
+    const exclusionCtx = buildExclusionContext()
+    for (const root of parsed.data.roots) {
+      const check = validateSourceRootNotAppInternal(root, exclusionCtx)
+      if (!check.ok) {
+        return formatActionResponse({ success: false, error: check.message })
+      }
+    }
     if (catalog && !catalog.isClosed()) {
       const activeVault = catalog.getActiveVault()
       if (activeVault) {
@@ -487,18 +603,27 @@ export function registerIpcHandlers({
     if (!coordinator) {
       return formatActionResponse({ success: false, error: 'ScanJobCoordinator not available' })
     }
-    if (testModeConfig?.enabled && catalog && !catalog.isClosed()) {
+    if (catalog && !catalog.isClosed()) {
       const existingJob = catalog.getScanJob(parsed.data.jobId)
       if (existingJob) {
-        try {
-          for (const root of existingJob.roots) {
-            testModeConfig.assertPathAllowed(root, 'scan source folder')
+        if (testModeConfig?.enabled) {
+          try {
+            for (const root of existingJob.roots) {
+              testModeConfig.assertPathAllowed(root, 'scan source folder')
+            }
+          } catch (err) {
+            return formatActionResponse({
+              success: false,
+              error: err instanceof Error ? err.message : String(err)
+            })
           }
-        } catch (err) {
-          return formatActionResponse({
-            success: false,
-            error: err instanceof Error ? err.message : String(err)
-          })
+        }
+        const exclusionCtx = buildExclusionContext()
+        for (const root of existingJob.roots) {
+          const check = validateSourceRootNotAppInternal(root, exclusionCtx)
+          if (!check.ok) {
+            return formatActionResponse({ success: false, error: check.message })
+          }
         }
       }
     }
@@ -937,7 +1062,9 @@ export function registerIpcHandlers({
       category: 'photo' as const,
       ratingFilter: parsed.data.ratingFilter,
       flagFilter: parsed.data.flagFilter,
+      onlyFavorites: parsed.data.onlyFavorites,
       collectionId: parsed.data.collectionId,
+      orderBy: parsed.data.orderBy,
       parserRecipeVersion: activeRecipe,
       captureDateFrom: parsed.data.captureDateFrom,
       captureDateTo: parsed.data.captureDateTo,
@@ -965,9 +1092,17 @@ export function registerIpcHandlers({
       offset: parsed.data.offset,
       limit: parsed.data.limit
     })
+    const subjectsByPhoto = catalog
+      .getPeopleRepository()
+      .getRecognizedSubjectsForPhotos(res.items.map((item) => item.id))
+    const itemsWithSubjects = res.items.map((item) => {
+      const subjects = subjectsByPhoto.get(item.id)
+      return subjects && subjects.length > 0 ? { ...item, recognizedSubjects: subjects } : item
+    })
     const mediaCounts = catalog.getVisualLibraryMediaCounts(filterArgs)
     const validated = validatePayload(GetPhotosPageResponseSchema, {
       ...res,
+      items: itemsWithSubjects,
       photoCount: mediaCounts.photoCount,
       videoCount: mediaCounts.videoCount
     })
@@ -1542,6 +1677,43 @@ export function registerIpcHandlers({
     const validated = validatePayload(RenameCollectionResponseSchema, res)
     if (!validated.success) {
       throw new Error(`Invalid outgoing RenameCollectionResponse in main: ${validated.error}`)
+    }
+    return validated.data
+  })
+
+  handle(IPC_CHANNELS.PHOTOS_SET_FAVORITE, (raw: unknown): SetPhotoFavoriteResponse => {
+    const parsed = validatePayload(SetPhotoFavoriteRequestSchema, raw)
+    if (!parsed.success) {
+      throw new Error(`Invalid incoming SetPhotoFavoriteRequest in main: ${parsed.error}`)
+    }
+    if (!catalog) {
+      throw new Error('Catalog unavailable')
+    }
+    const fav = catalog.setPhotoFavorite({
+      fileLocationId: parsed.data.fileLocationId,
+      isFavorite: parsed.data.isFavorite
+    })
+    const validated = validatePayload(SetPhotoFavoriteResponseSchema, fav)
+    if (!validated.success) {
+      throw new Error(`Invalid outgoing SetPhotoFavoriteResponse in main: ${validated.error}`)
+    }
+    return validated.data
+  })
+
+  handle(IPC_CHANNELS.COLLECTIONS_DELETE, (raw: unknown): DeleteCollectionResponse => {
+    const parsed = validatePayload(DeleteCollectionRequestSchema, raw)
+    if (!parsed.success) {
+      throw new Error(`Invalid incoming DeleteCollectionRequest in main: ${parsed.error}`)
+    }
+    if (!catalog) {
+      throw new Error('Catalog unavailable')
+    }
+    const delRes = catalog.deleteCollection({
+      collectionId: parsed.data.collectionId
+    })
+    const validated = validatePayload(DeleteCollectionResponseSchema, delRes)
+    if (!validated.success) {
+      throw new Error(`Invalid outgoing DeleteCollectionResponse in main: ${validated.error}`)
     }
     return validated.data
   })
@@ -2595,6 +2767,7 @@ export function registerIpcHandlers({
     handle,
     backupCoordinator,
     googleDriveAuth,
+    simulatedGoogleDrive,
     catalog,
     userDataDir,
     testModeConfig,
@@ -2608,4 +2781,266 @@ export function registerIpcHandlers({
     getCurrentVersion: () => app.getVersion(),
     getMainWindow
   })
+
+  registerPeopleIpcHandlers({
+    handle,
+    getCatalog: () => (catalog && !catalog.isClosed() ? catalog : null),
+    getPortraitService: () => portraitCropService ?? null,
+    getModelManager: () => peopleModelManager ?? null,
+    getRecognitionCoordinator: () => peopleRecognitionCoordinator ?? null,
+    selectModelFolder:
+      selectPeopleModelFolder ??
+      (async () => {
+        const win = getMainWindow?.() ?? null
+        const opts = {
+          title: 'Select People & Pets Model Folder',
+          properties: ['openDirectory'] as ['openDirectory']
+        }
+        const res = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts)
+        const chosen =
+          res.canceled || res.filePaths.length === 0 ? null : (res.filePaths[0] ?? null)
+        if (chosen && testModeConfig?.enabled) {
+          testModeConfig.assertPathAllowed(chosen, 'People & Pets model import folder')
+        }
+        return chosen
+      }),
+    getMainWindow
+  })
+
+  const getHomeService = (): HomeService | null => {
+    if (!catalog || catalog.isClosed()) return null
+    return new HomeService({
+      catalog,
+      isPeopleModelReady: () => {
+        const st = peopleModelManager?.getStatus() as
+          { humanReady?: boolean; petReady?: boolean } | undefined
+        return Boolean(st?.humanReady || st?.petReady)
+      },
+      isPeopleRecognitionEnabled: () => {
+        if (catalog.isClosed()) return false
+        const row = catalog
+          .getRawDb()
+          .prepare(
+            `SELECT 1 WHERE EXISTS (SELECT 1 FROM identity_index_jobs LIMIT 1)
+             OR EXISTS (SELECT 1 FROM identity_observations LIMIT 1);`
+          )
+          .get()
+        return Boolean(row)
+      },
+      isSearchModelReady: () => {
+        const st = semanticModelManager?.getStatus() as { state?: string } | undefined
+        return st?.state === 'ready'
+      }
+    })
+  }
+
+  registerHomeIpcHandlers({
+    handle,
+    getHomeService
+  })
+
+  handle(IPC_CHANNELS.SOURCES_LIST, (): ListSourcesResponse => {
+    if (!catalog || catalog.isClosed()) {
+      return ListSourcesResponseSchema.parse({ sources: [] })
+    }
+    const rows = catalog.listSourcesWithCounts()
+    return ListSourcesResponseSchema.parse({
+      sources: rows.map((r) => ({
+        id: r.id,
+        rootPath: r.rootPath,
+        folderName: basename(r.rootPath) || r.rootPath,
+        itemCount: r.itemCount,
+        isAvailable: existsSync(r.rootPath),
+        sourceKind: r.sourceKind
+      }))
+    })
+  })
+
+  handle(IPC_CHANNELS.SOURCES_REMOVE, (raw: unknown): RemoveSourceResponse => {
+    const parsed = validatePayload(RemoveSourceRequestSchema, raw)
+    if (!parsed.success) {
+      return RemoveSourceResponseSchema.parse({
+        success: false,
+        removedSourceId: null,
+        error: parsed.error
+      })
+    }
+    if (!catalog || catalog.isClosed()) {
+      return RemoveSourceResponseSchema.parse({
+        success: false,
+        removedSourceId: null,
+        error: 'Library catalog is unavailable.'
+      })
+    }
+    const activeScan = coordinator?.getActiveJob()
+    if (activeScan && (activeScan.status === 'running' || activeScan.status === 'paused')) {
+      return RemoveSourceResponseSchema.parse({
+        success: false,
+        removedSourceId: null,
+        error: 'Wait for the current folder scan to finish or cancel it before removing a folder.'
+      })
+    }
+    try {
+      const removed = catalog.removeSource(parsed.data.sourceId)
+      return RemoveSourceResponseSchema.parse({
+        success: removed,
+        removedSourceId: removed ? parsed.data.sourceId : null,
+        ...(removed ? {} : { error: 'That folder is no longer in your library.' })
+      })
+    } catch (err) {
+      return RemoveSourceResponseSchema.parse({
+        success: false,
+        removedSourceId: null,
+        error: err instanceof Error ? err.message : String(err)
+      })
+    }
+  })
+
+  handle(IPC_CHANNELS.TEST_MODE_GET_SAMPLE_FOLDER, (): TestModeSampleFolderResponse => {
+    if (!testModeConfig?.enabled) {
+      return TestModeSampleFolderResponseSchema.parse({
+        available: false,
+        sampleDir: null,
+        fileCount: 0
+      })
+    }
+    return TestModeSampleFolderResponseSchema.parse(getTestModeSampleFolderInfo(testModeConfig))
+  })
+
+  handle(
+    IPC_CHANNELS.TEST_MODE_PREVIEW_EXTERNAL_IMPORT,
+    async (): Promise<TestModePreviewImportResponse> => {
+      if (!testModeConfig?.enabled) {
+        return TestModePreviewImportResponseSchema.parse({
+          cancelled: true,
+          sourcePath: null,
+          folderName: null,
+          supportedCount: 0,
+          skippedCount: 0,
+          totalBytes: 0,
+          error: 'Test file import is only available in TEST MODE.'
+        })
+      }
+      const win = getMainWindow?.() ?? null
+      const dialogOpts = {
+        title: 'Choose a folder with test photos or documents',
+        properties: ['openDirectory'] as ['openDirectory']
+      }
+      const picked = win
+        ? await dialog.showOpenDialog(win, dialogOpts)
+        : await dialog.showOpenDialog(dialogOpts)
+      if (picked.canceled || !picked.filePaths[0]) {
+        return TestModePreviewImportResponseSchema.parse({
+          cancelled: true,
+          sourcePath: null,
+          folderName: null,
+          supportedCount: 0,
+          skippedCount: 0,
+          totalBytes: 0
+        })
+      }
+      const preview = await previewExternalTestFolder(picked.filePaths[0], {
+        testModeConfig,
+        forbiddenRoots: buildTestModeForbiddenRoots(),
+        activeVaultPath:
+          catalog && !catalog.isClosed() ? (catalog.getActiveVault()?.vaultPath ?? null) : null,
+        backupDestinations:
+          catalog && !catalog.isClosed()
+            ? catalog
+                .getBackupRepository()
+                .listDestinations({ enabledOnly: false })
+                .map((d) => d.targetPath)
+                .filter((p): p is string => typeof p === 'string' && p.length > 0)
+            : []
+      })
+      if (!preview.ok) {
+        return TestModePreviewImportResponseSchema.parse({
+          cancelled: false,
+          sourcePath: null,
+          folderName: null,
+          supportedCount: 0,
+          skippedCount: 0,
+          totalBytes: 0,
+          error: preview.error
+        })
+      }
+      return TestModePreviewImportResponseSchema.parse({
+        cancelled: false,
+        sourcePath: preview.sourcePath,
+        folderName: preview.folderName,
+        supportedCount: preview.supportedCount,
+        skippedCount: preview.skippedCount,
+        totalBytes: preview.totalBytes
+      })
+    }
+  )
+
+  handle(
+    IPC_CHANNELS.TEST_MODE_COPY_EXTERNAL_IMPORT,
+    async (raw: unknown): Promise<TestModeCopyImportResponse> => {
+      if (!testModeConfig?.enabled) {
+        return TestModeCopyImportResponseSchema.parse({
+          success: false,
+          destinationDir: null,
+          copiedCount: 0,
+          skippedCount: 0,
+          verifiedHashesCount: 0,
+          error: 'Test file import is only available in TEST MODE.'
+        })
+      }
+      const parsed = validatePayload(TestModeCopyImportRequestSchema, raw)
+      if (!parsed.success) {
+        return TestModeCopyImportResponseSchema.parse({
+          success: false,
+          destinationDir: null,
+          copiedCount: 0,
+          skippedCount: 0,
+          verifiedHashesCount: 0,
+          error: parsed.error
+        })
+      }
+      const result = await copyExternalTestFolder(parsed.data.sourcePath, {
+        testModeConfig,
+        forbiddenRoots: buildTestModeForbiddenRoots(),
+        confirmed: parsed.data.confirmed,
+        activeVaultPath:
+          catalog && !catalog.isClosed() ? (catalog.getActiveVault()?.vaultPath ?? null) : null,
+        backupDestinations:
+          catalog && !catalog.isClosed()
+            ? catalog
+                .getBackupRepository()
+                .listDestinations({ enabledOnly: false })
+                .map((d) => d.targetPath)
+                .filter((p): p is string => typeof p === 'string' && p.length > 0)
+            : []
+      })
+      return TestModeCopyImportResponseSchema.parse(result)
+    }
+  )
+
+  handle(
+    IPC_CHANNELS.TEST_MODE_OPEN_SOURCES_FOLDER,
+    async (): Promise<TestModeOpenSourcesResponse> => {
+      if (!testModeConfig?.enabled) {
+        return TestModeOpenSourcesResponseSchema.parse({
+          ok: false,
+          error: 'Test photos folder is only available in TEST MODE.'
+        })
+      }
+      const sourcesDir = join(testModeConfig.rootDir, 'sources')
+      try {
+        testModeConfig.assertPathAllowed(sourcesDir, 'open test sources folder')
+      } catch (err) {
+        return TestModeOpenSourcesResponseSchema.parse({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Test sources folder is unavailable.'
+        })
+      }
+      const openErr = await shell.openPath(sourcesDir)
+      if (openErr) {
+        return TestModeOpenSourcesResponseSchema.parse({ ok: false, error: openErr })
+      }
+      return TestModeOpenSourcesResponseSchema.parse({ ok: true })
+    }
+  )
 }

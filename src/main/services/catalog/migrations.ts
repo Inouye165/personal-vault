@@ -10,7 +10,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { MigrationError, UnsupportedSchemaVersionError } from './errors'
 
-export const CURRENT_SCHEMA_VERSION = 24
+export const CURRENT_SCHEMA_VERSION = 27
 
 export interface Migration {
   readonly version: number
@@ -1935,6 +1935,347 @@ export const MIGRATIONS: readonly Migration[] = [
       if (!cols.includes('skipped_reasons_json')) {
         db.exec(`ALTER TABLE scan_jobs ADD COLUMN skipped_reasons_json TEXT;`)
       }
+    }
+  },
+  {
+    version: 25,
+    name: 'people_and_pets_identity_foundation',
+    up: (db: DatabaseSync) => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS identities (
+          id TEXT PRIMARY KEY NOT NULL,
+          kind TEXT NOT NULL CHECK (kind IN ('person', 'pet')),
+          species TEXT NOT NULL,
+          display_name TEXT,
+          normalized_name TEXT,
+          is_named INTEGER NOT NULL DEFAULT 0 CHECK (is_named IN (0, 1)),
+          birth_precision TEXT NOT NULL DEFAULT 'unknown' CHECK (
+            birth_precision IN ('exact', 'approximate', 'year', 'unknown')
+          ),
+          birth_date_iso TEXT,
+          birth_year INTEGER,
+          birth_window_days INTEGER,
+          death_date_iso TEXT,
+          preferred_observation_id TEXT,
+          recognition_enabled INTEGER NOT NULL DEFAULT 1 CHECK (recognition_enabled IN (0, 1)),
+          is_hidden INTEGER NOT NULL DEFAULT 0 CHECK (is_hidden IN (0, 1)),
+          is_ignored_unknown INTEGER NOT NULL DEFAULT 0 CHECK (is_ignored_unknown IN (0, 1)),
+          merged_into_identity_id TEXT REFERENCES identities(id) ON DELETE SET NULL,
+          created_at_ms INTEGER NOT NULL,
+          updated_at_ms INTEGER NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_identities_kind_named
+          ON identities(kind, is_named, is_hidden, is_ignored_unknown);
+        CREATE INDEX IF NOT EXISTS idx_identities_normalized_name
+          ON identities(normalized_name);
+
+        CREATE TABLE IF NOT EXISTS identity_aliases (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          identity_id TEXT NOT NULL REFERENCES identities(id) ON DELETE CASCADE,
+          alias TEXT NOT NULL,
+          normalized_alias TEXT NOT NULL,
+          created_at_ms INTEGER NOT NULL,
+          UNIQUE (identity_id, normalized_alias)
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_identity_aliases_norm
+          ON identity_aliases(normalized_alias);
+
+        CREATE TABLE IF NOT EXISTS identity_relationships (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          identity_id TEXT NOT NULL REFERENCES identities(id) ON DELETE CASCADE,
+          related_to_identity_id TEXT REFERENCES identities(id) ON DELETE CASCADE,
+          relationship_label TEXT NOT NULL,
+          normalized_label TEXT NOT NULL,
+          source TEXT NOT NULL DEFAULT 'user' CHECK (source = 'user'),
+          created_at_ms INTEGER NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_identity_rel_identity
+          ON identity_relationships(identity_id);
+        CREATE INDEX IF NOT EXISTS idx_identity_rel_label
+          ON identity_relationships(normalized_label);
+
+        CREATE TABLE IF NOT EXISTS identity_observations (
+          id TEXT PRIMARY KEY NOT NULL,
+          file_location_id INTEGER NOT NULL REFERENCES file_locations(id) ON DELETE CASCADE,
+          discovery_observation_id INTEGER NOT NULL REFERENCES discovery_observations(id) ON DELETE CASCADE,
+          content_sha256 TEXT,
+          content_revision TEXT NOT NULL,
+          media_kind TEXT NOT NULL DEFAULT 'photo' CHECK (media_kind IN ('photo', 'video')),
+          video_timestamp_ms INTEGER,
+          video_end_timestamp_ms INTEGER,
+          video_track_id TEXT,
+          subject_kind TEXT NOT NULL CHECK (subject_kind IN ('human_face', 'pet', 'manual')),
+          species TEXT NOT NULL,
+          bbox_x REAL NOT NULL CHECK (bbox_x >= 0 AND bbox_x <= 1),
+          bbox_y REAL NOT NULL CHECK (bbox_y >= 0 AND bbox_y <= 1),
+          bbox_w REAL NOT NULL CHECK (bbox_w > 0 AND bbox_w <= 1),
+          bbox_h REAL NOT NULL CHECK (bbox_h > 0 AND bbox_h <= 1),
+          landmarks_json TEXT,
+          detection_source TEXT NOT NULL CHECK (detection_source IN ('auto_detector', 'user_manual')),
+          detector_model_id TEXT,
+          detector_version TEXT,
+          detection_confidence REAL,
+          quality_score REAL,
+          identity_id TEXT REFERENCES identities(id) ON DELETE SET NULL,
+          assignment_state TEXT NOT NULL DEFAULT 'unknown' CHECK (
+            assignment_state IN ('confirmed', 'auto_matched', 'needs_review', 'unknown')
+          ),
+          suggested_identity_id TEXT REFERENCES identities(id) ON DELETE SET NULL,
+          suggestion_score REAL,
+          suggestion_margin REAL,
+          suggestion_reason TEXT,
+          cluster_id TEXT,
+          is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
+          created_at_ms INTEGER NOT NULL,
+          updated_at_ms INTEGER NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_id_obs_file_active
+          ON identity_observations(file_location_id, is_active);
+        CREATE INDEX IF NOT EXISTS idx_id_obs_identity_state
+          ON identity_observations(identity_id, assignment_state, is_active);
+        CREATE INDEX IF NOT EXISTS idx_id_obs_suggested
+          ON identity_observations(suggested_identity_id, assignment_state, is_active);
+        CREATE INDEX IF NOT EXISTS idx_id_obs_sha_active
+          ON identity_observations(content_sha256, is_active);
+
+        CREATE TABLE IF NOT EXISTS identity_embeddings (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          observation_id TEXT NOT NULL REFERENCES identity_observations(id) ON DELETE CASCADE,
+          content_sha256 TEXT,
+          model_id TEXT NOT NULL,
+          model_commit TEXT NOT NULL,
+          model_manifest_sha256 TEXT NOT NULL,
+          preprocessing_version TEXT NOT NULL,
+          dimensions INTEGER NOT NULL CHECK (dimensions > 0),
+          vector_blob BLOB NOT NULL,
+          created_at_ms INTEGER NOT NULL,
+          UNIQUE (observation_id, model_id, model_manifest_sha256, preprocessing_version)
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_id_emb_obs_model
+          ON identity_embeddings(observation_id, model_id);
+        CREATE INDEX IF NOT EXISTS idx_id_emb_sha_model
+          ON identity_embeddings(content_sha256, model_id, preprocessing_version);
+
+        CREATE TABLE IF NOT EXISTS identity_observation_rejections (
+          observation_id TEXT NOT NULL REFERENCES identity_observations(id) ON DELETE CASCADE,
+          identity_id TEXT NOT NULL REFERENCES identities(id) ON DELETE CASCADE,
+          rejected_at_ms INTEGER NOT NULL,
+          PRIMARY KEY (observation_id, identity_id)
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_id_rej_identity
+          ON identity_observation_rejections(identity_id);
+
+        CREATE TABLE IF NOT EXISTS identity_references (
+          observation_id TEXT PRIMARY KEY NOT NULL REFERENCES identity_observations(id) ON DELETE CASCADE,
+          identity_id TEXT NOT NULL REFERENCES identities(id) ON DELETE CASCADE,
+          age_bucket TEXT NOT NULL DEFAULT 'undated',
+          age_at_photo_years REAL,
+          created_at_ms INTEGER NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_id_ref_identity_bucket
+          ON identity_references(identity_id, age_bucket);
+
+        CREATE TABLE IF NOT EXISTS photo_user_date_annotations (
+          file_location_id INTEGER PRIMARY KEY NOT NULL REFERENCES file_locations(id) ON DELETE CASCADE,
+          date_precision TEXT NOT NULL CHECK (
+            date_precision IN ('exact', 'month', 'year', 'range', 'unreliable_exif')
+          ),
+          date_from TEXT,
+          date_to TEXT,
+          display_label TEXT,
+          note TEXT,
+          created_at_ms INTEGER NOT NULL,
+          updated_at_ms INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS identity_photo_coverage (
+          file_location_id INTEGER PRIMARY KEY NOT NULL REFERENCES file_locations(id) ON DELETE CASCADE,
+          discovery_observation_id INTEGER NOT NULL REFERENCES discovery_observations(id) ON DELETE CASCADE,
+          content_sha256 TEXT,
+          content_revision TEXT NOT NULL,
+          human_model_version TEXT,
+          pet_model_version TEXT,
+          status TEXT NOT NULL CHECK (status IN ('analyzed', 'no_subjects', 'unsupported', 'error')),
+          subject_count INTEGER NOT NULL DEFAULT 0 CHECK (subject_count >= 0),
+          error_code TEXT,
+          error_message TEXT,
+          analyzed_at_ms INTEGER NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_id_coverage_status
+          ON identity_photo_coverage(status, human_model_version, pet_model_version);
+
+        CREATE TABLE IF NOT EXISTS identity_index_jobs (
+          id TEXT PRIMARY KEY NOT NULL,
+          status TEXT NOT NULL CHECK (
+            status IN ('running', 'paused', 'cancelled', 'interrupted', 'failed', 'completed')
+          ),
+          scope_mode TEXT NOT NULL CHECK (scope_mode IN ('all', 'human', 'pet', 'incremental')),
+          human_model_version TEXT,
+          pet_model_version TEXT,
+          total_photos INTEGER NOT NULL DEFAULT 0,
+          processed_photos INTEGER NOT NULL DEFAULT 0,
+          reused_photos INTEGER NOT NULL DEFAULT 0,
+          analyzed_photos INTEGER NOT NULL DEFAULT 0,
+          unsupported_photos INTEGER NOT NULL DEFAULT 0,
+          failed_photos INTEGER NOT NULL DEFAULT 0,
+          detected_faces INTEGER NOT NULL DEFAULT 0,
+          detected_pets INTEGER NOT NULL DEFAULT 0,
+          error_message TEXT,
+          started_at_ms INTEGER NOT NULL,
+          updated_at_ms INTEGER NOT NULL,
+          completed_at_ms INTEGER
+        );
+
+        CREATE TABLE IF NOT EXISTS identity_index_job_items (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          job_id TEXT NOT NULL REFERENCES identity_index_jobs(id) ON DELETE CASCADE,
+          file_location_id INTEGER NOT NULL REFERENCES file_locations(id) ON DELETE CASCADE,
+          original_path TEXT NOT NULL,
+          discovery_observation_id INTEGER NOT NULL,
+          expected_byte_size INTEGER NOT NULL,
+          expected_mtime_ms REAL,
+          status TEXT NOT NULL CHECK (
+            status IN ('pending', 'processed', 'reused', 'unsupported', 'failed')
+          ),
+          error_code TEXT,
+          error_message TEXT,
+          updated_at_ms INTEGER NOT NULL,
+          UNIQUE (job_id, file_location_id)
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_id_job_items_job_status
+          ON identity_index_job_items(job_id, status, id);
+
+        CREATE TABLE IF NOT EXISTS identity_action_history (
+          id TEXT PRIMARY KEY NOT NULL,
+          action_kind TEXT NOT NULL,
+          summary TEXT NOT NULL,
+          snapshot_json TEXT NOT NULL,
+          undone_at_ms INTEGER,
+          created_at_ms INTEGER NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_id_action_history_created
+          ON identity_action_history(created_at_ms DESC);
+      `)
+    }
+  },
+  {
+    version: 26,
+    name: 'home_favorites_pinned_identities_and_memories',
+    up: (db: DatabaseSync) => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS photo_favorites (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          file_location_id INTEGER NOT NULL REFERENCES file_locations(id) ON DELETE CASCADE,
+          discovery_observation_id INTEGER NOT NULL REFERENCES discovery_observations(id) ON DELETE CASCADE,
+          content_sha256 TEXT CHECK (content_sha256 IS NULL OR length(content_sha256) = 64),
+          is_favorite INTEGER NOT NULL DEFAULT 0 CHECK (is_favorite IN (0, 1)),
+          is_current INTEGER NOT NULL DEFAULT 1 CHECK (is_current IN (0, 1)),
+          favorited_at_ms INTEGER,
+          updated_at_ms INTEGER NOT NULL
+        );
+
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_photo_favorites_unique_current
+          ON photo_favorites(file_location_id) WHERE is_current = 1;
+
+        CREATE INDEX IF NOT EXISTS idx_photo_favorites_active_time
+          ON photo_favorites(is_current, is_favorite, favorited_at_ms DESC, file_location_id ASC);
+
+        CREATE TABLE IF NOT EXISTS home_dismissed_memories (
+          memory_key TEXT PRIMARY KEY NOT NULL,
+          dismissed_at_ms INTEGER NOT NULL
+        );
+      `)
+
+      const identityCols = getTableColumns(db, 'identities')
+      if (!identityCols.includes('is_pinned')) {
+        db.exec(
+          'ALTER TABLE identities ADD COLUMN is_pinned INTEGER NOT NULL DEFAULT 0 CHECK (is_pinned IN (0, 1));'
+        )
+      }
+      if (!identityCols.includes('last_viewed_at_ms')) {
+        db.exec('ALTER TABLE identities ADD COLUMN last_viewed_at_ms INTEGER;')
+      }
+    }
+  },
+  {
+    version: 27,
+    name: 'backup_freshness_exclusions_and_verifications',
+    up: (db: DatabaseSync) => {
+      const destCols = getTableColumns(db, 'backup_destinations')
+      if (!destCols.includes('last_verified_fingerprint')) {
+        db.exec('ALTER TABLE backup_destinations ADD COLUMN last_verified_fingerprint TEXT;')
+      }
+
+      const jobCols = getTableColumns(db, 'backup_jobs')
+      if (!jobCols.includes('last_verified_fingerprint')) {
+        db.exec('ALTER TABLE backup_jobs ADD COLUMN last_verified_fingerprint TEXT;')
+      }
+      if (!jobCols.includes('verified_at_ms')) {
+        db.exec('ALTER TABLE backup_jobs ADD COLUMN verified_at_ms INTEGER;')
+      }
+
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS backup_excluded_vault_copies (
+          vault_id TEXT NOT NULL,
+          sha256 TEXT NOT NULL CHECK (length(sha256) = 64),
+          file_name TEXT,
+          reason TEXT NOT NULL DEFAULT 'user_excluded',
+          excluded_at_ms INTEGER NOT NULL,
+          PRIMARY KEY (vault_id, sha256)
+        );
+      `)
+
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS backup_snapshot_verifications (
+          destination_id TEXT NOT NULL REFERENCES backup_destinations(id) ON DELETE CASCADE,
+          snapshot_id TEXT NOT NULL,
+          repository_id TEXT,
+          verified_at_ms INTEGER NOT NULL,
+          PRIMARY KEY (destination_id, snapshot_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_backup_snapshot_verifications_dest_time
+          ON backup_snapshot_verifications(destination_id, verified_at_ms DESC);
+      `)
+
+      db.exec(`
+        INSERT OR IGNORE INTO backup_snapshot_verifications (
+          destination_id, snapshot_id, repository_id, verified_at_ms
+        )
+        SELECT id, last_verified_snapshot_id, repository_id, last_verified_at_ms
+        FROM backup_destinations
+        WHERE last_verified_snapshot_id IS NOT NULL
+          AND last_verified_at_ms IS NOT NULL;
+      `)
+
+      db.exec(`
+        UPDATE backup_jobs
+        SET verified_at_ms = (
+          SELECT d.last_verified_at_ms
+          FROM backup_destinations d
+          WHERE d.id = backup_jobs.destination_id
+            AND d.last_verified_snapshot_id = backup_jobs.snapshot_id
+            AND d.last_verified_at_ms IS NOT NULL
+        )
+        WHERE status = 'completed'
+          AND verified_at_ms IS NULL
+          AND EXISTS (
+            SELECT 1
+            FROM backup_destinations d
+            WHERE d.id = backup_jobs.destination_id
+              AND d.last_verified_snapshot_id = backup_jobs.snapshot_id
+              AND d.last_verified_at_ms IS NOT NULL
+          );
+      `)
     }
   }
 ]

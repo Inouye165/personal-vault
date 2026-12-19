@@ -317,3 +317,47 @@ Packaged desktop distributions include `LICENSE.electron.txt` and `LICENSES.chro
 ## 19. Transitive Runtime Dependencies
 
 All transitive production runtime dependencies resolved in `package-lock.json` (including `onnxruntime-common`, `detect-libc`, `scheduler`, `@img/colour`, `@img/sharp-win32-x64`, `@napi-rs/canvas-win32-x64-msvc`, `@emnapi/runtime`, `@xmldom/xmldom`, `strnum`, `fast-xml-builder`, `builder-util-runtime`, `fs-extra`, `js-yaml`, `lazy-val`, `lodash.escaperegexp`, `lodash.isequal`, `semver`, `tiny-typed-emitter`, and supporting utilities) are licensed under permissive MIT, ISC, Apache-2.0, BSD-3-Clause, or CC0-1.0 licenses, except `libvips` (`@img/sharp-libvips-*` / `@img/sharp-win32-x64`, LGPL-3.0-or-later) and `libheif-js` (LGPL-3.0) noted in Sections 4 and 6 above.
+
+---
+
+## 20. OpenCV YuNet Face Detection Model (`opencv/face_detection_yunet`)
+
+- **Pinned Revision**: `opencv/face_detection_yunet@3cc26e7f1014a5ee5d74a42acee58bafc9d0a310` (`face_detection_yunet_2023mar.onnx`)
+- **Verified Integrity**: `232,589` bytes, SHA-256 `8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4`
+- **License**: MIT License (`MIT`)
+- **Upstream Project**: `https://huggingface.co/opencv/face_detection_yunet` / `https://github.com/opencv/opencv_zoo`
+
+Licensed under the MIT License. Model weights are not bundled in the application installer and are never fetched without explicit user opt-in; they are provisioned via checksum-verified explicit download from allowlisted CDN hosts or explicit offline folder import into isolated model storage.
+
+---
+
+## 21. OpenCV SFace Identity Embedding Model (`opencv/face_recognition_sface`)
+
+- **Pinned Revision**: `opencv/face_recognition_sface@3d7082438a6e4551e840c9b2bb60b71e8da4b524` (`face_recognition_sface_2021dec.onnx`)
+- **Verified Integrity**: `38,696,353` bytes, SHA-256 `0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79`
+- **License**: Apache License, Version 2.0 (`Apache-2.0`)
+- **Upstream Project**: `https://huggingface.co/opencv/face_recognition_sface` / `https://github.com/opencv/opencv_zoo`
+
+Licensed under the Apache License, Version 2.0. Provisioned exclusively on user opt-in with byte-size and SHA-256 verification before local inference.
+
+---
+
+## 22. RT-DETR R50vd Animal Detector (`onnx-community/rtdetr_r50vd`)
+
+- **Pinned Revision**: `onnx-community/rtdetr_r50vd@b5266597ef253407995497df94da34f244bbec05` (`onnx/model_quantized.onnx`)
+- **Verified Integrity**: `45,463,461` bytes, SHA-256 `0d24ff05f00509f63d8eb374666cbd6be24eeaffc3148ea076ce464d12971b14`
+- **License**: Apache License, Version 2.0 (`Apache-2.0`)
+- **Upstream Project**: `https://huggingface.co/onnx-community/rtdetr_r50vd` (PekingU / PaddleDetection RT-DETR R50vd ONNX export)
+
+Licensed under the Apache License, Version 2.0. Provisioned exclusively on user opt-in with byte-size and SHA-256 verification before local inference.
+
+---
+
+## 23. DINOv2 ViT-S/14 Pet Feature Extractor (`onnx-community/dinov2-small-ONNX`)
+
+- **Pinned Revision**: `onnx-community/dinov2-small-ONNX@08c606e3123472a388efa59181b727d428f69bbd` (`onnx/model.onnx`)
+- **Verified Integrity**: `88,513,997` bytes, SHA-256 `e8bb471e1a9d00fd7241a213d95f7b3b75aa0b238c5b69923f2586c1fa729246`
+- **License**: Apache License, Version 2.0 (`Apache-2.0`)
+- **Upstream Project**: `https://huggingface.co/onnx-community/dinov2-small-ONNX` (Meta AI DINOv2 ViT-S/14 ONNX export)
+
+Licensed under the Apache License, Version 2.0. Provisioned exclusively on user opt-in with byte-size and SHA-256 verification before local inference.

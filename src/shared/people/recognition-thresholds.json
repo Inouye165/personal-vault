@@ -1,0 +1,30 @@
+{
+  "human": {
+    "autoSimilarity": 0.42,
+    "autoMargin": 0.06,
+    "reviewSimilarity": 0.28,
+    "clusterSimilarity": 0.45
+  },
+  "pet": {
+    "autoSimilarity": 0.78,
+    "autoMargin": 0.08,
+    "reviewSimilarity": 0.56,
+    "clusterSimilarity": 0.74
+  },
+  "ageAware": {
+    "maxRefsPerBucket": 6,
+    "preBirthGraceDays": 2,
+    "human": {
+      "rawVisualFloor": 0.36,
+      "maxAgeBoost": 0.04,
+      "lookalikeMarginBump": 0.04,
+      "lookalikeCentroidThreshold": 0.34
+    },
+    "pet": {
+      "rawVisualFloor": 0.72,
+      "maxAgeBoost": 0.03,
+      "lookalikeMarginBump": 0.05,
+      "lookalikeCentroidThreshold": 0.64
+    }
+  }
+}

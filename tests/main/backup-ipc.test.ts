@@ -657,7 +657,9 @@ describe('Stage 8B Sub-slice 1C — Backup & Restore IPC handlers', () => {
         status: 'disconnected',
         accountEmail: null,
         accountDisplayName: null,
-        lastError: null
+        lastError: null,
+        isConfigured: true,
+        isFeatureEnabled: true
       })
 
       const connectedAuth = (await handlers.get(IPC_CHANNELS.BACKUP_GDRIVE_CONNECT)!()) as {
@@ -668,7 +670,9 @@ describe('Stage 8B Sub-slice 1C — Backup & Restore IPC handlers', () => {
         status: 'connected',
         accountEmail: 'vault-owner@example.com',
         accountDisplayName: 'Vault Owner',
-        lastError: null
+        lastError: null,
+        isConfigured: true,
+        isFeatureEnabled: true
       })
       expect(JSON.stringify(connectedAuth)).not.toContain('mock-access-token')
       expect(JSON.stringify(connectedAuth)).not.toContain('mock-refresh-token')
@@ -793,7 +797,9 @@ describe('Stage 8B Sub-slice 1C — Backup & Restore IPC handlers', () => {
         status: 'disconnected',
         accountEmail: null,
         accountDisplayName: null,
-        lastError: null
+        lastError: null,
+        isConfigured: true,
+        isFeatureEnabled: true
       })
     } finally {
       await backupCoordinator.shutdown()
@@ -863,7 +869,9 @@ describe('Stage 8B Sub-slice 1C — Backup & Restore IPC handlers', () => {
       status: 'disconnected',
       accountEmail: null,
       accountDisplayName: null,
-      lastError: null
+      lastError: null,
+      isConfigured: true,
+      isFeatureEnabled: true
     })
 
     // Re-instantiating from disk confirms no stale credentials were persisted

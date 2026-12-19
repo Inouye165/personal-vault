@@ -3,13 +3,31 @@ import type {
   UpdateStateDto
 } from '../shared/validation/update-ipc-schemas.js'
 import type {
+  HomeActionSuccessResponse,
+  HomeDismissMemoryRequest,
+  HomeGetMemoryPhotosRequest,
+  HomeGetMemoryPhotosResponse,
+  HomeOverviewRequest,
+  HomeOverviewResponse,
+  HomeSecondaryRequest,
+  HomeSecondaryResponse
+} from '../shared/validation/home-ipc-schemas.js'
+import type {
+  BackupCheckRecoveryKeyRequest,
+  BackupCheckRecoveryKeyResponse,
   BackupConfigureDestinationRequest,
   BackupDestinationRecordDto,
+  BackupGetDestinationStatusesResponse,
   BackupGoogleDriveAuthStatusDto,
   BackupGoogleDriveCreateFolderRequest,
   BackupGoogleDriveFolderDto,
   BackupGoogleDriveListFoldersRequest,
   BackupGoogleDriveListFoldersResponse,
+  BackupGoogleDrivePrepareDefaultDestinationResponse,
+  BackupGoogleDriveVerifyDestinationAccessRequest,
+  BackupGoogleDriveVerifyDestinationAccessResponse,
+  BackupInspectCopyFolderRequest,
+  BackupInspectCopyFolderResponse,
   BackupInspectLocalDestinationRequest,
   BackupInspectLocalDestinationResponse,
   BackupJobActionResponse,
@@ -18,17 +36,29 @@ import type {
   BackupListDestinationsResponse,
   BackupListJobsRequest,
   BackupListJobsResponse,
+  BackupListRecoveredLibrariesResponse,
   BackupListRecoveryPointsRequest,
   BackupListRecoveryPointsResponse,
+  BackupListUsbDrivesRequest,
+  BackupListUsbDrivesResponse,
+  BackupOpenRecoveredLibraryRequest,
+  BackupOpenRecoveredLibraryResponse,
   BackupProgressEvent,
   BackupRecoverCatalogRequest,
   BackupRecoverCatalogResponse,
   BackupRestoreRequest,
   BackupRestoreResponse,
+  BackupSaveRecoveryKeyFileRequest,
+  BackupSaveRecoveryKeyFileResponse,
   BackupSelectDirectoryRequest,
   BackupSelectDirectoryResponse,
+  BackupSetVaultCopyExclusionRequest,
+  BackupSetVaultCopyExclusionResponse,
+  BackupShowItemInFolderRequest,
+  BackupShowItemInFolderResponse,
   BackupStartRequest,
   BackupSummaryDto,
+  BackupVerifyProgressEvent,
   BackupVerifyRecoveryPointRequest,
   BackupVerifyRecoveryPointResponse
 } from '../shared/validation/backup-ipc-schemas.js'
@@ -97,10 +127,14 @@ import type {
   SetPhotoAnnotationResponse,
   GetPhotoAnnotationRequest,
   GetPhotoAnnotationResponse,
+  SetPhotoFavoriteRequest,
+  SetPhotoFavoriteResponse,
   CreateCollectionRequest,
   CreateCollectionResponse,
   RenameCollectionRequest,
   RenameCollectionResponse,
+  DeleteCollectionRequest,
+  DeleteCollectionResponse,
   ListCollectionsRequest,
   ListCollectionsResponse,
   AddCollectionMemberRequest,
@@ -195,10 +229,21 @@ import type {
   ResetDocumentClassificationOverrideRequest,
   DocumentClassificationOverrideAckDto,
   GetDocumentClassificationFacetsRequest,
-  GetDocumentClassificationFacetsResponseDto
+  GetDocumentClassificationFacetsResponseDto,
+  ListSourcesResponse,
+  RemoveSourceRequest,
+  RemoveSourceResponse,
+  TestModeSampleFolderResponse,
+  TestModePreviewImportResponse,
+  TestModeCopyImportRequest,
+  TestModeCopyImportResponse,
+  TestModeOpenSourcesResponse
 } from '../shared/validation/ipc-schemas.js'
+import type { PeopleApi } from './people-api.js'
 
-export interface VaultApi {
+export type { PeopleApi }
+
+export interface VaultApi extends PeopleApi {
   getAppInfo: () => Promise<AppInfo>
   getVaultStatus: () => Promise<VaultStatus>
   setTab: (tab: NavigationTab) => Promise<boolean>
@@ -243,9 +288,11 @@ export interface VaultApi {
   onThumbnailPrepProgress: (callback: (progress: ThumbnailPrepProgress) => void) => () => void
   setPhotoAnnotation: (request: SetPhotoAnnotationRequest) => Promise<SetPhotoAnnotationResponse>
   getPhotoAnnotation: (request: GetPhotoAnnotationRequest) => Promise<GetPhotoAnnotationResponse>
+  setPhotoFavorite: (request: SetPhotoFavoriteRequest) => Promise<SetPhotoFavoriteResponse>
   listCollections: (request?: ListCollectionsRequest) => Promise<ListCollectionsResponse>
   createCollection: (request: CreateCollectionRequest) => Promise<CreateCollectionResponse>
   renameCollection: (request: RenameCollectionRequest) => Promise<RenameCollectionResponse>
+  deleteCollection: (request: DeleteCollectionRequest) => Promise<DeleteCollectionResponse>
   addCollectionMember: (request: AddCollectionMemberRequest) => Promise<AddCollectionMemberResponse>
   removeCollectionMember: (
     request: RemoveCollectionMemberRequest
@@ -456,13 +503,53 @@ export interface VaultApi {
   createGoogleDriveFolder: (
     request: BackupGoogleDriveCreateFolderRequest
   ) => Promise<BackupGoogleDriveFolderDto>
+  listUsbDrives: (request?: BackupListUsbDrivesRequest) => Promise<BackupListUsbDrivesResponse>
+  getBackupDestinationStatuses: () => Promise<BackupGetDestinationStatusesResponse>
+  setVaultCopyExclusion: (
+    request: BackupSetVaultCopyExclusionRequest
+  ) => Promise<BackupSetVaultCopyExclusionResponse>
+  inspectCopyFolder: (
+    request?: BackupInspectCopyFolderRequest
+  ) => Promise<BackupInspectCopyFolderResponse>
+  checkBackupRecoveryKey: (
+    request: BackupCheckRecoveryKeyRequest
+  ) => Promise<BackupCheckRecoveryKeyResponse>
+  prepareDefaultGoogleDriveBackupDestination: () => Promise<BackupGoogleDrivePrepareDefaultDestinationResponse>
+  verifyGoogleDriveDestinationAccess: (
+    request: BackupGoogleDriveVerifyDestinationAccessRequest
+  ) => Promise<BackupGoogleDriveVerifyDestinationAccessResponse>
+  simulateGoogleDriveExpiry: () => Promise<BackupGoogleDriveAuthStatusDto>
+  saveBackupRecoveryKeyFile: (
+    request: BackupSaveRecoveryKeyFileRequest
+  ) => Promise<BackupSaveRecoveryKeyFileResponse>
+  showItemInFolder: (
+    request: BackupShowItemInFolderRequest
+  ) => Promise<BackupShowItemInFolderResponse>
+  listRecoveredLibraries: () => Promise<BackupListRecoveredLibrariesResponse>
+  openRecoveredLibrary: (
+    request: BackupOpenRecoveredLibraryRequest
+  ) => Promise<BackupOpenRecoveredLibraryResponse>
   onBackupProgress: (listener: (event: BackupProgressEvent) => void) => () => void
+  onBackupVerifyProgress: (listener: (event: BackupVerifyProgressEvent) => void) => () => void
   getUpdateState: () => Promise<UpdateStateDto>
   checkForUpdates: () => Promise<UpdateActionResponseDto>
   installUpdateNow: () => Promise<UpdateActionResponseDto>
   deferUpdate: () => Promise<UpdateActionResponseDto>
   dismissUpdateError: () => Promise<UpdateActionResponseDto>
   onUpdateState: (listener: (state: UpdateStateDto) => void) => () => void
+  homeGetOverview: (request?: HomeOverviewRequest) => Promise<HomeOverviewResponse>
+  homeGetSecondary: (request?: HomeSecondaryRequest) => Promise<HomeSecondaryResponse>
+  homeGetMemoryPhotos: (request: HomeGetMemoryPhotosRequest) => Promise<HomeGetMemoryPhotosResponse>
+  homeDismissMemory: (request: HomeDismissMemoryRequest) => Promise<HomeActionSuccessResponse>
+  homeRestoreMemories: () => Promise<HomeActionSuccessResponse>
+  listSources: () => Promise<ListSourcesResponse>
+  removeSource: (request: RemoveSourceRequest) => Promise<RemoveSourceResponse>
+  getTestModeSampleFolder: () => Promise<TestModeSampleFolderResponse>
+  previewTestModeExternalImport: () => Promise<TestModePreviewImportResponse>
+  copyTestModeExternalImport: (
+    request: TestModeCopyImportRequest
+  ) => Promise<TestModeCopyImportResponse>
+  openTestModeSourcesFolder: () => Promise<TestModeOpenSourcesResponse>
 }
 
 declare global {

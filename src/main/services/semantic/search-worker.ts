@@ -394,7 +394,7 @@ if (parentPort) {
     'message',
     async (message: {
       id: number
-      action: 'embed_text' | 'search_database' | 'search' | 'release_session' | 'ping'
+      action: 'embed_text' | 'search_database' | 'search' | 'release_session' | 'ping' | 'shutdown'
       modelDir?: string
       queryText?: string
       catalogPath?: string
@@ -409,6 +409,11 @@ if (parentPort) {
       preprocessingVersion?: string
     }) => {
       try {
+        if (message.action === 'shutdown') {
+          process.exit(0)
+          return
+        }
+
         if (message.action === 'ping') {
           parentPort!.postMessage({ id: message.id, status: 'pong' })
           return

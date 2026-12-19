@@ -294,7 +294,7 @@ describe('PhotosPanel clear separate status, honest GPS text, attention list & p
       )
       expect(screen.getByTestId('photos-metadata-status')).toHaveTextContent(/Dates & locations:/i)
       expect(screen.getByTestId('photos-visual-status')).toHaveTextContent(
-        /Visual search: indexing 1 of 3/i
+        /Photo search: preparing 1 of 3/i
       )
     })
 

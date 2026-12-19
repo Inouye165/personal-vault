@@ -1245,6 +1245,54 @@ export class AnnotationJournal {
     }))
   }
 
+  public appendPhotoFavoriteSync(params: {
+    opId?: string
+    locationId: number
+    normalizedPath: string
+    originalPath: string
+    byteSize: number
+    filesystemMtimeMs: number | null
+    activeHash: string | null
+    discoveryObservationId: number
+    isFavorite: boolean
+    favoritedAtMs: number | null
+  }): AnnotationJournalEntry {
+    const opId = params.opId ?? randomUUID()
+    return this.appendEntrySync((nextSeq, timestampMs) => ({
+      formatVersion: CURRENT_JOURNAL_FORMAT_VERSION,
+      entrySeq: nextSeq,
+      entryTimestampMs: timestampMs,
+      opId,
+      kind: 'photo_favorite',
+      locationId: params.locationId,
+      normalizedPath: params.normalizedPath,
+      originalPath: params.originalPath,
+      byteSize: params.byteSize,
+      filesystemMtimeMs: params.filesystemMtimeMs,
+      activeHash: params.activeHash,
+      discoveryObservationId: params.discoveryObservationId,
+      isFavorite: params.isFavorite,
+      favoritedAtMs: params.favoritedAtMs
+    }))
+  }
+
+  public appendCollectionDeletedSync(params: {
+    opId?: string
+    collectionId: number
+    name: string
+  }): AnnotationJournalEntry {
+    const opId = params.opId ?? randomUUID()
+    return this.appendEntrySync((nextSeq, timestampMs) => ({
+      formatVersion: CURRENT_JOURNAL_FORMAT_VERSION,
+      entrySeq: nextSeq,
+      entryTimestampMs: timestampMs,
+      opId,
+      kind: 'collection_deleted',
+      collectionId: params.collectionId,
+      name: params.name
+    }))
+  }
+
   public async appendCommitRecord(params: {
     opId: string
     targetSeq: number

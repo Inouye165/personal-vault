@@ -6,16 +6,41 @@
  * listing and verifying recovery points, and restoring into an isolated profile.
  */
 
-import { dialog, type BrowserWindow } from 'electron'
+import { spawn } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import {
+  accessSync,
+  constants,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statfsSync,
+  writeFileSync
+} from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
+import { dirname, join, parse, resolve } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import { app, dialog, shell, type BrowserWindow } from 'electron'
 import { IPC_CHANNELS } from '../../shared/contracts/channels'
 import {
+  BackupCheckRecoveryKeyRequestSchema,
+  BackupCheckRecoveryKeyResponseSchema,
   BackupConfigureDestinationRequestSchema,
   BackupDestinationRecordSchema,
+  BackupGetDestinationStatusesResponseSchema,
   BackupGoogleDriveAuthStatusSchema,
   BackupGoogleDriveCreateFolderRequestSchema,
   BackupGoogleDriveFolderSchema,
   BackupGoogleDriveListFoldersRequestSchema,
   BackupGoogleDriveListFoldersResponseSchema,
+  BackupGoogleDrivePrepareDefaultDestinationResponseSchema,
+  BackupGoogleDriveVerifyDestinationAccessRequestSchema,
+  BackupGoogleDriveVerifyDestinationAccessResponseSchema,
+  BackupInspectCopyFolderRequestSchema,
+  BackupInspectCopyFolderResponseSchema,
   BackupInspectLocalDestinationRequestSchema,
   BackupInspectLocalDestinationResponseSchema,
   BackupJobActionRequestSchema,
@@ -25,35 +50,81 @@ import {
   BackupListDestinationsResponseSchema,
   BackupListJobsRequestSchema,
   BackupListJobsResponseSchema,
+  BackupListRecoveredLibrariesResponseSchema,
   BackupListRecoveryPointsRequestSchema,
   BackupListRecoveryPointsResponseSchema,
+  BackupListUsbDrivesRequestSchema,
+  BackupListUsbDrivesResponseSchema,
+  BackupOpenRecoveredLibraryRequestSchema,
+  BackupOpenRecoveredLibraryResponseSchema,
   BackupProgressEventSchema,
   BackupRecoverCatalogRequestSchema,
   BackupRecoverCatalogResponseSchema,
   BackupRestoreRequestSchema,
   BackupRestoreResponseSchema,
+  BackupSaveRecoveryKeyFileRequestSchema,
+  BackupSaveRecoveryKeyFileResponseSchema,
   BackupSelectDirectoryRequestSchema,
   BackupSelectDirectoryResponseSchema,
+  BackupSetVaultCopyExclusionRequestSchema,
+  BackupSetVaultCopyExclusionResponseSchema,
+  BackupShowItemInFolderRequestSchema,
+  BackupShowItemInFolderResponseSchema,
   BackupStartRequestSchema,
   BackupSummarySchema,
+  BackupVerifyProgressEventSchema,
   BackupVerifyRecoveryPointRequestSchema,
-  BackupVerifyRecoveryPointResponseSchema
+  BackupVerifyRecoveryPointResponseSchema,
+  type BackupRecoveryKeySaveWarning,
+  type BackupVerifyProgressEvent,
+  type RecoveredLibraryEntryDto
 } from '../../shared/validation/backup-ipc-schemas'
+import { BackupRestoreCompleteMarkerV1Schema } from '../../shared/validation/backup-schemas'
+import { canonicalizeWithAncestorPolicySync } from '../services/annotations/journal'
 import type { BackupCoordinator } from '../services/backup/coordinator'
+import { BackupRestoreError, BackupSnapshotError } from '../services/backup/errors'
 import type { GoogleDriveAuthService } from '../services/backup/google-drive-auth'
-import { GoogleDriveTransport } from '../services/backup/google-drive-transport'
 import {
+  GoogleDriveTransport,
+  type GoogleDriveTransportOptions
+} from '../services/backup/google-drive-transport'
+import {
+  checkUsbDeviceMismatchReason,
+  detectAttachedUsbDrives,
+  detectWindowsDriveInfosAsync,
+  formatRecoveredLibraryLabel,
+  saveUsbDeviceBinding,
+  type AttachedUsbDriveInfo,
+  type DriveVolumeInfo
+} from '../services/backup/location-info'
+import {
+  isSimulatedGoogleDriveFolderId,
+  SIMULATED_DRIVE_API_BASE_URL,
+  SIMULATED_DRIVE_UPLOAD_BASE_URL,
+  type SimulatedGoogleDriveService
+} from '../services/backup/simulated-google-drive'
+import {
+  checkLocalRecoveryPointKey,
+  checkRemoteRecoveryPointKey,
+  inspectRestoredProfileStatus,
   listRecoveryPoints,
   listRemoteRecoveryPoints,
+  RESTORE_COMPLETE_FILE,
   restoreRecoveryPointToIsolatedProfile,
   restoreRemoteRecoveryPointToIsolatedProfile,
   verifyRecoveryPoint,
   verifyRemoteRecoveryPoint
 } from '../services/backup/restore'
 import { recoverCatalogFromVaultManifests } from '../services/backup/catalog-recovery'
-import { inspectLocalBackupDestination } from '../services/backup/containment'
+import {
+  computeRecommendedCopyFolderPath,
+  inspectLocalBackupDestination
+} from '../services/backup/containment'
 import type { CatalogDatabase } from '../services/catalog'
-import { normalizePathForLookup } from '../services/catalog/path-normalization'
+import {
+  isSameOrDescendantPath,
+  normalizePathForLookup
+} from '../services/catalog/path-normalization'
 import type { TestModeConfig } from '../test-mode'
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -67,32 +138,43 @@ function resolveExpectedRepositoryId(
   },
   backupCoordinator?: BackupCoordinator
 ): string | undefined {
-  if (req.expectedRepositoryId) {
-    return req.expectedRepositoryId
-  }
-  if (!backupCoordinator) {
-    return undefined
-  }
-  for (const dest of backupCoordinator.listDestinations()) {
-    if (!dest.repositoryId || !UUID_REGEX.test(dest.repositoryId)) {
-      continue
-    }
-    if (req.destinationKind === 'google_drive' && dest.kind === 'google_drive') {
-      if (req.driveFolderId && dest.targetPath === req.driveFolderId) {
-        return dest.repositoryId
+  let boundRepositoryId: string | undefined
+  if (backupCoordinator) {
+    for (const dest of backupCoordinator.listDestinations()) {
+      if (!dest.repositoryId || !UUID_REGEX.test(dest.repositoryId)) {
+        continue
       }
-    } else if (
-      req.destinationKind === 'local_fs' &&
-      (dest.kind === 'local_fs' || dest.kind === 'drive_for_desktop') &&
-      req.backupRepoDir &&
-      dest.targetPath
+      if (req.destinationKind === 'google_drive' && dest.kind === 'google_drive') {
+        if (req.driveFolderId && dest.targetPath === req.driveFolderId) {
+          boundRepositoryId = dest.repositoryId
+          break
+        }
+      } else if (
+        req.destinationKind === 'local_fs' &&
+        (dest.kind === 'local_fs' || dest.kind === 'drive_for_desktop') &&
+        req.backupRepoDir &&
+        dest.targetPath
+      ) {
+        if (normalizePathForLookup(dest.targetPath) === normalizePathForLookup(req.backupRepoDir)) {
+          boundRepositoryId = dest.repositoryId
+          break
+        }
+      }
+    }
+  }
+  if (boundRepositoryId) {
+    if (
+      req.expectedRepositoryId &&
+      req.expectedRepositoryId.toLowerCase() !== boundRepositoryId.toLowerCase()
     ) {
-      if (normalizePathForLookup(dest.targetPath) === normalizePathForLookup(req.backupRepoDir)) {
-        return dest.repositoryId
-      }
+      throw new BackupRestoreError(
+        'repository_mismatch',
+        'This backup location is bound to a different Personal Vault library.'
+      )
     }
+    return boundRepositoryId
   }
-  return undefined
+  return req.expectedRepositoryId
 }
 
 type RegisterHandleFn = (
@@ -104,7 +186,11 @@ export interface BackupIpcHandlerDeps {
   readonly handle: RegisterHandleFn
   readonly backupCoordinator?: BackupCoordinator
   readonly googleDriveAuth?: GoogleDriveAuthService
-  readonly createGoogleDriveTransport?: (folderId: string) => GoogleDriveTransport
+  readonly simulatedGoogleDrive?: SimulatedGoogleDriveService
+  readonly createGoogleDriveTransport?: (
+    folderId: string,
+    options?: { readonly onRetry?: GoogleDriveTransportOptions['onRetry'] }
+  ) => GoogleDriveTransport
   readonly catalog?: CatalogDatabase
   readonly userDataDir?: string
   readonly testModeConfig?: TestModeConfig
@@ -113,6 +199,353 @@ export interface BackupIpcHandlerDeps {
     canceled: boolean
     directoryPath: string | null
   }>
+  readonly saveRecoveryKeyFile?: (input: {
+    readonly recoveryKey: string
+    readonly destinationName?: string
+    readonly defaultPath?: string
+  }) => Promise<{
+    canceled: boolean
+    filePath: string | null
+  }>
+  readonly launchRecoveredProfile?: (profilePath: string) => Promise<void> | void
+  readonly showItemInFolder?: (filePath: string) => void
+  readonly listUsbDrives?: (forceRefresh?: boolean) => Promise<AttachedUsbDriveInfo[]>
+  readonly detectDriveInfo?: (targetPath: string) => DriveVolumeInfo | null
+}
+
+function getRecommendedCopyFolderForEnv(
+  userDataDir: string | undefined,
+  testModeConfig?: TestModeConfig
+): string {
+  if (testModeConfig?.enabled) {
+    return join(testModeConfig.rootDir, 'vault')
+  }
+  let docsDir: string | null
+  try {
+    docsDir = app?.getPath?.('documents') ?? null
+  } catch {
+    docsDir = null
+  }
+  return computeRecommendedCopyFolderPath(userDataDir, docsDir)
+}
+
+function findNearestExistingDir(targetPath: string): string | null {
+  let curr = resolve(targetPath)
+  for (let i = 0; i < 32; i++) {
+    if (existsSync(curr)) return curr
+    const parent = dirname(curr)
+    if (parent === curr) break
+    curr = parent
+  }
+  return null
+}
+
+function isFolderWritableBestEffort(targetPath: string): boolean {
+  const existing = findNearestExistingDir(targetPath)
+  if (!existing) return false
+  try {
+    accessSync(existing, constants.W_OK)
+    const probePath = join(existing, `.pv-write-check-${randomUUID().slice(0, 8)}`)
+    writeFileSync(probePath, '')
+    rmSync(probePath, { force: true })
+    return true
+  } catch {
+    return false
+  }
+}
+
+function isProtectedSystemFolderPath(targetPath: string): boolean {
+  const resolved = resolve(targetPath)
+  const parsed = parse(resolved)
+  if (resolved === parsed.root) return true
+  const lower = resolved.toLowerCase()
+  if (process.platform === 'win32') {
+    const sysRoots = [
+      process.env.WINDIR ?? 'C:\\Windows',
+      process.env.ProgramFiles ?? 'C:\\Program Files',
+      process.env['ProgramFiles(x86)'] ?? 'C:\\Program Files (x86)',
+      process.env.ProgramData ?? 'C:\\ProgramData'
+    ]
+    return sysRoots.some((sr) => {
+      const n = resolve(sr).toLowerCase()
+      return lower === n || lower.startsWith(`${n}\\`)
+    })
+  }
+  return ['/system', '/usr', '/bin', '/sbin', '/etc', '/private/etc'].some(
+    (sr) => lower === sr || lower.startsWith(`${sr}/`)
+  )
+}
+
+function getRecoveryKeyProtectedRoots(catalog?: CatalogDatabase): string[] {
+  return [
+    ...(catalog && !catalog.isClosed() ? catalog.getAllSourceRoots() : []),
+    ...getAllRegisteredVaultRoots(catalog)
+  ]
+}
+
+function isRecoveryKeySaveLocationSafe(
+  filePath: string,
+  protectedRoots: readonly string[]
+): boolean {
+  try {
+    const resolved = resolve(filePath)
+    if (lstatSync(resolved, { throwIfNoEntry: false })?.isSymbolicLink()) return false
+
+    const canonical = canonicalizeWithAncestorPolicySync(resolved)
+    return protectedRoots.every((rootPath) => {
+      if (isSameOrDescendantPath(rootPath, resolved)) return false
+      try {
+        const canonicalRoot = canonicalizeWithAncestorPolicySync(rootPath)
+        return !isSameOrDescendantPath(canonicalRoot, canonical)
+      } catch {
+        return true
+      }
+    })
+  } catch {
+    return false
+  }
+}
+
+function getDefaultRecoveryKeySavePath(
+  userDataDir: string | undefined,
+  protectedRoots: readonly string[],
+  testModeConfig?: TestModeConfig
+): string | undefined {
+  const defaultDirectories = testModeConfig?.enabled
+    ? [join(testModeConfig.rootDir, 'recovery-keys')]
+    : [
+        ...(userDataDir ? [join(dirname(resolve(userDataDir)), 'recovery-keys')] : []),
+        ...(['documents', 'desktop', 'downloads'] as const).flatMap((name) => {
+          try {
+            const p = app?.getPath?.(name)
+            return p ? [p] : []
+          } catch {
+            return []
+          }
+        }),
+        homedir()
+      ]
+  for (const directory of defaultDirectories) {
+    if (!existsSync(directory) && !testModeConfig?.enabled) continue
+    const defaultPath = join(directory, 'personal-vault-recovery-key.txt')
+    const candidate = existsSync(defaultPath)
+      ? join(directory, `personal-vault-recovery-key-${randomUUID().slice(0, 8)}.txt`)
+      : defaultPath
+    if (isRecoveryKeySaveLocationSafe(candidate, protectedRoots)) return candidate
+  }
+  return undefined
+}
+
+function computeRecoveryKeySaveWarnings(filePath: string): BackupRecoveryKeySaveWarning[] {
+  const warnings: BackupRecoveryKeySaveWarning[] = []
+  const resolved = resolve(filePath)
+  const resolvedLower = resolved.toLowerCase()
+  const tempRoot = resolve(tmpdir()).toLowerCase()
+  if (
+    resolvedLower.startsWith(tempRoot) ||
+    resolvedLower.includes('\\temp\\') ||
+    resolvedLower.includes('/tmp/')
+  ) {
+    warnings.push('temporary_location')
+  }
+  warnings.push('same_computer')
+  return warnings
+}
+
+function getDefaultRestoreBaseDir(
+  userDataDir: string | undefined,
+  testModeConfig?: TestModeConfig
+): string {
+  if (testModeConfig?.enabled) {
+    return join(testModeConfig.rootDir, 'restored-libraries')
+  }
+  const envRoot = process.env.PV_RESTORED_LIBRARIES_ROOT?.trim()
+  return envRoot && envRoot.length > 0
+    ? resolve(envRoot)
+    : join(dirname(resolve(userDataDir || tmpdir())), 'Personal Vault Restored Libraries')
+}
+
+function resolveDefaultRestoreDirs(
+  userDataDir: string | undefined,
+  snapshotId: string,
+  includeVault: boolean,
+  testModeConfig?: TestModeConfig
+): { targetProfileDir: string; targetVaultDir: string | null } {
+  const baseRoot = getDefaultRestoreBaseDir(userDataDir, testModeConfig)
+  const safeSnapPrefix = snapshotId.replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 24) || 'backup'
+  const folderName = `restored-${safeSnapPrefix}-${randomUUID().slice(0, 6)}`
+  const container = join(baseRoot, folderName)
+  return {
+    targetProfileDir: join(container, 'profile'),
+    targetVaultDir: includeVault ? join(container, 'vault') : null
+  }
+}
+
+const RECOVERED_LIBRARIES_INDEX_FILE = 'recovered-libraries-index.json'
+
+function recordRecoveredLibraryIndexEntry(
+  userDataDir: string | undefined,
+  profileDir: string
+): void {
+  if (!userDataDir) return
+  try {
+    const indexPath = join(userDataDir, RECOVERED_LIBRARIES_INDEX_FILE)
+    let paths: string[] = []
+    if (existsSync(indexPath)) {
+      const raw: unknown = JSON.parse(readFileSync(indexPath, 'utf8'))
+      if (Array.isArray(raw)) {
+        paths = raw.filter((item): item is string => typeof item === 'string' && item.length > 0)
+      }
+    }
+    const resolvedPath = resolve(profileDir)
+    const lowerSet = new Set(paths.map((p) => resolve(p).toLowerCase()))
+    if (!lowerSet.has(resolvedPath.toLowerCase())) {
+      paths.unshift(resolvedPath)
+    }
+    mkdirSync(userDataDir, { recursive: true })
+    writeFileSync(indexPath, JSON.stringify(paths.slice(0, 50), null, 2), 'utf8')
+  } catch {
+    // Best effort index write
+  }
+}
+
+function readRestoredMediaCounts(restoredProfilePath: string): {
+  recoveredPhotoCount?: number
+  recoveredVideoCount?: number
+  recoveredDocumentCount?: number
+} {
+  const catalogPath = join(restoredProfilePath, 'vault-catalog.db')
+  if (!existsSync(catalogPath)) return {}
+  let db: DatabaseSync | null = null
+  try {
+    db = new DatabaseSync(catalogPath, { readOnly: true })
+    const rows = db
+      .prepare(
+        `SELECT COALESCE(fl.media_kind, fl.category) AS media_kind, COUNT(*) AS cnt
+         FROM file_locations fl
+         JOIN discovery_observations d ON d.file_location_id = fl.id AND d.is_current = 1
+         GROUP BY COALESCE(fl.media_kind, fl.category)`
+      )
+      .all() as Array<{ media_kind: string; cnt: number }>
+    let photoCount = 0
+    let videoCount = 0
+    let documentCount = 0
+    for (const row of rows) {
+      const n = Number(row.cnt ?? 0)
+      if (row.media_kind === 'video') videoCount += n
+      else if (row.media_kind === 'document') documentCount += n
+      else photoCount += n
+    }
+    return {
+      recoveredPhotoCount: photoCount,
+      recoveredVideoCount: videoCount,
+      recoveredDocumentCount: documentCount
+    }
+  } catch {
+    return {}
+  } finally {
+    try {
+      db?.close()
+    } catch {
+      // ignore close errors
+    }
+  }
+}
+
+function listKnownRecoveredLibraries(
+  userDataDir: string | undefined,
+  testModeConfig?: TestModeConfig
+): RecoveredLibraryEntryDto[] {
+  const candidateProfiles = new Set<string>()
+  const baseRoot = getDefaultRestoreBaseDir(userDataDir, testModeConfig)
+  if (existsSync(baseRoot)) {
+    try {
+      for (const ent of readdirSync(baseRoot, { withFileTypes: true })) {
+        if (!ent.isDirectory()) continue
+        const nestedProfile = join(baseRoot, ent.name, 'profile')
+        if (existsSync(nestedProfile)) {
+          candidateProfiles.add(resolve(nestedProfile))
+        }
+        const directMarker = join(baseRoot, ent.name, RESTORE_COMPLETE_FILE)
+        if (existsSync(directMarker)) {
+          candidateProfiles.add(resolve(join(baseRoot, ent.name)))
+        }
+      }
+    } catch {
+      // ignore scan error
+    }
+  }
+  if (userDataDir) {
+    const indexPath = join(userDataDir, RECOVERED_LIBRARIES_INDEX_FILE)
+    if (existsSync(indexPath)) {
+      try {
+        const raw: unknown = JSON.parse(readFileSync(indexPath, 'utf8'))
+        if (Array.isArray(raw)) {
+          for (const item of raw) {
+            if (typeof item === 'string' && item.trim().length > 0) {
+              candidateProfiles.add(resolve(item))
+            }
+          }
+        }
+      } catch {
+        // ignore index parse error
+      }
+    }
+  }
+
+  const seenLower = new Set<string>()
+  const entries: RecoveredLibraryEntryDto[] = []
+  for (const profileDir of candidateProfiles) {
+    const key = profileDir.toLowerCase()
+    if (seenLower.has(key)) continue
+    seenLower.add(key)
+    if (!existsSync(profileDir)) continue
+    const status = inspectRestoredProfileStatus(profileDir)
+    if (status.status !== 'complete') continue
+    const markerPath = join(profileDir, RESTORE_COMPLETE_FILE)
+    try {
+      const marker = BackupRestoreCompleteMarkerV1Schema.parse(
+        JSON.parse(readFileSync(markerPath, 'utf8'))
+      )
+      const mediaCounts = readRestoredMediaCounts(profileDir)
+      const backupDateMs = marker.backupDateMs ?? null
+      entries.push({
+        restoreJobId: marker.restoreJobId,
+        snapshotId: marker.snapshotId,
+        restoredProfilePath: profileDir,
+        restoredVaultPath: marker.restoredVaultPath,
+        verifiedFileCount: marker.verifiedFileCount,
+        restoredAtMs: marker.restoredAtMs,
+        backupDateMs,
+        sourceLabel: marker.sourceLabel ?? null,
+        recoveredLibraryLabel: formatRecoveredLibraryLabel(backupDateMs),
+        ...mediaCounts
+      })
+    } catch {
+      // skip invalid entries
+    }
+  }
+  entries.sort((a, b) => b.restoredAtMs - a.restoredAtMs)
+  return entries
+}
+
+function buildRecoveryKeyDocumentText(recoveryKey: string, destinationName?: string): string {
+  const created = new Date().toLocaleString()
+  return [
+    'Personal Vault — Backup Recovery Key',
+    '====================================',
+    '',
+    'Keep this recovery key in a safe place separate from your computer.',
+    'You will need it to decrypt and recover your Personal Vault library if you lose this computer.',
+    '',
+    destinationName ? `Backup destination: ${destinationName}` : null,
+    `Created: ${created}`,
+    '',
+    `Recovery key: ${recoveryKey}`,
+    ''
+  ]
+    .filter((line): line is string => line !== null)
+    .join('\r\n')
 }
 
 function getAllRegisteredVaultRoots(catalog?: CatalogDatabase): string[] {
@@ -128,34 +561,74 @@ export function registerBackupIpcHandlers(deps: BackupIpcHandlerDeps): void {
     handle,
     backupCoordinator,
     googleDriveAuth,
+    simulatedGoogleDrive,
     createGoogleDriveTransport,
     catalog,
     userDataDir,
     testModeConfig,
     getMainWindow,
-    selectBackupDirectory
+    selectBackupDirectory,
+    saveRecoveryKeyFile,
+    launchRecoveredProfile,
+    showItemInFolder,
+    listUsbDrives,
+    detectDriveInfo
   } = deps
 
-  const assertGoogleDriveAllowed = (): void => {
+  const activeSimDrive = testModeConfig?.enabled ? simulatedGoogleDrive : undefined
+  const activeDriveService = activeSimDrive ?? googleDriveAuth
+
+  const assertGoogleDriveAllowed = (folderId?: string): void => {
     if (testModeConfig?.enabled && !createGoogleDriveTransport) {
-      throw new Error(
-        'TEST MODE blocks real Google Drive accounts and cloud backups. Use a local backup folder inside the test sandbox instead.'
-      )
+      if (!activeSimDrive) {
+        throw new Error(
+          'TEST MODE blocks real Google Drive accounts and cloud backups. Use a local backup folder inside the test sandbox instead.'
+        )
+      }
+      if (folderId !== undefined && !isSimulatedGoogleDriveFolderId(folderId)) {
+        throw new Error(
+          'TEST MODE blocks real Google Drive folders. Use Simulated Google Drive or a local folder inside the test sandbox instead.'
+        )
+      }
     }
   }
 
-  const resolveDriveTransport = (folderId: string): GoogleDriveTransport => {
-    assertGoogleDriveAllowed()
+  const resolveDriveTransport = (
+    folderId: string,
+    options?: { readonly onRetry?: GoogleDriveTransportOptions['onRetry'] }
+  ): GoogleDriveTransport => {
+    assertGoogleDriveAllowed(folderId)
     if (createGoogleDriveTransport) {
-      return createGoogleDriveTransport(folderId)
+      return createGoogleDriveTransport(folderId, options)
+    }
+    if (activeSimDrive) {
+      return new GoogleDriveTransport({
+        rootFolderId: folderId,
+        getAccessToken: () => activeSimDrive.getAccessToken(),
+        fetchFn: activeSimDrive.createFetch(),
+        apiBaseUrl: SIMULATED_DRIVE_API_BASE_URL,
+        uploadBaseUrl: SIMULATED_DRIVE_UPLOAD_BASE_URL,
+        retryDelaysMs: [0],
+        onRetry: options?.onRetry
+      })
     }
     if (!googleDriveAuth) {
       throw new Error('Google Drive auth service is not initialized')
     }
     return new GoogleDriveTransport({
       rootFolderId: folderId,
-      getAccessToken: () => googleDriveAuth.getAccessToken()
+      getAccessToken: () => googleDriveAuth.getAccessToken(),
+      onRetry: options?.onRetry
     })
+  }
+
+  const emitVerifyProgress = (progress: BackupVerifyProgressEvent): void => {
+    const win = getMainWindow?.()
+    if (!win || win.isDestroyed()) return
+    const parsed = BackupVerifyProgressEventSchema.safeParse(progress)
+    if (parsed.success) {
+      win.webContents.send(IPC_CHANNELS.BACKUP_VERIFY_PROGRESS_EVENT, parsed.data)
+    }
   }
 
   handle(IPC_CHANNELS.BACKUP_SELECT_DIRECTORY, async (rawPayload) => {
@@ -180,6 +653,14 @@ export function registerBackupIpcHandlers(deps: BackupIpcHandlerDeps): void {
     return BackupSelectDirectoryResponseSchema.parse(result)
   })
 
+  handle(IPC_CHANNELS.BACKUP_LIST_USB_DRIVES, async (rawPayload) => {
+    const req = rawPayload === undefined ? {} : BackupListUsbDrivesRequestSchema.parse(rawPayload)
+    const drives = listUsbDrives
+      ? await listUsbDrives(Boolean(req.forceRefresh))
+      : await detectAttachedUsbDrives(Boolean(req.forceRefresh))
+    return BackupListUsbDrivesResponseSchema.parse({ drives })
+  })
+
   handle(IPC_CHANNELS.BACKUP_INSPECT_LOCAL_DESTINATION, (rawPayload) => {
     const req = BackupInspectLocalDestinationRequestSchema.parse(rawPayload)
     if (testModeConfig?.enabled) {
@@ -196,13 +677,106 @@ export function registerBackupIpcHandlers(deps: BackupIpcHandlerDeps): void {
     return BackupInspectLocalDestinationResponseSchema.parse(result)
   })
 
+  handle(IPC_CHANNELS.BACKUP_INSPECT_COPY_FOLDER, (rawPayload) => {
+    const req =
+      rawPayload === undefined ? {} : BackupInspectCopyFolderRequestSchema.parse(rawPayload)
+    const existingActive =
+      catalog && !catalog.isClosed() ? catalog.getActiveVault()?.vaultPath : undefined
+    const fallbackDefault =
+      existingActive && existingActive.trim().length > 0
+        ? existingActive
+        : getRecommendedCopyFolderForEnv(userDataDir, testModeConfig)
+    const targetFolderPath = resolve(req.folderPath?.trim() || fallbackDefault)
+    if (testModeConfig?.enabled) {
+      testModeConfig.assertPathAllowed(targetFolderPath, 'library copy folder')
+    }
+    const recommendedFolderPath = fallbackDefault
+    const sourceRoots = catalog && !catalog.isClosed() ? catalog.getAllSourceRoots() : []
+    const isProtectedSystemFolder = isProtectedSystemFolderPath(targetFolderPath)
+    const isInsideSourceFolder = sourceRoots.some(
+      (rootPath) =>
+        isSameOrDescendantPath(rootPath, targetFolderPath) ||
+        isSameOrDescendantPath(targetFolderPath, rootPath)
+    )
+    const probeDir = findNearestExistingDir(targetFolderPath)
+    const isProbeInsideSourceFolder =
+      probeDir !== null &&
+      sourceRoots.some(
+        (rootPath) =>
+          isSameOrDescendantPath(rootPath, probeDir) || isSameOrDescendantPath(probeDir, rootPath)
+      )
+    // Never write a temporary probe file inside a protected system folder or read-only source root.
+    const isWritable =
+      !isProtectedSystemFolder &&
+      !isInsideSourceFolder &&
+      !isProbeInsideSourceFolder &&
+      isFolderWritableBestEffort(targetFolderPath)
+    let availableBytes: number | null = null
+    try {
+      if (probeDir) {
+        const stats = statfsSync(probeDir)
+        availableBytes = Math.max(0, Number(stats.bavail) * Number(stats.bsize))
+      }
+    } catch {
+      availableBytes = null
+    }
+    const estimatedBytes = req.estimatedBytes ?? 0
+    const fitsEstimatedBytes = availableBytes !== null ? availableBytes >= estimatedBytes : null
+
+    const targetDriveRoot = parse(targetFolderPath).root.toLowerCase()
+    const sameDriveRoot = sourceRoots.some(
+      (rootPath) => parse(resolve(rootPath)).root.toLowerCase() === targetDriveRoot
+    )
+    const samePhysicalDriveAsOriginals: 'yes' | 'no' | 'unknown' = sameDriveRoot ? 'yes' : 'unknown'
+    const isRemovableStorage: 'yes' | 'no' | 'unknown' = 'unknown'
+    const physicalDriveDetail =
+      samePhysicalDriveAsOriginals === 'yes'
+        ? 'This folder is on the same drive as your originals, so a single drive failure could affect both. Backing up to a separate external drive or cloud copy adds safety.'
+        : sourceRoots.length > 0
+          ? 'We cannot tell from a drive letter alone whether this is a separate physical drive or removable drive. For extra safety, back up to another drive too.'
+          : null
+
+    const warnings: string[] = []
+    if (physicalDriveDetail) warnings.push(physicalDriveDetail)
+    if (fitsEstimatedBytes === false) {
+      warnings.push('There does not appear to be enough free space in this folder for all copies.')
+    }
+
+    let blockingReason: string | null = null
+    if (isProtectedSystemFolder) {
+      blockingReason = 'Choose a personal folder rather than a Windows or system folder.'
+    } else if (isInsideSourceFolder) {
+      blockingReason = 'Choose a folder separate from your scanned photo folders.'
+    } else if (!isWritable) {
+      blockingReason = 'Personal Vault cannot write to this folder. Choose another folder.'
+    } else if (fitsEstimatedBytes === false) {
+      blockingReason = 'Not enough free space in this folder for your copies.'
+    }
+
+    return BackupInspectCopyFolderResponseSchema.parse({
+      targetFolderPath,
+      recommendedFolderPath,
+      availableBytes,
+      estimatedBytes,
+      fitsEstimatedBytes,
+      isWritable,
+      isProtectedSystemFolder,
+      isInsideSourceFolder,
+      samePhysicalDriveAsOriginals,
+      isRemovableStorage,
+      physicalDriveDetail,
+      warnings,
+      blockingReason
+    })
+  })
+
   handle(IPC_CHANNELS.BACKUP_CONFIGURE_DESTINATION, (rawPayload) => {
     if (!backupCoordinator) {
       throw new Error('BackupCoordinator is not initialized')
     }
     const req = BackupConfigureDestinationRequestSchema.parse(rawPayload)
     if (testModeConfig?.enabled && req.kind === 'google_drive' && !createGoogleDriveTransport) {
-      assertGoogleDriveAllowed()
+      assertGoogleDriveAllowed(req.targetPath)
     }
     if (testModeConfig?.enabled && req.kind === 'local_fs' && req.targetPath) {
       testModeConfig.assertPathAllowed(req.targetPath, 'backup destination')
@@ -211,12 +785,45 @@ export function registerBackupIpcHandlers(deps: BackupIpcHandlerDeps): void {
       name: req.name,
       kind: req.kind,
       targetPath: req.targetPath,
-      createDirectory: req.createDirectory,
+      createDirectory: req.createDirectory ?? req.createFolderIfMissing,
       maxBytesPerSecond: req.maxBytesPerSecond ?? null,
       dailyBudgetBytes: req.dailyBudgetBytes ?? null,
       encryptionMode: req.encryptionMode
     })
+    if (req.kind === 'local_fs' && req.expectedVolumeSerial && req.targetPath) {
+      const dm = /^([A-Za-z]:)/.exec(req.targetPath.trim())
+      if (dm?.[1]) {
+        saveUsbDeviceBinding(userDataDir, dest.id, {
+          driveLetter: dm[1].toUpperCase(),
+          volumeSerial: req.expectedVolumeSerial.toUpperCase(),
+          volumeLabel: null,
+          updatedAtMs: Date.now()
+        })
+      }
+    }
     return BackupDestinationRecordSchema.parse(dest)
+  })
+
+  handle(IPC_CHANNELS.BACKUP_GET_DESTINATION_STATUSES, () => {
+    if (!backupCoordinator) {
+      return BackupGetDestinationStatusesResponseSchema.parse([])
+    }
+    return BackupGetDestinationStatusesResponseSchema.parse(
+      backupCoordinator.getDestinationStatuses()
+    )
+  })
+
+  handle(IPC_CHANNELS.BACKUP_SET_VAULT_COPY_EXCLUSION, (rawPayload) => {
+    if (!backupCoordinator) {
+      throw new Error('BackupCoordinator is not initialized')
+    }
+    const req = BackupSetVaultCopyExclusionRequestSchema.parse(rawPayload)
+    const result = backupCoordinator.setVaultCopyExclusion({
+      sha256: req.sha256,
+      excluded: req.excluded,
+      fileName: req.fileName
+    })
+    return BackupSetVaultCopyExclusionResponseSchema.parse(result)
   })
 
   handle(IPC_CHANNELS.BACKUP_LIST_DESTINATIONS, (rawPayload) => {
@@ -242,7 +849,17 @@ export function registerBackupIpcHandlers(deps: BackupIpcHandlerDeps): void {
         catalogApproxBytes: 0,
         annotationsApproxBytes: 0,
         estimatedTotalBytes: 0,
-        isCatalogOnly: true
+        isCatalogOnly: true,
+        photoCount: 0,
+        videoCount: 0,
+        documentCount: 0,
+        unimportedPhotoCount: 0,
+        unimportedVideoCount: 0,
+        unimportedDocumentCount: 0,
+        unimportedLogicalBytes: 0,
+        unavailableCount: 0,
+        excludedCount: 0,
+        flaggedRecoveryKeyFiles: []
       })
     }
     return BackupSummarySchema.parse(backupCoordinator.getBackupSummary())
@@ -253,6 +870,30 @@ export function registerBackupIpcHandlers(deps: BackupIpcHandlerDeps): void {
       throw new Error('BackupCoordinator is not initialized')
     }
     const req = BackupStartRequestSchema.parse(rawPayload)
+    const dest = backupCoordinator
+      .listDestinations({ enabledOnly: true })
+      .find((d) => d.id === req.destinationId)
+    if (dest) {
+      const mismatchReason = checkUsbDeviceMismatchReason(dest, { userDataDir, detectDriveInfo })
+      if (mismatchReason) {
+        throw new Error(mismatchReason)
+      }
+      if (dest.kind === 'local_fs' && dest.targetPath && process.platform === 'win32') {
+        const dm = /^([A-Za-z]:)/.exec(dest.targetPath.trim())
+        if (dm?.[1]) {
+          const infos = await detectWindowsDriveInfosAsync(false)
+          const info = infos.get(dm[1].toUpperCase())
+          if (info?.volumeSerial && (info.driveType === 'Removable' || info.isUsbBus)) {
+            saveUsbDeviceBinding(userDataDir, dest.id, {
+              driveLetter: info.driveLetter,
+              volumeSerial: info.volumeSerial,
+              volumeLabel: info.volumeLabel,
+              updatedAtMs: Date.now()
+            })
+          }
+        }
+      }
+    }
     const job = await backupCoordinator.startBackup(req.destinationId, {
       recoverySecret: req.recoverySecret
     })
@@ -342,42 +983,179 @@ export function registerBackupIpcHandlers(deps: BackupIpcHandlerDeps): void {
   handle(IPC_CHANNELS.BACKUP_VERIFY_RECOVERY_POINT, async (rawPayload) => {
     const req = BackupVerifyRecoveryPointRequestSchema.parse(rawPayload)
     const expectedRepositoryId = resolveExpectedRepositoryId(req, backupCoordinator)
-    if (req.destinationKind === 'google_drive') {
-      if (!req.driveFolderId) {
-        throw new Error('driveFolderId is required when verifying Google Drive recovery point')
+    let lastProgress: BackupVerifyProgressEvent = {
+      snapshotId: req.snapshotId,
+      phase: 'reading_index',
+      statusText: 'Reading backup index…',
+      unit: 'unknown',
+      completedCount: 0,
+      totalCount: null,
+      verifiedBytes: 0,
+      totalBytes: null
+    }
+    const handleProgress = (progress: BackupVerifyProgressEvent): void => {
+      lastProgress = progress
+      emitVerifyProgress(progress)
+    }
+    try {
+      if (req.destinationKind === 'google_drive') {
+        if (!req.driveFolderId) {
+          throw new Error('driveFolderId is required when verifying Google Drive recovery point')
+        }
+        const transport = resolveDriveTransport(req.driveFolderId, {
+          onRetry: ({ attempt, delayMs }) => {
+            emitVerifyProgress({
+              ...lastProgress,
+              phase: 'retrying',
+              statusText: `Connection paused — retrying check (attempt ${attempt})…`,
+              retryAttempt: attempt,
+              retryDelayMs: delayMs
+            })
+          }
+        })
+        const result = await verifyRemoteRecoveryPoint({
+          transport,
+          snapshotId: req.snapshotId,
+          expectedRepositoryId,
+          recoverySecret: req.recoverySecret,
+          onProgress: handleProgress
+        })
+        const verifiedAtMs = backupCoordinator
+          ? backupCoordinator.recordSnapshotVerification({
+              destinationKind: 'google_drive',
+              targetPath: req.driveFolderId,
+              snapshotId: req.snapshotId,
+              repositoryId: result.repositoryId
+            })
+          : Date.now()
+        return BackupVerifyRecoveryPointResponseSchema.parse({ ...result, verifiedAtMs })
       }
-      const transport = resolveDriveTransport(req.driveFolderId)
-      const result = await verifyRemoteRecoveryPoint({
-        transport,
+      if (!req.backupRepoDir) {
+        throw new Error('backupRepoDir is required for local recovery point verification')
+      }
+      if (testModeConfig?.enabled) {
+        testModeConfig.assertPathAllowed(req.backupRepoDir, 'backup repository')
+      }
+      const result = await verifyRecoveryPoint({
+        backupRepoDir: req.backupRepoDir,
         snapshotId: req.snapshotId,
         expectedRepositoryId,
-        recoverySecret: req.recoverySecret
+        recoverySecret: req.recoverySecret,
+        onProgress: handleProgress
       })
-      return BackupVerifyRecoveryPointResponseSchema.parse(result)
+      const verifiedAtMs = backupCoordinator
+        ? backupCoordinator.recordSnapshotVerification({
+            destinationKind: 'local_fs',
+            targetPath: req.backupRepoDir,
+            snapshotId: req.snapshotId,
+            repositoryId: result.repositoryId
+          })
+        : Date.now()
+      return BackupVerifyRecoveryPointResponseSchema.parse({ ...result, verifiedAtMs })
+    } catch (err) {
+      emitVerifyProgress({
+        ...lastProgress,
+        phase: 'failed',
+        statusText: 'Could not verify this backup.'
+      })
+      throw err
+    }
+  })
+
+  handle(IPC_CHANNELS.BACKUP_CHECK_RECOVERY_KEY, async (rawPayload) => {
+    const req = BackupCheckRecoveryKeyRequestSchema.parse(rawPayload)
+    const expectedRepositoryId = resolveExpectedRepositoryId(req, backupCoordinator)
+    if (req.destinationKind === 'google_drive') {
+      if (!req.driveFolderId) {
+        throw new Error('driveFolderId is required when checking a Google Drive recovery key')
+      }
+      try {
+        const transport = resolveDriveTransport(req.driveFolderId)
+        const result = await checkRemoteRecoveryPointKey({
+          transport,
+          snapshotId: req.snapshotId,
+          expectedRepositoryId,
+          recoverySecret: req.recoverySecret
+        })
+        return BackupCheckRecoveryKeyResponseSchema.parse(result)
+      } catch (err) {
+        const detail = err instanceof Error ? err.message : String(err)
+        return BackupCheckRecoveryKeyResponseSchema.parse({
+          valid: false,
+          encryptionMode: null,
+          vaultName: null,
+          vaultCopyCount: null,
+          reasonCode: 'storage_unavailable',
+          message:
+            'Could not reach Google Drive right now. Check your connection or sign in again, then try again.',
+          diagnosticDetail: detail
+        })
+      }
     }
     if (!req.backupRepoDir) {
-      throw new Error('backupRepoDir is required for local recovery point verification')
+      throw new Error('backupRepoDir is required for local recovery key check')
     }
     if (testModeConfig?.enabled) {
       testModeConfig.assertPathAllowed(req.backupRepoDir, 'backup repository')
     }
-    const result = await verifyRecoveryPoint({
+    const result = await checkLocalRecoveryPointKey({
       backupRepoDir: req.backupRepoDir,
       snapshotId: req.snapshotId,
       expectedRepositoryId,
       recoverySecret: req.recoverySecret
     })
-    return BackupVerifyRecoveryPointResponseSchema.parse(result)
+    return BackupCheckRecoveryKeyResponseSchema.parse(result)
   })
 
   handle(IPC_CHANNELS.BACKUP_RESTORE_RECOVERY_POINT, async (rawPayload) => {
     const req = BackupRestoreRequestSchema.parse(rawPayload)
+    const defaultDirs =
+      !req.targetProfileDir || req.targetVaultDir === undefined
+        ? resolveDefaultRestoreDirs(
+            userDataDir,
+            req.snapshotId,
+            req.targetVaultDir !== null,
+            testModeConfig
+          )
+        : null
+    const targetProfileDir = req.targetProfileDir ?? defaultDirs!.targetProfileDir
+    const targetVaultDir =
+      req.targetVaultDir !== undefined
+        ? req.targetVaultDir
+        : defaultDirs
+          ? defaultDirs.targetVaultDir
+          : null
+
     if (testModeConfig?.enabled) {
-      testModeConfig.assertPathAllowed(req.targetProfileDir, 'restore target profile')
-      if (req.targetVaultDir) {
-        testModeConfig.assertPathAllowed(req.targetVaultDir, 'restore target vault')
+      testModeConfig.assertPathAllowed(targetProfileDir, 'restore target profile')
+      if (targetVaultDir) {
+        testModeConfig.assertPathAllowed(targetVaultDir, 'restore target vault')
       }
     }
+
+    const resolvedSourceLabel = (() => {
+      if (req.sourceLabel?.trim()) return req.sourceLabel.trim()
+      const statuses = backupCoordinator?.getDestinationStatuses() ?? []
+      if (req.destinationKind === 'google_drive' && req.driveFolderId) {
+        return (
+          statuses.find((s) => s.kind === 'google_drive' && s.targetPath === req.driveFolderId)
+            ?.displayLabel ?? null
+        )
+      }
+      if (req.backupRepoDir) {
+        const canonicalRepo = resolve(req.backupRepoDir).toLowerCase()
+        return (
+          statuses.find(
+            (s) =>
+              s.kind !== 'google_drive' &&
+              s.targetPath &&
+              resolve(s.targetPath).toLowerCase() === canonicalRepo
+          )?.displayLabel ?? req.backupRepoDir
+        )
+      }
+      return null
+    })()
+
     const expectedRepositoryId = resolveExpectedRepositoryId(req, backupCoordinator)
     if (req.destinationKind === 'google_drive') {
       if (!req.driveFolderId) {
@@ -388,14 +1166,20 @@ export function registerBackupIpcHandlers(deps: BackupIpcHandlerDeps): void {
         transport,
         snapshotId: req.snapshotId,
         expectedRepositoryId,
-        targetProfileDir: req.targetProfileDir,
-        targetVaultDir: req.targetVaultDir ?? null,
+        targetProfileDir,
+        targetVaultDir,
         activeUserDataDir: userDataDir,
         activeSourceRoots: catalog && !catalog.isClosed() ? catalog.getAllSourceRoots() : [],
         activeVaultRoots: getAllRegisteredVaultRoots(catalog),
-        recoverySecret: req.recoverySecret
+        recoverySecret: req.recoverySecret,
+        sourceLabel: resolvedSourceLabel,
+        backupDateMs: req.backupDateMs ?? null
       })
-      return BackupRestoreResponseSchema.parse(result)
+      recordRecoveredLibraryIndexEntry(userDataDir, result.restoredProfilePath)
+      return BackupRestoreResponseSchema.parse({
+        ...result,
+        ...readRestoredMediaCounts(result.restoredProfilePath)
+      })
     }
     if (!req.backupRepoDir) {
       throw new Error('backupRepoDir is required for local recovery point restore')
@@ -407,68 +1191,297 @@ export function registerBackupIpcHandlers(deps: BackupIpcHandlerDeps): void {
       backupRepoDir: req.backupRepoDir,
       snapshotId: req.snapshotId,
       expectedRepositoryId,
-      targetProfileDir: req.targetProfileDir,
-      targetVaultDir: req.targetVaultDir ?? null,
+      targetProfileDir,
+      targetVaultDir,
       activeUserDataDir: userDataDir,
       activeSourceRoots: catalog && !catalog.isClosed() ? catalog.getAllSourceRoots() : [],
       activeVaultRoots: getAllRegisteredVaultRoots(catalog),
-      recoverySecret: req.recoverySecret
+      recoverySecret: req.recoverySecret,
+      sourceLabel: resolvedSourceLabel,
+      backupDateMs: req.backupDateMs ?? null
     })
-    return BackupRestoreResponseSchema.parse(result)
+    recordRecoveredLibraryIndexEntry(userDataDir, result.restoredProfilePath)
+    return BackupRestoreResponseSchema.parse({
+      ...result,
+      ...readRestoredMediaCounts(result.restoredProfilePath)
+    })
+  })
+
+  handle(IPC_CHANNELS.BACKUP_LIST_RECOVERED_LIBRARIES, () => {
+    return BackupListRecoveredLibrariesResponseSchema.parse({
+      defaultRestoreBaseDir: getDefaultRestoreBaseDir(userDataDir, testModeConfig),
+      libraries: listKnownRecoveredLibraries(userDataDir, testModeConfig)
+    })
+  })
+
+  handle(IPC_CHANNELS.BACKUP_SAVE_RECOVERY_KEY_FILE, async (rawPayload) => {
+    const req = BackupSaveRecoveryKeyFileRequestSchema.parse(rawPayload)
+    const win = getMainWindow?.() ?? null
+    const protectedRoots = getRecoveryKeyProtectedRoots(catalog)
+    const options: Electron.SaveDialogOptions = {
+      title: 'Save recovery key outside your photo and document folders',
+      defaultPath: getDefaultRecoveryKeySavePath(userDataDir, protectedRoots, testModeConfig),
+      filters: [{ name: 'Text files', extensions: ['txt'] }]
+    }
+    const selection = saveRecoveryKeyFile
+      ? await saveRecoveryKeyFile({ ...req, defaultPath: options.defaultPath })
+      : win
+        ? await dialog.showSaveDialog(win, options)
+        : await dialog.showSaveDialog(options)
+    if (selection.canceled || !selection.filePath) {
+      return BackupSaveRecoveryKeyFileResponseSchema.parse({
+        canceled: true,
+        filePath: null
+      })
+    }
+    if (testModeConfig?.enabled) {
+      testModeConfig.assertPathAllowed(selection.filePath, 'recovery key file')
+    }
+    if (!isRecoveryKeySaveLocationSafe(selection.filePath, protectedRoots)) {
+      return BackupSaveRecoveryKeyFileResponseSchema.parse({
+        canceled: true,
+        filePath: null,
+        warnings: ['scanned_folder']
+      })
+    }
+    mkdirSync(dirname(selection.filePath), { recursive: true })
+    try {
+      writeFileSync(
+        selection.filePath,
+        buildRecoveryKeyDocumentText(req.recoveryKey, req.destinationName),
+        { encoding: 'utf8', flag: 'wx' }
+      )
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+      return BackupSaveRecoveryKeyFileResponseSchema.parse({
+        canceled: true,
+        filePath: null,
+        warnings: ['file_already_exists']
+      })
+    }
+    return BackupSaveRecoveryKeyFileResponseSchema.parse({
+      canceled: false,
+      filePath: selection.filePath,
+      warnings: computeRecoveryKeySaveWarnings(selection.filePath)
+    })
+  })
+
+  handle(IPC_CHANNELS.BACKUP_SHOW_ITEM_IN_FOLDER, (rawPayload) => {
+    const req = BackupShowItemInFolderRequestSchema.parse(rawPayload)
+    const canonicalPath = resolve(req.filePath)
+    if (testModeConfig?.enabled) {
+      testModeConfig.assertPathAllowed(canonicalPath, 'show item in folder')
+    }
+    if (!existsSync(canonicalPath)) {
+      throw new Error('That saved file could not be found on disk anymore.')
+    }
+    if (showItemInFolder) {
+      showItemInFolder(canonicalPath)
+    } else {
+      shell.showItemInFolder(canonicalPath)
+    }
+    return BackupShowItemInFolderResponseSchema.parse({ shown: true })
+  })
+
+  handle(IPC_CHANNELS.BACKUP_OPEN_RECOVERED_LIBRARY, async (rawPayload) => {
+    const req = BackupOpenRecoveredLibraryRequestSchema.parse(rawPayload)
+    const canonicalProfilePath = resolve(req.restoredProfilePath)
+    if (testModeConfig?.enabled) {
+      testModeConfig.assertPathAllowed(canonicalProfilePath, 'recovered library profile')
+    }
+    const status = inspectRestoredProfileStatus(canonicalProfilePath)
+    if (status.status !== 'complete') {
+      throw new Error(
+        'This folder does not contain a completed recovered library. Complete a recovery before opening it.'
+      )
+    }
+    if (launchRecoveredProfile) {
+      await launchRecoveredProfile(canonicalProfilePath)
+    } else {
+      const env = { ...process.env }
+      delete env.ELECTRON_RUN_AS_NODE
+      const testFlags = testModeConfig?.enabled
+        ? ['--test-mode', `--test-root=${testModeConfig.rootDir}`]
+        : []
+      const launchArgs = app.isPackaged
+        ? [...testFlags, `--user-data-dir=${canonicalProfilePath}`]
+        : [app.getAppPath(), ...testFlags, `--user-data-dir=${canonicalProfilePath}`]
+      const child = spawn(process.execPath, launchArgs, {
+        detached: true,
+        stdio: 'ignore',
+        env
+      })
+      child.unref()
+    }
+    return BackupOpenRecoveredLibraryResponseSchema.parse({
+      launched: true,
+      restoredProfilePath: canonicalProfilePath
+    })
   })
 
   handle(IPC_CHANNELS.BACKUP_GDRIVE_GET_STATUS, () => {
-    if (!googleDriveAuth) {
+    if (!activeDriveService) {
       return BackupGoogleDriveAuthStatusSchema.parse({
         status: 'disconnected',
         accountEmail: null,
         accountDisplayName: null,
-        lastError: null
+        lastError: null,
+        isConfigured: false,
+        isFeatureEnabled: false,
+        ...(testModeConfig?.enabled
+          ? {
+              isSimulated: false,
+              realDriveBlockedReason:
+                'Real Google Drive accounts are disabled in TEST MODE so your personal cloud storage is never touched.'
+            }
+          : {})
       })
     }
-    return BackupGoogleDriveAuthStatusSchema.parse(googleDriveAuth.getStatus())
+    return BackupGoogleDriveAuthStatusSchema.parse(activeDriveService.getStatus())
   })
 
   handle(IPC_CHANNELS.BACKUP_GDRIVE_CONNECT, async () => {
     assertGoogleDriveAllowed()
-    if (!googleDriveAuth) {
+    if (!activeDriveService) {
       throw new Error('Google Drive auth service is not initialized')
     }
-    const status = await googleDriveAuth.connect()
+    const status = await activeDriveService.connect()
     return BackupGoogleDriveAuthStatusSchema.parse(status)
   })
 
   handle(IPC_CHANNELS.BACKUP_GDRIVE_DISCONNECT, () => {
-    if (!googleDriveAuth) {
+    if (!activeDriveService) {
       return BackupGoogleDriveAuthStatusSchema.parse({
         status: 'disconnected',
         accountEmail: null,
         accountDisplayName: null,
-        lastError: null
+        lastError: null,
+        isConfigured: false,
+        isFeatureEnabled: false,
+        isSimulated: false,
+        realDriveBlockedReason: testModeConfig?.enabled
+          ? 'Real Google Drive accounts are disabled in TEST MODE.'
+          : null
       })
     }
-    return BackupGoogleDriveAuthStatusSchema.parse(googleDriveAuth.disconnect())
+    return BackupGoogleDriveAuthStatusSchema.parse(activeDriveService.disconnect())
   })
 
   handle(IPC_CHANNELS.BACKUP_GDRIVE_LIST_FOLDERS, async (rawPayload) => {
     assertGoogleDriveAllowed()
-    if (!googleDriveAuth) {
+    if (!activeDriveService) {
       throw new Error('Google Drive auth service is not initialized')
     }
     const req =
       rawPayload === undefined ? {} : BackupGoogleDriveListFoldersRequestSchema.parse(rawPayload)
-    const folders = await googleDriveAuth.listFolders(req.parentId)
+    const folders = await activeDriveService.listFolders(req.parentId)
     return BackupGoogleDriveListFoldersResponseSchema.parse(folders)
   })
 
   handle(IPC_CHANNELS.BACKUP_GDRIVE_CREATE_FOLDER, async (rawPayload) => {
     assertGoogleDriveAllowed()
-    if (!googleDriveAuth) {
+    if (!activeDriveService) {
       throw new Error('Google Drive auth service is not initialized')
     }
     const req = BackupGoogleDriveCreateFolderRequestSchema.parse(rawPayload)
-    const created = await googleDriveAuth.createFolder(req.name, req.parentId)
+    const created = await activeDriveService.createFolder(req.name, req.parentId)
     return BackupGoogleDriveFolderSchema.parse(created)
+  })
+
+  handle(IPC_CHANNELS.BACKUP_GDRIVE_PREPARE_DEFAULT_DESTINATION, async () => {
+    assertGoogleDriveAllowed()
+    if (!activeDriveService) {
+      throw new Error('Google Drive sign-in is not available in this session.')
+    }
+    if (!backupCoordinator) {
+      throw new Error('BackupCoordinator is not initialized')
+    }
+    const existing = backupCoordinator
+      .listDestinations({ enabledOnly: true })
+      .find((d) => d.kind === 'google_drive' && Boolean(d.targetPath))
+    if (existing && existing.targetPath) {
+      const check = await activeDriveService.verifyFolderWritable(existing.targetPath)
+      return BackupGoogleDrivePrepareDefaultDestinationResponseSchema.parse({
+        destination: existing,
+        folderName: check.name || existing.name,
+        reusedExisting: true,
+        writeCheckPassed: true
+      })
+    }
+    const { folder, reusedExisting } =
+      await activeDriveService.findOrCreateDefaultBackupFolder('Personal Vault Backup')
+    await activeDriveService.verifyFolderWritable(folder.id)
+    const destination = backupCoordinator.configureDestination({
+      name: folder.name,
+      kind: 'google_drive',
+      targetPath: folder.id,
+      encryptionMode: 'aes-256-gcm-v1'
+    })
+    return BackupGoogleDrivePrepareDefaultDestinationResponseSchema.parse({
+      destination,
+      folderName: folder.name,
+      reusedExisting,
+      writeCheckPassed: true
+    })
+  })
+
+  handle(IPC_CHANNELS.BACKUP_GDRIVE_VERIFY_DESTINATION_ACCESS, async (rawPayload) => {
+    const req = BackupGoogleDriveVerifyDestinationAccessRequestSchema.parse(rawPayload)
+    if (testModeConfig?.enabled && !createGoogleDriveTransport) {
+      if (!activeSimDrive || !isSimulatedGoogleDriveFolderId(req.folderId)) {
+        return BackupGoogleDriveVerifyDestinationAccessResponseSchema.parse({
+          accessible: false,
+          folderName: null,
+          reasonCode: 'access_denied',
+          message:
+            'Real Google Drive folders are blocked in TEST MODE. Use Simulated Google Drive instead.'
+        })
+      }
+    }
+    if (!activeDriveService || activeDriveService.getStatus().status !== 'connected') {
+      return BackupGoogleDriveVerifyDestinationAccessResponseSchema.parse({
+        accessible: false,
+        folderName: null,
+        reasonCode: 'not_connected',
+        message: 'Google Drive is not connected yet.'
+      })
+    }
+    try {
+      const check = await activeDriveService.verifyFolderWritable(req.folderId)
+      return BackupGoogleDriveVerifyDestinationAccessResponseSchema.parse({
+        accessible: true,
+        folderName: check.name ?? null,
+        reasonCode: 'ok',
+        message: null
+      })
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      let reasonCode: 'not_connected' | 'access_denied' | 'rate_limited' | 'unknown' = 'unknown'
+      if (err instanceof BackupSnapshotError) {
+        if (err.code === 'destination_rate_limited') reasonCode = 'rate_limited'
+        else if (err.code === 'destination_access_denied') reasonCode = 'access_denied'
+      } else if (/rate.?limit|429|temporarily limiting/i.test(msg)) {
+        reasonCode = 'rate_limited'
+      } else if (/not connected|expired|reconnect/i.test(msg)) {
+        reasonCode = 'not_connected'
+      } else if (/access|permission|403|404|not found|denied/i.test(msg)) {
+        reasonCode = 'access_denied'
+      }
+      return BackupGoogleDriveVerifyDestinationAccessResponseSchema.parse({
+        accessible: false,
+        folderName: null,
+        reasonCode,
+        message: msg
+      })
+    }
+  })
+
+  handle(IPC_CHANNELS.BACKUP_GDRIVE_SIMULATE_EXPIRY, () => {
+    if (!testModeConfig?.enabled || !activeSimDrive) {
+      throw new Error('Simulating Google Drive sign-in expiry is only available in TEST MODE.')
+    }
+    activeSimDrive.simulateTokenExpiry()
+    return BackupGoogleDriveAuthStatusSchema.parse(activeSimDrive.getStatus())
   })
 
   handle(IPC_CHANNELS.BACKUP_RECOVER_CATALOG_FROM_VAULT, async (rawPayload) => {
@@ -488,6 +1501,10 @@ export function registerBackupIpcHandlers(deps: BackupIpcHandlerDeps): void {
   })
 
   handle(IPC_CHANNELS.BACKUP_PROGRESS_EVENT, (): never => {
+    throw new Error('Event-only channel cannot be invoked')
+  })
+
+  handle(IPC_CHANNELS.BACKUP_VERIFY_PROGRESS_EVENT, (): never => {
     throw new Error('Event-only channel cannot be invoked')
   })
 

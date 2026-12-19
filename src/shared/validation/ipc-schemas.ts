@@ -9,14 +9,25 @@ export const AppInfoSchema = z.object({
     .object({
       enabled: z.boolean(),
       rootDir: z.string().min(1),
-      label: z.string().min(1)
+      label: z.string().min(1),
+      sampleFolderPath: z.string().min(1).nullable().optional()
     })
     .optional()
 })
 
 export type AppInfo = z.infer<typeof AppInfoSchema>
 
-export const NavigationTabSchema = z.enum(['all', 'photos', 'documents', 'backup'])
+export const NavigationTabSchema = z.enum([
+  'home',
+  'photos',
+  'people',
+  'documents',
+  'favorites',
+  'collections',
+  'settings',
+  'all',
+  'backup'
+])
 
 export type NavigationTab = z.infer<typeof NavigationTabSchema>
 
@@ -436,6 +447,18 @@ export type MediaKindFilter = z.infer<typeof MediaKindFilterSchema>
 export const VideoContainerSchema = z.enum(['mp4', 'quicktime', 'webm'])
 export type VideoContainerDto = z.infer<typeof VideoContainerSchema>
 
+export const PhotoRecognizedSubjectSchema = z.object({
+  observationId: z.string().min(1),
+  identityId: z.string().min(1).nullable(),
+  suggestedIdentityId: z.string().min(1).nullable(),
+  displayName: z.string().min(1).nullable(),
+  kind: z.enum(['person', 'pet']),
+  species: z.string().min(1),
+  assignmentState: z.enum(['confirmed', 'auto_matched', 'needs_review', 'unknown']),
+  suggestionReason: z.string().nullable()
+})
+export type PhotoRecognizedSubject = z.infer<typeof PhotoRecognizedSubjectSchema>
+
 export const PhotoItemSchema = z.object({
   id: z.number().int().positive(),
   sourceId: z.number().int().positive(),
@@ -465,7 +488,9 @@ export const PhotoItemSchema = z.object({
   activeHashVerifiedAtMs: z.number().nullable(),
   rating: z.number().int().min(1).max(5).nullable().default(null),
   flag: z.enum(['none', 'pick', 'reject']).default('none'),
-  annotationVersion: z.number().int().nonnegative().default(0)
+  isFavorite: z.boolean().optional(),
+  annotationVersion: z.number().int().nonnegative().default(0),
+  recognizedSubjects: z.array(PhotoRecognizedSubjectSchema).optional()
 })
 export type PhotoItem = z.infer<typeof PhotoItemSchema>
 
@@ -532,7 +557,9 @@ export const GetPhotosPageRequestSchema = z
     fileTypeBasis: PhotoFileTypeBasisSchema.default('detected_format'),
     fileTypeValue: z.string().max(32).nullable().default(null),
     onlyUnknownDetectedFormat: z.boolean().default(false),
-    filenameQuery: z.string().max(200).optional()
+    filenameQuery: z.string().max(200).optional(),
+    onlyFavorites: z.boolean().optional(),
+    orderBy: z.enum(['id_asc', 'favorited_desc', 'added_desc', 'capture_desc']).optional()
   })
   .strict()
 export type GetPhotosPageRequest = z.input<typeof GetPhotosPageRequestSchema>
@@ -885,6 +912,7 @@ export const CollectionItemSchema = z.object({
   createdAtMs: z.number().int().positive(),
   updatedAtMs: z.number().int().positive(),
   photoCount: z.number().int().nonnegative().optional(),
+  coverPhotoId: z.number().int().positive().nullable().optional(),
   persistencePending: z.boolean().optional(),
   persistenceError: z.string().optional()
 })
@@ -914,6 +942,35 @@ export const RenameCollectionResponseSchema = z.object({
   persistenceError: z.string().optional()
 })
 export type RenameCollectionResponse = z.infer<typeof RenameCollectionResponseSchema>
+
+export const DeleteCollectionRequestSchema = z.object({
+  collectionId: z.number().int().positive()
+})
+export type DeleteCollectionRequest = z.infer<typeof DeleteCollectionRequestSchema>
+
+export const DeleteCollectionResponseSchema = z.object({
+  success: z.boolean(),
+  collectionId: z.number().int().positive(),
+  persistencePending: z.boolean().optional(),
+  persistenceError: z.string().optional()
+})
+export type DeleteCollectionResponse = z.infer<typeof DeleteCollectionResponseSchema>
+
+export const SetPhotoFavoriteRequestSchema = z.object({
+  fileLocationId: z.number().int().positive(),
+  isFavorite: z.boolean()
+})
+export type SetPhotoFavoriteRequest = z.infer<typeof SetPhotoFavoriteRequestSchema>
+
+export const SetPhotoFavoriteResponseSchema = z.object({
+  success: z.boolean(),
+  fileLocationId: z.number().int().positive(),
+  isFavorite: z.boolean(),
+  favoritedAtMs: z.number().int().nonnegative().nullable(),
+  persistencePending: z.boolean().optional(),
+  persistenceError: z.string().optional()
+})
+export type SetPhotoFavoriteResponse = z.infer<typeof SetPhotoFavoriteResponseSchema>
 
 export const ReconcileJournalResponseSchema = z.object({
   success: z.boolean(),
@@ -1118,6 +1175,34 @@ export const AnnotationJournalEntrySchema = z.discriminatedUnion('kind', [
       .array(z.enum(['personal', 'software_project', 'application_system']))
       .nullable(),
     clutterOverride: z.enum(['inherit', 'force_keep', 'force_clutter'])
+  }),
+  z.object({
+    formatVersion: z.number().int().positive().default(CURRENT_JOURNAL_FORMAT_VERSION),
+    entrySeq: z.number().int().positive(),
+    entryTimestampMs: z.number().int().positive(),
+    opId: z.string().min(1),
+    kind: z.literal('photo_favorite'),
+    locationId: z.number().int().positive(),
+    normalizedPath: z.string().min(1),
+    originalPath: z.string().min(1),
+    byteSize: z.number().int().nonnegative(),
+    filesystemMtimeMs: z.number().nullable(),
+    activeHash: z
+      .string()
+      .regex(/^[a-f0-9]{64}$/i)
+      .nullable(),
+    discoveryObservationId: z.number().int().positive(),
+    isFavorite: z.boolean(),
+    favoritedAtMs: z.number().int().nonnegative().nullable()
+  }),
+  z.object({
+    formatVersion: z.number().int().positive().default(CURRENT_JOURNAL_FORMAT_VERSION),
+    entrySeq: z.number().int().positive(),
+    entryTimestampMs: z.number().int().positive(),
+    opId: z.string().min(1),
+    kind: z.literal('collection_deleted'),
+    collectionId: z.number().int().positive(),
+    name: z.string().min(1).max(80)
   })
 ])
 export type AnnotationJournalEntry = z.infer<typeof AnnotationJournalEntrySchema>
@@ -2107,6 +2192,91 @@ export const UnifiedSearchCancelResponseSchema = z
   })
   .strict()
 export type UnifiedSearchCancelResponse = z.infer<typeof UnifiedSearchCancelResponseSchema>
+
+export const ConnectedSourceSummarySchema = z
+  .object({
+    id: z.number().int().positive(),
+    rootPath: z.string().min(1),
+    folderName: z.string().min(1),
+    itemCount: z.number().int().nonnegative(),
+    isAvailable: z.boolean(),
+    sourceKind: z.string().min(1)
+  })
+  .strict()
+export type ConnectedSourceSummary = z.infer<typeof ConnectedSourceSummarySchema>
+
+export const ListSourcesResponseSchema = z
+  .object({
+    sources: z.array(ConnectedSourceSummarySchema)
+  })
+  .strict()
+export type ListSourcesResponse = z.infer<typeof ListSourcesResponseSchema>
+
+export const RemoveSourceRequestSchema = z
+  .object({
+    sourceId: z.number().int().positive()
+  })
+  .strict()
+export type RemoveSourceRequest = z.infer<typeof RemoveSourceRequestSchema>
+
+export const RemoveSourceResponseSchema = z
+  .object({
+    success: z.boolean(),
+    removedSourceId: z.number().int().positive().nullable(),
+    error: z.string().optional()
+  })
+  .strict()
+export type RemoveSourceResponse = z.infer<typeof RemoveSourceResponseSchema>
+
+export const TestModeSampleFolderResponseSchema = z
+  .object({
+    available: z.boolean(),
+    sampleDir: z.string().min(1).nullable(),
+    fileCount: z.number().int().nonnegative()
+  })
+  .strict()
+export type TestModeSampleFolderResponse = z.infer<typeof TestModeSampleFolderResponseSchema>
+
+export const TestModePreviewImportResponseSchema = z
+  .object({
+    cancelled: z.boolean(),
+    sourcePath: z.string().min(1).nullable(),
+    folderName: z.string().min(1).nullable(),
+    supportedCount: z.number().int().nonnegative(),
+    skippedCount: z.number().int().nonnegative(),
+    totalBytes: z.number().int().nonnegative(),
+    error: z.string().optional()
+  })
+  .strict()
+export type TestModePreviewImportResponse = z.infer<typeof TestModePreviewImportResponseSchema>
+
+export const TestModeCopyImportRequestSchema = z
+  .object({
+    sourcePath: z.string().min(1),
+    confirmed: z.boolean()
+  })
+  .strict()
+export type TestModeCopyImportRequest = z.infer<typeof TestModeCopyImportRequestSchema>
+
+export const TestModeCopyImportResponseSchema = z
+  .object({
+    success: z.boolean(),
+    destinationDir: z.string().min(1).nullable(),
+    copiedCount: z.number().int().nonnegative(),
+    skippedCount: z.number().int().nonnegative(),
+    verifiedHashesCount: z.number().int().nonnegative(),
+    error: z.string().optional()
+  })
+  .strict()
+export type TestModeCopyImportResponse = z.infer<typeof TestModeCopyImportResponseSchema>
+
+export const TestModeOpenSourcesResponseSchema = z
+  .object({
+    ok: z.boolean(),
+    error: z.string().optional()
+  })
+  .strict()
+export type TestModeOpenSourcesResponse = z.infer<typeof TestModeOpenSourcesResponseSchema>
 
 export function validatePayload<T>(
   schema: z.ZodSchema<T>,

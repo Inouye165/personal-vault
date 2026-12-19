@@ -63,7 +63,8 @@ export default defineConfig({
             'src/main/services/documents/classification/coordinator.ts'
           ),
           document_classify_worker: resolve('src/main/services/documents/classification/worker.ts'),
-          backup_snapshot_worker: resolve('src/main/services/backup/snapshot-worker.ts')
+          backup_snapshot_worker: resolve('src/main/services/backup/snapshot-worker.ts'),
+          people_recognition_worker: resolve('src/main/services/people/recognition-worker.ts')
         }
       }
     }

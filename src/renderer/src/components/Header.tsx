@@ -1,4 +1,15 @@
-import { Check, Copy, Images, Menu, Moon, MoreHorizontal, Search, Sun, X } from 'lucide-react'
+import {
+  Check,
+  Copy,
+  FolderOpen,
+  Images,
+  Menu,
+  Moon,
+  MoreHorizontal,
+  Search,
+  Sun,
+  X
+} from 'lucide-react'
 import {
   useEffect,
   useRef,
@@ -11,6 +22,7 @@ import type { BridgeState } from '../hooks/useVaultApi'
 import type { ThemeMode } from '../hooks/useTheme'
 import type { NavigationTab } from '../../../shared/validation/ipc-schemas'
 import { SearchByPhotoButton } from './SearchByPhotoButton'
+import { PeopleNameLookupDropdown } from './home/PeopleNameLookupDropdown'
 
 interface HeaderProps {
   searchQuery: string
@@ -26,12 +38,14 @@ interface HeaderProps {
   isDuplicateReviewOpen?: boolean
   onOpenReviewDuplicates?: () => void
   onOpenReviewBursts?: () => void
+  onBrowseAllFiles?: () => void
   appMenuBtnRef?: RefObject<HTMLButtonElement | null>
   isNavOpen?: boolean
   onToggleNav?: () => void
   navToggleRef?: RefObject<HTMLButtonElement | null>
   theme?: ThemeMode
   onSelectTheme?: (theme: ThemeMode) => void
+  onSelectIdentity?: (identityId: string) => void
 }
 
 function statusLabel(state: BridgeState): string {
@@ -61,28 +75,39 @@ export function Header({
   isDuplicateReviewOpen = false,
   onOpenReviewDuplicates,
   onOpenReviewBursts,
+  onBrowseAllFiles,
   appMenuBtnRef: externalAppMenuBtnRef,
   isNavOpen = false,
   onToggleNav,
   navToggleRef,
   theme = 'light',
-  onSelectTheme
+  onSelectTheme,
+  onSelectIdentity
 }: HeaderProps) {
   const internalInputRef = useRef<HTMLInputElement | null>(null)
   const resolvedInputRef = searchInputRef ?? internalInputRef
   const [isAppMenuOpen, setIsAppMenuOpen] = useState(false)
+  const [isSearchFocused, setIsSearchFocused] = useState(false)
+  const searchFormRef = useRef<HTMLFormElement>(null)
   const appMenuWrapperRef = useRef<HTMLDivElement>(null)
   const internalAppMenuBtnRef = useRef<HTMLButtonElement>(null)
   const resolvedAppMenuBtnRef = externalAppMenuBtnRef ?? internalAppMenuBtnRef
   const hideGlobalSearch =
-    currentTab === 'photos' || currentTab === 'documents' || isDuplicateReviewOpen
+    currentTab === 'photos' ||
+    currentTab === 'documents' ||
+    isDuplicateReviewOpen ||
+    (state.phase === 'ready' && state.vaultStatus.sourceCount === 0) ||
+    (currentTab === 'home' &&
+      state.phase === 'ready' &&
+      state.vaultStatus.sourceCount > 0 &&
+      !hasActiveUnifiedSearch)
   const searchAvailable =
     state.phase === 'ready' && state.vaultStatus.sourceCount > 0 && !hideGlobalSearch
   const showReviewDuplicatesAction =
     state.phase === 'ready' &&
     state.vaultStatus.sourceCount > 0 &&
     !isDuplicateReviewOpen &&
-    currentTab === 'all' &&
+    (currentTab === 'all' || currentTab === 'home') &&
     Boolean(onOpenReviewDuplicates)
   const showReviewBurstsAction =
     state.phase === 'ready' &&
@@ -144,8 +169,19 @@ export function Header({
     }
   }
 
+  useEffect(() => {
+    const handleOutside = (event: MouseEvent) => {
+      if (searchFormRef.current && !searchFormRef.current.contains(event.target as Node)) {
+        setIsSearchFocused(false)
+      }
+    }
+    document.addEventListener('mousedown', handleOutside)
+    return () => document.removeEventListener('mousedown', handleOutside)
+  }, [])
+
   const triggerSubmit = () => {
     if (!searchAvailable) return
+    setIsSearchFocused(false)
     const trimmed = searchQuery.trim()
     if (trimmed) {
       onSearchSubmit?.(trimmed)
@@ -188,19 +224,29 @@ export function Header({
       </button>
 
       {!hideGlobalSearch && (
-        <form className="header-search-form" role="search" onSubmit={handleSubmit}>
+        <form
+          ref={searchFormRef}
+          className="header-search-form"
+          role="search"
+          onSubmit={handleSubmit}
+          style={{ position: 'relative' }}
+        >
           <div className="search-box">
             <Search size={16} className="header-search-icon" aria-hidden="true" />
             <input
               ref={resolvedInputRef}
               type="search"
               className="search-input"
-              placeholder="Search"
+              placeholder="Search photos, people, pets and documents"
               value={searchQuery}
               maxLength={500}
-              onChange={(event) => onSearchChange(event.target.value)}
+              onFocus={() => setIsSearchFocused(true)}
+              onChange={(event) => {
+                onSearchChange(event.target.value)
+                setIsSearchFocused(true)
+              }}
               onKeyDown={handleKeyDown}
-              aria-label="Search"
+              aria-label="Search photos, people, pets and documents"
               aria-describedby="search-help"
               disabled={!searchAvailable}
             />
@@ -229,6 +275,18 @@ export function Header({
                 : 'Search is unavailable until a source has been connected.'}
             </span>
           </div>
+          {onSelectIdentity && (
+            <PeopleNameLookupDropdown
+              query={searchQuery}
+              isOpen={searchAvailable && isSearchFocused}
+              onSelectIdentity={(id) => {
+                setIsSearchFocused(false)
+                onSelectIdentity(id)
+              }}
+              onClose={() => setIsSearchFocused(false)}
+              testId="header-people-lookup-dropdown"
+            />
+          )}
         </form>
       )}
 
@@ -305,6 +363,26 @@ export function Header({
                     <span className="app-menu-item-label">
                       <Images size={15} aria-hidden="true" />
                       <span>Review bursts and similar photos</span>
+                    </span>
+                  </button>
+                  <div className="app-menu-divider" role="separator" />
+                </>
+              )}
+              {state.phase === 'ready' && state.vaultStatus.sourceCount > 0 && onBrowseAllFiles && (
+                <>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    data-testid="menu-browse-all-files"
+                    className="app-menu-item"
+                    onClick={() => {
+                      setIsAppMenuOpen(false)
+                      onBrowseAllFiles()
+                    }}
+                  >
+                    <span className="app-menu-item-label">
+                      <FolderOpen size={15} aria-hidden="true" />
+                      <span>Browse all files</span>
                     </span>
                   </button>
                   <div className="app-menu-divider" role="separator" />

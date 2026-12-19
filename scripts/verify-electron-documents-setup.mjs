@@ -466,8 +466,8 @@ async function main() {
       })()
     `)
     if (
-      !partialChecks.complete.includes('2 of 5 documents are searchable') ||
-      !partialChecks.complete.includes('3 couldn’t be prepared') ||
+      !partialChecks.complete.includes('2 of 5 documents are ready') ||
+      !partialChecks.complete.includes('3 documents couldn’t be prepared') ||
       !partialChecks.detailsText.includes('1 scanned without text') ||
       !partialChecks.detailsText.includes('1 password-protected') ||
       !partialChecks.detailsText.includes('1 unsupported format') ||
@@ -561,7 +561,7 @@ async function main() {
     `)
     await waitForCondition(
       cdp.evaluate,
-      `document.querySelector('[data-testid="documents-setup-complete"]')?.textContent?.includes('2 of 5 documents are searchable')`,
+      `document.querySelector('[data-testid="documents-setup-complete"]')?.textContent?.includes('2 of 5 documents are ready')`,
       20000
     )
     const restartSearchOk = await cdp.evaluate(`
