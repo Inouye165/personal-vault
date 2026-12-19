@@ -87,6 +87,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Verify unified photo & document search (unpacked)
+        env:
+          PV_UNPACKED_DIR: ${{ github.workspace }}/dist/win-unpacked
         run: npm run verify:unified-search:unpacked
 
       # Model-weight-dependent verifiers (BGE/YuNet/SFace/RT-DETR/DINOv2):

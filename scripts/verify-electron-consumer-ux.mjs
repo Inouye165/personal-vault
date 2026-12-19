@@ -256,6 +256,10 @@ async function generateFallbackConsumerFixtures(sourcesDir) {
     ['pet_bo_query_lawn.jpg', { r: 75, g: 145, b: 95 }],
     ['pet_sunny_ref_2013.jpg', { r: 210, g: 160, b: 80 }],
     ['human_obama_ref_2012.jpg', { r: 120, g: 100, b: 140 }],
+    ['human_einstein_ref_1921.jpg', { r: 111, g: 112, b: 113 }],
+    ['human_einstein_query_1947.jpg', { r: 141, g: 142, b: 143 }],
+    ['human_michelle_ref_2013.jpg', { r: 160, g: 80, b: 90 }],
+    ['memory_five_years_ago.jpg', { r: 180, g: 130, b: 150 }],
     ['memory_one_year_ago.jpg', { r: 190, g: 90, b: 90 }],
     ['memory_two_years_ago.jpg', { r: 90, g: 160, b: 190 }],
     ['negative_utah_dunes.jpg', { r: 220, g: 195, b: 150 }]
@@ -278,12 +282,11 @@ async function generateFallbackConsumerFixtures(sourcesDir) {
     '# Family Notes\nWeekend hike plan and picnic details.\n',
     'utf8'
   )
-  // Minimal MP4 ftyp header stub so discovery detects exactly 1 video in CI when trial media is absent
-  const minimalMp4 = Buffer.from([
-    0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x6d, 0x70, 0x34, 0x32, 0x00, 0x00, 0x00, 0x00,
-    0x6d, 0x70, 0x34, 0x32, 0x69, 0x73, 0x6f, 0x6d
-  ])
-  writeFileSync(join(videosDir, 'motion-and-sound.mp4'), minimalMp4)
+  // Generated test pattern with real frames for poster extraction and playback.
+  cpSync(
+    join(rootDir, 'tests', 'fixtures', 'consumer-ux', 'pattern.mp4'),
+    join(videosDir, 'motion-and-sound.mp4')
+  )
 }
 
 async function main() {
