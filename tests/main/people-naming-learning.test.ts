@@ -279,6 +279,104 @@ describe('People & Pets naming -> safe single-anchor recognition learning', () =
     expect(zeroRes.interpretedFilters.subjectNotice).toMatch(/has not scanned your photos yet/i)
   })
 
+  it('checks recognition coverage per required modality and rejects impossible calendar birthdays', async () => {
+    const repo = catalog.getPeopleRepository()
+    const dobby = repo.createIdentity({
+      kind: 'pet',
+      species: 'dog',
+      displayName: 'Dobby',
+      birthday: { precision: 'exact', isoDate: '2020-02-29' }
+    })
+    const maya = repo.createIdentity({
+      kind: 'person',
+      displayName: 'Maya'
+    })
+    const search = new PhotoSearchCoordinator({
+      catalog,
+      semanticModelManager: null,
+      unifiedSearchCoordinator: null
+    })
+    const run = (queryText: string) =>
+      search.search(MetadataAwarePhotoSearchRequestSchema.parse({ queryText, limit: 30 }))
+
+    // Photo analyzed ONLY for human_face (pet_model_version IS NULL)
+    const humanOnly = seedObservation({
+      fileName: 'human_only.jpg',
+      subjectKind: 'human_face',
+      species: 'human',
+      vector: makeBasisVector(0, 128),
+      qualityScore: 0.9,
+      confidence: 0.95,
+      captureCalendarDate: '2020-08-01'
+    })
+    repo.assignObservation({
+      observationId: humanOnly.obsId,
+      action: 'confirm',
+      identityId: maya.id
+    })
+    repo.createManualObservation({
+      fileLocationId: humanOnly.fileLocationId,
+      subjectKind: 'pet',
+      species: 'dog',
+      bbox: { x: 0.6, y: 0.2, w: 0.2, h: 0.2 },
+      identityId: dobby.id
+    })
+
+    // Human search sees 100% human coverage -> no coverage warning
+    expect((await run('Maya')).interpretedFilters.subjectNotice).toBeUndefined()
+    // Pet search / dog exclusion must warn because pet_model_version is NULL
+    expect((await run('Dobby')).interpretedFilters.subjectNotice).toMatch(
+      /has not scanned your photos yet/i
+    )
+    expect((await run('Dobby without other dogs')).interpretedFilters.subjectNotice).toMatch(
+      /has not scanned your photos yet/i
+    )
+
+    // Add a photo analyzed ONLY for pet (human_model_version IS NULL)
+    const petOnly = seedObservation({
+      fileName: 'pet_only.jpg',
+      subjectKind: 'pet',
+      species: 'dog',
+      vector: makeBasisVector(1, 128),
+      qualityScore: 0.9,
+      confidence: 0.95,
+      captureCalendarDate: '2020-08-02'
+    })
+    repo.assignObservation({
+      observationId: petOnly.obsId,
+      action: 'confirm',
+      identityId: dobby.id
+    })
+
+    // Human search misses petOnly (1 photo); pet search misses humanOnly (1 photo)
+    expect((await run('Maya')).interpretedFilters.subjectNotice).toMatch(/1 photo still needs/i)
+    expect((await run('Dobby')).interpretedFilters.subjectNotice).toMatch(/1 photo still needs/i)
+
+    // Mark both photos as covered for both modalities -> no warning for either or combined
+    const rawDb = new DatabaseSync(dbPath)
+    try {
+      rawDb
+        .prepare(
+          "UPDATE identity_photo_coverage SET human_model_version = '1', pet_model_version = '1';"
+        )
+        .run()
+      // Corrupt birthday directly to impossible non-leap date 2021-02-29
+      rawDb
+        .prepare("UPDATE identities SET birth_date_iso = '2021-02-29' WHERE id = ?;")
+        .run(dobby.id)
+    } finally {
+      rawDb.close()
+    }
+
+    expect((await run('Maya')).interpretedFilters.subjectNotice).toBeUndefined()
+    expect((await run('Dobby')).interpretedFilters.subjectNotice).toBeUndefined()
+    expect((await run('Maya and Dobby together')).interpretedFilters.subjectNotice).toBeUndefined()
+
+    const badBdayRes = await run('Dobby as a puppy')
+    expect(badBdayRes.items).toEqual([])
+    expect(badBdayRes.interpretedFilters.subjectNotice).toMatch(/exact birthday/i)
+  })
+
   it('normalizes species in excludeOtherDogs, supports flexible modifier orders, and enforces exact ISO dates', async () => {
     const repo = catalog.getPeopleRepository()
     const dobby = repo.createIdentity({

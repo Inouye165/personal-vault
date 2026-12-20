@@ -11,6 +11,13 @@ export interface SubjectSearch {
 
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/
 
+function isValidIsoDate(iso: string): boolean {
+  if (!ISO_DATE_RE.test(iso)) return false
+  const parsed = new Date(iso + 'T00:00:00Z')
+  if (Number.isNaN(parsed.getTime())) return false
+  return parsed.toISOString().slice(0, 10) === iso
+}
+
 function addMonths(iso: string, months: number) {
   const d = new Date(iso + 'T00:00:00Z')
   const day = d.getUTCDate()
@@ -59,22 +66,37 @@ const blocked = (subjectNotice: string): SubjectSearch => ({
   subjectNotice
 })
 
-function getRecognitionCoverageNotice(db: DatabaseSync): string | null {
+function getRecognitionCoverageNotice(
+  db: DatabaseSync,
+  requirements: { needsHuman: boolean; needsPet: boolean }
+): string | null {
   const totalRow = db
     .prepare(
-      "SELECT COUNT(*) AS cnt FROM file_locations WHERE category = 'photo' AND media_kind = 'photo';"
+      `SELECT COUNT(*) AS cnt
+       FROM file_locations f
+       JOIN discovery_observations d ON d.file_location_id = f.id AND d.is_current = 1
+       WHERE f.category = 'photo' AND f.media_kind = 'photo';`
     )
     .get() as { cnt?: number } | undefined
   const totalEligible = Number(totalRow?.cnt ?? 0)
   if (totalEligible <= 0) return null
 
+  const modalityClauses: string[] = []
+  if (requirements.needsHuman) modalityClauses.push('c.human_model_version IS NOT NULL')
+  if (requirements.needsPet) modalityClauses.push('c.pet_model_version IS NOT NULL')
+  const modalityFilter = modalityClauses.length ? `AND ${modalityClauses.join(' AND ')}` : ''
+
   const analyzedRow = db
     .prepare(
       `SELECT COUNT(*) AS cnt
        FROM identity_photo_coverage c
-       JOIN discovery_observations d ON d.file_location_id = c.file_location_id AND d.is_current = 1
-       WHERE c.discovery_observation_id = d.id
-         AND c.status IN ('analyzed', 'no_subjects');`
+       JOIN file_locations f ON f.id = c.file_location_id
+       JOIN discovery_observations d ON d.file_location_id = f.id AND d.is_current = 1
+       WHERE f.category = 'photo'
+         AND f.media_kind = 'photo'
+         AND c.discovery_observation_id = d.id
+         AND c.status IN ('analyzed', 'no_subjects')
+         ${modalityFilter};`
     )
     .get() as { cnt?: number } | undefined
   const analyzedCount = Number(analyzedRow?.cnt ?? 0)
@@ -90,7 +112,7 @@ export function resolveSubjectSearch(db: DatabaseSync, query: string): SubjectSe
   const text = query.trim().replace(/\s+/g, ' ').toLowerCase()
   if (!text || text.length > 500) return null
   const lookup =
-    db.prepare(`SELECT i.id,i.species,i.birth_precision,i.birth_date_iso FROM identities i
+    db.prepare(`SELECT i.id,i.kind,i.species,i.birth_precision,i.birth_date_iso FROM identities i
   WHERE i.is_named=1 AND i.is_hidden=0 AND i.is_ignored_unknown=0 AND i.merged_into_identity_id IS NULL
   AND (i.normalized_name=? OR EXISTS (SELECT 1 FROM identity_aliases a WHERE a.identity_id=i.id AND a.normalized_alias=?)
   OR EXISTS (SELECT 1 FROM identity_relationships r WHERE r.identity_id=i.id AND r.related_to_identity_id IS NULL AND r.normalized_label IN (?,?)))
@@ -109,6 +131,7 @@ export function resolveSubjectSearch(db: DatabaseSync, query: string): SubjectSe
   }
 
   let subjectIds: string[]
+  let matchedRows: Array<Record<string, unknown>>
   let order: RegExpMatchArray | null = null
   let exclude = false
   let puppy = false
@@ -117,6 +140,7 @@ export function resolveSubjectSearch(db: DatabaseSync, query: string): SubjectSe
   if (matches.length) {
     if (matches.length > 1) return ambiguous()
     subjectIds = [String(matches[0]!.id)]
+    matchedRows = [matches[0]!]
   } else {
     let matchedModifier = true
     while (matchedModifier) {
@@ -163,6 +187,7 @@ export function resolveSubjectSearch(db: DatabaseSync, query: string): SubjectSe
     if (rows.some((r) => !r.length)) return null
     if (rows.some((r) => r.length > 1)) return ambiguous()
     subjectIds = [...new Set(rows.map((r) => String(r[0]!.id)))]
+    matchedRows = rows.map((r) => r[0]!)
     matches = rows[0]!
   }
 
@@ -188,7 +213,7 @@ export function resolveSubjectSearch(db: DatabaseSync, query: string): SubjectSe
     if (
       row.birth_precision !== 'exact' ||
       typeof row.birth_date_iso !== 'string' ||
-      !ISO_DATE_RE.test(row.birth_date_iso)
+      !isValidIsoDate(row.birth_date_iso)
     )
       return blocked('Add an exact birthday in People & Pets to search by age.')
     const from = range ? months(range[1]!, range[2]!) : 0
@@ -205,7 +230,10 @@ export function resolveSubjectSearch(db: DatabaseSync, query: string): SubjectSe
         : 'Only photos with an exact date are shown, up to but excluding the older age.'
     )
   }
-  const coverageNotice = getRecognitionCoverageNotice(db)
+  const coverageNotice = getRecognitionCoverageNotice(db, {
+    needsHuman: matchedRows.some((r) => r.kind === 'person'),
+    needsPet: Boolean(exclude) || matchedRows.some((r) => r.kind === 'pet')
+  })
   if (coverageNotice) notes.push(coverageNotice)
   if (notes.length) result.subjectNotice = notes.join(' ').slice(0, 500)
   return result
