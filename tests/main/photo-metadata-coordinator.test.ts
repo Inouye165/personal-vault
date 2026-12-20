@@ -956,6 +956,46 @@ describe('Stage 6C — PhotoMetadataCoordinator & Shared Bounded Worker Integrat
       dispose()
     }
   })
+
+  it('yields to the event loop between synchronous missing-file items so timers and IPC are not starved', async () => {
+    const { mkdirSync } = await import('node:fs')
+    mkdirSync(rootDir, { recursive: true })
+    const now = Date.now()
+    const missingBatch = Array.from({ length: 120 }, (_, i) => ({
+      originalPath: join(rootDir, `offline_missing_${i}.jpg`),
+      fileName: `offline_missing_${i}.jpg`,
+      extension: '.jpg',
+      category: 'photo' as const,
+      byteSize: 1024,
+      birthtimeMs: now,
+      mtimeMs: now,
+      discoveredAtMs: now
+    }))
+    catalog.persistDiscoveryBatch(rootDir, missingBatch)
+
+    metaCoordinator = new PhotoMetadataCoordinator({
+      catalog,
+      thumbnailCoordinator: thumbCoordinator,
+      batchSize: 50
+    })
+    metaCoordinator.initialize()
+
+    let timerFiredBeforeCompletion = false
+    let jobCompleted = false
+    const timer = setImmediate(() => {
+      if (!jobCompleted) {
+        timerFiredBeforeCompletion = true
+      }
+    })
+    await metaCoordinator.startExtraction()
+    const finalProg = await metaCoordinator.waitForCompletion()
+    jobCompleted = true
+    clearImmediate(timer)
+
+    expect(finalProg.status).toBe('completed')
+    expect(finalProg.unavailablePhotos).toBe(120)
+    expect(timerFiredBeforeCompletion).toBe(true)
+  })
 })
 
 function mutableIdPathHelper(p: string): string {

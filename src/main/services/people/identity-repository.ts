@@ -1,3 +1,4 @@
+import { resolveSubjectSearch } from './subject-search'
 import { randomUUID } from 'node:crypto'
 import type { DatabaseSync, SQLInputValue } from 'node:sqlite'
 import { evaluatePreBirthConflict } from '../../../shared/people/matching-core.mjs'
@@ -3276,6 +3277,14 @@ export class IdentityRepository {
       .all(safeLimit) as unknown as RawIdentityRow[]
 
     return rows.map((r) => this.mapIdentitySummary(r))
+  }
+
+  public resolveSubjectSearch(query: string) {
+    return resolveSubjectSearch(this.db, query)
+  }
+
+  public resolvePhotoSubjects(query: string) {
+    return this.resolveSubjectSearch(query)?.subjectIds ?? []
   }
 
   public lookupNamedIdentitiesByName(query: string, limit = 12): PeopleLookupMatchDto[] {

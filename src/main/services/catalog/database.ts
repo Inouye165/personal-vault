@@ -1468,8 +1468,11 @@ export class CatalogDatabase {
       needsAnnotationJoin
     const needsFavoriteJoin = options.orderBy === 'favorited_desc'
 
-    const orderClause =
-      options.orderBy === 'favorited_desc'
+    const effectiveDate =
+      "CASE WHEN uda_sort.date_precision = 'unreliable_exif' THEN uda_sort.date_from ELSE COALESCE(uda_sort.date_from, tm_sort.capture_calendar_date) END"
+    const orderClause = options.subjectOrder
+      ? `ORDER BY (${effectiveDate}) IS NULL, ${effectiveDate} ${options.subjectOrder === 'asc' ? 'ASC' : 'DESC'}, f.id ASC`
+      : options.orderBy === 'favorited_desc'
         ? 'ORDER BY COALESCE(pf.favorited_at_ms, 0) DESC, f.id DESC'
         : options.orderBy === 'added_desc'
           ? 'ORDER BY d.observed_at_ms DESC, f.id DESC'
@@ -1478,7 +1481,7 @@ export class CatalogDatabase {
             : 'ORDER BY f.id ASC'
 
     const captureSortJoin =
-      options.orderBy === 'capture_desc'
+      options.subjectOrder || options.orderBy === 'capture_desc'
         ? `
       LEFT JOIN photo_technical_metadata tm_sort ON tm_sort.id = (
         SELECT t2.id FROM photo_technical_metadata t2

@@ -15,20 +15,24 @@ import {
   AlertCircle,
   Info,
   Sparkles,
-  CheckCircle2,
-  MapPin,
-  Calendar,
-  Camera
+  CheckCircle2
 } from 'lucide-react'
 import { classifyFeatureError } from '../utils/feature-status'
 import type {
   InterpretedSearchFilters,
+  ResolvedSubjectSelection,
   SearchClarificationOption,
   SearchClarificationPrompt,
   SemanticIndexJobStatus,
   SemanticModelProvisionState
 } from '../../../shared/validation/ipc-schemas'
 import { SearchByPhotoButton } from './SearchByPhotoButton'
+import {
+  SearchFilterChips,
+  hasAnyVisibleInterpretedChip,
+  type RemovableInterpretedFilterField
+} from './search/SearchFilterChips'
+import { IdentityDisambiguationCard } from './search/IdentityDisambiguationCard'
 
 export interface PhotosSearchBarResultMeta {
   readonly totalMatched: number
@@ -63,7 +67,9 @@ export interface PhotosSearchBarProps {
   readonly onSearch: (query: string) => void
   readonly onClear: () => void
   readonly onUpdateInterpretedFilters?: (next: InterpretedSearchFilters) => void
-  readonly onClearInterpretedFilter?: (field: 'place' | 'date' | 'camera' | 'visualTerms') => void
+  readonly onClearInterpretedFilter?: (field: RemovableInterpretedFilterField) => void
+  readonly onRemoveSubjectFilter?: (identityId: string, role: 'include' | 'exclude') => void
+  readonly onSelectDisambiguatedSubjects?: (selections: ResolvedSubjectSelection[]) => void
   readonly onBypassVisualModel?: () => void
   readonly onSaveEventAndSearch?: (input: {
     name: string
@@ -122,6 +128,8 @@ export function PhotosSearchBar({
   onClear,
   onUpdateInterpretedFilters,
   onClearInterpretedFilter,
+  onRemoveSubjectFilter,
+  onSelectDisambiguatedSubjects,
   onBypassVisualModel,
   onSaveEventAndSearch,
   onSelectDisambiguatedPlace,
@@ -141,13 +149,6 @@ export function PhotosSearchBar({
   const [inputValue, setInputValue] = useState(query)
   const [prevQuery, setPrevQuery] = useState(query)
 
-  const [editingDateChip, setEditingDateChip] = useState(false)
-  const [dateFromDraft, setDateFromDraft] = useState('')
-  const [dateToDraft, setDateToDraft] = useState('')
-
-  const [editingVisualChip, setEditingVisualChip] = useState(false)
-  const [visualTermsDraft, setVisualTermsDraft] = useState('')
-
   const [eventNameDraft, setEventNameDraft] = useState('')
   const [eventFromDraft, setEventFromDraft] = useState('')
   const [eventToDraft, setEventToDraft] = useState('')
@@ -162,8 +163,6 @@ export function PhotosSearchBar({
   if (query !== prevQuery) {
     setPrevQuery(query)
     setInputValue(query)
-    setEditingDateChip(false)
-    setEditingVisualChip(false)
   }
 
   const clarificationKey = clarification ? `${clarification.kind}:${clarification.term}` : null
@@ -186,8 +185,6 @@ export function PhotosSearchBar({
 
   const handleClear = (): void => {
     setInputValue('')
-    setEditingDateChip(false)
-    setEditingVisualChip(false)
     onClear()
   }
 
@@ -219,13 +216,7 @@ export function PhotosSearchBar({
         )
       : 0
 
-  const hasAnyInterpretedChip = Boolean(
-    interpretedFilters &&
-    (interpretedFilters.place ||
-      interpretedFilters.date ||
-      interpretedFilters.camera ||
-      interpretedFilters.visualTerms)
-  )
+  const hasAnyInterpretedChip = hasAnyVisibleInterpretedChip(interpretedFilters)
 
   return (
     <div className="photos-search-bar-container" data-testid="photos-search-bar">
@@ -288,176 +279,82 @@ export function PhotosSearchBar({
         </button>
       </form>
 
+      {interpretedFilters?.unsupportedNotice && (
+        <p role="status" className="search-unsupported-notice" data-testid="search-unsupported-notice">
+          {interpretedFilters.unsupportedNotice}
+        </p>
+      )}
+      {interpretedFilters?.subjectNotice && !clarification && (
+        <p role="status" data-testid="search-subject-notice">
+          {interpretedFilters.subjectNotice}
+        </p>
+      )}
       {hasAnyInterpretedChip && interpretedFilters && (
+        <SearchFilterChips
+          filters={interpretedFilters}
+          onRemoveField={onClearInterpretedFilter}
+          onRemoveSubject={onRemoveSubjectFilter}
+          onUpdateFilters={onUpdateInterpretedFilters}
+          onClearAll={handleClear}
+        />
+      )}
+
+      {interpretedFilters?.visualFallback && (
         <div
-          className="interpreted-filters-bar"
-          role="region"
-          aria-label="Interpreted search filters"
-          data-testid="interpreted-filters-bar"
+          className="search-clarification-card"
+          role="status"
+          data-testid="visual-fallback-notice"
         >
-          {interpretedFilters.place && (
-            <div className="interpreted-filter-chip" data-testid="filter-chip-place">
-              <MapPin size={12} aria-hidden="true" />
-              <span>
-                Place: <strong>{interpretedFilters.place.label}</strong>
-              </span>
-              <span className="interpreted-chip-source">
-                {interpretedFilters.place.source === 'saved_place' ? 'Saved' : 'Offline area'}
-              </span>
-              {onClearInterpretedFilter && (
+          <p className="search-clarification-message">
+            {interpretedFilters.visualFallback.reason === 'model_unavailable' ? (
+              <>
+                Showing matching photos by name and saved details. The description{' '}
+                <strong>&ldquo;{interpretedFilters.visualFallback.unevaluatedTerms}&rdquo;</strong>{' '}
+                could not be checked yet because photo description search is not turned on.
+              </>
+            ) : interpretedFilters.visualFallback.reason === 'not_indexed' ? (
+              <>
+                Showing matching photos by name and saved details. The description{' '}
+                <strong>&ldquo;{interpretedFilters.visualFallback.unevaluatedTerms}&rdquo;</strong>{' '}
+                could not be checked yet because these photos have not been prepared for description
+                search.
+              </>
+            ) : (
+              <>
+                Checked {interpretedFilters.visualFallback.indexedCount} of{' '}
+                {interpretedFilters.visualFallback.totalCandidateCount} matching photos for{' '}
+                <strong>&ldquo;{interpretedFilters.visualFallback.unevaluatedTerms}&rdquo;</strong>.
+                Remaining photos are still waiting to be prepared for description search.
+              </>
+            )}
+          </p>
+          {interpretedFilters.visualFallback.reason === 'model_unavailable' &&
+            onEnablePhotoSearch && (
+              <div className="search-clarification-options">
                 <button
                   type="button"
-                  className="interpreted-chip-remove"
-                  aria-label="Remove place filter"
-                  onClick={() => onClearInterpretedFilter('place')}
+                  className="btn btn-primary btn-sm"
+                  onClick={() => void onEnablePhotoSearch()}
                 >
-                  <X size={12} aria-hidden="true" />
+                  Turn on description search
                 </button>
-              )}
-            </div>
-          )}
-
-          {interpretedFilters.date && (
-            <div className="interpreted-filter-chip" data-testid="filter-chip-date">
-              <Calendar size={12} aria-hidden="true" />
-              {editingDateChip && onUpdateInterpretedFilters ? (
-                <span className="interpreted-chip-editor">
-                  <input
-                    type="date"
-                    aria-label="Edit interpreted date from"
-                    value={dateFromDraft}
-                    onChange={(e) => setDateFromDraft(e.target.value)}
-                  />
-                  <span>to</span>
-                  <input
-                    type="date"
-                    aria-label="Edit interpreted date to"
-                    value={dateToDraft}
-                    onChange={(e) => setDateToDraft(e.target.value)}
-                  />
-                  <button
-                    type="button"
-                    className="btn btn-primary btn-xs"
-                    disabled={!dateFromDraft || !dateToDraft}
-                    onClick={() => {
-                      const from = dateFromDraft <= dateToDraft ? dateFromDraft : dateToDraft
-                      const to = dateFromDraft <= dateToDraft ? dateToDraft : dateFromDraft
-                      onUpdateInterpretedFilters({
-                        ...interpretedFilters,
-                        date: {
-                          mode: 'range',
-                          label: `${from} to ${to}`,
-                          captureDateFrom: from,
-                          captureDateTo: to
-                        }
-                      })
-                      setEditingDateChip(false)
-                    }}
-                  >
-                    Apply
-                  </button>
-                </span>
-              ) : (
-                <button
-                  type="button"
-                  className="interpreted-chip-edit-trigger"
-                  onClick={() => {
-                    setDateFromDraft(interpretedFilters.date?.captureDateFrom ?? '2025-01-01')
-                    setDateToDraft(interpretedFilters.date?.captureDateTo ?? '2025-12-31')
-                    setEditingDateChip(true)
-                  }}
-                  title="Edit date filter"
-                >
-                  Date: <strong>{interpretedFilters.date.label}</strong>
-                </button>
-              )}
-              {onClearInterpretedFilter && (
-                <button
-                  type="button"
-                  className="interpreted-chip-remove"
-                  aria-label="Remove date filter"
-                  onClick={() => onClearInterpretedFilter('date')}
-                >
-                  <X size={12} aria-hidden="true" />
-                </button>
-              )}
-            </div>
-          )}
-
-          {interpretedFilters.camera && (
-            <div className="interpreted-filter-chip" data-testid="filter-chip-camera">
-              <Camera size={12} aria-hidden="true" />
-              <span>
-                Camera: <strong>{interpretedFilters.camera.label}</strong>
-              </span>
-              {onClearInterpretedFilter && (
-                <button
-                  type="button"
-                  className="interpreted-chip-remove"
-                  aria-label="Remove camera filter"
-                  onClick={() => onClearInterpretedFilter('camera')}
-                >
-                  <X size={12} aria-hidden="true" />
-                </button>
-              )}
-            </div>
-          )}
-
-          {interpretedFilters.visualTerms && (
-            <div className="interpreted-filter-chip" data-testid="filter-chip-visual">
-              <Sparkles size={12} aria-hidden="true" />
-              {editingVisualChip && onUpdateInterpretedFilters ? (
-                <span className="interpreted-chip-editor">
-                  <input
-                    type="text"
-                    aria-label="Edit visual search terms"
-                    value={visualTermsDraft}
-                    onChange={(e) => setVisualTermsDraft(e.target.value)}
-                  />
-                  <button
-                    type="button"
-                    className="btn btn-primary btn-xs"
-                    disabled={!visualTermsDraft.trim()}
-                    onClick={() => {
-                      onUpdateInterpretedFilters({
-                        ...interpretedFilters,
-                        visualTerms: visualTermsDraft.trim()
-                      })
-                      setEditingVisualChip(false)
-                    }}
-                  >
-                    Apply
-                  </button>
-                </span>
-              ) : (
-                <button
-                  type="button"
-                  className="interpreted-chip-edit-trigger"
-                  onClick={() => {
-                    setVisualTermsDraft(interpretedFilters.visualTerms ?? '')
-                    setEditingVisualChip(true)
-                  }}
-                  title="Edit visual terms"
-                >
-                  Visual: <strong>{interpretedFilters.visualTerms}</strong>
-                </button>
-              )}
-              {onClearInterpretedFilter && (
-                <button
-                  type="button"
-                  className="interpreted-chip-remove"
-                  aria-label="Remove visual filter"
-                  onClick={() => onClearInterpretedFilter('visualTerms')}
-                >
-                  <X size={12} aria-hidden="true" />
-                </button>
-              )}
-            </div>
-          )}
+              </div>
+            )}
         </div>
       )}
 
-      {clarification && (
+      {clarification &&
+        clarification.kind === 'disambiguate_subjects' &&
+        clarification.subjectGroups &&
+        onSelectDisambiguatedSubjects && (
+          <IdentityDisambiguationCard
+            groups={clarification.subjectGroups}
+            onSelectResolved={onSelectDisambiguatedSubjects}
+            onCancel={handleClear}
+          />
+        )}
+
+      {clarification && clarification.kind !== 'disambiguate_subjects' && (
         <div
           className="search-clarification-card"
           role="region"
@@ -595,7 +492,7 @@ export function PhotosSearchBar({
         </div>
       )}
 
-      {visualModelRequired && (
+      {visualModelRequired && !interpretedFilters?.visualFallback && (
         <div
           className="search-clarification-card"
           role="status"

@@ -71,6 +71,13 @@ export const OFFLINE_GAZETTEER_PLACES: readonly GazetteerPlaceEntry[] = [
     gpsBounds: { minLat: 50.71, maxLat: 52.32, minLon: -117.16, maxLon: -115.17 }
   },
   {
+    placeId: 'hawaii-state',
+    canonicalName: 'Hawaii',
+    aliases: ['hawaii', 'hawaiian islands'],
+    regionHint: 'Hawaii, USA',
+    gpsBounds: { minLat: 18.9, maxLat: 22.3, minLon: -160.3, maxLon: -154.7 }
+  },
+  {
     placeId: 'maui',
     canonicalName: 'Maui',
     aliases: ['maui'],

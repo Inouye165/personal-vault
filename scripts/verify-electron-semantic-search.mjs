@@ -671,15 +671,14 @@ async function main() {
         `document.querySelector('[data-testid="photo-search-setup-error"]')?.textContent ?? ''`
       )
       if (
-        errorBannerText.includes("Couldn't turn on photo search") &&
-        (errorBannerText.includes('appear damaged') ||
-          errorBannerText.includes("couldn't finish setting up"))
+        errorBannerText.includes("Photo search couldn't finish setting up") &&
+        errorBannerText.includes('appear damaged')
       ) {
         break
       }
       await sleep(100)
     }
-    if (!errorBannerText.includes("Couldn't turn on photo search")) {
+    if (!errorBannerText.includes("Photo search couldn't finish setting up")) {
       throw new Error(
         `Expected PhotosSearchBar setup/corrupt failure recovery panel, got: '${errorBannerText}'`
       )
@@ -1095,6 +1094,9 @@ async function main() {
 
     const portDelayed = await getFreePort()
     app = await launchApp(userDataDir, portDelayed, {
+      PV_DISABLE_AUTO_METADATA: '1',
+      PV_DISABLE_AUTO_SEMANTIC_INDEX: '1',
+      PV_DISABLE_AUTO_PEOPLE_INDEX: '1',
       PV_TEST_SEARCH_DELAY_MS: '250',
       PV_TEST_WORKER_METADATA_DELAY_MS: '120',
       PV_TEST_WORKER_SEMANTIC_DELAY_MS: '120',
@@ -1443,7 +1445,11 @@ async function main() {
     app = null
     await sleep(800)
     const portClean = await getFreePort()
-    app = await launchApp(userDataDir, portClean)
+    app = await launchApp(userDataDir, portClean, {
+      PV_DISABLE_AUTO_METADATA: '1',
+      PV_DISABLE_AUTO_SEMANTIC_INDEX: '1',
+      PV_DISABLE_AUTO_PEOPLE_INDEX: '1'
+    })
 
     // 13. UI Navigation & Search Bar Controls
     console.log('[Phase 11] Verifying Photos view search bar DOM controls and state integration...')
@@ -1577,7 +1583,9 @@ async function main() {
         const card = Array.from(
           document.querySelectorAll('.photos-grid-container .photo-card.photo-cell')
         ).find((el) => (el.querySelector('.photo-filename')?.textContent ?? '').includes('sunset_beach.jpg'))
-        if (card) card.click()
+        const detailsBtn = card?.querySelector('.photo-card-details-btn')
+        if (detailsBtn) detailsBtn.click()
+        else if (card) card.click()
       })()`
     )
     let detailsScoreText = ''

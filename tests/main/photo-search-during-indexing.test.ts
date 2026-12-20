@@ -236,9 +236,9 @@ describe('Visual search responsiveness during active indexing & cooperative yiel
     await indexingHeld
     expect(indexCoord.getStatus().status).toBe('running')
 
-    // 1. Visual search "hawaii" while indexing is held in progress -> completes and reports partial results
+    // 1. Visual search "sunset" while indexing is held in progress -> completes and reports partial results
     const visualDuringActive = await photoSearchCoord.search({
-      queryText: 'hawaii',
+      queryText: 'sunset',
       minScore: -1
     })
     expect(visualDuringActive.mode).toBe('visual_only')
@@ -249,8 +249,8 @@ describe('Visual search responsiveness during active indexing & cooperative yiel
 
     // 2. Concurrent same-query pagination (offset=0 and offset=50) serializes cleanly without timeout
     const [page0, page1] = await Promise.all([
-      photoSearchCoord.search({ queryText: 'hawaii', offset: 0, limit: 50, minScore: -1 }),
-      photoSearchCoord.search({ queryText: 'hawaii', offset: 50, limit: 50, minScore: -1 })
+      photoSearchCoord.search({ queryText: 'sunset', offset: 0, limit: 50, minScore: -1 }),
+      photoSearchCoord.search({ queryText: 'sunset', offset: 50, limit: 50, minScore: -1 })
     ])
     expect(page0.items).toHaveLength(1)
     expect(page1.items).toHaveLength(0)

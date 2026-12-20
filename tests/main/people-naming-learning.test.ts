@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { PhotoSearchCoordinator } from '../../src/main/services/search/photo-search-coordinator'
+import { MetadataAwarePhotoSearchRequestSchema } from '../../src/shared/validation/ipc-schemas'
 import { CatalogDatabase } from '../../src/main/services/catalog/database'
 import { recalculateMatchesAndClusters } from '../../src/main/services/people/clustering'
 
@@ -150,7 +152,398 @@ afterEach(() => {
 })
 
 describe('People & Pets naming -> safe single-anchor recognition learning', () => {
-  it('names unnamed dog group Dobby, persists across DB reopen, recognizes unseen Dobby, and rejects lookalike contamination', () => {
+  it('filters ages by calendar date, orders before paging, and excludes other detected dogs', async () => {
+    const repo = catalog.getPeopleRepository()
+    const dog = repo.createIdentity({
+      kind: 'pet',
+      species: 'dog',
+      displayName: 'Dobby',
+      birthday: { precision: 'exact', isoDate: '2020-02-29' },
+      relationships: [{ label: 'my dog' }]
+    })
+    const other = repo.createIdentity({ kind: 'pet', species: 'dog', displayName: 'Molly' })
+    const search = new PhotoSearchCoordinator({
+      catalog,
+      semanticModelManager: null,
+      unifiedSearchCoordinator: null
+    })
+    const run = (queryText: string, limit = 30, offset = 0) =>
+      search.search(MetadataAwarePhotoSearchRequestSchema.parse({ queryText, limit, offset }))
+    const dates = ['2021-02-28', '2020-08-29', '2020-02-29', null, '2020-02-28']
+    for (const [idx, captureCalendarDate] of dates.entries()) {
+      const photo = seedObservation({
+        fileName: idx + '.jpg',
+        subjectKind: 'pet',
+        species: 'dog',
+        vector: makeBasisVector(idx, 128),
+        qualityScore: 0.9,
+        confidence: 0.99,
+        captureCalendarDate
+      })
+      repo.assignObservation({ observationId: photo.obsId, action: 'confirm', identityId: dog.id })
+      if (idx === 1)
+        repo.createManualObservation({
+          fileLocationId: photo.fileLocationId,
+          subjectKind: 'pet',
+          species: 'dog',
+          bbox: { x: 0.7, y: 0.2, w: 0.2, h: 0.2 },
+          identityId: other.id
+        })
+    }
+    const names = async (q: string, limit = 30, offset = 0) =>
+      (await run(q, limit, offset)).items.map((item) => item.photo.fileName)
+    expect(await names('Show me Dobby as a puppy')).toEqual(['1.jpg', '2.jpg'])
+    expect(await names('Dobby between six months and one year old')).toEqual(['1.jpg'])
+    expect(await names('Dobby 6 months to 1 year')).toEqual(['1.jpg'])
+    expect(await names('Dobby without other dogs')).toEqual(['0.jpg', '2.jpg', '3.jpg', '4.jpg'])
+    expect(await names('Dobby and Molly together')).toEqual(['1.jpg'])
+    expect(await names('Dobby from earliest to latest', 2, 1)).toEqual(['2.jpg', '1.jpg'])
+    expect(await names('Photos of my dog latest to earliest')).toEqual([
+      '0.jpg',
+      '1.jpg',
+      '2.jpg',
+      '4.jpg',
+      '3.jpg'
+    ])
+    expect((await run('Molly as a puppy')).interpretedFilters.subjectNotice).toMatch(/birthday/i)
+    repo.createIdentity({ kind: 'person', displayName: 'Other', aliases: ['Dobby'] })
+    const ambRes = await run('Dobby')
+    expect(ambRes.mode).toBe('needs_clarification')
+    expect(ambRes.clarification?.kind).toBe('disambiguate_subjects')
+    expect(ambRes.clarification?.subjectGroups?.[0]?.candidates).toHaveLength(2)
+    expect(ambRes.interpretedFilters.subjectNotice).toMatch(/choose who you mean/i)
+    expect(await names('Dobby')).toEqual([])
+  })
+
+  it('reports recognition coverage warnings honestly without leaking them into blocked prompts', async () => {
+    const repo = catalog.getPeopleRepository()
+    const dobby = repo.createIdentity({
+      kind: 'pet',
+      species: 'dog',
+      displayName: 'Dobby',
+      birthday: { precision: 'year', year: 2020 }
+    })
+    const search = new PhotoSearchCoordinator({
+      catalog,
+      semanticModelManager: null,
+      unifiedSearchCoordinator: null
+    })
+    const run = (queryText: string) =>
+      search.search(MetadataAwarePhotoSearchRequestSchema.parse({ queryText, limit: 30 }))
+
+    // Add 2 photos, then mark both unanalyzed to simulate 0% recognition coverage
+    const p1 = seedObservation({
+      fileName: 'cov1.jpg',
+      subjectKind: 'pet',
+      species: 'dog',
+      vector: makeBasisVector(0, 128),
+      qualityScore: 0.9,
+      confidence: 0.95
+    })
+    const p2 = seedObservation({
+      fileName: 'cov2.jpg',
+      subjectKind: 'pet',
+      species: 'dog',
+      vector: makeBasisVector(1, 128),
+      qualityScore: 0.9,
+      confidence: 0.95
+    })
+    repo.assignObservation({ observationId: p1.obsId, action: 'confirm', identityId: dobby.id })
+
+    // 100% analyzed -> no coverage warning
+    expect((await run('Dobby')).interpretedFilters.subjectNotice).toBeUndefined()
+
+    // Drop coverage for p2 -> 1 photo still needs recognition
+    const rawDb = new DatabaseSync(dbPath)
+    try {
+      rawDb
+        .prepare('DELETE FROM identity_photo_coverage WHERE file_location_id = ?;')
+        .run(p2.fileLocationId)
+    } finally {
+      rawDb.close()
+    }
+    const partialRes = await run('Dobby')
+    expect(partialRes.items.map((i) => i.photo.fileName)).toEqual(['cov1.jpg'])
+    expect(partialRes.interpretedFilters.subjectNotice).toMatch(/1 photo still needs/i)
+
+    // Blocked prompt (approximate birthday cannot run age filter) should NOT append coverage warning
+    const blockedRes = await run('Dobby as a puppy')
+    expect(blockedRes.items).toEqual([])
+    expect(blockedRes.interpretedFilters.subjectNotice).toMatch(/exact birthday/i)
+    expect(blockedRes.interpretedFilters.subjectNotice).not.toMatch(/still needs/i)
+
+    // Drop coverage for p1 too -> 0 analyzed
+    const rawDb2 = new DatabaseSync(dbPath)
+    try {
+      rawDb2.prepare('DELETE FROM identity_photo_coverage;').run()
+    } finally {
+      rawDb2.close()
+    }
+    const zeroRes = await run('Show me photos of Dobby')
+    expect(zeroRes.interpretedFilters.subjectNotice).toMatch(/has not scanned your photos yet/i)
+  })
+
+  it('checks recognition coverage per required modality and rejects impossible calendar birthdays', async () => {
+    const repo = catalog.getPeopleRepository()
+    const dobby = repo.createIdentity({
+      kind: 'pet',
+      species: 'dog',
+      displayName: 'Dobby',
+      birthday: { precision: 'exact', isoDate: '2020-02-29' }
+    })
+    const maya = repo.createIdentity({
+      kind: 'person',
+      displayName: 'Maya'
+    })
+    const search = new PhotoSearchCoordinator({
+      catalog,
+      semanticModelManager: null,
+      unifiedSearchCoordinator: null
+    })
+    const run = (queryText: string) =>
+      search.search(MetadataAwarePhotoSearchRequestSchema.parse({ queryText, limit: 30 }))
+
+    // Photo analyzed ONLY for human_face (pet_model_version IS NULL)
+    const humanOnly = seedObservation({
+      fileName: 'human_only.jpg',
+      subjectKind: 'human_face',
+      species: 'human',
+      vector: makeBasisVector(0, 128),
+      qualityScore: 0.9,
+      confidence: 0.95,
+      captureCalendarDate: '2020-08-01'
+    })
+    repo.assignObservation({
+      observationId: humanOnly.obsId,
+      action: 'confirm',
+      identityId: maya.id
+    })
+    repo.createManualObservation({
+      fileLocationId: humanOnly.fileLocationId,
+      subjectKind: 'pet',
+      species: 'dog',
+      bbox: { x: 0.6, y: 0.2, w: 0.2, h: 0.2 },
+      identityId: dobby.id
+    })
+
+    // Human search sees 100% human coverage -> no coverage warning
+    expect((await run('Maya')).interpretedFilters.subjectNotice).toBeUndefined()
+    // Pet search / dog exclusion must warn because pet_model_version is NULL
+    expect((await run('Dobby')).interpretedFilters.subjectNotice).toMatch(
+      /has not scanned your photos yet/i
+    )
+    expect((await run('Dobby without other dogs')).interpretedFilters.subjectNotice).toMatch(
+      /has not scanned your photos yet/i
+    )
+
+    // Add a photo analyzed ONLY for pet (human_model_version IS NULL)
+    const petOnly = seedObservation({
+      fileName: 'pet_only.jpg',
+      subjectKind: 'pet',
+      species: 'dog',
+      vector: makeBasisVector(1, 128),
+      qualityScore: 0.9,
+      confidence: 0.95,
+      captureCalendarDate: '2020-08-02'
+    })
+    repo.assignObservation({
+      observationId: petOnly.obsId,
+      action: 'confirm',
+      identityId: dobby.id
+    })
+
+    // Human search misses petOnly (1 photo); pet search misses humanOnly (1 photo)
+    expect((await run('Maya')).interpretedFilters.subjectNotice).toMatch(/1 photo still needs/i)
+    expect((await run('Dobby')).interpretedFilters.subjectNotice).toMatch(/1 photo still needs/i)
+
+    // Mark both photos as covered for both modalities -> no warning for either or combined
+    const rawDb = new DatabaseSync(dbPath)
+    try {
+      rawDb
+        .prepare(
+          "UPDATE identity_photo_coverage SET human_model_version = '1', pet_model_version = '1';"
+        )
+        .run()
+      // Corrupt birthday directly to impossible non-leap date 2021-02-29
+      rawDb
+        .prepare("UPDATE identities SET birth_date_iso = '2021-02-29' WHERE id = ?;")
+        .run(dobby.id)
+    } finally {
+      rawDb.close()
+    }
+
+    expect((await run('Maya')).interpretedFilters.subjectNotice).toBeUndefined()
+    expect((await run('Dobby')).interpretedFilters.subjectNotice).toBeUndefined()
+    expect((await run('Maya and Dobby together')).interpretedFilters.subjectNotice).toBeUndefined()
+
+    const badBdayRes = await run('Dobby as a puppy')
+    expect(badBdayRes.items).toEqual([])
+    expect(badBdayRes.interpretedFilters.subjectNotice).toMatch(/exact birthday/i)
+  })
+
+  it('normalizes species in excludeOtherDogs, supports flexible modifier orders, and enforces exact ISO dates', async () => {
+    const repo = catalog.getPeopleRepository()
+    const dobby = repo.createIdentity({
+      kind: 'pet',
+      species: 'dog',
+      displayName: 'Dobby',
+      birthday: { precision: 'exact', isoDate: '2020-02-29' }
+    })
+    const pumpkin = repo.createIdentity({
+      kind: 'pet',
+      species: 'rabbit',
+      displayName: 'Pumpkin'
+    })
+    const charlotte = repo.createIdentity({
+      kind: 'pet',
+      species: 'dog',
+      displayName: 'Charlotte'
+    })
+    const search = new PhotoSearchCoordinator({
+      catalog,
+      semanticModelManager: null,
+      unifiedSearchCoordinator: null
+    })
+    const run = (queryText: string) =>
+      search.search(MetadataAwarePhotoSearchRequestSchema.parse({ queryText, limit: 30 }))
+    const names = async (q: string) => (await run(q)).items.map((i) => i.photo.fileName)
+
+    // p0: Dobby + confirmed rabbit misdetected as 'dog' -> MUST be kept in "without other dogs"
+    const p0 = seedObservation({
+      fileName: 'dobby_with_rabbit.jpg',
+      subjectKind: 'pet',
+      species: 'dog',
+      vector: makeBasisVector(1, 128),
+      qualityScore: 0.9,
+      confidence: 0.99,
+      captureCalendarDate: '2020-06-15'
+    })
+    repo.assignObservation({ observationId: p0.obsId, action: 'confirm', identityId: dobby.id })
+    repo.createManualObservation({
+      fileLocationId: p0.fileLocationId,
+      subjectKind: 'pet',
+      species: 'dog',
+      bbox: { x: 0.6, y: 0.2, w: 0.2, h: 0.2 },
+      identityId: pumpkin.id
+    })
+
+    // p1: Dobby + confirmed dog misdetected as 'cat' -> MUST be excluded in "without other dogs"
+    const p1 = seedObservation({
+      fileName: 'dobby_with_misdetected_dog.jpg',
+      subjectKind: 'pet',
+      species: 'dog',
+      vector: makeBasisVector(2, 128),
+      qualityScore: 0.9,
+      confidence: 0.99,
+      captureCalendarDate: '2021-06-15'
+    })
+    repo.assignObservation({ observationId: p1.obsId, action: 'confirm', identityId: dobby.id })
+    repo.createManualObservation({
+      fileLocationId: p1.fileLocationId,
+      subjectKind: 'pet',
+      species: 'cat',
+      bbox: { x: 0.6, y: 0.2, w: 0.2, h: 0.2 },
+      identityId: charlotte.id
+    })
+
+    // p2: Dobby + unknown/unnamed dog -> MUST be excluded in "without other dogs"
+    const p2 = seedObservation({
+      fileName: 'dobby_with_unknown_dog.jpg',
+      subjectKind: 'pet',
+      species: 'dog',
+      vector: makeBasisVector(3, 128),
+      qualityScore: 0.9,
+      confidence: 0.99,
+      captureCalendarDate: '2024-02-29'
+    })
+    repo.assignObservation({ observationId: p2.obsId, action: 'confirm', identityId: dobby.id })
+    repo.createManualObservation({
+      fileLocationId: p2.fileLocationId,
+      subjectKind: 'pet',
+      species: 'dog',
+      bbox: { x: 0.6, y: 0.2, w: 0.2, h: 0.2 }
+    })
+
+    // p3: Dobby with unreliable_exif user annotation -> excluded from age filter and sorted last
+    const p3 = seedObservation({
+      fileName: 'dobby_unreliable.jpg',
+      subjectKind: 'pet',
+      species: 'dog',
+      vector: makeBasisVector(4, 128),
+      qualityScore: 0.9,
+      confidence: 0.99,
+      captureCalendarDate: '2020-05-01'
+    })
+    repo.assignObservation({ observationId: p3.obsId, action: 'confirm', identityId: dobby.id })
+    repo.setPhotoUserDateAnnotation({
+      fileLocationId: p3.fileLocationId,
+      datePrecision: 'unreliable_exif',
+      dateFrom: null,
+      dateTo: null,
+      displayLabel: null,
+      note: 'Camera clock wrong'
+    })
+
+    // p4: Dobby with partial year-only capture date -> MUST NOT match age filter
+    const p4 = seedObservation({
+      fileName: 'dobby_year_only.jpg',
+      subjectKind: 'pet',
+      species: 'dog',
+      vector: makeBasisVector(5, 128),
+      qualityScore: 0.9,
+      confidence: 0.99,
+      captureCalendarDate: '2021'
+    })
+    repo.assignObservation({ observationId: p4.obsId, action: 'confirm', identityId: dobby.id })
+
+    // p5: Dobby at 15 months (2021-05-29) for extended word "eighteen months"
+    const p5 = seedObservation({
+      fileName: 'dobby_15m.jpg',
+      subjectKind: 'pet',
+      species: 'dog',
+      vector: makeBasisVector(6, 128),
+      qualityScore: 0.9,
+      confidence: 0.99,
+      captureCalendarDate: '2021-05-29'
+    })
+    repo.assignObservation({ observationId: p5.obsId, action: 'confirm', identityId: dobby.id })
+
+    // Species normalization in excludeOtherDogs
+    expect(await names('Dobby without other dogs')).toEqual([
+      'dobby_with_rabbit.jpg',
+      'dobby_unreliable.jpg',
+      'dobby_year_only.jpg',
+      'dobby_15m.jpg'
+    ])
+
+    // Flexible modifier ordering
+    expect(await names('Dobby without other dogs as a puppy')).toEqual(['dobby_with_rabbit.jpg'])
+    expect(await names('Dobby from earliest to latest without other dogs')).toEqual([
+      'dobby_with_rabbit.jpg',
+      'dobby_year_only.jpg',
+      'dobby_15m.jpg',
+      'dobby_unreliable.jpg'
+    ])
+
+    // Extended number word ("eighteen months") and excluding partial/unreliable dates
+    expect(await names('Dobby between twelve months and eighteen months old')).toEqual([
+      'dobby_with_misdetected_dog.jpg',
+      'dobby_15m.jpg'
+    ])
+
+    // Leap-day 4th birthday (2020-02-29 + 48m = 2024-02-29)
+    expect(await names('Dobby between 4 years and 5 years old')).toEqual([
+      'dobby_with_unknown_dog.jpg'
+    ])
+
+    // Non-dog puppy refusal & reversed range refusal
+    expect((await run('Pumpkin as a puppy')).interpretedFilters.subjectNotice).toMatch(/dog/i)
+    expect((await run('Dobby 2 years to 6 months')).interpretedFilters.subjectNotice).toMatch(
+      /younger/i
+    )
+  })
+
+  it('names unnamed dog group Dobby, persists across DB reopen, recognizes unseen Dobby, and rejects lookalike contamination', async () => {
     const dobby1 = seedObservation({
       fileName: 'dobby_1.jpg',
       subjectKind: 'pet',
@@ -186,6 +579,40 @@ describe('People & Pets naming -> safe single-anchor recognition learning', () =
     expect(repo1.getObservationById(dobby1.obsId)!.assignmentState).toBe('confirmed')
     expect(repo1.getObservationById(dobby2.obsId)!.assignmentState).toBe('auto_matched')
     expect(repo1.getConfirmedReferenceVectors({ subjectKind: 'pet' })).toHaveLength(1)
+
+    const ids = repo1.resolvePhotoSubjects('Show me photos of DOBBY')
+    expect(ids).toEqual([dobbyId])
+    expect(repo1.resolvePhotoSubjects('Dob')).toEqual([])
+    expect(repo1.resolvePhotoSubjects('Dobby and missing together')).toEqual([])
+    expect(catalog.queryFileLocations({ subjectIds: ids, offset: 0, limit: 1 }).totalCount).toBe(2)
+    expect(
+      catalog.queryFileLocations({ subjectIds: [dobbyId, 'missing'], offset: 0, limit: 1 })
+        .totalCount
+    ).toBe(0)
+
+    const molly = repo1.createIdentity({
+      kind: 'pet',
+      species: 'dog',
+      displayName: 'Molly',
+      aliases: ['Molls']
+    })
+    expect(repo1.resolvePhotoSubjects('Dobby and Molls together')).toEqual([dobbyId, molly.id])
+    const search = new PhotoSearchCoordinator({
+      catalog,
+      semanticModelManager: null,
+      unifiedSearchCoordinator: null
+    })
+    const result = await search.search(
+      MetadataAwarePhotoSearchRequestSchema.parse({ queryText: 'Photos of Dobby', limit: 1 })
+    )
+    expect(result).toMatchObject({
+      mode: 'metadata_only',
+      totalMatched: 2,
+      hasMore: true,
+      visualModelRequired: false
+    })
+    repo1.createIdentity({ kind: 'person', displayName: 'Other', aliases: ['Molls'] })
+    expect(repo1.resolvePhotoSubjects('Molls')).toEqual([])
 
     // Close and reopen the catalog database to simulate app restart
     catalog.close()

@@ -5,12 +5,17 @@ import { METADATA_PARSER_RECIPE_VERSION } from '../metadata/types'
 import type { PhotoMetadataCoordinator } from '../metadata/coordinator'
 import type { SemanticModelManager } from '../semantic/model-manager'
 import type { UnifiedSearchCoordinator } from '../unified-search/unified-search-coordinator'
+import {
+  extractSubjectQueryParts,
+  getRecognitionCoverageNotice
+} from '../people/subject-search'
 import type {
   InterpretedSearchFilters,
   MetadataAwarePhotoSearchRequest,
   MetadataAwarePhotoSearchResponse,
   MetadataAwareSearchResultItem,
-  PhotoItem
+  PhotoItem,
+  SearchClarificationPrompt
 } from '../../../shared/validation/ipc-schemas'
 import { interpretPhotoQuery } from './photo-query-parser'
 
@@ -37,6 +42,8 @@ function buildSqlFilterOptions(
   const place = filters.place
   const date = filters.date
   const camera = filters.camera
+  const subjectIds = filters.subjects?.map((s) => s.identityId)
+  const excludeSubjectIds = filters.excludedSubjects?.map((s) => s.identityId)
 
   return {
     category: 'photo',
@@ -62,7 +69,13 @@ function buildSqlFilterOptions(
     includeUnknownDimensions: request.includeUnknownDimensions ?? false,
     fileTypeBasis: request.fileTypeBasis ?? 'detected_format',
     fileTypeValue: request.fileTypeValue ?? null,
-    onlyUnknownDetectedFormat: request.onlyUnknownDetectedFormat ?? false
+    onlyUnknownDetectedFormat: request.onlyUnknownDetectedFormat ?? false,
+    ...(subjectIds && subjectIds.length > 0 ? { subjectIds } : {}),
+    ...(excludeSubjectIds && excludeSubjectIds.length > 0 ? { excludeSubjectIds } : {}),
+    ...(filters.excludeOtherDogs ? { excludeOtherDogs: true } : {}),
+    ...(filters.excludeOtherSubjects ? { excludeOtherSubjects: true } : {}),
+    ...(filters.age ? { subjectAge: { from: filters.age.from, until: filters.age.until } } : {}),
+    ...(filters.sortOrder ? { subjectOrder: filters.sortOrder } : {})
   }
 }
 
@@ -80,14 +93,72 @@ export class PhotoSearchCoordinator {
     const modelStatus = mapModelStateToDto(this.deps.semanticModelManager?.getStatus().state)
 
     let interpretedFilters: InterpretedSearchFilters
-    let clarification = null
+    let clarification: SearchClarificationPrompt | null = null
+    let noSubjectResults = false
+
+    const peopleDb = this.deps.catalog.getRawDb()
 
     if (request.filterOverrides) {
+      const ov = request.filterOverrides
+      const subjects = ov.subjects && ov.subjects.length > 0 ? ov.subjects : undefined
+      const excludedSubjects =
+        ov.excludedSubjects && ov.excludedSubjects.length > 0 ? ov.excludedSubjects : undefined
+      // Only keep age filter if its subject is still present
+      const age =
+        ov.age && subjects?.some((s) => s.identityId === ov.age!.subjectId) ? ov.age : null
+
+      let subjectNotice = ov.subjectNotice
+      if (offset === 0 && (subjects || ov.excludeOtherDogs || ov.excludeOtherSubjects)) {
+        const notes: string[] = []
+        if (age) {
+          notes.push(
+            age.kind === 'puppy'
+              ? 'Puppy means under one year old. Only photos with an exact date are shown.'
+              : age.kind === 'kitten'
+                ? 'Kitten means under one year old. Only photos with an exact date are shown.'
+                : 'Only photos with an exact date are shown, up to but excluding the older age.'
+          )
+        }
+        if (ov.sortOrder) {
+          notes.push(
+            ov.sortOrder === 'asc'
+              ? 'Oldest first. Undated photos appear last.'
+              : 'Newest first. Undated photos appear last.'
+          )
+        }
+        if (ov.excludeOtherDogs) {
+          notes.push('Only photos with no other detected dogs are shown. Recognition can miss dogs.')
+        } else if (ov.excludeOtherSubjects) {
+          notes.push(
+            'Only photos with no other detected people or pets are shown. Recognition can miss someone.'
+          )
+        }
+        const coverage = getRecognitionCoverageNotice(peopleDb, {
+          needsHuman: Boolean(subjects?.some((s) => s.kind === 'person')),
+          needsPet: Boolean(
+            ov.excludeOtherDogs || ov.excludeOtherSubjects || subjects?.some((s) => s.kind === 'pet')
+          )
+        })
+        if (coverage) notes.push(coverage)
+        subjectNotice = notes.length > 0 ? notes.join(' ').slice(0, 500) : undefined
+      }
+
       interpretedFilters = {
-        place: request.filterOverrides.place ?? null,
-        date: request.filterOverrides.date ?? null,
-        camera: request.filterOverrides.camera ?? null,
-        visualTerms: request.filterOverrides.visualTerms ?? null
+        place: ov.place ?? null,
+        date: ov.date ?? null,
+        camera: ov.camera ?? null,
+        visualTerms: ov.visualTerms ?? null,
+        ...(subjects ? { subjects } : {}),
+        ...(excludedSubjects ? { excludedSubjects } : {}),
+        ...(subjects && subjects.length >= 2 && ov.together ? { together: true } : {}),
+        ...(age ? { age } : {}),
+        ...(ov.excludeOtherDogs && subjects ? { excludeOtherDogs: true } : {}),
+        ...(ov.excludeOtherSubjects && subjects ? { excludeOtherSubjects: true } : {}),
+        ...(ov.sortOrder ? { sortOrder: ov.sortOrder } : {}),
+        ...(subjectNotice ? { subjectNotice } : {})
+      }
+      if (!subjects && excludedSubjects) {
+        noSubjectResults = true
       }
     } else {
       const savedEvents = this.deps.catalog.listSavedEvents()
@@ -100,15 +171,74 @@ export class PhotoSearchCoordinator {
         offset: 0
       })
 
-      const interpreted = interpretPhotoQuery({
-        queryText: request.queryText ?? '',
-        savedEvents,
-        savedPlaces,
-        knownCameras: cameraFacets.items,
-        cameraLabels
-      })
-      interpretedFilters = interpreted.interpretedFilters
-      clarification = interpreted.clarification
+      const subjectParts = extractSubjectQueryParts(
+        peopleDb,
+        request.queryText ?? '',
+        request.resolvedSubjects
+      )
+
+      const remainingForMetadata = subjectParts.remainingText.trim()
+      const interpreted = remainingForMetadata
+        ? interpretPhotoQuery({
+            queryText: remainingForMetadata,
+            savedEvents,
+            savedPlaces,
+            knownCameras: cameraFacets.items,
+            cameraLabels
+          })
+        : {
+            interpretedFilters: {
+              place: null,
+              date: null,
+              camera: null,
+              visualTerms: null
+            },
+            clarification: null
+          }
+
+      const hasSubjectMatch =
+        subjectParts.subjects.length > 0 ||
+        subjectParts.excludedSubjects.length > 0 ||
+        subjectParts.ambiguousGroups.length > 0 ||
+        subjectParts.noSubjectResults
+
+      interpretedFilters = {
+        place: interpreted.interpretedFilters.place,
+        date: interpreted.interpretedFilters.date,
+        camera: interpreted.interpretedFilters.camera,
+        visualTerms:
+          subjectParts.noSubjectResults && subjectParts.ambiguousGroups.length === 0
+            ? null
+            : interpreted.interpretedFilters.visualTerms,
+        ...(subjectParts.subjects.length > 0 ? { subjects: subjectParts.subjects } : {}),
+        ...(subjectParts.excludedSubjects.length > 0
+          ? { excludedSubjects: subjectParts.excludedSubjects }
+          : {}),
+        ...(subjectParts.together ? { together: true } : {}),
+        ...(subjectParts.age ? { age: subjectParts.age } : {}),
+        ...(subjectParts.excludeOtherDogs ? { excludeOtherDogs: true } : {}),
+        ...(subjectParts.excludeOtherSubjects ? { excludeOtherSubjects: true } : {}),
+        ...(subjectParts.sortOrder ? { sortOrder: subjectParts.sortOrder } : {}),
+        ...(subjectParts.subjectNotice ? { subjectNotice: subjectParts.subjectNotice } : {}),
+        ...(subjectParts.unsupportedNotice
+          ? { unsupportedNotice: subjectParts.unsupportedNotice }
+          : {})
+      }
+
+      if (subjectParts.ambiguousGroups.length > 0) {
+        const terms = subjectParts.ambiguousGroups.map((g) => `"${g.term}"`).join(' and ')
+        clarification = {
+          kind: 'disambiguate_subjects',
+          term: subjectParts.ambiguousGroups[0]!.term,
+          message: `More than one person or pet matches ${terms}. Choose who you mean:`,
+          options: [],
+          subjectGroups: subjectParts.ambiguousGroups
+        }
+      } else if (hasSubjectMatch && subjectParts.noSubjectResults) {
+        noSubjectResults = true
+      } else {
+        clarification = interpreted.clarification
+      }
     }
 
     if (clarification) {
@@ -132,11 +262,40 @@ export class PhotoSearchCoordinator {
       }
     }
 
+    if (noSubjectResults) {
+      return {
+        mode: 'metadata_only',
+        items: [],
+        totalMatched: 0,
+        filteredCandidateCount: 0,
+        eligibleCount: 0,
+        unindexedCount: 0,
+        staleCount: 0,
+        corruptCount: 0,
+        offset,
+        limit,
+        hasMore: false,
+        queryLatencyMs: performance.now() - t0,
+        interpretedFilters,
+        clarification: null,
+        visualModelRequired: false,
+        modelStatus
+      }
+    }
+
     const sqlFilters = buildSqlFilterOptions(request, interpretedFilters, parserRecipeVersion)
     const hasVisualTerms = Boolean(
       interpretedFilters.visualTerms && interpretedFilters.visualTerms.trim().length > 0
     )
+    const hasSubjectConstraints = Boolean(
+      (interpretedFilters.subjects && interpretedFilters.subjects.length > 0) ||
+      (interpretedFilters.excludedSubjects && interpretedFilters.excludedSubjects.length > 0) ||
+      interpretedFilters.age ||
+      interpretedFilters.excludeOtherDogs ||
+      interpretedFilters.excludeOtherSubjects
+    )
     const hasStructuredFilters = Boolean(
+      hasSubjectConstraints ||
       interpretedFilters.place ||
       interpretedFilters.date ||
       interpretedFilters.camera ||
@@ -158,8 +317,8 @@ export class PhotoSearchCoordinator {
       request.collectionId
     )
 
-    // Path A: Pure metadata query or explicit visual-model bypass -> SQL-only execution, zero visual model usage
-    if (!hasVisualTerms || request.bypassVisualModel) {
+    // Helper for returning SQL-filtered metadata/identity page
+    const runMetadataPage = (visualFallback?: InterpretedSearchFilters['visualFallback']) => {
       const page = this.deps.catalog.queryFileLocations({
         ...sqlFilters,
         offset,
@@ -181,7 +340,7 @@ export class PhotoSearchCoordinator {
       })
 
       return {
-        mode: 'metadata_only',
+        mode: 'metadata_only' as const,
         items,
         totalMatched: page.totalCount,
         filteredCandidateCount: page.totalCount,
@@ -193,11 +352,18 @@ export class PhotoSearchCoordinator {
         limit: page.limit,
         hasMore: page.hasMore,
         queryLatencyMs: performance.now() - t0,
-        interpretedFilters,
+        interpretedFilters: visualFallback
+          ? { ...interpretedFilters, visualFallback }
+          : interpretedFilters,
         clarification: null,
-        visualModelRequired: false,
+        visualModelRequired: visualFallback?.reason === 'model_unavailable',
         modelStatus
       }
+    }
+
+    // Path A: Pure metadata/identity query or explicit visual-model bypass -> SQL-only execution
+    if (!hasVisualTerms || request.bypassVisualModel) {
+      return runMetadataPage(null)
     }
 
     // Path B: Visual or Hybrid search — compute SQL-filtered candidate set FIRST before visual model checks / ranking
@@ -230,7 +396,18 @@ export class PhotoSearchCoordinator {
       }
     }
 
+    const unevaluatedTerms = interpretedFilters.visualTerms!.trim()
+
     if (modelStatus !== 'ready' || !this.deps.unifiedSearchCoordinator) {
+      // Preserve available identity results immediately when visual search is unavailable
+      if (hasSubjectConstraints) {
+        return runMetadataPage({
+          reason: 'model_unavailable',
+          unevaluatedTerms,
+          indexedCount: 0,
+          totalCandidateCount: filteredCandidateCount
+        })
+      }
       return {
         mode,
         items: [],
@@ -251,10 +428,10 @@ export class PhotoSearchCoordinator {
       }
     }
 
-    // Delegate visual ranking with ALL SQL location/date/camera filters attached so SQL filters
+    // Delegate visual ranking with ALL SQL identity/location/date/camera filters attached so SQL filters
     // narrow the candidate set BEFORE cosine similarity top-K ranking runs.
     const semanticResponse = await this.deps.unifiedSearchCoordinator.searchPhotosFromTab({
-      queryText: interpretedFilters.visualTerms!.trim(),
+      queryText: unevaluatedTerms,
       offset,
       limit,
       minScore: request.minScore ?? 0.0,
@@ -280,8 +457,36 @@ export class PhotoSearchCoordinator {
       fileTypeBasis: sqlFilters.fileTypeBasis ?? 'detected_format',
       fileTypeValue: sqlFilters.fileTypeValue ?? null,
       onlyUnknownDetectedFormat: sqlFilters.onlyUnknownDetectedFormat ?? false,
+      ...(sqlFilters.subjectIds ? { subjectIds: [...sqlFilters.subjectIds] } : {}),
+      ...(sqlFilters.excludeSubjectIds
+        ? { excludeSubjectIds: [...sqlFilters.excludeSubjectIds] }
+        : {}),
+      ...(sqlFilters.excludeOtherDogs ? { excludeOtherDogs: true } : {}),
+      ...(sqlFilters.excludeOtherSubjects ? { excludeOtherSubjects: true } : {}),
+      ...(sqlFilters.subjectAge ? { subjectAge: sqlFilters.subjectAge } : {}),
+      ...(sqlFilters.subjectOrder ? { subjectOrder: sqlFilters.subjectOrder } : {}),
       ownerGen: request.ownerGen
     })
+
+    // Graceful fallback if none of the subject-filtered candidates have visual embeddings yet
+    if (hasSubjectConstraints && semanticResponse.eligibleCount === 0 && filteredCandidateCount > 0) {
+      return runMetadataPage({
+        reason: 'not_indexed',
+        unevaluatedTerms,
+        indexedCount: 0,
+        totalCandidateCount: filteredCandidateCount
+      })
+    }
+
+    const visualFallback =
+      hasSubjectConstraints && semanticResponse.unindexedCount > 0
+        ? {
+            reason: 'partially_indexed' as const,
+            unevaluatedTerms,
+            indexedCount: semanticResponse.eligibleCount,
+            totalCandidateCount: filteredCandidateCount
+          }
+        : undefined
 
     const subjectsByPhoto = this.deps.catalog
       .getPeopleRepository()
@@ -312,7 +517,9 @@ export class PhotoSearchCoordinator {
       limit: semanticResponse.limit,
       hasMore: semanticResponse.hasMore,
       queryLatencyMs: performance.now() - t0,
-      interpretedFilters,
+      interpretedFilters: visualFallback
+        ? { ...interpretedFilters, visualFallback }
+        : interpretedFilters,
       clarification: null,
       visualModelRequired: false,
       modelStatus: semanticResponse.modelStatus

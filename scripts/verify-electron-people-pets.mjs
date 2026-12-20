@@ -804,6 +804,7 @@ async function main() {
           expectedEveryoneCount: afterEveryoneNum,
           expectedUnnamedCount: afterUnnamedNum,
           sunnyId: sunnyDet.id,
+          boPhotoId: byName['pet_bo_ref_portrait.jpg'],
           sunnyPhotoId: byName['pet_sunny_ref_2013.jpg']
         }
       }
@@ -841,6 +842,29 @@ async function main() {
           cdp,
           `window.api.getIdentityDetail(${JSON.stringify(pass1.boId)})`
         )
+        const matched = await evaluate(
+          cdp,
+          `(async () => {
+          const query = 'Show me photos of Bo'
+          const photos = await window.api.searchPhotosMetadataAware({queryText: query})
+          const unified = await window.api.getPhotosPage({filenameQuery: query, matchNamedSubjects:true, offset:0,limit:50})
+          const age = await window.api.searchPhotosMetadataAware({queryText:'Bo as a puppy'})
+          if(age.totalMatched !== 0 || !age.interpretedFilters.subjectNotice?.includes('birthday')) throw new Error('Missing birthday did not prompt for a date')
+          const sorted = await window.api.getPhotosPage({filenameQuery:'Bo without other dogs earliest to latest',matchNamedSubjects:true,offset:0,limit:50})
+          if(!sorted.matchedSubjects || !sorted.subjectNotice?.includes('miss dogs')) throw new Error('Missing exclusion coverage notice')
+          return {ids: photos.items.map(item=>item.photo.id), unified:unified.items.map(item=>item.id), mode:photos.mode}
+        })()`
+        )
+        if (
+          matched.mode !== 'metadata_only' ||
+          !matched.ids.includes(pass1.boPhotoId) ||
+          matched.ids.includes(pass1.sunnyPhotoId) ||
+          JSON.stringify(matched.ids.sort()) !== JSON.stringify(matched.unified.sort())
+        ) {
+          throw new Error(
+            `Inconsistent named pet results after restart: ${JSON.stringify(matched)}`
+          )
+        }
         const sunnyObsAfter = await evaluate(
           cdp,
           `window.api.getPhotoObservations(${pass1.sunnyPhotoId})`
