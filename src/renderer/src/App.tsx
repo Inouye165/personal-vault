@@ -47,6 +47,13 @@ export function App() {
     readonly origin: 'home' | 'search' | 'photos'
   } | null>(null)
   const [peopleDataVersion, setPeopleDataVersion] = useState(0)
+  const [requestedPhotoIdentityFilter, setRequestedPhotoIdentityFilter] = useState<{
+    identityId: string
+    displayName: string
+    kind: 'person' | 'pet'
+    species: string
+    seq: number
+  } | null>(null)
   const [favoritesDataVersion, setFavoritesDataVersion] = useState(0)
   const [collectionsDataVersion, setCollectionsDataVersion] = useState(0)
   const [flagSyncToken, setFlagSyncToken] = useState(0)
@@ -472,6 +479,13 @@ export function App() {
               }
               onDataChanged={handlePeopleUpdated}
               onFavoriteUpdated={handleFavoriteUpdated}
+              onSearchInPhotos={(identity) => {
+                setRequestedPhotoIdentityFilter((prev) => ({
+                  ...identity,
+                  seq: (prev?.seq ?? 0) + 1
+                }))
+                selectTab('photos')
+              }}
               onSelectFolders={() => {
                 void scanJobs.selectRoots()
               }}
@@ -514,16 +528,19 @@ export function App() {
             )}
           {state.phase === 'ready' &&
             state.vaultStatus.sourceCount > 0 &&
-            currentTab === 'photos' && (
+            (currentTab === 'photos' ||
+              (currentTab === 'people' && requestedIdentity?.origin === 'photos')) && (
               <div
                 className="origin-view-preserve origin-view-preserve--fill"
-                hidden={isDuplicateReviewOpen}
+                hidden={isDuplicateReviewOpen || currentTab !== 'photos'}
               >
                 <PhotosPanel
                   scanJobs={scanPanelProps}
                   similarityTarget={photoSimilarityTarget}
-                  isBackgroundHidden={isDuplicateReviewOpen}
+                  isBackgroundHidden={isDuplicateReviewOpen || currentTab !== 'photos'}
                   externalFlagSyncToken={flagSyncToken}
+                  requestedIdentityFilter={requestedPhotoIdentityFilter}
+                  peopleDataVersion={peopleDataVersion}
                   onFindSimilarPhoto={handleFindSimilarPhoto}
                   onClearSimilarityTarget={() => setPhotoSimilarityTarget(null)}
                   onPickPhotoFromComputer={() => void handlePickPhotoFromComputer()}

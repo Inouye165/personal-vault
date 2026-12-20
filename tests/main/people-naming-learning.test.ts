@@ -207,7 +207,11 @@ describe('People & Pets naming -> safe single-anchor recognition learning', () =
     ])
     expect((await run('Molly as a puppy')).interpretedFilters.subjectNotice).toMatch(/birthday/i)
     repo.createIdentity({ kind: 'person', displayName: 'Other', aliases: ['Dobby'] })
-    expect((await run('Dobby')).interpretedFilters.subjectNotice).toMatch(/alias/i)
+    const ambRes = await run('Dobby')
+    expect(ambRes.mode).toBe('needs_clarification')
+    expect(ambRes.clarification?.kind).toBe('disambiguate_subjects')
+    expect(ambRes.clarification?.subjectGroups?.[0]?.candidates).toHaveLength(2)
+    expect(ambRes.interpretedFilters.subjectNotice).toMatch(/choose who you mean/i)
     expect(await names('Dobby')).toEqual([])
   })
 

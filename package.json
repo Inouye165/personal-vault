@@ -71,6 +71,8 @@
     "verify:recovery:unpacked": "node scripts/verify-electron-catalog-recovery.mjs --mode=unpacked",
     "verify:people-pets": "node scripts/verify-electron-people-pets.mjs --mode=built",
     "verify:people-pets:unpacked": "node scripts/verify-electron-people-pets.mjs --mode=unpacked",
+    "verify:stage6-search": "node scripts/verify-electron-stage6-search.mjs --mode=built",
+    "verify:stage6-search:unpacked": "node scripts/verify-electron-stage6-search.mjs --mode=unpacked",
     "verify:home": "node scripts/verify-electron-home.mjs --mode=built",
     "verify:home:unpacked": "node scripts/verify-electron-home.mjs --mode=unpacked",
     "verify:consumer-ux": "node scripts/verify-electron-consumer-ux.mjs --mode=built",

@@ -1743,6 +1743,8 @@ export type GetPhotoMetadataFacetsResponse = z.infer<typeof GetPhotoMetadataFace
 
 // --- Stage 6D: Natural-Language Semantic Photo Search ---
 
+import { NormalizedBboxSchema } from './people-ipc-schemas'
+
 export const SemanticSearchRequestSchema = z
   .object({
     queryText: z.string().min(1).max(500),
@@ -1771,6 +1773,21 @@ export const SemanticSearchRequestSchema = z
     fileTypeBasis: PhotoFileTypeBasisSchema.default('detected_format'),
     fileTypeValue: z.string().max(32).nullable().default(null),
     onlyUnknownDetectedFormat: z.boolean().default(false),
+    subjectIds: z.array(z.string().min(1).max(128)).max(12).optional(),
+    excludeSubjectIds: z.array(z.string().min(1).max(128)).max(12).optional(),
+    excludeOtherDogs: z.boolean().optional(),
+    excludeOtherSubjects: z.boolean().optional(),
+    subjectAge: z
+      .object({
+        from: CalendarDateIsoSchema.nullable(),
+        until: CalendarDateIsoSchema.nullable()
+      })
+      .strict()
+      .nullable()
+      .optional(),
+    noSubjectResults: z.boolean().optional(),
+    subjectOrder: z.enum(['asc', 'desc']).nullable().optional(),
+    minVisualScoreForChronological: z.number().min(-1.0).max(1.0).optional(),
     ownerGen: z.number().int().nonnegative().optional()
   })
   .strict()
@@ -1914,10 +1931,94 @@ export const InterpretedCameraFilterSchema = z
   .strict()
 export type InterpretedCameraFilter = z.infer<typeof InterpretedCameraFilterSchema>
 
+export const InterpretedSubjectFilterSchema = z
+  .object({
+    identityId: z.string().min(1).max(128),
+    displayName: z.string().trim().min(1).max(120),
+    kind: z.enum(['person', 'pet']),
+    species: z.string().trim().min(1).max(40),
+    matchedTerm: z.string().trim().min(1).max(120),
+    matchedVia: z.enum(['name', 'alias', 'relationship']),
+    role: z.enum(['include', 'exclude']),
+    preferredFileLocationId: z.number().int().positive().nullable().optional(),
+    preferredBbox: NormalizedBboxSchema.nullable().optional()
+  })
+  .strict()
+export type InterpretedSubjectFilter = z.infer<typeof InterpretedSubjectFilterSchema>
+
+export const InterpretedAgeFilterSchema = z
+  .object({
+    label: z.string().trim().min(1).max(120),
+    from: CalendarDateIsoSchema.nullable(),
+    until: CalendarDateIsoSchema.nullable(),
+    subjectId: z.string().min(1).max(128),
+    isPuppy: z.boolean().optional(),
+    kind: z.enum(['puppy', 'kitten', 'range', 'before_age', 'after_age', 'exact_age', 'first_year'])
+  })
+  .strict()
+export type InterpretedAgeFilter = z.infer<typeof InterpretedAgeFilterSchema>
+
+export const SubjectDisambiguationCandidateSchema = z
+  .object({
+    identityId: z.string().min(1).max(128),
+    displayName: z.string().trim().min(1).max(120),
+    kind: z.enum(['person', 'pet']),
+    species: z.string().trim().min(1).max(40),
+    photoCount: z.number().int().nonnegative(),
+    matchedVia: z.enum(['name', 'alias', 'relationship']),
+    matchedLabel: z.string().trim().min(1).max(120),
+    preferredFileLocationId: z.number().int().positive().nullable(),
+    preferredBbox: NormalizedBboxSchema.nullable(),
+    earliestCaptureDate: z.string().max(32).nullable(),
+    latestCaptureDate: z.string().max(32).nullable(),
+    distinguishingHint: z.string().max(200).nullable()
+  })
+  .strict()
+export type SubjectDisambiguationCandidate = z.infer<typeof SubjectDisambiguationCandidateSchema>
+
+export const SubjectDisambiguationGroupSchema = z
+  .object({
+    mentionId: z.string().min(1).max(64),
+    term: z.string().trim().min(1).max(120),
+    role: z.enum(['include', 'exclude']),
+    candidates: z.array(SubjectDisambiguationCandidateSchema).min(2).max(20)
+  })
+  .strict()
+export type SubjectDisambiguationGroup = z.infer<typeof SubjectDisambiguationGroupSchema>
+
+export const ResolvedSubjectSelectionSchema = z
+  .object({
+    mentionId: z.string().min(1).max(64),
+    term: z.string().trim().min(1).max(120),
+    role: z.enum(['include', 'exclude']),
+    identityId: z.string().min(1).max(128)
+  })
+  .strict()
+export type ResolvedSubjectSelection = z.infer<typeof ResolvedSubjectSelectionSchema>
+
+export const VisualFallbackInfoSchema = z
+  .object({
+    reason: z.enum(['model_unavailable', 'not_indexed', 'partially_indexed']),
+    unevaluatedTerms: z.string().max(500),
+    indexedCount: z.number().int().nonnegative(),
+    totalCandidateCount: z.number().int().nonnegative()
+  })
+  .strict()
+export type VisualFallbackInfo = z.infer<typeof VisualFallbackInfoSchema>
+
 export const InterpretedSearchFiltersSchema = z
   .object({
     place: InterpretedPlaceFilterSchema.nullable().default(null),
     subjectNotice: z.string().max(500).optional(),
+    unsupportedNotice: z.string().max(500).optional(),
+    subjects: z.array(InterpretedSubjectFilterSchema).max(12).optional(),
+    excludedSubjects: z.array(InterpretedSubjectFilterSchema).max(12).optional(),
+    together: z.boolean().optional(),
+    age: InterpretedAgeFilterSchema.nullable().optional(),
+    excludeOtherDogs: z.boolean().optional(),
+    excludeOtherSubjects: z.boolean().optional(),
+    sortOrder: z.enum(['asc', 'desc']).nullable().optional(),
+    visualFallback: VisualFallbackInfoSchema.nullable().optional(),
     date: InterpretedDateFilterSchema.nullable().default(null),
     camera: InterpretedCameraFilterSchema.nullable().default(null),
     visualTerms: z.string().max(500).nullable().default(null)
@@ -1935,10 +2036,11 @@ export const SearchClarificationOptionSchema = z.object({
 export type SearchClarificationOption = z.infer<typeof SearchClarificationOptionSchema>
 
 export const SearchClarificationPromptSchema = z.object({
-  kind: z.enum(['define_event', 'disambiguate_place', 'define_place']),
+  kind: z.enum(['define_event', 'disambiguate_place', 'define_place', 'disambiguate_subjects']),
   term: z.string().min(1),
   message: z.string().min(1),
-  options: z.array(SearchClarificationOptionSchema).default([])
+  options: z.array(SearchClarificationOptionSchema).default([]),
+  subjectGroups: z.array(SubjectDisambiguationGroupSchema).optional()
 })
 export type SearchClarificationPrompt = z.infer<typeof SearchClarificationPromptSchema>
 
@@ -1946,6 +2048,7 @@ export const MetadataAwarePhotoSearchRequestSchema = z
   .object({
     queryText: z.string().max(500).default(''),
     filterOverrides: InterpretedSearchFiltersSchema.optional(),
+    resolvedSubjects: z.array(ResolvedSubjectSelectionSchema).max(12).optional(),
     bypassVisualModel: z.boolean().default(false),
     offset: z.number().int().nonnegative().default(0),
     limit: z.number().int().positive().max(200).default(50),
