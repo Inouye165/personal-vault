@@ -46,6 +46,10 @@ export interface SemanticIndexCoordinatorOptions {
 
 const DEFAULT_BATCH_SIZE = 16
 
+function yieldToEventLoop(): Promise<void> {
+  return new Promise((resolve) => setImmediate(resolve))
+}
+
 export class SemanticIndexCoordinator {
   private readonly catalog: CatalogDatabase
   private readonly modelManager: SemanticModelManager
@@ -446,6 +450,7 @@ export class SemanticIndexCoordinator {
 
           await this.processSingleJobItem(jobId, item, signal)
           this.emitProgress()
+          await yieldToEventLoop()
 
           if (crashAfterEnv > 0) {
             const currentJob = this.catalog.getSemanticIndexJob(jobId)
