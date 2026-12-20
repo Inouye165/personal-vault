@@ -1037,9 +1037,12 @@ async function main() {
       'Deterministic mid-job process kill (exit code 99) triggered after committing 2 embeddings'
     )
 
-    // Relaunch after crash (without PV_SEMANTIC_CRASH_AFTER_PROCESSED)
+    // Relaunch after crash (without crash hook, and with auto-scheduler paused ONLY during the
+    // exact-scope resume assertion so we verify the interrupted job itself never expands scope)
     const port3 = await getFreePort()
-    currentApp = await launchApp(userDataDir, port3)
+    currentApp = await launchApp(userDataDir, port3, {
+      PV_DISABLE_AUTO_SEMANTIC_INDEX: '1'
+    })
     cdp = currentApp.cdp
 
     await openPhotosAndSemanticPanel(cdp)

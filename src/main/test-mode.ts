@@ -229,8 +229,18 @@ export function resolveTestModeConfig(options: ResolveTestModeOptions): TestMode
     )
   }
 
-  const cliOrEnvTestRoot =
-    getArgValue(options.argv, 'test-root') ?? options.env.PV_TEST_ROOT?.trim() ?? null
+  const cliTestRoot = getArgValue(options.argv, 'test-root')
+  const envTestRoot = options.env.PV_TEST_ROOT?.trim() || null
+  if (cliTestRoot && envTestRoot) {
+    const canonicalCliRoot = resolveCanonicalExistingDirectory(cliTestRoot, 'CLI testRoot')
+    const canonicalEnvRoot = resolveCanonicalExistingDirectory(envTestRoot, 'env PV_TEST_ROOT')
+    if (normalizeForCompare(canonicalCliRoot) !== normalizeForCompare(canonicalEnvRoot)) {
+      throw new TestModeConfigurationError(
+        `Conflicting TEST MODE folders specified via CLI and environment ("${canonicalCliRoot}" vs "${canonicalEnvRoot}"). Refusing startup.`
+      )
+    }
+  }
+  const cliOrEnvTestRoot = cliTestRoot ?? envTestRoot ?? null
   const markerTestRoot =
     typeof markerState.marker?.testRoot === 'string' &&
     markerState.marker.testRoot.trim().length > 0
