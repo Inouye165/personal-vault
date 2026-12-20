@@ -1,7 +1,7 @@
 /**
  * @vitest-environment node
  */
-import { describe, expect, it, beforeEach, afterEach } from 'vitest'
+import { describe, expect, it, beforeEach, afterEach, vi } from 'vitest'
 import { mkdtempSync, rmSync, writeFileSync, statSync, mkdirSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -402,90 +402,111 @@ describe('ThumbnailCoordinator', () => {
       approvedRoots: [sourceRoot]
     })
 
-    // Submit Job 1 and Job 2 to occupy both slots
-    const job1Promise = boundedCoord.requestThumbnail({
-      locationId: 901,
-      sourcePath: testJpegPath,
-      expectedByteSize: stat.size,
-      expectedMtimeMs: Math.round(stat.mtimeMs),
-      expectedSha256: null
+    // Hold the two independent completion paths until job 3 is actually queued.
+    let releaseExit!: () => void
+    let releaseMessage!: () => void
+    const exitGate = new Promise<void>((resolve) => {
+      releaseExit = resolve
     })
-
-    const job2Promise = boundedCoord.requestThumbnail({
-      locationId: 902,
-      sourcePath: testJpegPath,
-      expectedByteSize: stat.size,
-      expectedMtimeMs: Math.round(stat.mtimeMs),
-      expectedSha256: null
+    const messageGate = new Promise<void>((resolve) => {
+      releaseMessage = resolve
     })
-
-    // Wait until both workers are spawned
-    while (boundedCoord.getLiveWorkerCount() < 2) {
-      await new Promise((r) => setTimeout(r, 10))
-    }
-
-    // Delay termination on the first worker to simulate real async thread exit
-    const internalWorkers = boundedCoord.getActiveWorkerEntries()
-    const worker1 = internalWorkers.find((w) => w.locationId === 901)
-    const worker2 = internalWorkers.find((w) => w.locationId === 902)
-    expect(worker1).toBeDefined()
-    expect(worker2).toBeDefined()
-
-    // Delay worker2 message delivery so it remains busy while worker1 is terminating
-    const listeners2 = [...worker2!.worker.listeners('message')]
-    worker2!.worker.removeAllListeners('message')
-    for (const listener of listeners2) {
-      worker2!.worker.on('message', (msg) => {
-        setTimeout(() => (listener as (m: unknown) => void)(msg), 200)
+    try {
+      // Submit Job 1 and Job 2 to occupy both slots
+      const job1Promise = boundedCoord.requestThumbnail({
+        locationId: 901,
+        sourcePath: testJpegPath,
+        expectedByteSize: stat.size,
+        expectedMtimeMs: Math.round(stat.mtimeMs),
+        expectedSha256: null
       })
+
+      const job2Promise = boundedCoord.requestThumbnail({
+        locationId: 902,
+        sourcePath: testJpegPath,
+        expectedByteSize: stat.size,
+        expectedMtimeMs: Math.round(stat.mtimeMs),
+        expectedSha256: null
+      })
+
+      // Wait until both workers are spawned
+      await vi.waitFor(() => expect(boundedCoord.getLiveWorkerCount()).toBe(2), {
+        interval: 5,
+        timeout: 3000
+      })
+
+      // Delay termination on the first worker to simulate real async thread exit
+      const internalWorkers = boundedCoord.getActiveWorkerEntries()
+      const worker1 = internalWorkers.find((w) => w.locationId === 901)
+      const worker2 = internalWorkers.find((w) => w.locationId === 902)
+      expect(worker1).toBeDefined()
+      expect(worker2).toBeDefined()
+
+      // Delay worker2 message delivery so it remains busy while worker1 is terminating
+      const listeners2 = [...worker2!.worker.listeners('message')]
+      worker2!.worker.removeAllListeners('message')
+      for (const listener of listeners2) {
+        worker2!.worker.on('message', (msg) => {
+          void messageGate.then(() => (listener as (m: unknown) => void)(msg))
+        })
+      }
+
+      let terminationFinished = false
+      const origTerminate = worker1!.worker.terminate.bind(worker1!.worker)
+      worker1!.worker.terminate = async () => {
+        await exitGate
+        const code = await origTerminate()
+        terminationFinished = true
+        return code
+      }
+
+      // Cancel Job 1
+      const cancelled = boundedCoord.cancelRequest(901)
+      expect(cancelled).toBe(true)
+
+      // While Worker 1 is terminating, diagnostics must NOT exclude it early
+      const diagWhileTerminating = boundedCoord.getDiagnostics()
+      expect(diagWhileTerminating.activeWorkers).toBeGreaterThanOrEqual(2)
+      expect(boundedCoord.getLiveWorkerCount()).toBe(2)
+
+      // Submit Job 3 while Worker 1 is terminating
+      const job3Promise = boundedCoord.requestThumbnail({
+        locationId: 903,
+        sourcePath: testJpegPath,
+        expectedByteSize: stat.size,
+        expectedMtimeMs: Math.round(stat.mtimeMs),
+        expectedSha256: null
+      })
+
+      await vi.waitFor(() => expect(boundedCoord.getDiagnostics().queuedJobs).toBe(1), {
+        interval: 5,
+        timeout: 3000
+      })
+      expect(terminationFinished).toBe(false)
+
+      // Critical assertion: actual live workers must NEVER exceed maxActiveJobs (2)!
+      expect(boundedCoord.getLiveWorkerCount()).toBeLessThanOrEqual(2)
+      const diagAfterSubmit = boundedCoord.getDiagnostics()
+      expect(diagAfterSubmit.queuedJobs).toBe(1) // Job 3 must remain queued until Worker 1 exits
+
+      releaseExit()
+      await vi.waitFor(() => expect(terminationFinished).toBe(true), { interval: 5, timeout: 3000 })
+      releaseMessage()
+      // Wait for termination and all jobs to settle
+      const [res1, res2, res3] = await Promise.all([job1Promise, job2Promise, job3Promise])
+      expect(terminationFinished).toBe(true)
+      expect(res1.status).toBe('error')
+      if (res1.status === 'error') expect(res1.code).toBe('CANCELLED')
+      expect(res2.status).toBe('ready')
+      expect(res3.status).toBe('ready')
+
+      // Final live workers must be at or below maxActiveJobs
+      expect(boundedCoord.getLiveWorkerCount()).toBeLessThanOrEqual(2)
+    } finally {
+      releaseExit()
+      releaseMessage()
+      await boundedCoord.shutdown()
     }
-
-    let terminationFinished = false
-    const origTerminate = worker1!.worker.terminate.bind(worker1!.worker)
-    worker1!.worker.terminate = async () => {
-      await new Promise((r) => setTimeout(r, 80))
-      terminationFinished = true
-      return origTerminate()
-    }
-
-    // Cancel Job 1
-    const cancelled = boundedCoord.cancelRequest(901)
-    expect(cancelled).toBe(true)
-
-    // While Worker 1 is terminating, diagnostics must NOT exclude it early
-    const diagWhileTerminating = boundedCoord.getDiagnostics()
-    expect(diagWhileTerminating.activeWorkers).toBeGreaterThanOrEqual(2)
-    expect(boundedCoord.getLiveWorkerCount()).toBe(2)
-
-    // Submit Job 3 while Worker 1 is terminating
-    const job3Promise = boundedCoord.requestThumbnail({
-      locationId: 903,
-      sourcePath: testJpegPath,
-      expectedByteSize: stat.size,
-      expectedMtimeMs: Math.round(stat.mtimeMs),
-      expectedSha256: null
-    })
-
-    // Allow async cache check to complete and item to be queued
-    await new Promise((r) => setTimeout(r, 15))
-
-    // Critical assertion: actual live workers must NEVER exceed maxActiveJobs (2)!
-    expect(boundedCoord.getLiveWorkerCount()).toBeLessThanOrEqual(2)
-    const diagAfterSubmit = boundedCoord.getDiagnostics()
-    expect(diagAfterSubmit.queuedJobs).toBe(1) // Job 3 must remain queued until Worker 1 exits
-
-    // Wait for termination and all jobs to settle
-    const [res1, res2, res3] = await Promise.all([job1Promise, job2Promise, job3Promise])
-    expect(terminationFinished).toBe(true)
-    expect(res1.status).toBe('error')
-    if (res1.status === 'error') expect(res1.code).toBe('CANCELLED')
-    expect(res2.status).toBe('ready')
-    expect(res3.status).toBe('ready')
-
-    // Final live workers must be at or below maxActiveJobs
-    expect(boundedCoord.getLiveWorkerCount()).toBeLessThanOrEqual(2)
-
-    await boundedCoord.shutdown()
   })
 
   it('safely discards corrupt 30-byte cached thumbnails and regenerates from source', async () => {
