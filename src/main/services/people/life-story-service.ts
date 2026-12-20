@@ -145,8 +145,7 @@ function buildGroups(
 ): LifeStoryGroupDto[] {
   if (datedPhotos.length === 0) return []
   if (grouping === 'earliest' || grouping === 'latest') {
-    const sorted =
-      grouping === 'earliest' ? [...datedPhotos] : [...datedPhotos].reverse()
+    const sorted = grouping === 'earliest' ? [...datedPhotos] : [...datedPhotos].reverse()
     return [
       {
         key: grouping,
@@ -459,7 +458,10 @@ export class LifeStoryService {
         captureDate = userDateFrom
         captureDateDisplay = userLabel ?? userDateFrom
         dateSource = 'user_exact'
-      } else if ((userPrec === 'month' || userPrec === 'year' || userPrec === 'range') && userDateFrom) {
+      } else if (
+        (userPrec === 'month' || userPrec === 'year' || userPrec === 'range') &&
+        userDateFrom
+      ) {
         captureDate = userDateFrom
         captureDateDisplay = userLabel ?? userDateFrom
         dateSource = 'user_approx'
@@ -502,9 +504,7 @@ export class LifeStoryService {
         isFavorite: Number(r.is_favorite ?? 0) === 1,
         rating: r.rating !== null && r.rating !== undefined ? Number(r.rating) : null,
         flag: (r.flag === 'pick' || r.flag === 'reject' ? r.flag : 'none') as
-          | 'none'
-          | 'pick'
-          | 'reject',
+          'none' | 'pick' | 'reject',
         captureDate,
         captureDateDisplay,
         dateSource,

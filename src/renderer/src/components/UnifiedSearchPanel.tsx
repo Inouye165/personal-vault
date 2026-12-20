@@ -504,7 +504,11 @@ export function UnifiedSearchPanel({
       aria-label="Library search results"
     >
       {search.photos.interpretedFilters?.unsupportedNotice && search.modality !== 'documents' && (
-        <p role="status" className="search-unsupported-notice" data-testid="unified-unsupported-notice">
+        <p
+          role="status"
+          className="search-unsupported-notice"
+          data-testid="unified-unsupported-notice"
+        >
           {search.photos.interpretedFilters.unsupportedNotice}
         </p>
       )}
@@ -523,57 +527,56 @@ export function UnifiedSearchPanel({
             testIdPrefix="unified-filter-chip"
           />
         )}
-      {search.modality !== 'documents' &&
-        search.photos.interpretedFilters?.visualFallback && (
-          <div
-            className="search-clarification-card"
-            role="status"
-            data-testid="unified-visual-fallback-notice"
-          >
-            <p className="search-clarification-message">
-              {search.photos.interpretedFilters.visualFallback.reason === 'model_unavailable' ? (
-                <>
-                  Showing matching photos by name and saved details. The description{' '}
-                  <strong>
-                    &ldquo;{search.photos.interpretedFilters.visualFallback.unevaluatedTerms}&rdquo;
-                  </strong>{' '}
-                  could not be checked yet because photo description search is not turned on.
-                </>
-              ) : search.photos.interpretedFilters.visualFallback.reason === 'not_indexed' ? (
-                <>
-                  Showing matching photos by name and saved details. The description{' '}
-                  <strong>
-                    &ldquo;{search.photos.interpretedFilters.visualFallback.unevaluatedTerms}&rdquo;
-                  </strong>{' '}
-                  could not be checked yet because these photos have not been prepared for
-                  description search.
-                </>
-              ) : (
-                <>
-                  Checked {search.photos.interpretedFilters.visualFallback.indexedCount} of{' '}
-                  {search.photos.interpretedFilters.visualFallback.totalCandidateCount} matching
-                  photos for{' '}
-                  <strong>
-                    &ldquo;{search.photos.interpretedFilters.visualFallback.unevaluatedTerms}&rdquo;
-                  </strong>
-                  . Remaining photos are still waiting to be prepared for description search.
-                </>
-              )}
-            </p>
-            {search.photos.interpretedFilters.visualFallback.reason === 'model_unavailable' &&
-              onEnablePhotoSearch && (
-                <div className="search-clarification-options">
-                  <button
-                    type="button"
-                    className="btn btn-primary btn-sm"
-                    onClick={() => void onEnablePhotoSearch()}
-                  >
-                    Turn on description search
-                  </button>
-                </div>
-              )}
-          </div>
-        )}
+      {search.modality !== 'documents' && search.photos.interpretedFilters?.visualFallback && (
+        <div
+          className="search-clarification-card"
+          role="status"
+          data-testid="unified-visual-fallback-notice"
+        >
+          <p className="search-clarification-message">
+            {search.photos.interpretedFilters.visualFallback.reason === 'model_unavailable' ? (
+              <>
+                Showing matching photos by name and saved details. The description{' '}
+                <strong>
+                  &ldquo;{search.photos.interpretedFilters.visualFallback.unevaluatedTerms}&rdquo;
+                </strong>{' '}
+                could not be checked yet because photo description search is not turned on.
+              </>
+            ) : search.photos.interpretedFilters.visualFallback.reason === 'not_indexed' ? (
+              <>
+                Showing matching photos by name and saved details. The description{' '}
+                <strong>
+                  &ldquo;{search.photos.interpretedFilters.visualFallback.unevaluatedTerms}&rdquo;
+                </strong>{' '}
+                could not be checked yet because these photos have not been prepared for description
+                search.
+              </>
+            ) : (
+              <>
+                Checked {search.photos.interpretedFilters.visualFallback.indexedCount} of{' '}
+                {search.photos.interpretedFilters.visualFallback.totalCandidateCount} matching
+                photos for{' '}
+                <strong>
+                  &ldquo;{search.photos.interpretedFilters.visualFallback.unevaluatedTerms}&rdquo;
+                </strong>
+                . Remaining photos are still waiting to be prepared for description search.
+              </>
+            )}
+          </p>
+          {search.photos.interpretedFilters.visualFallback.reason === 'model_unavailable' &&
+            onEnablePhotoSearch && (
+              <div className="search-clarification-options">
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  onClick={() => void onEnablePhotoSearch()}
+                >
+                  Turn on description search
+                </button>
+              </div>
+            )}
+        </div>
+      )}
       {search.modality !== 'documents' &&
         search.photos.clarification?.kind === 'disambiguate_subjects' &&
         search.photos.clarification.subjectGroups && (

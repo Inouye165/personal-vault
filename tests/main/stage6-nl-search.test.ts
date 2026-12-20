@@ -4,7 +4,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CatalogDatabase } from '../../src/main/services/catalog/database'
-import { extractSubjectQueryParts, resolveSubjectSearch } from '../../src/main/services/people/subject-search'
+import {
+  extractSubjectQueryParts,
+  resolveSubjectSearch
+} from '../../src/main/services/people/subject-search'
 import { interpretPhotoQuery } from '../../src/main/services/search/photo-query-parser'
 import { PhotoSearchCoordinator } from '../../src/main/services/search/photo-search-coordinator'
 import { executeSearchDatabaseQuery } from '../../src/main/services/semantic/search-worker'
@@ -61,7 +64,10 @@ describe('Stage 6 — Composable Natural-Language & Combined Identity Search', (
     opts?: {
       captureDate?: string | null
       gps?: { lat: number; lon: number }
-      userDate?: { precision: 'exact' | 'month' | 'year' | 'unreliable_exif'; dateFrom: string | null }
+      userDate?: {
+        precision: 'exact' | 'month' | 'year' | 'unreliable_exif'
+        dateFrom: string | null
+      }
       embedding?: Float32Array
     }
   ): number {
@@ -117,7 +123,14 @@ describe('Stage 6 — Composable Natural-Language & Combined Identity Search', (
             file_location_id, date_precision, date_from, date_to, display_label, note, created_at_ms, updated_at_ms
           ) VALUES (?, ?, ?, ?, NULL, NULL, ?, ?)`
         )
-        .run(row.id, opts.userDate.precision, opts.userDate.dateFrom, opts.userDate.dateFrom, now, now)
+        .run(
+          row.id,
+          opts.userDate.precision,
+          opts.userDate.dateFrom,
+          opts.userDate.dateFrom,
+          now,
+          now
+        )
     }
 
     if (opts?.embedding) {
@@ -282,9 +295,15 @@ describe('Stage 6 — Composable Natural-Language & Combined Identity Search', (
     expect(sorted.remainingText).toBe('at the beach')
 
     // A4 phrasing variations
-    expect(extractSubjectQueryParts(db, 'Show me pictures of Dobby').subjects[0]?.identityId).toBe(dobby.id)
-    expect(extractSubjectQueryParts(db, 'Find photos of Molly').subjects[0]?.identityId).toBe(molly.id)
-    expect(extractSubjectQueryParts(db, 'Photos that include Dobby and Molly').subjects).toHaveLength(2)
+    expect(extractSubjectQueryParts(db, 'Show me pictures of Dobby').subjects[0]?.identityId).toBe(
+      dobby.id
+    )
+    expect(extractSubjectQueryParts(db, 'Find photos of Molly').subjects[0]?.identityId).toBe(
+      molly.id
+    )
+    expect(
+      extractSubjectQueryParts(db, 'Photos that include Dobby and Molly').subjects
+    ).toHaveLength(2)
     expect(extractSubjectQueryParts(db, 'When Dobby was a puppy').age?.kind).toBe('puppy')
     expect(extractSubjectQueryParts(db, 'Before Dobby turned one').age?.until).toBe('2025-01-15')
     expect(extractSubjectQueryParts(db, 'After Dobby turned two').age?.from).toBe('2026-01-15')
@@ -293,9 +312,13 @@ describe('Stage 6 — Composable Natural-Language & Combined Identity Search', (
       from: '2024-07-15',
       until: '2024-08-15'
     })
-    expect(extractSubjectQueryParts(db, 'Dobby without Molly').excludedSubjects[0]?.identityId).toBe(molly.id)
+    expect(
+      extractSubjectQueryParts(db, 'Dobby without Molly').excludedSubjects[0]?.identityId
+    ).toBe(molly.id)
     expect(extractSubjectQueryParts(db, 'Dobby by himself').excludeOtherSubjects).toBe(true)
-    expect(extractSubjectQueryParts(db, 'Photos of my daughter').subjects[0]?.identityId).toBe(maya.id)
+    expect(extractSubjectQueryParts(db, 'Photos of my daughter').subjects[0]?.identityId).toBe(
+      maya.id
+    )
     expect(extractSubjectQueryParts(db, "Maya's dog").subjects[0]?.identityId).toBe(dobby.id)
     expect(extractSubjectQueryParts(db, 'Dobby oldest first').sortOrder).toBe('asc')
     expect(extractSubjectQueryParts(db, 'Dobby newest first').sortOrder).toBe('desc')
@@ -338,7 +361,11 @@ describe('Stage 6 — Composable Natural-Language & Combined Identity Search', (
     const people = catalog.getPeopleRepository()
     const alex1 = people.createIdentity({ kind: 'person', species: 'human', displayName: 'Alex' })
     const alex2 = people.createIdentity({ kind: 'person', species: 'human', displayName: 'Alex' })
-    const hiddenAlex = people.createIdentity({ kind: 'person', species: 'human', displayName: 'Alex' })
+    const hiddenAlex = people.createIdentity({
+      kind: 'person',
+      species: 'human',
+      displayName: 'Alex'
+    })
     people.updateIdentity({ identityId: hiddenAlex.id, isHidden: true })
 
     const sam1 = people.createIdentity({ kind: 'pet', species: 'dog', displayName: 'Sam' })
@@ -348,7 +375,9 @@ describe('Stage 6 — Composable Natural-Language & Combined Identity Search', (
     const amb = extractSubjectQueryParts(db, 'Alex and Sam at the beach')
     expect(amb.ambiguousGroups).toHaveLength(2)
     expect(amb.remainingText).toBe('at the beach')
-    const allCandidateIds = amb.ambiguousGroups.flatMap((g) => g.candidates.map((c) => c.identityId))
+    const allCandidateIds = amb.ambiguousGroups.flatMap((g) =>
+      g.candidates.map((c) => c.identityId)
+    )
     expect(allCandidateIds).not.toContain(hiddenAlex.id)
     expect(allCandidateIds).toEqual(expect.arrayContaining([alex1.id, alex2.id, sam1.id, sam2.id]))
 
@@ -394,7 +423,9 @@ describe('Stage 6 — Composable Natural-Language & Combined Identity Search', (
     const db = catalog.getRawDb()
 
     expect(extractSubjectQueryParts(db, 'Buster as a puppy').noSubjectResults).toBe(true)
-    expect(extractSubjectQueryParts(db, 'Buster as a puppy').subjectNotice).toContain('exact birthday')
+    expect(extractSubjectQueryParts(db, 'Buster as a puppy').subjectNotice).toContain(
+      'exact birthday'
+    )
     expect(extractSubjectQueryParts(db, 'Rocky as a puppy').noSubjectResults).toBe(true)
 
     // Leap year birthday +1 year clamps to 2025-02-28
@@ -578,7 +609,9 @@ describe('Stage 6 — Composable Natural-Language & Combined Identity Search', (
     const coordinator = new PhotoSearchCoordinator({
       catalog,
       unifiedSearchCoordinator: { searchPhotosFromTab } as unknown as UnifiedSearchCoordinator,
-      semanticModelManager: { getStatus: () => ({ state: 'ready' }) } as unknown as SemanticModelManager
+      semanticModelManager: {
+        getStatus: () => ({ state: 'ready' })
+      } as unknown as SemanticModelManager
     })
 
     const res = await coordinator.search({ queryText: 'Dobby at the beach' })

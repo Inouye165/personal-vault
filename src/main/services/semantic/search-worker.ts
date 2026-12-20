@@ -374,9 +374,9 @@ export function executeSearchDatabaseQuery(
           .prepare(
             `SELECT
                f.id AS id,
-               CASE WHEN uda_s.date_precision = 'unreliable_exif'
+               CASE WHEN uda_s.date_precision IN ('exact', 'unreliable_exif')
                     THEN uda_s.date_from
-                    ELSE COALESCE(uda_s.date_from, tm_s.capture_calendar_date)
+                    ELSE tm_s.capture_calendar_date
                END AS effective_date
              FROM file_locations f
              LEFT JOIN photo_user_date_annotations uda_s ON uda_s.file_location_id = f.id

@@ -214,39 +214,29 @@ async function launchApp(userDataDir, port, extraEnv = {}) {
 }
 
 async function openPhotosAndSemanticPanel(cdp) {
-  await evaluate(cdp, `window.api.setTab('photos')`)
-
-  for (let i = 0; i < 60; i++) {
-    const hasToggle = await evaluate(
-      cdp,
-      `(() => {
-        if (document.querySelector('[data-testid="photos-toggle-semantic-index"]')) return true
-        const btn = Array.from(document.querySelectorAll('.nav-item')).find((b) =>
-          b.textContent && b.textContent.includes('Photos')
-        )
-        if (btn) btn.click()
-        return Boolean(document.querySelector('[data-testid="photos-toggle-semantic-index"]'))
-      })()`
-    )
-    if (hasToggle) break
-    await sleep(150)
-  }
+  await evaluate(cdp, `window.api.setTab('settings')`)
 
   for (let i = 0; i < 60; i++) {
     const hasPanel = await evaluate(
       cdp,
       `(() => {
-        const panel = document.querySelector('[data-testid="semantic-index-panel"]')
-        if (panel) return true
-        const toggle = document.querySelector('[data-testid="photos-toggle-semantic-index"]')
-        if (toggle) toggle.click()
-        return Boolean(document.querySelector('[data-testid="semantic-index-panel"]'))
+        if (document.querySelector('[data-testid="semantic-index-panel"]')) return true
+        const openBtn = document.querySelector('[data-testid="settings-open-semantic-index-btn"]')
+        if (openBtn) { openBtn.click(); return Boolean(document.querySelector('[data-testid="semantic-index-panel"]')) }
+        const advBtn = document.querySelector('[data-testid="settings-cat-advanced"]')
+        if (advBtn) { advBtn.click(); return false }
+        const settingsBtn = document.querySelector('[data-testid="nav-settings"]') ||
+          Array.from(document.querySelectorAll('.nav-item')).find((b) =>
+            b.textContent && b.textContent.includes('Settings')
+          )
+        if (settingsBtn) settingsBtn.click()
+        return false
       })()`
     )
     if (hasPanel) return
     await sleep(150)
   }
-  throw new Error('SemanticIndexPanel failed to mount in DOM')
+  throw new Error('SemanticIndexPanel failed to mount in DOM from Settings -> Advanced')
 }
 
 async function runScanAndWait(cdp, roots) {
@@ -754,7 +744,15 @@ async function main() {
       await evaluate(
         cdp,
         `(() => {
-          const el = document.querySelector('.photos-grid-container')
+          let el = document.querySelector('.photos-grid-container')
+          if (!el) {
+            const photosBtn = document.querySelector('[data-testid="nav-photos"]') ||
+              Array.from(document.querySelectorAll('.nav-item')).find((b) =>
+                b.textContent && b.textContent.includes('Photos')
+              )
+            if (photosBtn) photosBtn.click()
+            el = document.querySelector('.photos-grid-container')
+          }
           if (el) { el.scrollTop = ${scrollPos}; el.dispatchEvent(new Event('scroll')) }
         })()`
       )
@@ -842,6 +840,8 @@ async function main() {
       )
     }
 
+    // Re-open SemanticIndexPanel in Settings -> Advanced after scrolling Photos grid
+    await openPhotosAndSemanticPanel(cdp)
     // Verify DOM partial-coverage banner is honest (does not claim every photo was indexed)
     const summaryText = await evaluate(
       cdp,
@@ -1011,10 +1011,21 @@ async function main() {
     })
 
     // Start indexing via DOM button; process will deterministically exit(99) after 2 photos are committed
-    await evaluate(
-      cdp,
-      `document.querySelector('[data-testid="semantic-index-start-btn"]').click()`
-    )
+    // (Note: the button click itself may terminate the Electron process before CDP responds.)
+    await Promise.race([
+      evaluate(
+        cdp,
+        `(async () => {
+          for (let i = 0; i < 40; i++) {
+            const btn = document.querySelector('[data-testid="semantic-index-start-btn"]');
+            if (btn && !btn.disabled) { btn.click(); return true; }
+            await new Promise(r => setTimeout(r, 150));
+          }
+          return false;
+        })()`
+      ).catch(() => false),
+      exitPromise
+    ])
 
     const crashExitCode = await Promise.race([exitPromise, sleep(20000).then(() => 'timeout')])
     if (crashExitCode !== 99) {

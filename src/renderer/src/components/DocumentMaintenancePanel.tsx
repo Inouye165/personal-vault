@@ -59,7 +59,9 @@ export function DocumentMaintenancePanel({ onClose }: DocumentMaintenancePanelPr
         <div className="semantic-card">
           <div className="semantic-card-header">
             <strong>Text extraction</strong>
-            <span className="semantic-meta-tag">Status: {progress?.status ?? 'idle'}</span>
+            <span className="semantic-meta-tag" data-testid="documents-extraction-progress">
+              Status: {progress?.status ?? 'idle'}
+            </span>
           </div>
           <div className="semantic-actions-row">
             <button
@@ -87,6 +89,9 @@ export function DocumentMaintenancePanel({ onClose }: DocumentMaintenancePanelPr
               <span>
                 {docSemCoverage.indexedDocuments} docs ({docSemCoverage.indexedTracks} tracks) ·{' '}
                 {docSemCoverage.unindexedTracks} unindexed
+                {docSemCoverage.truncatedTracks > 0
+                  ? ` · ${docSemCoverage.truncatedTracks} truncated`
+                  : ''}
                 {docSemCoverage.staleTracks > 0 ? ` · ${docSemCoverage.staleTracks} stale` : ''}
                 {docSemCoverage.corruptChunks > 0
                   ? ` · ${docSemCoverage.corruptChunks} corrupt excluded`
@@ -139,7 +144,7 @@ export function DocumentMaintenancePanel({ onClose }: DocumentMaintenancePanelPr
             </span>
           </div>
           {ocrProgress?.coverageReady && (
-            <div className="semantic-detail-line">
+            <div className="semantic-detail-line" data-testid="documents-ocr-progress">
               <span>
                 {ocrProgress.coverage.ocrNeededDocuments} needing OCR ·{' '}
                 {ocrProgress.coverage.extractedDocuments} extracted ·{' '}

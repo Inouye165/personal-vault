@@ -9272,7 +9272,9 @@ button.viewer-recognized-chip-name:hover {
   cursor: pointer;
   text-align: left;
   min-height: 44px;
-  transition: border-color 120ms ease, background-color 120ms ease;
+  transition:
+    border-color 120ms ease,
+    background-color 120ms ease;
 }
 
 .identity-disambiguation-option:hover,

@@ -2,6 +2,26 @@
 
 ## Current state
 
+- **Stage 8 COMPLETE — Data Protection, Reliability Hardening, Verifier Repairs & Scale Verification** on `feat/stage8-reliability-hardening` (stacked on `feat/stage7-life-story` `0bc40d3`, PR `#33`):
+  - **Audit & Reliability Fixes**:
+    - `AUD-08`: Zeroed `secretBuf.fill(0)` in `codec.ts` (`deriveKek`), cleared `this.secretCache.delete(dest.id)` / `job.destinationId` on terminal `completed` / `failed` / `cancelled` backup jobs in `BackupCoordinator`.
+    - `AUD-04` / `AUD-05`: Added bounded `offset` pagination to `getUnsearchableDocuments` (`document-semantic-repository.ts`), `DocumentSearchExceptionsRequestSchema`, `document-handlers.ts`, `DocumentSemanticCoordinator`, and `SearchExceptionsHelpButton.tsx` (`Show more` + stale-response guard `loadSeqRef`).
+    - `AUD-07`: Added 30s automatic idle worker release timer (`idleReleaseMs`) in `DocumentClassificationWorkerRunner` with `.unref?.()` and cancellation/shutdown cleanup.
+    - `AUD-22`: Truncated `bodyText` to 256 chars in `google-drive-transport.ts` (`mapHttpError`); added vault-copy fallback (`resolveReadableFileLocation`) in `SemanticSearchCoordinator.searchByPhoto`.
+    - `AUD-23`: Replaced legacy `"recovery secret"` / `"Backup Repository Folder"` wording with plain-language `"recovery key"` / `"Backup Folder"` in `BackupRestorePanel.tsx`; scoped `hasExistingJobForDest` to exclude `failed` / `cancelled` attempts.
+    - `catalog-recovery.ts`: Explicitly listed all Stage 6/7 durable tables (`identities`, `identity_aliases`, `identity_relationships`, `identity_observations`, `identity_observation_rejections`, `photo_user_date_annotations`, `identity_life_story_preferences`, `identity_milestone_overrides`, `saved_places`, `saved_events`) in `omittedDataCategories`.
+  - **Phase D — Verifier Repairs, Formatting & CI**:
+    - Restored `documents-extraction-progress`, `documents-ocr-progress`, and truncated track count in `DocumentMaintenancePanel.tsx`.
+    - Updated `verify-electron-semantic-index.mjs`, `verify-electron-doc-semantic-search.mjs`, and `verify-electron-ocr-ui.mjs` to navigate through **Settings → Advanced** and match current badge/button selectors (keeping all real assertions).
+    - Added `"endOfLine": "auto"` to `.prettierrc` (eliminating 487 CRLF baseline warnings across Windows checkouts) and formatted all 20 touched files.
+    - Upgraded `actions/checkout@v4` -> `@v6` and `actions/setup-node@v4` -> `@v6` in `.github/workflows/pr-verify-windows.yml` and `.github/workflows/release-windows.yml` (resolving Node 20 deprecation warnings); added `verify:stage6-search:unpacked` and `verify:life-story:unpacked` to PR CI.
+  - **Stage 8 Tests & Scale Benchmark**:
+    - `tests/main/stage8-backup-restore-integrity.test.ts` (C1): full encrypted AES-256-GCM backup, source removal, wrong-key rejection, fresh-profile restore without AI models, field-by-field & SHA-256 verification.
+    - `tests/main/stage8-migrations.test.ts` (C2): historical v1/v19/v24/v26/v27/v28 -> v29 upgrades, idempotent restart, future v999 rejection, interrupted transaction rollback.
+    - `scripts/benchmark-stage8-scale.mjs` (C3): deterministic 1k/10k/50k synthetic photo benchmark confirming covering index `idx_id_obs_identity_active_file` (50k photos: cold open `33.45 ms`, warm open `0.59 ms`, pagination p95 `1.49 ms`, identity lookup p95 `0.08 ms`, multi-identity p95 `0.40 ms`, age-filtered p95 `9.19 ms`, RSS `144.2 MB`).
+    - `tests/main/stage8-interruption-resilience.test.ts` (C4) & `tests/main/stage8-security-privacy.test.ts` (C5).
+  - **Explicitly Out of Scope (Retained)**: Advanced video repair and home-network access remain separate future assignments.
+
 - **Stage 7 COMPLETE — Life Story & Watch Them Grow** on `feat/stage7-life-story` (stacked on `feat/stage6-identity-search` `3eef7ee`):
   - **Migration 29 (`stage7_life_story_and_milestones`)**: Added `identity_life_story_preferences` and `identity_milestone_overrides` (`CURRENT_SCHEMA_VERSION = 29`).
   - **Backend Services**: Implemented `milestone-selector.ts` (deterministic, explainable Watch Them Grow selection suppressing exact duplicates, 2-hour bursts, and `dhash64_v1` near-duplicates while honoring favorites/picks/ratings/confirmation/quality/bbox/resolution and manual replace/exclude/restore overrides) and `life-story-service.ts` (6 timeline groupings: earliest/latest/year/month/age/life_stage, human & pet life-stage labels, anniversary-safe age labels, strict unknown/unreliable-date separation, gap detection >=90 days, coverage notice, and persistent preferences).

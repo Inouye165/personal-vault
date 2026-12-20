@@ -7,6 +7,7 @@
  */
 
 import { statSync } from 'node:fs'
+import { resolveReadableFileLocation } from '../backup/recovered-file-resolver'
 import { dirname, resolve } from 'node:path'
 import { Worker } from 'node:worker_threads'
 import type { CatalogDatabase } from '../catalog/database'
@@ -897,12 +898,21 @@ export class SemanticSearchCoordinator {
         ) {
           queryVector = cached.vector
         } else {
+          const resolved = resolveReadableFileLocation(this.catalog, libraryPhoto.id, {
+            allowVaultCopyFallbackForUnavailableSource: true
+          })
+          if (!resolved.ok) {
+            throw new Error(resolved.errorMessage)
+          }
           queryVector = await this.computeImageQueryVector({
             locationId: libraryPhoto.id,
-            sourcePath: libraryPhoto.originalPath,
+            sourcePath: resolved.filePath,
             expectedByteSize: libraryPhoto.byteSize,
-            expectedMtimeMs: libraryPhoto.filesystemMtimeMs,
-            modelInstallDir: modelDir
+            expectedMtimeMs: resolved.mode === 'vault_copy' ? null : libraryPhoto.filesystemMtimeMs,
+            modelInstallDir: modelDir,
+            ...(resolved.mode === 'vault_copy'
+              ? { approvedRootsOverride: [...resolved.approvedRoots] }
+              : {})
           })
         }
       } else if (externalEntry) {

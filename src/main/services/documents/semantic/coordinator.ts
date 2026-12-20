@@ -747,10 +747,10 @@ export class DocumentSemanticCoordinator {
     })
   }
 
-  public getSearchExceptions(limit = 100) {
+  public getSearchExceptions(limit = 100, offset = 0) {
     return this.catalog
       .getDocumentSemanticRepository()
-      .getUnsearchableDocuments(this.getCompatibilitySpec(), limit)
+      .getUnsearchableDocuments(this.getCompatibilitySpec(), limit, offset)
   }
 
   public getProgress(): DocumentSemanticProgress {
