@@ -202,7 +202,8 @@ function readMarkerFile(resourcesPath: string | undefined): {
   if (!existsSync(markerPath)) return { present: false, marker: null }
   let parsed: unknown
   try {
-    parsed = JSON.parse(readFileSync(markerPath, 'utf8'))
+    const raw = readFileSync(markerPath, 'utf8').replace(/^\uFEFF/, '')
+    parsed = JSON.parse(raw)
   } catch (err) {
     throw new TestModeConfigurationError(
       `Invalid TEST MODE configuration at "${markerPath}": ${err instanceof Error ? err.message : String(err)}`

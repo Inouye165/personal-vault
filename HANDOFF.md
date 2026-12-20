@@ -2,6 +2,16 @@
 
 ## Current state
 
+- **Ron's Frozen Personal Photo Test Build & Desktop Completion Batch** (`feat/stage8-reliability-hardening`, PR `#34`, stacked on PR `#33` → PR `#32` → `main`):
+  - **Frozen Photo Test Application (RUNNING & UNTOUCHED)**: `D:\workspace\pv-ron-photo-acceptance-20261220\app\Personal Vault TEST.exe` launched via `Launch-Rons-Photo-Test.cmd` (`appId=com.personalvault.testmode`, permanent build-time `PV_BUILD_TEST_MODE=1`, BOM-free `app\resources\test-mode.json`, fresh empty catalog, pre-staged local models, 420/420 independent SHA-256-verified photo copies with `PRIVATE-SOURCE-SHA256.txt`). Do **not** modify or rebuild over this directory.
+  - **CI Blockers Resolved (`1483b99`)**:
+    - Batched `stage8-populated-migrations.test.ts` (and `stage8-migrations.test.ts`) migration fixtures inside SQLite transactions (`5.9s` / >20s CI → `~722 ms`).
+    - Fixed Windows 8.3 short-path canonicalization (`runner~1` vs `runneradmin`) in `test-mode-isolation.test.ts` (`8/8 PASS`) and added permanent build-time `__PV_BUILD_IS_TEST__` identity (`electron.vite.config.ts`, `src/main/test-mode.ts`) plus UTF-8 BOM stripping when reading `test-mode.json`.
+    - Confirmed all 24 skipped tests on GitHub Actions are model-dependent OCR/CLIP/BGE tests (all pass locally with 0 skipped).
+    - Expanded `stage6-chronological-scale.test.ts` to **10,001 / 25,000 / 50,000** candidates (`3/3 PASS`).
+  - **Document Visual Search Foundation (`Migration 30`)**: Added `document_visual_embeddings` (`CURRENT_SCHEMA_VERSION = 30`) and `src/main/services/documents/visual-extractor.ts` (bounded `.docx` `word/media/*` extraction via `fflate` and `.pdf` rendering via `pdfjs-dist` + `@napi-rs/canvas`, `tests/main/document-visual-extractor.test.ts` `3/3 PASS`). Live CLIP indexing + Buffalo PDF/DOCX E2E remain the next focused batch.
+  - **Video Integrity & Recovery Foundation**: `integrity.ts` & `recovery.ts` implemented and tested (`3/3 PASS`); FFmpeg/FFprobe binary provisioning, UI wiring, and live remux/transcode E2E remain the next focused batch.
+
 - **Stage 8 COMPLETE — Data Protection, Reliability Hardening, Verifier Repairs & Scale Verification** on `feat/stage8-reliability-hardening` (stacked on `feat/stage7-life-story` `0bc40d3`, PR `#33`):
   - **Audit & Reliability Fixes**:
     - `AUD-08`: Zeroed `secretBuf.fill(0)` in `codec.ts` (`deriveKek`), cleared `this.secretCache.delete(dest.id)` / `job.destinationId` on terminal `completed` / `failed` / `cancelled` backup jobs in `BackupCoordinator`.
