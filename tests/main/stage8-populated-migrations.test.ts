@@ -29,6 +29,7 @@ function buildPopulatedDb(version: number): string {
       );
     `)
     const now = Date.now()
+    db.exec('BEGIN IMMEDIATE;')
     for (const m of MIGRATIONS) {
       if (m.version > version) break
       m.up(db)
@@ -36,6 +37,7 @@ function buildPopulatedDb(version: number): string {
         'INSERT INTO schema_migrations (version, name, applied_at_ms) VALUES (?, ?, ?);'
       ).run(m.version, m.name, now)
     }
+    db.exec('COMMIT;')
 
     // Core immutable facts present from v1 onwards
     const sourceId = Number(

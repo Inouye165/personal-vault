@@ -34,6 +34,9 @@ function devInlineScriptHashes(): Plugin {
 
 export default defineConfig({
   main: {
+    define: {
+      __PV_BUILD_IS_TEST__: JSON.stringify(process.env.PV_BUILD_TEST_MODE === '1')
+    },
     plugins: [externalizeDepsPlugin({ exclude: ['exifreader'] })],
     resolve: {
       alias: {

@@ -27,6 +27,8 @@ export interface EnabledTestModeConfig {
 
 export type TestModeConfig = { readonly enabled: false } | EnabledTestModeConfig
 
+declare const __PV_BUILD_IS_TEST__: boolean | undefined
+
 export interface ResolveTestModeOptions {
   readonly argv: readonly string[]
   readonly env: NodeJS.ProcessEnv
@@ -35,6 +37,7 @@ export interface ResolveTestModeOptions {
   readonly homeDir?: string
   readonly execPath?: string
   readonly appName?: string
+  readonly buildIsTest?: boolean
 }
 
 interface TestModeMarkerFile {
@@ -217,7 +220,12 @@ export function resolveTestModeConfig(options: ResolveTestModeOptions): TestMode
   const flagEnabled = hasFlag(options.argv, 'test-mode')
   const envEnabled = options.env.PV_TEST_MODE === '1'
   const markerState = readMarkerFile(options.resourcesPath)
-  const testBuildIdentity = hasTestBuildIdentity(options.execPath, options.appName)
+  const testBuildIdentity =
+    options.buildIsTest === true ||
+    (options.buildIsTest === undefined &&
+      typeof __PV_BUILD_IS_TEST__ === 'boolean' &&
+      __PV_BUILD_IS_TEST__) ||
+    hasTestBuildIdentity(options.execPath, options.appName)
 
   if (!flagEnabled && !envEnabled && !markerState.present && !testBuildIdentity) {
     return { enabled: false }

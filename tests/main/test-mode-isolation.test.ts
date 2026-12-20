@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -53,7 +53,8 @@ describe('Phase A1: TEST MODE isolation & fail-closed guarantees', () => {
     if (cfg.enabled) {
       expect(cfg.appName).toBe('Personal Vault TEST')
       expect(cfg.updatesDisabled).toBe(true)
-      expect(cfg.userDataDir.toLowerCase()).toBe(userDataDir.toLowerCase())
+      const expectedUserDataDir = join(realpathSync.native(testRoot), 'profile')
+      expect(cfg.userDataDir.toLowerCase()).toBe(expectedUserDataDir.toLowerCase())
     }
   })
 
@@ -121,6 +122,77 @@ describe('Phase A1: TEST MODE isolation & fail-closed guarantees', () => {
         homeDir: makeDir('escape-home'),
         productionUserDataDir: makeDir('escape-appdata'),
         resourcesPath: makeDir('escape-res')
+      })
+    ).toThrow(TestModeConfigurationError)
+  })
+
+  it('normalizes case differences and rejects relative paths, traversal escapes, and production overlap', () => {
+    const testRoot = makeDir('norm-root')
+    const prodRoot = makeDir('norm-prod')
+    const upperRoot = testRoot.toUpperCase()
+    const cfg = resolveTestModeConfig({
+      argv: ['Personal Vault.exe', '--test-mode', `--test-root=${upperRoot}`],
+      env: { PV_TEST_MODE: '1', PV_TEST_ROOT: testRoot.toLowerCase() },
+      homeDir: makeDir('norm-home'),
+      productionUserDataDir: prodRoot,
+      resourcesPath: makeDir('norm-res')
+    })
+    expect(cfg.enabled).toBe(true)
+
+    // Relative userDataDir must fail closed
+    expect(() =>
+      resolveTestModeConfig({
+        argv: [
+          'Personal Vault.exe',
+          '--test-mode',
+          `--test-root=${testRoot}`,
+          '--user-data-dir=profile'
+        ],
+        env: {},
+        homeDir: makeDir('rel-home'),
+        productionUserDataDir: prodRoot,
+        resourcesPath: makeDir('rel-res')
+      })
+    ).toThrow(TestModeConfigurationError)
+
+    // Directory traversal escaping testRoot must fail closed
+    expect(() =>
+      resolveTestModeConfig({
+        argv: [
+          'Personal Vault.exe',
+          '--test-mode',
+          `--test-root=${testRoot}`,
+          `--user-data-dir=${join(testRoot, '..', 'escaped-profile')}`
+        ],
+        env: {},
+        homeDir: makeDir('trav-home'),
+        productionUserDataDir: prodRoot,
+        resourcesPath: makeDir('trav-res')
+      })
+    ).toThrow(TestModeConfigurationError)
+
+    // Production userDataDir overlap must fail closed
+    expect(() =>
+      resolveTestModeConfig({
+        argv: ['Personal Vault.exe', '--test-mode', `--test-root=${prodRoot}`],
+        env: {},
+        homeDir: makeDir('overlap-home'),
+        productionUserDataDir: prodRoot,
+        resourcesPath: makeDir('overlap-res')
+      })
+    ).toThrow(TestModeConfigurationError)
+  })
+
+  it('fails closed when build-time test identity is compiled in even if marker is removed and exe is renamed', () => {
+    expect(() =>
+      resolveTestModeConfig({
+        argv: ['Personal Vault.exe'],
+        env: {},
+        execPath: 'C:\\Temp\\Personal Vault.exe',
+        appName: 'Personal Vault',
+        buildIsTest: true,
+        productionUserDataDir: makeDir('build-id-prod'),
+        resourcesPath: makeDir('build-id-empty-res')
       })
     ).toThrow(TestModeConfigurationError)
   })

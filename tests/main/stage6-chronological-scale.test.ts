@@ -111,42 +111,62 @@ function seedChronologicalCatalog(count: number): { dbPath: string; earliestId: 
   return { dbPath, earliestId }
 }
 
-describe('Phase A2: Complete chronological identity+visual search beyond 10,000 candidates', () => {
-  it('returns the earliest qualifying photo even when its visual score ranks outside the old top 10,000 (10,001 candidates)', () => {
-    const { dbPath, earliestId } = seedChronologicalCatalog(10_001)
-    const queryVector = unitVec(1, 0)
-    const res = executeSearchDatabaseQuery({
-      catalogPath: dbPath,
-      queryVector,
-      limit: 5,
-      offset: 0,
-      minScore: 0,
-      modelId: SEMANTIC_MODEL_ID,
-      modelCommit: SEMANTIC_MODEL_COMMIT,
-      modelManifestSha256: MANIFEST_SHA,
-      preprocessingVersion: SEMANTIC_PREPROCESSING_VERSION,
-      subjectOrder: 'asc',
-      minVisualScoreForChronological: 0.2
-    })
-    expect(res.totalMatched).toBe(10_001)
-    expect(res.hasMore).toBe(true)
-    expect(res.rankedItems[0]?.fileLocationId).toBe(earliestId)
+describe('Phase A2/A3: Complete chronological identity+visual search beyond 10,000 candidates', () => {
+  it.each([10_001, 25_000, 50_000])(
+    'returns the earliest & latest qualifying photos accurately with exact totals at %i candidates',
+    (count) => {
+      const { dbPath, earliestId } = seedChronologicalCatalog(count)
+      const queryVector = unitVec(1, 0)
 
-    // Verify last page reaches item 10,001 cleanly
-    const lastPage = executeSearchDatabaseQuery({
-      catalogPath: dbPath,
-      queryVector,
-      limit: 5,
-      offset: 10_000,
-      minScore: 0,
-      modelId: SEMANTIC_MODEL_ID,
-      modelCommit: SEMANTIC_MODEL_COMMIT,
-      modelManifestSha256: MANIFEST_SHA,
-      preprocessingVersion: SEMANTIC_PREPROCESSING_VERSION,
-      subjectOrder: 'asc',
-      minVisualScoreForChronological: 0.2
-    })
-    expect(lastPage.rankedItems).toHaveLength(1)
-    expect(lastPage.hasMore).toBe(false)
-  })
+      const ascRes = executeSearchDatabaseQuery({
+        catalogPath: dbPath,
+        queryVector,
+        limit: 5,
+        offset: 0,
+        minScore: 0,
+        modelId: SEMANTIC_MODEL_ID,
+        modelCommit: SEMANTIC_MODEL_COMMIT,
+        modelManifestSha256: MANIFEST_SHA,
+        preprocessingVersion: SEMANTIC_PREPROCESSING_VERSION,
+        subjectOrder: 'asc',
+        minVisualScoreForChronological: 0.2
+      })
+      expect(ascRes.totalMatched).toBe(count)
+      expect(ascRes.hasMore).toBe(true)
+      expect(ascRes.rankedItems[0]?.fileLocationId).toBe(earliestId)
+
+      const descRes = executeSearchDatabaseQuery({
+        catalogPath: dbPath,
+        queryVector,
+        limit: 5,
+        offset: 0,
+        minScore: 0,
+        modelId: SEMANTIC_MODEL_ID,
+        modelCommit: SEMANTIC_MODEL_COMMIT,
+        modelManifestSha256: MANIFEST_SHA,
+        preprocessingVersion: SEMANTIC_PREPROCESSING_VERSION,
+        subjectOrder: 'desc',
+        minVisualScoreForChronological: 0.2
+      })
+      expect(descRes.totalMatched).toBe(count)
+      expect(descRes.hasMore).toBe(true)
+
+      const lastPage = executeSearchDatabaseQuery({
+        catalogPath: dbPath,
+        queryVector,
+        limit: 5,
+        offset: count - 1,
+        minScore: 0,
+        modelId: SEMANTIC_MODEL_ID,
+        modelCommit: SEMANTIC_MODEL_COMMIT,
+        modelManifestSha256: MANIFEST_SHA,
+        preprocessingVersion: SEMANTIC_PREPROCESSING_VERSION,
+        subjectOrder: 'asc',
+        minVisualScoreForChronological: 0.2
+      })
+      expect(lastPage.rankedItems).toHaveLength(1)
+      expect(lastPage.hasMore).toBe(false)
+    },
+    30_000
+  )
 })
