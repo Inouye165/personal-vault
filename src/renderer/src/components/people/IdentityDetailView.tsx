@@ -34,6 +34,7 @@ import type {
 } from '../../../../shared/validation/people-ipc-schemas'
 import { MediaViewerModal } from '../MediaViewerModal'
 import { DuplicateNameDialog } from './DuplicateNameDialog'
+import { LifeStoryView } from './LifeStoryView'
 import { PhotoThumbnailImg, PortraitCropImage } from './PeopleMedia'
 import {
   formatBirthdaySummary,
@@ -131,6 +132,7 @@ export function IdentityDetailView({
   // Quick inline naming (unnamed prompt & named pencil rename)
   const [quickName, setQuickName] = useState('')
   const [quickSaving, setQuickSaving] = useState(false)
+  const [detailSection, setDetailSection] = useState<'photos' | 'life_story'>('photos')
   const [quickNameError, setQuickNameError] = useState<string | null>(null)
   const [editingNamedTitle, setEditingNamedTitle] = useState(false)
   const quickInputRef = useRef<HTMLInputElement | null>(null)
@@ -661,6 +663,18 @@ export function IdentityDetailView({
           )}
           <button
             type="button"
+            className={`btn btn-sm ${detailSection === 'life_story' ? 'btn-primary' : 'btn-secondary'}`}
+            data-testid="people-life-story-toggle-btn"
+            aria-pressed={detailSection === 'life_story'}
+            onClick={() =>
+              setDetailSection((curr) => (curr === 'life_story' ? 'photos' : 'life_story'))
+            }
+          >
+            <Calendar size={14} aria-hidden="true" />
+            <span>{detailSection === 'life_story' ? 'Back to Photos' : 'Life Story'}</span>
+          </button>
+          <button
+            type="button"
             className="btn btn-secondary btn-sm"
             data-testid="people-edit-profile-btn"
             onClick={() => {
@@ -1155,7 +1169,21 @@ export function IdentityDetailView({
         </form>
       )}
 
-      {reviewItems.length > 0 && (
+      {detailSection === 'life_story' && (
+        <LifeStoryView
+          identityId={detail.id}
+          displayName={nameLabel}
+          confirmedOnly={confirmedOnly}
+          onOpenPhoto={(fileLocationId) => {
+            const idx = viewerItems.findIndex((item) => item.id === fileLocationId)
+            if (idx >= 0) {
+              setViewerIndex(idx)
+            }
+          }}
+        />
+      )}
+
+      {detailSection === 'photos' && reviewItems.length > 0 && (
         <section className="people-review-section" data-testid="people-review-section">
           <div className="people-section-header">
             <div>
@@ -1290,7 +1318,8 @@ export function IdentityDetailView({
         </section>
       )}
 
-      <section className="people-gallery-controls">
+      {detailSection === 'photos' && (
+        <section className="people-gallery-controls">
         <div className="people-gallery-filter-group">
           <label className="people-inline-label">
             <span>Order:</span>
@@ -1422,21 +1451,22 @@ export function IdentityDetailView({
           )}
         </div>
       </section>
+      )}
 
-      {photosLoading && (
+      {detailSection === 'photos' && photosLoading && (
         <div className="notice" role="status">
           Loading photos…
         </div>
       )}
 
-      {!photosLoading && allSelectedPhotos.length === 0 && (
+      {detailSection === 'photos' && !photosLoading && allSelectedPhotos.length === 0 && (
         <div className="notice">
           No photos matched right now. Open any photo in Photos and click &ldquo;Tag person or
           pet&rdquo; to add one manually.
         </div>
       )}
 
-      {datedPhotos.length > 0 && (
+      {detailSection === 'photos' && datedPhotos.length > 0 && (
         <section className="people-photo-section" data-testid="people-dated-photos-section">
           <h3>Dated photos ({totalDatedCount})</h3>
           <div className="people-photo-grid">
@@ -1445,7 +1475,7 @@ export function IdentityDetailView({
         </section>
       )}
 
-      {unknownDatePhotos.length > 0 && (
+      {detailSection === 'photos' && unknownDatePhotos.length > 0 && (
         <section
           className="people-photo-section people-unknown-dates-section"
           data-testid="people-unknown-date-photos-section"

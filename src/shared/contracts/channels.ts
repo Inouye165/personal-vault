@@ -240,7 +240,10 @@ export const IPC_CHANNELS = {
   TEST_MODE_GET_SAMPLE_FOLDER: 'test-mode:get-sample-folder',
   TEST_MODE_PREVIEW_EXTERNAL_IMPORT: 'test-mode:preview-external-import',
   TEST_MODE_COPY_EXTERNAL_IMPORT: 'test-mode:copy-external-import',
-  TEST_MODE_OPEN_SOURCES_FOLDER: 'test-mode:open-sources-folder'
+  TEST_MODE_OPEN_SOURCES_FOLDER: 'test-mode:open-sources-folder',
+  PEOPLE_GET_LIFE_STORY: 'people:get-life-story',
+  PEOPLE_UPDATE_LIFE_STORY_PREFS: 'people:update-life-story-prefs',
+  PEOPLE_SET_MILESTONE_OVERRIDE: 'people:set-milestone-override'
 } as const
 
 export type IpcChannel = (typeof IPC_CHANNELS)[keyof typeof IPC_CHANNELS]

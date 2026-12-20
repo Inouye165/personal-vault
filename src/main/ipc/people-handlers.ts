@@ -11,6 +11,8 @@ import {
   PeopleGetIdentityDetailResponseSchema,
   PeopleGetIdentityPhotosRequestSchema,
   PeopleGetIdentityPhotosResponseSchema,
+  PeopleGetLifeStoryRequestSchema,
+  PeopleGetLifeStoryResponseSchema,
   PeopleGetPhotoObservationsRequestSchema,
   PeopleGetPhotoObservationsResponseSchema,
   PeopleGetPortraitRequestSchema,
@@ -27,13 +29,17 @@ import {
   PeopleRecognitionProgressSchema,
   PeopleRemoveRelationshipRequestSchema,
   PeopleSetExecutionPrefRequestSchema,
+  PeopleSetMilestoneOverrideRequestSchema,
   PeopleSetPhotoDateRequestSchema,
   PeopleSplitObservationsRequestSchema,
   PeopleStartRecognitionRequestSchema,
   PeopleUndoResponseSchema,
-  PeopleUpdateIdentityRequestSchema
+  PeopleUpdateIdentityRequestSchema,
+  PeopleUpdateLifeStoryPrefsRequestSchema,
+  LifeStoryPreferencesSchema
 } from '../../shared/validation/people-ipc-schemas'
 import type { CatalogDatabase } from '../services/catalog/database'
+import { LifeStoryService } from '../services/people/life-story-service'
 import type { PortraitCropService } from '../services/people/portrait-cache'
 
 export interface PeopleModelManagerLike {
@@ -682,6 +688,45 @@ export function registerPeopleIpcHandlers(deps: RegisterPeopleIpcDeps): void {
     if (!coordinator) throw new Error('Recognition coordinator unavailable.')
     const progress = await coordinator.cancel()
     return validateOut(PeopleRecognitionProgressSchema, progress)
+  })
+
+  handle(IPC_CHANNELS.PEOPLE_GET_LIFE_STORY, (rawReq?: unknown) => {
+    const parsed = validatePayload(PeopleGetLifeStoryRequestSchema, rawReq)
+    if (!parsed.success) throw new Error(parsed.error)
+    const catalog = deps.getCatalog()
+    if (!catalog) throw new Error('Catalog is unavailable.')
+    const service = new LifeStoryService(() => catalog.getRawDb())
+    const result = service.getLifeStory(parsed.data)
+    if (!result) throw new Error('Person or pet not found.')
+    return validateOut(PeopleGetLifeStoryResponseSchema, result)
+  })
+
+  handle(IPC_CHANNELS.PEOPLE_UPDATE_LIFE_STORY_PREFS, (rawReq?: unknown) => {
+    const parsed = validatePayload(PeopleUpdateLifeStoryPrefsRequestSchema, rawReq)
+    if (!parsed.success) throw new Error(parsed.error)
+    const catalog = deps.getCatalog()
+    if (!catalog) throw new Error('Catalog is unavailable.')
+    const service = new LifeStoryService(() => catalog.getRawDb())
+    const updated = service.updatePreferences(parsed.data)
+    return validateOut(LifeStoryPreferencesSchema, updated)
+  })
+
+  handle(IPC_CHANNELS.PEOPLE_SET_MILESTONE_OVERRIDE, (rawReq?: unknown) => {
+    const parsed = validatePayload(PeopleSetMilestoneOverrideRequestSchema, rawReq)
+    if (!parsed.success) throw new Error(parsed.error)
+    const catalog = deps.getCatalog()
+    if (!catalog) {
+      return validateOut(PeopleActionResponseSchema, {
+        success: false,
+        error: 'Catalog is unavailable.'
+      })
+    }
+    const service = new LifeStoryService(() => catalog.getRawDb())
+    service.setMilestoneOverride(parsed.data)
+    return validateOut(PeopleActionResponseSchema, {
+      success: true,
+      canUndo: catalog.getPeopleRepository().hasUndoableAction()
+    })
   })
 
   const modelManager = deps.getModelManager?.()
