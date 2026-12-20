@@ -57,8 +57,13 @@ export function buildPhotoFilterClauses(options: QueryFileLocationsOptions): Pho
   if (options.noSubjectResults) conditions.push('0')
   if (options.excludeOtherDogs && options.subjectIds?.length) {
     conditions.push(`NOT EXISTS (SELECT 1 FROM identity_observations dog
-      WHERE dog.file_location_id=f.id AND dog.is_active=1 AND dog.species='dog'
-      AND (dog.identity_id IS NULL OR dog.assignment_state NOT IN ('confirmed','auto_matched')
+      LEFT JOIN identities dog_id ON dog_id.id = dog.identity_id
+      WHERE dog.file_location_id = f.id AND dog.is_active = 1
+      AND COALESCE(
+        CASE WHEN dog.assignment_state IN ('confirmed', 'auto_matched') THEN dog_id.species ELSE NULL END,
+        dog.species
+      ) = 'dog'
+      AND (dog.identity_id IS NULL OR dog.assignment_state NOT IN ('confirmed', 'auto_matched')
       OR dog.identity_id NOT IN (${options.subjectIds.map(() => '?').join(',')})))`)
     params.push(...options.subjectIds)
   }
@@ -69,6 +74,7 @@ export function buildPhotoFilterClauses(options: QueryFileLocationsOptions): Pho
         SELECT t.id FROM photo_technical_metadata t WHERE t.file_location_id=f.id AND t.is_current=1
         ORDER BY t.parser_recipe_version DESC,t.id DESC LIMIT 1)
       WHERE (ad.date_precision IS NULL OR ad.date_precision='exact')
+      AND length(COALESCE(ad.date_from,md.capture_calendar_date))=10
       AND COALESCE(ad.date_from,md.capture_calendar_date)>=?
       AND COALESCE(ad.date_from,md.capture_calendar_date)<?)`)
     params.push(options.subjectAge.from, options.subjectAge.until)

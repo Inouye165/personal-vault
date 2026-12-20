@@ -211,6 +211,236 @@ describe('People & Pets naming -> safe single-anchor recognition learning', () =
     expect(await names('Dobby')).toEqual([])
   })
 
+  it('reports recognition coverage warnings honestly without leaking them into blocked prompts', async () => {
+    const repo = catalog.getPeopleRepository()
+    const dobby = repo.createIdentity({
+      kind: 'pet',
+      species: 'dog',
+      displayName: 'Dobby',
+      birthday: { precision: 'year', year: 2020 }
+    })
+    const search = new PhotoSearchCoordinator({
+      catalog,
+      semanticModelManager: null,
+      unifiedSearchCoordinator: null
+    })
+    const run = (queryText: string) =>
+      search.search(MetadataAwarePhotoSearchRequestSchema.parse({ queryText, limit: 30 }))
+
+    // Add 2 photos, then mark both unanalyzed to simulate 0% recognition coverage
+    const p1 = seedObservation({
+      fileName: 'cov1.jpg',
+      subjectKind: 'pet',
+      species: 'dog',
+      vector: makeBasisVector(0, 128),
+      qualityScore: 0.9,
+      confidence: 0.95
+    })
+    const p2 = seedObservation({
+      fileName: 'cov2.jpg',
+      subjectKind: 'pet',
+      species: 'dog',
+      vector: makeBasisVector(1, 128),
+      qualityScore: 0.9,
+      confidence: 0.95
+    })
+    repo.assignObservation({ observationId: p1.obsId, action: 'confirm', identityId: dobby.id })
+
+    // 100% analyzed -> no coverage warning
+    expect((await run('Dobby')).interpretedFilters.subjectNotice).toBeUndefined()
+
+    // Drop coverage for p2 -> 1 photo still needs recognition
+    const rawDb = new DatabaseSync(dbPath)
+    try {
+      rawDb
+        .prepare('DELETE FROM identity_photo_coverage WHERE file_location_id = ?;')
+        .run(p2.fileLocationId)
+    } finally {
+      rawDb.close()
+    }
+    const partialRes = await run('Dobby')
+    expect(partialRes.items.map((i) => i.photo.fileName)).toEqual(['cov1.jpg'])
+    expect(partialRes.interpretedFilters.subjectNotice).toMatch(/1 photo still needs/i)
+
+    // Blocked prompt (approximate birthday cannot run age filter) should NOT append coverage warning
+    const blockedRes = await run('Dobby as a puppy')
+    expect(blockedRes.items).toEqual([])
+    expect(blockedRes.interpretedFilters.subjectNotice).toMatch(/exact birthday/i)
+    expect(blockedRes.interpretedFilters.subjectNotice).not.toMatch(/still needs/i)
+
+    // Drop coverage for p1 too -> 0 analyzed
+    const rawDb2 = new DatabaseSync(dbPath)
+    try {
+      rawDb2.prepare('DELETE FROM identity_photo_coverage;').run()
+    } finally {
+      rawDb2.close()
+    }
+    const zeroRes = await run('Show me photos of Dobby')
+    expect(zeroRes.interpretedFilters.subjectNotice).toMatch(/has not scanned your photos yet/i)
+  })
+
+  it('normalizes species in excludeOtherDogs, supports flexible modifier orders, and enforces exact ISO dates', async () => {
+    const repo = catalog.getPeopleRepository()
+    const dobby = repo.createIdentity({
+      kind: 'pet',
+      species: 'dog',
+      displayName: 'Dobby',
+      birthday: { precision: 'exact', isoDate: '2020-02-29' }
+    })
+    const pumpkin = repo.createIdentity({
+      kind: 'pet',
+      species: 'rabbit',
+      displayName: 'Pumpkin'
+    })
+    const charlotte = repo.createIdentity({
+      kind: 'pet',
+      species: 'dog',
+      displayName: 'Charlotte'
+    })
+    const search = new PhotoSearchCoordinator({
+      catalog,
+      semanticModelManager: null,
+      unifiedSearchCoordinator: null
+    })
+    const run = (queryText: string) =>
+      search.search(MetadataAwarePhotoSearchRequestSchema.parse({ queryText, limit: 30 }))
+    const names = async (q: string) => (await run(q)).items.map((i) => i.photo.fileName)
+
+    // p0: Dobby + confirmed rabbit misdetected as 'dog' -> MUST be kept in "without other dogs"
+    const p0 = seedObservation({
+      fileName: 'dobby_with_rabbit.jpg',
+      subjectKind: 'pet',
+      species: 'dog',
+      vector: makeBasisVector(1, 128),
+      qualityScore: 0.9,
+      confidence: 0.99,
+      captureCalendarDate: '2020-06-15'
+    })
+    repo.assignObservation({ observationId: p0.obsId, action: 'confirm', identityId: dobby.id })
+    repo.createManualObservation({
+      fileLocationId: p0.fileLocationId,
+      subjectKind: 'pet',
+      species: 'dog',
+      bbox: { x: 0.6, y: 0.2, w: 0.2, h: 0.2 },
+      identityId: pumpkin.id
+    })
+
+    // p1: Dobby + confirmed dog misdetected as 'cat' -> MUST be excluded in "without other dogs"
+    const p1 = seedObservation({
+      fileName: 'dobby_with_misdetected_dog.jpg',
+      subjectKind: 'pet',
+      species: 'dog',
+      vector: makeBasisVector(2, 128),
+      qualityScore: 0.9,
+      confidence: 0.99,
+      captureCalendarDate: '2021-06-15'
+    })
+    repo.assignObservation({ observationId: p1.obsId, action: 'confirm', identityId: dobby.id })
+    repo.createManualObservation({
+      fileLocationId: p1.fileLocationId,
+      subjectKind: 'pet',
+      species: 'cat',
+      bbox: { x: 0.6, y: 0.2, w: 0.2, h: 0.2 },
+      identityId: charlotte.id
+    })
+
+    // p2: Dobby + unknown/unnamed dog -> MUST be excluded in "without other dogs"
+    const p2 = seedObservation({
+      fileName: 'dobby_with_unknown_dog.jpg',
+      subjectKind: 'pet',
+      species: 'dog',
+      vector: makeBasisVector(3, 128),
+      qualityScore: 0.9,
+      confidence: 0.99,
+      captureCalendarDate: '2024-02-29'
+    })
+    repo.assignObservation({ observationId: p2.obsId, action: 'confirm', identityId: dobby.id })
+    repo.createManualObservation({
+      fileLocationId: p2.fileLocationId,
+      subjectKind: 'pet',
+      species: 'dog',
+      bbox: { x: 0.6, y: 0.2, w: 0.2, h: 0.2 }
+    })
+
+    // p3: Dobby with unreliable_exif user annotation -> excluded from age filter and sorted last
+    const p3 = seedObservation({
+      fileName: 'dobby_unreliable.jpg',
+      subjectKind: 'pet',
+      species: 'dog',
+      vector: makeBasisVector(4, 128),
+      qualityScore: 0.9,
+      confidence: 0.99,
+      captureCalendarDate: '2020-05-01'
+    })
+    repo.assignObservation({ observationId: p3.obsId, action: 'confirm', identityId: dobby.id })
+    repo.setPhotoUserDateAnnotation({
+      fileLocationId: p3.fileLocationId,
+      datePrecision: 'unreliable_exif',
+      dateFrom: null,
+      dateTo: null,
+      displayLabel: null,
+      note: 'Camera clock wrong'
+    })
+
+    // p4: Dobby with partial year-only capture date -> MUST NOT match age filter
+    const p4 = seedObservation({
+      fileName: 'dobby_year_only.jpg',
+      subjectKind: 'pet',
+      species: 'dog',
+      vector: makeBasisVector(5, 128),
+      qualityScore: 0.9,
+      confidence: 0.99,
+      captureCalendarDate: '2021'
+    })
+    repo.assignObservation({ observationId: p4.obsId, action: 'confirm', identityId: dobby.id })
+
+    // p5: Dobby at 15 months (2021-05-29) for extended word "eighteen months"
+    const p5 = seedObservation({
+      fileName: 'dobby_15m.jpg',
+      subjectKind: 'pet',
+      species: 'dog',
+      vector: makeBasisVector(6, 128),
+      qualityScore: 0.9,
+      confidence: 0.99,
+      captureCalendarDate: '2021-05-29'
+    })
+    repo.assignObservation({ observationId: p5.obsId, action: 'confirm', identityId: dobby.id })
+
+    // Species normalization in excludeOtherDogs
+    expect(await names('Dobby without other dogs')).toEqual([
+      'dobby_with_rabbit.jpg',
+      'dobby_unreliable.jpg',
+      'dobby_year_only.jpg',
+      'dobby_15m.jpg'
+    ])
+
+    // Flexible modifier ordering
+    expect(await names('Dobby without other dogs as a puppy')).toEqual(['dobby_with_rabbit.jpg'])
+    expect(await names('Dobby from earliest to latest without other dogs')).toEqual([
+      'dobby_with_rabbit.jpg',
+      'dobby_year_only.jpg',
+      'dobby_15m.jpg',
+      'dobby_unreliable.jpg'
+    ])
+
+    // Extended number word ("eighteen months") and excluding partial/unreliable dates
+    expect(await names('Dobby between twelve months and eighteen months old')).toEqual([
+      'dobby_with_misdetected_dog.jpg',
+      'dobby_15m.jpg'
+    ])
+
+    // Leap-day 4th birthday (2020-02-29 + 48m = 2024-02-29)
+    expect(await names('Dobby between 4 years and 5 years old')).toEqual([
+      'dobby_with_unknown_dog.jpg'
+    ])
+
+    // Non-dog puppy refusal & reversed range refusal
+    expect((await run('Pumpkin as a puppy')).interpretedFilters.subjectNotice).toMatch(/dog/i)
+    expect((await run('Dobby 2 years to 6 months')).interpretedFilters.subjectNotice).toMatch(
+      /younger/i
+    )
+  })
+
   it('names unnamed dog group Dobby, persists across DB reopen, recognizes unseen Dobby, and rejects lookalike contamination', async () => {
     const dobby1 = seedObservation({
       fileName: 'dobby_1.jpg',

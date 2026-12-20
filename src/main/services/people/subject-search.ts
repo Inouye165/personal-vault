@@ -9,6 +9,8 @@ export interface SubjectSearch {
   noSubjectResults?: boolean
 }
 
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/
+
 function addMonths(iso: string, months: number) {
   const d = new Date(iso + 'T00:00:00Z')
   const day = d.getUTCDate()
@@ -19,9 +21,36 @@ function addMonths(iso: string, months: number) {
   return d.toISOString().slice(0, 10)
 }
 
-const words = 'zero one two three four five six seven eight nine ten eleven twelve'.split(' ')
+const NUMBER_WORDS: Readonly<Record<string, number>> = {
+  zero: 0,
+  one: 1,
+  two: 2,
+  three: 3,
+  four: 4,
+  five: 5,
+  six: 6,
+  seven: 7,
+  eight: 8,
+  nine: 9,
+  ten: 10,
+  eleven: 11,
+  twelve: 12,
+  thirteen: 13,
+  fourteen: 14,
+  fifteen: 15,
+  sixteen: 16,
+  seventeen: 17,
+  eighteen: 18,
+  nineteen: 19,
+  twenty: 20,
+  'twenty-one': 21,
+  'twenty-two': 22,
+  'twenty-three': 23,
+  'twenty-four': 24
+}
+
 function months(value: string, unit: string) {
-  const n = Number.isNaN(Number(value)) ? words.indexOf(value) : Number(value)
+  const n = /^\d+$/.test(value) ? Number(value) : (NUMBER_WORDS[value] ?? -1)
   return n * (unit.startsWith('year') ? 12 : 1)
 }
 const blocked = (subjectNotice: string): SubjectSearch => ({
@@ -29,6 +58,33 @@ const blocked = (subjectNotice: string): SubjectSearch => ({
   noSubjectResults: true,
   subjectNotice
 })
+
+function getRecognitionCoverageNotice(db: DatabaseSync): string | null {
+  const totalRow = db
+    .prepare(
+      "SELECT COUNT(*) AS cnt FROM file_locations WHERE category = 'photo' AND media_kind = 'photo';"
+    )
+    .get() as { cnt?: number } | undefined
+  const totalEligible = Number(totalRow?.cnt ?? 0)
+  if (totalEligible <= 0) return null
+
+  const analyzedRow = db
+    .prepare(
+      `SELECT COUNT(*) AS cnt
+       FROM identity_photo_coverage c
+       JOIN discovery_observations d ON d.file_location_id = c.file_location_id AND d.is_current = 1
+       WHERE c.discovery_observation_id = d.id
+         AND c.status IN ('analyzed', 'no_subjects');`
+    )
+    .get() as { cnt?: number } | undefined
+  const analyzedCount = Number(analyzedRow?.cnt ?? 0)
+  if (analyzedCount >= totalEligible) return null
+  if (analyzedCount === 0) {
+    return 'People & Pets recognition has not scanned your photos yet, so results may be incomplete.'
+  }
+  const remaining = totalEligible - analyzedCount
+  return `${remaining} photo${remaining === 1 ? '' : 's'} still need${remaining === 1 ? 's' : ''} People & Pets recognition, so results may be incomplete.`
+}
 
 export function resolveSubjectSearch(db: DatabaseSync, query: string): SubjectSearch | null {
   const text = query.trim().replace(/\s+/g, ' ').toLowerCase()
@@ -51,25 +107,65 @@ export function resolveSubjectSearch(db: DatabaseSync, query: string): SubjectSe
     phrase = text.replace(/^(?:show me |find )?(?:(?:photos|pictures|images) (?:of|with) )?/, '')
     if (phrase !== text) matches = find(phrase)
   }
-  if (matches.length)
-    return matches.length === 1 ? { subjectIds: [String(matches[0]!.id)] } : ambiguous()
-  const order = phrase.match(/ (?:from )?(earliest to latest|latest to earliest)$/)
-  if (order) phrase = phrase.slice(0, order.index)
-  const exclude = phrase.endsWith(' without other dogs')
-  if (exclude) phrase = phrase.slice(0, -' without other dogs'.length)
-  const puppy = phrase.endsWith(' as a puppy')
-  const range = phrase.match(
-    / (?:between |from )?([a-z]+|\d{1,3}) (months?|years?) (?:and|to) ([a-z]+|\d{1,3}) (months?|years?)(?: old)?$/
-  )
-  if (puppy) phrase = phrase.slice(0, -' as a puppy'.length)
-  else if (range) phrase = phrase.slice(0, range.index)
-  const whole = find(phrase)
-  const parts = whole.length ? [phrase] : phrase.replace(/ together$/, '').split(/ (?:and|with|&) /)
-  if (parts.length > 6) return null
-  const rows = whole.length ? [whole] : parts.map(find)
-  if (rows.some((r) => !r.length)) return null
-  if (rows.some((r) => r.length > 1)) return ambiguous()
-  const subjectIds = [...new Set(rows.map((r) => String(r[0]!.id)))]
+
+  let subjectIds: string[]
+  let order: RegExpMatchArray | null = null
+  let exclude = false
+  let puppy = false
+  let range: RegExpMatchArray | null = null
+
+  if (matches.length) {
+    if (matches.length > 1) return ambiguous()
+    subjectIds = [String(matches[0]!.id)]
+  } else {
+    let matchedModifier = true
+    while (matchedModifier) {
+      matchedModifier = false
+      if (!order) {
+        const orderMatch = phrase.match(/ (?:from )?(earliest to latest|latest to earliest)$/)
+        if (orderMatch) {
+          order = orderMatch
+          phrase = phrase.slice(0, orderMatch.index)
+          matchedModifier = true
+          continue
+        }
+      }
+      if (!exclude && phrase.endsWith(' without other dogs')) {
+        exclude = true
+        phrase = phrase.slice(0, -' without other dogs'.length)
+        matchedModifier = true
+        continue
+      }
+      if (!puppy && !range && phrase.endsWith(' as a puppy')) {
+        puppy = true
+        phrase = phrase.slice(0, -' as a puppy'.length)
+        matchedModifier = true
+        continue
+      }
+      if (!puppy && !range) {
+        const rangeMatch = phrase.match(
+          / (?:between |from )?([a-z]+(?:-[a-z]+)?|\d{1,3}) (months?|years?) (?:and|to) ([a-z]+(?:-[a-z]+)?|\d{1,3}) (months?|years?)(?: old)?$/
+        )
+        if (rangeMatch) {
+          range = rangeMatch
+          phrase = phrase.slice(0, rangeMatch.index)
+          matchedModifier = true
+        }
+      }
+    }
+
+    const whole = find(phrase)
+    const parts = whole.length
+      ? [phrase]
+      : phrase.replace(/ together$/, '').split(/ (?:and|with|&) /)
+    if (parts.length > 6) return null
+    const rows = whole.length ? [whole] : parts.map(find)
+    if (rows.some((r) => !r.length)) return null
+    if (rows.some((r) => r.length > 1)) return ambiguous()
+    subjectIds = [...new Set(rows.map((r) => String(r[0]!.id)))]
+    matches = rows[0]!
+  }
+
   const result: SubjectSearch = { subjectIds }
   const notes: string[] = []
   if (order) {
@@ -85,11 +181,15 @@ export function resolveSubjectSearch(db: DatabaseSync, query: string): SubjectSe
     notes.push('Only photos with no other detected dogs are shown. Recognition can miss dogs.')
   }
   if (puppy || range) {
-    const row = rows[0]![0]!
+    const row = matches[0]!
     if (subjectIds.length !== 1)
       return blocked('Search for one person or pet at a time when filtering by age.')
     if (puppy && row.species !== 'dog') return blocked('Use a dog’s name for a puppy search.')
-    if (row.birth_precision !== 'exact' || typeof row.birth_date_iso !== 'string')
+    if (
+      row.birth_precision !== 'exact' ||
+      typeof row.birth_date_iso !== 'string' ||
+      !ISO_DATE_RE.test(row.birth_date_iso)
+    )
       return blocked('Add an exact birthday in People & Pets to search by age.')
     const from = range ? months(range[1]!, range[2]!) : 0
     const until = range ? months(range[3]!, range[4]!) : 12
@@ -105,6 +205,8 @@ export function resolveSubjectSearch(db: DatabaseSync, query: string): SubjectSe
         : 'Only photos with an exact date are shown, up to but excluding the older age.'
     )
   }
-  if (notes.length) result.subjectNotice = notes.join(' ')
+  const coverageNotice = getRecognitionCoverageNotice(db)
+  if (coverageNotice) notes.push(coverageNotice)
+  if (notes.length) result.subjectNotice = notes.join(' ').slice(0, 500)
   return result
 }

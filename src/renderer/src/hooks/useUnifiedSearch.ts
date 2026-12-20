@@ -594,6 +594,15 @@ export function useUnifiedSearch({
                   ) {
                     return
                   }
+                  if (res.matchedSubjects) {
+                    void window.api
+                      ?.cancelUnifiedSearch?.({
+                        ownerSurface: 'unified',
+                        ownerGen,
+                        modality: 'photos'
+                      })
+                      ?.catch(() => {})
+                  }
                   setPhotosState((prev) => {
                     const nextNameItems =
                       nameOffset === 0 ? res.items : [...prev.nameItems, ...res.items]
@@ -1495,7 +1504,7 @@ export function useUnifiedSearch({
       pageGen,
       filters: photoFiltersRef.current,
       reset: false,
-      fetchSemantic: shouldRetrySem || !shouldRetryName,
+      fetchSemantic: !cur.matchedSubjects && (shouldRetrySem || !shouldRetryName),
       fetchName: shouldRetryName,
       semanticOffset: cur.semanticItems.length,
       nameOffset: cur.nameItems.length
