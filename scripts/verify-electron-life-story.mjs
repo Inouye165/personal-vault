@@ -95,7 +95,9 @@ function createCdpClient(wsUrl) {
         returnByValue: true
       })
       if (r.exceptionDetails) {
-        throw new Error(`Eval error: ${r.exceptionDetails.text || JSON.stringify(r.exceptionDetails)}`)
+        throw new Error(
+          `Eval error: ${r.exceptionDetails.text || JSON.stringify(r.exceptionDetails)}`
+        )
       }
       return r.result?.value
     },
@@ -132,7 +134,10 @@ async function launchApp(userDataDir, port) {
   const cdp = createCdpClient(page.webSocketDebuggerUrl)
   await cdp.ready
   await cdp.send('Runtime.enable')
-  await cdp.waitFor('Boolean(window.api && document.body && document.body.innerText.trim().length > 0)', 'app shell ready')
+  await cdp.waitFor(
+    'Boolean(window.api && document.body && document.body.innerText.trim().length > 0)',
+    'app shell ready'
+  )
   return { child, cdp }
 }
 
@@ -256,38 +261,80 @@ async function main() {
 
     port = await freePort()
     ;({ child, cdp } = await launchApp(userDataDir, port))
-    await cdp.waitFor('Boolean(document.querySelector("[data-testid=\\"nav-people\\"]"))', 'nav-people visible')
+    await cdp.waitFor(
+      'Boolean(document.querySelector("[data-testid=\\"nav-people\\"]"))',
+      'nav-people visible'
+    )
     await cdp.eval('document.querySelector("[data-testid=\\"nav-people\\"]").click()')
-    await cdp.waitFor('Boolean(document.querySelector("[data-testid=\\"people-card-id-dobby\\"]"))', 'Dobby card visible')
-    await cdp.eval('document.querySelector("[data-testid=\\"people-card-id-dobby\\"] .people-card-btn").click()')
-    await cdp.waitFor('Boolean(document.querySelector("[data-testid=\\"people-life-story-toggle-btn\\"]"))', 'Life Story toggle visible')
-    await cdp.eval('document.querySelector("[data-testid=\\"people-life-story-toggle-btn\\"]").click()')
+    await cdp.waitFor(
+      'Boolean(document.querySelector("[data-testid=\\"people-card-id-dobby\\"]"))',
+      'Dobby card visible'
+    )
+    await cdp.eval(
+      'document.querySelector("[data-testid=\\"people-card-id-dobby\\"] .people-card-btn").click()'
+    )
+    await cdp.waitFor(
+      'Boolean(document.querySelector("[data-testid=\\"people-life-story-toggle-btn\\"]"))',
+      'Life Story toggle visible'
+    )
+    await cdp.eval(
+      'document.querySelector("[data-testid=\\"people-life-story-toggle-btn\\"]").click()'
+    )
 
     // Timeline view
-    await cdp.waitFor('Boolean(document.querySelector("[data-testid=\\"life-story-timeline-view\\"]"))', 'Timeline view loaded')
-    const timelineText = await cdp.eval('document.querySelector("[data-testid=\\"life-story-panel\\"]").innerText')
-    if (!timelineText.includes('3 months old') || !timelineText.includes('Puppy') || !timelineText.includes('2 years old')) {
+    await cdp.waitFor(
+      'Boolean(document.querySelector("[data-testid=\\"life-story-timeline-view\\"]"))',
+      'Timeline view loaded'
+    )
+    const timelineText = await cdp.eval(
+      'document.querySelector("[data-testid=\\"life-story-panel\\"]").innerText'
+    )
+    if (
+      !timelineText.includes('3 months old') ||
+      !timelineText.includes('Puppy') ||
+      !timelineText.includes('2 years old')
+    ) {
       throw new Error(`Expected age/life-stage labels missing in timeline:\n${timelineText}`)
     }
-    const hasUnknown = await cdp.eval('Boolean(document.querySelector("[data-testid=\\"life-story-unknown-section\\"]"))')
+    const hasUnknown = await cdp.eval(
+      'Boolean(document.querySelector("[data-testid=\\"life-story-unknown-section\\"]"))'
+    )
     if (!hasUnknown) throw new Error('Expected separate Date unknown section')
     pass('Timeline renders age/life-stage badges and separates Date unknown photos')
 
     // Watch Them Grow milestones
-    await cdp.eval('document.querySelector("[data-testid=\\"life-story-tab-milestones\\"]").click()')
-    await cdp.waitFor('Boolean(document.querySelector("[data-testid=\\"life-story-milestones-view\\"]")) && document.querySelectorAll("[data-testid^=\\"milestone-card-\\"]").length >= 2', 'Milestones loaded')
+    await cdp.eval(
+      'document.querySelector("[data-testid=\\"life-story-tab-milestones\\"]").click()'
+    )
+    await cdp.waitFor(
+      'Boolean(document.querySelector("[data-testid=\\"life-story-milestones-view\\"]")) && document.querySelectorAll("[data-testid^=\\"milestone-card-\\"]").length >= 2',
+      'Milestones loaded'
+    )
     pass('Watch Them Grow milestones render deterministic picks')
 
     // Then & Now
     await cdp.eval('document.querySelector("[data-testid=\\"life-story-tab-then-now\\"]").click()')
-    await cdp.waitFor('Boolean(document.querySelector("[data-testid=\\"then-now-view\\"]")) && Boolean(document.querySelector("[data-testid=\\"then-now-span\\"]"))', 'Then & Now loaded')
+    await cdp.waitFor(
+      'Boolean(document.querySelector("[data-testid=\\"then-now-view\\"]")) && Boolean(document.querySelector("[data-testid=\\"then-now-span\\"]"))',
+      'Then & Now loaded'
+    )
     pass('Then & Now comparison renders earliest/latest with elapsed span')
 
     // Slideshow open + Escape close
-    await cdp.eval('document.querySelector("[data-testid=\\"life-story-play-slideshow-btn\\"]").click()')
-    await cdp.waitFor('Boolean(document.querySelector("[data-testid=\\"life-story-slideshow-modal\\"]"))', 'Slideshow opened')
-    await cdp.eval('document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))')
-    await cdp.waitFor('!document.querySelector("[data-testid=\\"life-story-slideshow-modal\\"]")', 'Slideshow closed on Escape')
+    await cdp.eval(
+      'document.querySelector("[data-testid=\\"life-story-play-slideshow-btn\\"]").click()'
+    )
+    await cdp.waitFor(
+      'Boolean(document.querySelector("[data-testid=\\"life-story-slideshow-modal\\"]"))',
+      'Slideshow opened'
+    )
+    await cdp.eval(
+      'document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))'
+    )
+    await cdp.waitFor(
+      '!document.querySelector("[data-testid=\\"life-story-slideshow-modal\\"]")',
+      'Slideshow closed on Escape'
+    )
     pass('Slideshow opens and closes cleanly with Escape')
 
     if (cdp.errors.length > 0) {

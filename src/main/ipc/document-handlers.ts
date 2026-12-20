@@ -685,10 +685,11 @@ export function registerDocumentIpcHandlers({
       throw new Error(`Invalid documents:get-search-exceptions request: ${req.error}`)
     }
     const limit = req.data?.limit ?? 100
+    const offset = req.data?.offset ?? 0
     const rawResp = docSemanticCoordinator
-      ? docSemanticCoordinator.getSearchExceptions(limit)
+      ? docSemanticCoordinator.getSearchExceptions(limit, offset)
       : catalog
-        ? catalog.getDocumentSemanticRepository().getUnsearchableDocuments(undefined, limit)
+        ? catalog.getDocumentSemanticRepository().getUnsearchableDocuments(undefined, limit, offset)
         : { items: [], totalCount: 0, truncated: false }
     const res = validatePayload(DocumentSearchExceptionsResponseSchema, rawResp)
     if (!res.success) {

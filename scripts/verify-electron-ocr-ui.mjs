@@ -408,11 +408,20 @@ async function main() {
     )
     record('scan_synthetic_fixtures', true)
 
-    // Navigate to Documents tab via UI click
+    // Navigate to Settings -> Advanced -> Document Maintenance via UI clicks
     await evaluate(`
-      (() => {
-        const btn = [...document.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Documents');
-        btn?.click();
+      (async () => {
+        for (let i = 0; i < 40; i++) {
+          const openBtn = document.querySelector('[data-testid="settings-open-doc-maintenance-btn"]');
+          if (openBtn) { openBtn.click(); return; }
+          const advBtn = document.querySelector('[data-testid="settings-cat-advanced"]');
+          if (advBtn) { advBtn.click(); }
+          else {
+            const settingsBtn = document.querySelector('[data-testid="nav-settings"]');
+            if (settingsBtn) settingsBtn.click();
+          }
+          await new Promise(r => setTimeout(r, 150));
+        }
       })()
     `)
     await waitForCondition(
@@ -428,7 +437,7 @@ async function main() {
     )
     record(
       'initial_missing_model_gates_run_ocr',
-      initialBadge === 'missing' && runOcrInitiallyDisabled,
+      Boolean(initialBadge?.startsWith('missing')) && runOcrInitiallyDisabled,
       `badge=${initialBadge}, disabled=${runOcrInitiallyDisabled}`
     )
 
@@ -436,14 +445,14 @@ async function main() {
     await evaluate('document.querySelector("[data-testid=\\"ocr-model-import-btn\\"]")?.click()')
     await waitForCondition(
       evaluate,
-      'document.querySelector("[data-testid=\\"ocr-model-state-badge\\"]")?.textContent?.trim() === "ready"',
+      'Boolean(document.querySelector("[data-testid=\\"ocr-model-state-badge\\"]")?.textContent?.trim().startsWith("ready"))',
       20000
     )
     record('ui_offline_model_import_verified', true)
 
     // Run native extraction first
     await evaluate(
-      'document.querySelector("[data-testid=\\"documents-extract-scope-btn\\"]")?.click()'
+      'document.querySelector("[data-testid=\\"advanced-doc-extract-all-btn\\"]")?.click()'
     )
     await waitForCondition(
       evaluate,
@@ -455,12 +464,24 @@ async function main() {
     await evaluate('document.querySelector("[data-testid=\\"documents-ocr-scope-btn\\"]")?.click()')
     await waitForCondition(
       evaluate,
-      'document.querySelector("[data-testid=\\"documents-ocr-progress\\"]")?.textContent?.includes("completed")',
+      '(async () => { const p = await window.api.getDocumentOcrProgress(); return p?.status === "completed"; })()',
       45000
     )
     record('ui_run_ocr_completed', true)
 
-    // Open scanned_receipt.pdf details and verify separate inert OCR <pre> + provenance
+    // Switch back to Documents tab, open scanned_receipt.pdf details and verify separate inert OCR <pre> + provenance
+    await evaluate(`
+      (() => {
+        const btn = document.querySelector('[data-testid="nav-documents"]') ||
+          [...document.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Documents');
+        btn?.click();
+      })()
+    `)
+    await waitForCondition(
+      evaluate,
+      '[...document.querySelectorAll(".documents-row-btn")].some(b => b.textContent?.includes("scanned_receipt.pdf"))',
+      15000
+    )
     await evaluate(`
       (() => {
         const btn = [...document.querySelectorAll('.documents-row-btn')].find(b => b.textContent?.includes('scanned_receipt.pdf'));
@@ -614,20 +635,36 @@ async function main() {
     await waitForCondition(eval2, 'Boolean(window.api && window.api.getOcrModelStatus)')
     await waitForCondition(
       eval2,
-      '[...document.querySelectorAll("button")].some(b => b.textContent?.trim() === "Documents")',
+      'Boolean(document.querySelector("[data-testid=\\"nav-settings\\"]"))',
       15000
     )
     await eval2(`
-      (() => {
-        const btn = [...document.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Documents');
-        btn?.click();
+      (async () => {
+        for (let i = 0; i < 40; i++) {
+          const openBtn = document.querySelector('[data-testid="settings-open-doc-maintenance-btn"]');
+          if (openBtn) { openBtn.click(); return; }
+          const advBtn = document.querySelector('[data-testid="settings-cat-advanced"]');
+          if (advBtn) { advBtn.click(); }
+          else {
+            const settingsBtn = document.querySelector('[data-testid="nav-settings"]');
+            if (settingsBtn) settingsBtn.click();
+          }
+          await new Promise(r => setTimeout(r, 150));
+        }
       })()
     `)
     await waitForCondition(
       eval2,
-      'document.querySelector("[data-testid=\\"ocr-model-state-badge\\"]")?.textContent?.trim() === "ready"',
+      'Boolean(document.querySelector("[data-testid=\\"ocr-model-state-badge\\"]")?.textContent?.trim().startsWith("ready"))',
       15000
     )
+    await eval2(`
+      (() => {
+        const btn = document.querySelector('[data-testid="nav-documents"]') ||
+          [...document.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Documents');
+        btn?.click();
+      })()
+    `)
     await waitForCondition(
       eval2,
       '[...document.querySelectorAll(".documents-row-btn")].some(b => b.textContent?.includes("scanned_receipt.pdf"))',

@@ -10,7 +10,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { MigrationError, UnsupportedSchemaVersionError } from './errors'
 
-export const CURRENT_SCHEMA_VERSION = 29
+export const CURRENT_SCHEMA_VERSION = 30
 
 export interface Migration {
   readonly version: number
@@ -2325,6 +2325,37 @@ export const MIGRATIONS: readonly Migration[] = [
 
         CREATE INDEX IF NOT EXISTS idx_milestone_overrides_identity
           ON identity_milestone_overrides(identity_id, override_kind);
+      `)
+    }
+  },
+  {
+    version: 30,
+    name: 'document_visual_embeddings',
+    up: (db) => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS document_visual_embeddings (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          file_location_id INTEGER NOT NULL REFERENCES file_locations(id) ON DELETE CASCADE,
+          discovery_observation_id INTEGER NOT NULL REFERENCES discovery_observations(id) ON DELETE CASCADE,
+          content_sha256 TEXT NOT NULL CHECK (length(content_sha256) = 64),
+          content_revision TEXT NOT NULL,
+          source_kind TEXT NOT NULL CHECK (source_kind IN ('pdf_page', 'docx_image')),
+          page_number INTEGER CHECK (page_number IS NULL OR page_number >= 1),
+          image_ref TEXT NOT NULL,
+          model_id TEXT NOT NULL,
+          model_commit TEXT NOT NULL,
+          model_manifest_sha256 TEXT NOT NULL,
+          preprocessing_version TEXT NOT NULL,
+          embedding_dimensions INTEGER NOT NULL CHECK (embedding_dimensions > 0),
+          embedding_blob BLOB NOT NULL,
+          created_at_ms INTEGER NOT NULL,
+          is_current INTEGER NOT NULL DEFAULT 1 CHECK (is_current IN (0, 1))
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_doc_visual_emb_file_current
+          ON document_visual_embeddings(file_location_id, is_current);
+        CREATE INDEX IF NOT EXISTS idx_doc_visual_emb_model_current
+          ON document_visual_embeddings(model_id, model_commit, model_manifest_sha256, is_current);
       `)
     }
   }

@@ -103,7 +103,9 @@ function createCdpClient(wsUrl) {
         returnByValue: true
       })
       if (r.exceptionDetails) {
-        throw new Error(`Eval error: ${r.exceptionDetails.text || JSON.stringify(r.exceptionDetails)}`)
+        throw new Error(
+          `Eval error: ${r.exceptionDetails.text || JSON.stringify(r.exceptionDetails)}`
+        )
       }
       return r.result?.value
     },
@@ -140,7 +142,10 @@ async function launchApp(userDataDir, port) {
   const cdp = createCdpClient(page.webSocketDebuggerUrl)
   await cdp.ready
   await cdp.send('Runtime.enable')
-  await cdp.waitFor('Boolean(window.api && document.body && document.body.innerText.trim().length > 0)', 'app shell ready')
+  await cdp.waitFor(
+    'Boolean(window.api && document.body && document.body.innerText.trim().length > 0)',
+    'app shell ready'
+  )
   return { child, cdp }
 }
 
@@ -296,9 +301,15 @@ async function main() {
     // 4. Relaunch real Electron app and navigate to Photos
     port = await freePort()
     ;({ child, cdp } = await launchApp(userDataDir, port))
-    await cdp.waitFor('Boolean(document.querySelector("[data-testid=\\"nav-photos\\"]"))', 'nav-photos visible')
+    await cdp.waitFor(
+      'Boolean(document.querySelector("[data-testid=\\"nav-photos\\"]"))',
+      'nav-photos visible'
+    )
     await cdp.eval('document.querySelector("[data-testid=\\"nav-photos\\"]").click()')
-    await cdp.waitFor('Boolean(document.querySelector(".photos-search-input"))', 'photos search input ready')
+    await cdp.waitFor(
+      'Boolean(document.querySelector(".photos-search-input"))',
+      'photos search input ready'
+    )
 
     const runPhotosSearch = async (queryText) => {
       await cdp.eval(`(() => {
@@ -312,9 +323,17 @@ async function main() {
 
     // Check 1: "Dobby at the beach" graceful fallback + removable chips
     await runPhotosSearch('Dobby at the beach')
-    await cdp.waitFor('Boolean(document.querySelector("[data-testid=\\"visual-fallback-notice\\"]"))', 'visual fallback notice')
-    const chipIds = await cdp.eval(`Array.from(document.querySelectorAll('[data-testid^="filter-chip-"]')).map(el => el.getAttribute('data-testid'))`)
-    if (!chipIds.includes('filter-chip-subject-id-dobby') || !chipIds.includes('filter-chip-visual')) {
+    await cdp.waitFor(
+      'Boolean(document.querySelector("[data-testid=\\"visual-fallback-notice\\"]"))',
+      'visual fallback notice'
+    )
+    const chipIds = await cdp.eval(
+      `Array.from(document.querySelectorAll('[data-testid^="filter-chip-"]')).map(el => el.getAttribute('data-testid'))`
+    )
+    if (
+      !chipIds.includes('filter-chip-subject-id-dobby') ||
+      !chipIds.includes('filter-chip-visual')
+    ) {
       throw new Error(`Expected Dobby and visual chips, got: ${JSON.stringify(chipIds)}`)
     }
     const cardCountDobby = await cdp.eval('document.querySelectorAll(".photo-cell").length')
@@ -325,38 +344,72 @@ async function main() {
 
     // Check 2: Remove visual filter chip, keep Dobby chip
     await cdp.eval('document.querySelector(\'[aria-label="Remove visual filter"]\').click()')
-    await cdp.waitFor('!document.querySelector("[data-testid=\\"filter-chip-visual\\"]") && Boolean(document.querySelector("[data-testid=\\"filter-chip-subject-id-dobby\\"]"))', 'visual chip removed while Dobby kept')
+    await cdp.waitFor(
+      '!document.querySelector("[data-testid=\\"filter-chip-visual\\"]") && Boolean(document.querySelector("[data-testid=\\"filter-chip-subject-id-dobby\\"]"))',
+      'visual chip removed while Dobby kept'
+    )
     pass('Removing visual filter chip preserves Dobby filter chip')
 
     // Check 3: Single-name disambiguation ("Alex")
     await runPhotosSearch('Alex')
-    await cdp.waitFor('Boolean(document.querySelector("[data-testid=\\"identity-disambiguation-card\\"]"))', 'Alex disambiguation card')
-    await cdp.eval('document.querySelector("[data-testid=\\"disambiguate-identity-id-alex-1\\"]").click()')
-    await cdp.waitFor('document.querySelectorAll(".photo-cell").length === 1 && !document.querySelector("[data-testid=\\"identity-disambiguation-card\\"]")', 'Alex 1 resolved to 1 photo')
+    await cdp.waitFor(
+      'Boolean(document.querySelector("[data-testid=\\"identity-disambiguation-card\\"]"))',
+      'Alex disambiguation card'
+    )
+    await cdp.eval(
+      'document.querySelector("[data-testid=\\"disambiguate-identity-id-alex-1\\"]").click()'
+    )
+    await cdp.waitFor(
+      'document.querySelectorAll(".photo-cell").length === 1 && !document.querySelector("[data-testid=\\"identity-disambiguation-card\\"]")',
+      'Alex 1 resolved to 1 photo'
+    )
     pass('Single-name interactive disambiguation selects intended Alex')
 
     // Check 4: Multi-name disambiguation ("Alex and Sam")
     await runPhotosSearch('Alex and Sam')
-    await cdp.waitFor('document.querySelectorAll("[data-testid^=\\"disambiguation-group-\\"]").length === 2', 'two ambiguity groups')
-    await cdp.eval('document.querySelector("[data-testid=\\"disambiguate-identity-id-alex-2\\"]").click()')
+    await cdp.waitFor(
+      'document.querySelectorAll("[data-testid^=\\"disambiguation-group-\\"]").length === 2',
+      'two ambiguity groups'
+    )
+    await cdp.eval(
+      'document.querySelector("[data-testid=\\"disambiguate-identity-id-alex-2\\"]").click()'
+    )
     await sleep(200)
     // Still waiting for Sam choice
-    const stillVisible = await cdp.eval('Boolean(document.querySelector("[data-testid=\\"identity-disambiguation-card\\"]"))')
+    const stillVisible = await cdp.eval(
+      'Boolean(document.querySelector("[data-testid=\\"identity-disambiguation-card\\"]"))'
+    )
     if (!stillVisible) throw new Error('Disambiguation card closed before second name was chosen')
-    await cdp.eval('document.querySelector("[data-testid=\\"disambiguate-identity-id-sam-1\\"]").click()')
-    await cdp.waitFor('document.querySelectorAll(".photo-cell").length === 1 && !document.querySelector("[data-testid=\\"identity-disambiguation-card\\"]")', 'Alex 2 + Sam 1 resolved')
+    await cdp.eval(
+      'document.querySelector("[data-testid=\\"disambiguate-identity-id-sam-1\\"]").click()'
+    )
+    await cdp.waitFor(
+      'document.querySelectorAll(".photo-cell").length === 1 && !document.querySelector("[data-testid=\\"identity-disambiguation-card\\"]")',
+      'Alex 2 + Sam 1 resolved'
+    )
     pass('Multi-name interactive disambiguation waits for both choices and resolves accurately')
 
     // Check 5: Puppy + dog exclusion + Clear All
     await runPhotosSearch('Dobby without other dogs as a puppy')
-    await cdp.waitFor('document.querySelector("[data-testid=\\"filter-chip-age\\"]") && document.querySelector("[data-testid=\\"filter-chip-no-other-dogs\\"]") && document.querySelectorAll(".photo-cell").length === 1', 'puppy + dog exclusion chips and 1 match')
-    await cdp.eval('document.querySelector("[data-testid=\\"filter-chips-clear-all-btn\\"]").click()')
-    await cdp.waitFor('document.querySelectorAll(".photo-cell").length === 5', 'clear all restores all 5 photos')
+    await cdp.waitFor(
+      'document.querySelector("[data-testid=\\"filter-chip-age\\"]") && document.querySelector("[data-testid=\\"filter-chip-no-other-dogs\\"]") && document.querySelectorAll(".photo-cell").length === 1',
+      'puppy + dog exclusion chips and 1 match'
+    )
+    await cdp.eval(
+      'document.querySelector("[data-testid=\\"filter-chips-clear-all-btn\\"]").click()'
+    )
+    await cdp.waitFor(
+      'document.querySelectorAll(".photo-cell").length === 5',
+      'clear all restores all 5 photos'
+    )
     pass('Combined age + dog exclusion chips and Clear All restore browsing')
 
     // Check 6: Unified Search parity from Home header
     await cdp.eval('document.querySelector("[data-testid=\\"nav-home\\"]").click()')
-    await cdp.waitFor('Boolean(document.querySelector(".header-search-input") || document.querySelector("[data-testid=\\"home-search-input\\"]"))', 'home search ready')
+    await cdp.waitFor(
+      'Boolean(document.querySelector(".header-search-input") || document.querySelector("[data-testid=\\"home-search-input\\"]"))',
+      'home search ready'
+    )
     await cdp.eval(`(() => {
       const input = document.querySelector('[data-testid="home-search-input"]') || document.querySelector('.header-search-input');
       const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
@@ -364,7 +417,10 @@ async function main() {
       input.dispatchEvent(new Event('input', { bubbles: true }));
       input.form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
     })()`)
-    await cdp.waitFor('Boolean(document.querySelector("[data-testid=\\"unified-visual-fallback-notice\\"]")) && Boolean(document.querySelector("[data-testid=\\"unified-filter-chip-subject-id-dobby\\"]"))', 'unified search chips & fallback notice')
+    await cdp.waitFor(
+      'Boolean(document.querySelector("[data-testid=\\"unified-visual-fallback-notice\\"]")) && Boolean(document.querySelector("[data-testid=\\"unified-filter-chip-subject-id-dobby\\"]"))',
+      'unified search chips & fallback notice'
+    )
     pass('Unified Search renders Stage 6 filter chips and honest visual fallback')
 
     if (cdp.errors.length > 0) {

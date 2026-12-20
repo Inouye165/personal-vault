@@ -27,6 +27,8 @@ export interface EnabledTestModeConfig {
 
 export type TestModeConfig = { readonly enabled: false } | EnabledTestModeConfig
 
+declare const __PV_BUILD_IS_TEST__: boolean | undefined
+
 export interface ResolveTestModeOptions {
   readonly argv: readonly string[]
   readonly env: NodeJS.ProcessEnv
@@ -35,6 +37,7 @@ export interface ResolveTestModeOptions {
   readonly homeDir?: string
   readonly execPath?: string
   readonly appName?: string
+  readonly buildIsTest?: boolean
 }
 
 interface TestModeMarkerFile {
@@ -199,7 +202,8 @@ function readMarkerFile(resourcesPath: string | undefined): {
   if (!existsSync(markerPath)) return { present: false, marker: null }
   let parsed: unknown
   try {
-    parsed = JSON.parse(readFileSync(markerPath, 'utf8'))
+    const raw = readFileSync(markerPath, 'utf8').replace(/^\uFEFF/, '')
+    parsed = JSON.parse(raw)
   } catch (err) {
     throw new TestModeConfigurationError(
       `Invalid TEST MODE configuration at "${markerPath}": ${err instanceof Error ? err.message : String(err)}`
@@ -217,7 +221,12 @@ export function resolveTestModeConfig(options: ResolveTestModeOptions): TestMode
   const flagEnabled = hasFlag(options.argv, 'test-mode')
   const envEnabled = options.env.PV_TEST_MODE === '1'
   const markerState = readMarkerFile(options.resourcesPath)
-  const testBuildIdentity = hasTestBuildIdentity(options.execPath, options.appName)
+  const testBuildIdentity =
+    options.buildIsTest === true ||
+    (options.buildIsTest === undefined &&
+      typeof __PV_BUILD_IS_TEST__ === 'boolean' &&
+      __PV_BUILD_IS_TEST__) ||
+    hasTestBuildIdentity(options.execPath, options.appName)
 
   if (!flagEnabled && !envEnabled && !markerState.present && !testBuildIdentity) {
     return { enabled: false }
@@ -229,8 +238,18 @@ export function resolveTestModeConfig(options: ResolveTestModeOptions): TestMode
     )
   }
 
-  const cliOrEnvTestRoot =
-    getArgValue(options.argv, 'test-root') ?? options.env.PV_TEST_ROOT?.trim() ?? null
+  const cliTestRoot = getArgValue(options.argv, 'test-root')
+  const envTestRoot = options.env.PV_TEST_ROOT?.trim() || null
+  if (cliTestRoot && envTestRoot) {
+    const canonicalCliRoot = resolveCanonicalExistingDirectory(cliTestRoot, 'CLI testRoot')
+    const canonicalEnvRoot = resolveCanonicalExistingDirectory(envTestRoot, 'env PV_TEST_ROOT')
+    if (normalizeForCompare(canonicalCliRoot) !== normalizeForCompare(canonicalEnvRoot)) {
+      throw new TestModeConfigurationError(
+        `Conflicting TEST MODE folders specified via CLI and environment ("${canonicalCliRoot}" vs "${canonicalEnvRoot}"). Refusing startup.`
+      )
+    }
+  }
+  const cliOrEnvTestRoot = cliTestRoot ?? envTestRoot ?? null
   const markerTestRoot =
     typeof markerState.marker?.testRoot === 'string' &&
     markerState.marker.testRoot.trim().length > 0

@@ -142,9 +142,7 @@ export function IdentityDisambiguationCard({
                         )}
                       </span>
                       <span className="identity-disambiguation-meta">
-                        <strong className="identity-disambiguation-name">
-                          {cand.displayName}
-                        </strong>
+                        <strong className="identity-disambiguation-name">{cand.displayName}</strong>
                         {cand.distinguishingHint && (
                           <span className="identity-disambiguation-hint">
                             {cand.distinguishingHint}

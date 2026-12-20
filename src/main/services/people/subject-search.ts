@@ -121,7 +121,8 @@ const NUMBER_WORDS: Readonly<Record<string, number>> = {
   'twenty-four': 24
 }
 
-const NUM_PATTERN = '(?:twenty-[a-z]+|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|\\d{1,3})'
+const NUM_PATTERN =
+  '(?:twenty-[a-z]+|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|\\d{1,3})'
 
 function parseNumberToken(value: string): number {
   const v = value.toLowerCase()
@@ -516,8 +517,7 @@ function findMatchingIdentities(
   for (const entry of entries) {
     for (const term of entry.terms) {
       const isMatch =
-        term.normalized === norm ||
-        (term.via === 'relationship' && term.normalized === strippedMy)
+        term.normalized === norm || (term.via === 'relationship' && term.normalized === strippedMy)
       if (!isMatch) continue
       const existing = matchedById.get(entry.row.id)
       if (!existing || priority(term.via) < priority(existing.matchedVia)) {
@@ -554,7 +554,10 @@ function cleanupResidual(text: string): string {
   while (cleaned !== prev) {
     prev = cleaned
     cleaned = cleaned
-      .replace(/^(?:(?:and|with|&|,|together|of|for|from|when|was|were|is|are|had|photos?|pictures?|pics?|images?)\b\s*)+/i, '')
+      .replace(
+        /^(?:(?:and|with|&|,|together|of|for|from|when|was|were|is|are|had|photos?|pictures?|pics?|images?)\b\s*)+/i,
+        ''
+      )
       .replace(/\s*\b(?:and|with|&|,|together|when|was|were|is|are)$/i, '')
       .replace(/^[,.\-–—:;?!]+|[,.\-–—:;?!]+$/g, '')
       .replace(/\s+/g, ' ')
@@ -668,7 +671,10 @@ function extractAgeSpec(text: string): {
     const unit = beforeTurned[3] ?? 'years'
     const untilM = monthsFromToken(beforeTurned[2], unit)
     return {
-      text: working.replace(beforeTurned[0], ` ${beforeTurned[1] ?? ''} `).replace(/\s+/g, ' ').trim(),
+      text: working
+        .replace(beforeTurned[0], ` ${beforeTurned[1] ?? ''} `)
+        .replace(/\s+/g, ' ')
+        .trim(),
       ageSpec: {
         kind: 'before_age',
         fromMonths: 0,
@@ -688,7 +694,10 @@ function extractAgeSpec(text: string): {
     const unit = afterTurned[3] ?? 'years'
     const fromM = monthsFromToken(afterTurned[2], unit)
     return {
-      text: working.replace(afterTurned[0], ` ${afterTurned[1] ?? ''} `).replace(/\s+/g, ' ').trim(),
+      text: working
+        .replace(afterTurned[0], ` ${afterTurned[1] ?? ''} `)
+        .replace(/\s+/g, ' ')
+        .trim(),
       ageSpec: {
         kind: 'after_age',
         fromMonths: fromM,
@@ -758,14 +767,17 @@ function extractAgeSpec(text: string): {
           kind: 'exact_age',
           fromMonths: fromM,
           untilMonths: untilM,
-          rawLabel: isYears ? `${n} year${n === 1 ? '' : 's'} old` : `${n} month${n === 1 ? '' : 's'} old`
+          rawLabel: isYears
+            ? `${n} year${n === 1 ? '' : 's'} old`
+            : `${n} month${n === 1 ? '' : 's'} old`
         }
       }
     }
   }
 
   // 7. "<name>'s first year" / "in his/her/their first year"
-  const firstYearRe = /(?:'s\s+(?:first|1st)\s+year\b|\b(?:in|during)\s+(?:his|her|their|its|the)\s+(?:first|1st)\s+year\b|\bfirst\s+year\b)/i
+  const firstYearRe =
+    /(?:'s\s+(?:first|1st)\s+year\b|\b(?:in|during)\s+(?:his|her|their|its|the)\s+(?:first|1st)\s+year\b|\bfirst\s+year\b)/i
   const firstYearMatch = firstYearRe.exec(working)
   if (firstYearMatch) {
     return {
@@ -942,13 +954,14 @@ function findIdentitySpans(
     (a, b) => b.normPhrase.length - a.normPhrase.length
   )
 
-  const normText = text
-    .normalize('NFKC')
-    .replace(/[\u2018\u2019\u201B\u2032]/g, "'")
+  const normText = text.normalize('NFKC').replace(/[\u2018\u2019\u201B\u2032]/g, "'")
 
   for (const cand of sortedCandidates) {
     // Allow optional trailing possessive "'s" ONLY for age/photo phrases handled separately
-    const pattern = new RegExp(`(?<![A-Za-z0-9'])${escapeRegex(cand.normPhrase)}(?:'s)?(?![A-Za-z0-9'])`, 'gi')
+    const pattern = new RegExp(
+      `(?<![A-Za-z0-9'])${escapeRegex(cand.normPhrase)}(?:'s)?(?![A-Za-z0-9'])`,
+      'gi'
+    )
     let match: RegExpExecArray | null
     while ((match = pattern.exec(normText)) !== null) {
       let start = match.index
@@ -1180,7 +1193,10 @@ export function extractSubjectQueryParts(
 
   spans.forEach((span, idx) => {
     const mentionId = `m${idx}`
-    const cleanTerm = span.raw.replace(/^without\s+/i, '').replace(/'s$/i, '').trim()
+    const cleanTerm = span.raw
+      .replace(/^without\s+/i, '')
+      .replace(/'s$/i, '')
+      .trim()
     if (span.matches.length === 1) {
       const m = span.matches[0]!
       const filter = toSubjectFilter(m.entry.row, cleanTerm, m.matchedVia, span.role)
@@ -1225,7 +1241,8 @@ export function extractSubjectQueryParts(
   const together = hasTogetherKeyword && subjects.length >= 2
   const excludeOtherDogs = exclRes.excludeOtherDogs
   const excludeOtherSubjects =
-    exclRes.excludeOtherSubjects || (soloFromOnly && subjects.length > 0 && excludedSubjects.length === 0)
+    exclRes.excludeOtherSubjects ||
+    (soloFromOnly && subjects.length > 0 && excludedSubjects.length === 0)
 
   const needsHumanCoverage = resolvedRows.some((r) => r.kind === 'person')
   const needsPetCoverage =
@@ -1371,7 +1388,9 @@ export function extractSubjectQueryParts(
   if (excludeOtherDogs) {
     notes.push('Only photos with no other detected dogs are shown. Recognition can miss dogs.')
   } else if (excludeOtherSubjects) {
-    notes.push('Only photos with no other detected people or pets are shown. Recognition can miss someone.')
+    notes.push(
+      'Only photos with no other detected people or pets are shown. Recognition can miss someone.'
+    )
   }
 
   if (subjects.length === 0 && excludedSubjects.length > 0) {

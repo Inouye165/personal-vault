@@ -1702,9 +1702,11 @@ export class DocumentSemanticRepository {
 
   public getUnsearchableDocuments(
     compat: DocSemanticCompatibilitySpec = DEFAULT_DOC_SEMANTIC_COMPATIBILITY_SPEC,
-    limit = 100
+    limit = 100,
+    offset = 0
   ): DocumentSearchExceptionsResponseDto {
     const boundedLimit = Math.max(1, Math.min(200, Math.floor(limit)))
+    const boundedOffset = Math.max(0, Math.min(100_000, Math.floor(offset)))
     const nativeRecipe = compat.nativeRecipeVersion ?? DOCUMENT_EXTRACTION_RECIPE_VERSION
     const ocrSpec = {
       recipeVersion: compat.ocrRecipeVersion ?? DOCUMENT_OCR_RECIPE_VERSION,
@@ -1926,7 +1928,7 @@ export class DocumentSemanticRepository {
       }
 
       totalCount += 1
-      if (items.length >= boundedLimit) {
+      if (totalCount <= boundedOffset || items.length >= boundedLimit) {
         continue
       }
 
@@ -2068,7 +2070,7 @@ export class DocumentSemanticRepository {
     return {
       items,
       totalCount,
-      truncated: totalCount > items.length
+      truncated: totalCount > boundedOffset + items.length
     }
   }
 

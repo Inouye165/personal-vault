@@ -144,26 +144,31 @@ async function deriveKek(
   onInvalid: (msg: string) => never
 ): Promise<Buffer> {
   validateScryptKdfParams(kdfParams, onInvalid)
-  return new Promise<Buffer>((resolve, reject) => {
-    scrypt(
-      Buffer.from(recoverySecret, 'utf8'),
-      salt,
-      kdfParams.keyLenBytes,
-      {
-        N: kdfParams.N,
-        r: kdfParams.r,
-        p: kdfParams.p,
-        maxmem: SCRYPT_MAXMEM_BYTES
-      },
-      (err, derivedKey) => {
-        if (err) {
-          reject(err)
-          return
+  const secretBuf = Buffer.from(recoverySecret, 'utf8')
+  try {
+    return await new Promise<Buffer>((resolve, reject) => {
+      scrypt(
+        secretBuf,
+        salt,
+        kdfParams.keyLenBytes,
+        {
+          N: kdfParams.N,
+          r: kdfParams.r,
+          p: kdfParams.p,
+          maxmem: SCRYPT_MAXMEM_BYTES
+        },
+        (err, derivedKey) => {
+          if (err) {
+            reject(err)
+            return
+          }
+          resolve(derivedKey)
         }
-        resolve(derivedKey)
-      }
-    )
-  })
+      )
+    })
+  } finally {
+    secretBuf.fill(0)
+  }
 }
 
 export class PlaintextObjectCodec implements BackupObjectCodec {

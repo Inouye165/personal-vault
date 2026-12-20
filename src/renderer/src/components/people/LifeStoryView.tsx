@@ -96,7 +96,13 @@ export function LifeStoryView({
   )
 
   useEffect(() => {
-    if (typeof window.api?.getIdentityLifeStory !== 'function') return
+    if (typeof window.api?.getIdentityLifeStory !== 'function') {
+      queueMicrotask(() => {
+        setError('Life Story is unavailable right now.')
+        setLoading(false)
+      })
+      return
+    }
     let cancelled = false
     const seq = ++reqSeqRef.current
     void window.api
@@ -132,10 +138,14 @@ export function LifeStoryView({
       slideshowRepeat?: boolean
       slideshowShowCaptions?: boolean
     }) => {
-      void window.api?.updateLifeStoryPreferences?.({
-        identityId,
-        ...patch
-      })
+      void window.api
+        ?.updateLifeStoryPreferences?.({
+          identityId,
+          ...patch
+        })
+        ?.catch(() => {
+          // Non-blocking preference save failure
+        })
     },
     [identityId]
   )
@@ -157,14 +167,18 @@ export function LifeStoryView({
     fileLocationId?: number
   ) => {
     if (!window.api?.setMilestoneOverride) return
-    await window.api.setMilestoneOverride({
-      identityId,
-      action,
-      ...(slotKey ? { slotKey } : {}),
-      ...(fileLocationId ? { fileLocationId } : {})
-    })
-    setReplacingSlotKey(null)
-    await loadStory({ grouping, dateFrom: dateFrom || null, dateTo: dateTo || null })
+    try {
+      await window.api.setMilestoneOverride({
+        identityId,
+        action,
+        ...(slotKey ? { slotKey } : {}),
+        ...(fileLocationId ? { fileLocationId } : {})
+      })
+      setReplacingSlotKey(null)
+      await loadStory({ grouping, dateFrom: dateFrom || null, dateTo: dateTo || null })
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not update milestone selection.')
+    }
   }
 
   if (loading && !story) {
@@ -191,7 +205,11 @@ export function LifeStoryView({
   const milestonePhotos = story.milestones.map((m) => m.selected)
 
   return (
-    <section className="life-story-panel" data-testid="life-story-panel" aria-label={`${displayName} Life Story`}>
+    <section
+      className="life-story-panel"
+      data-testid="life-story-panel"
+      aria-label={`${displayName} Life Story`}
+    >
       <div className="life-story-toolbar">
         <div className="life-story-tabs" role="tablist" aria-label="Life Story views">
           <button
@@ -308,6 +326,21 @@ export function LifeStoryView({
             >
               Apply range
             </button>
+            {(dateFrom || dateTo) && (
+              <button
+                type="button"
+                className="btn btn-secondary btn-xs"
+                data-testid="milestones-clear-range-btn"
+                onClick={() => {
+                  setDateFrom('')
+                  setDateTo('')
+                  savePrefs({ dateFrom: null, dateTo: null })
+                  void loadStory({ grouping, dateFrom: null, dateTo: null })
+                }}
+              >
+                Clear range
+              </button>
+            )}
             {(story.milestones.some((m) => m.isManualOverride) ||
               story.excludedMilestoneFileIds.length > 0) && (
               <button
@@ -361,9 +394,7 @@ export function LifeStoryView({
                             type="button"
                             className="btn-link"
                             data-testid={`milestone-replace-btn-${slot.slotKey}`}
-                            onClick={() =>
-                              setReplacingSlotKey(isReplacing ? null : slot.slotKey)
-                            }
+                            onClick={() => setReplacingSlotKey(isReplacing ? null : slot.slotKey)}
                           >
                             {isReplacing ? 'Cancel' : 'Replace'}
                           </button>
@@ -447,7 +478,11 @@ export function LifeStoryView({
             </p>
           ) : (
             story.groups.map((group) => (
-              <div key={group.key} className="life-story-group" data-testid={`life-story-group-${group.key}`}>
+              <div
+                key={group.key}
+                className="life-story-group"
+                data-testid={`life-story-group-${group.key}`}
+              >
                 <h4 className="life-story-group-heading">
                   {group.label} <span className="sub-text">({group.photos.length})</span>
                 </h4>

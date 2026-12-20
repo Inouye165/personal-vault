@@ -2204,6 +2204,7 @@ export class BackupCoordinator {
         snapshotId: initialJob.snapshotId,
         recordedStagingDir: initialJob.stagingDir
       })
+      this.secretCache.delete(dest.id)
       const failed = repo.updateJobState(initialJob.id, {
         status: 'failed',
         errorCode: classifiedCode,
@@ -2237,6 +2238,7 @@ export class BackupCoordinator {
       completedAtMs: Date.now(),
       lastVerifiedFingerprint: completedFingerprint
     })
+    this.secretCache.delete(dest.id)
     this.emitProgress(completed)
     return completed
   }
@@ -2287,6 +2289,7 @@ export class BackupCoordinator {
         snapshotId: job.snapshotId,
         recordedStagingDir: job.stagingDir
       })
+      this.secretCache.delete(job.destinationId)
       this.emitProgress(cancelled)
       return true
     }

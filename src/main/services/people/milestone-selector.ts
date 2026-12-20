@@ -7,7 +7,10 @@
  */
 
 import { computeHammingDistance } from '../similarity/fingerprint'
-import type { LifeStoryPhotoDto, MilestoneSlotDto } from '../../../shared/validation/people-ipc-schemas'
+import type {
+  LifeStoryPhotoDto,
+  MilestoneSlotDto
+} from '../../../shared/validation/people-ipc-schemas'
 
 export interface MilestoneCandidate {
   readonly photo: LifeStoryPhotoDto
@@ -68,7 +71,9 @@ function getSlotForCandidate(
   if (useMonthly) {
     return {
       key: `m-${year}-${monthNum}`,
-      label: c.photo.ageLabel ? `${MONTH_NAMES[monthIdx]} ${year} (${c.photo.ageLabel})` : `${MONTH_NAMES[monthIdx]} ${year}`,
+      label: c.photo.ageLabel
+        ? `${MONTH_NAMES[monthIdx]} ${year} (${c.photo.ageLabel})`
+        : `${MONTH_NAMES[monthIdx]} ${year}`,
       sortKey: `${year}-${monthNum}`
     }
   }
@@ -126,7 +131,8 @@ export function scoreMilestoneCandidate(c: MilestoneCandidate): {
   const bboxArea = Math.max(0, p.bbox.w * p.bbox.h)
   if (bboxArea > 0) {
     // Sweet spot: clear prominent subject without filling 100% of frame edge-to-edge
-    const sizeScore = bboxArea >= 0.04 && bboxArea <= 0.65 ? 1 : bboxArea < 0.04 ? bboxArea / 0.04 : 0.75
+    const sizeScore =
+      bboxArea >= 0.04 && bboxArea <= 0.65 ? 1 : bboxArea < 0.04 ? bboxArea / 0.04 : 0.75
     score += 0.1 * sizeScore
   }
   if (p.displayWidthPx && p.displayHeightPx) {

@@ -521,7 +521,7 @@ describe('BackupRestorePanel — Redesigned everyday view', () => {
 
     // Switch to custom folder and edit path without clicking Load backups
     fireEvent.click(screen.getByRole('button', { name: /Choose another backup folder/i }))
-    fireEvent.change(screen.getByLabelText(/Backup Repository Folder/i), {
+    fireEvent.change(screen.getByLabelText(/Backup Folder/i), {
       target: { value: 'E:\\OtherBackup' }
     })
 

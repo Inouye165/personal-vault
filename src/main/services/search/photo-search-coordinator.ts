@@ -5,10 +5,7 @@ import { METADATA_PARSER_RECIPE_VERSION } from '../metadata/types'
 import type { PhotoMetadataCoordinator } from '../metadata/coordinator'
 import type { SemanticModelManager } from '../semantic/model-manager'
 import type { UnifiedSearchCoordinator } from '../unified-search/unified-search-coordinator'
-import {
-  extractSubjectQueryParts,
-  getRecognitionCoverageNotice
-} from '../people/subject-search'
+import { extractSubjectQueryParts, getRecognitionCoverageNotice } from '../people/subject-search'
 import type {
   InterpretedSearchFilters,
   MetadataAwarePhotoSearchRequest,
@@ -127,7 +124,9 @@ export class PhotoSearchCoordinator {
           )
         }
         if (ov.excludeOtherDogs) {
-          notes.push('Only photos with no other detected dogs are shown. Recognition can miss dogs.')
+          notes.push(
+            'Only photos with no other detected dogs are shown. Recognition can miss dogs.'
+          )
         } else if (ov.excludeOtherSubjects) {
           notes.push(
             'Only photos with no other detected people or pets are shown. Recognition can miss someone.'
@@ -136,7 +135,9 @@ export class PhotoSearchCoordinator {
         const coverage = getRecognitionCoverageNotice(peopleDb, {
           needsHuman: Boolean(subjects?.some((s) => s.kind === 'person')),
           needsPet: Boolean(
-            ov.excludeOtherDogs || ov.excludeOtherSubjects || subjects?.some((s) => s.kind === 'pet')
+            ov.excludeOtherDogs ||
+            ov.excludeOtherSubjects ||
+            subjects?.some((s) => s.kind === 'pet')
           )
         })
         if (coverage) notes.push(coverage)
@@ -469,7 +470,11 @@ export class PhotoSearchCoordinator {
     })
 
     // Graceful fallback if none of the subject-filtered candidates have visual embeddings yet
-    if (hasSubjectConstraints && semanticResponse.eligibleCount === 0 && filteredCandidateCount > 0) {
+    if (
+      hasSubjectConstraints &&
+      semanticResponse.eligibleCount === 0 &&
+      filteredCandidateCount > 0
+    ) {
       return runMetadataPage({
         reason: 'not_indexed',
         unevaluatedTerms,
