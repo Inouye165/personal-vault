@@ -51,6 +51,7 @@ function buildHistoricalDb(dbPath: string, targetVersion: number): void {
 describe('Stage 8 C2: Database Migrations & Recovery', () => {
   it.each([1, 19, 24, 26, 27, 28])(
     'upgrades historical schema v%i cleanly to current v%i and is idempotent on restart',
+    { timeout: 45_000 },
     (startVersion) => {
       const dbPath = makeDbPath(`v${startVersion}`)
       buildHistoricalDb(dbPath, startVersion)

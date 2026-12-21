@@ -4,14 +4,22 @@ import type {
   VideoVisualCoverageDto
 } from '../../../shared/validation/video-doc-visual-schemas'
 
+export interface VideoSearchStatus {
+  readonly count: number
+  readonly searching: boolean
+  readonly error: string | null
+}
+
 export interface VideoSearchSectionProps {
   readonly query: string
-  readonly onPlayVideoAt?: (fileLocationId: number, timestampMs: number | null) => void
+  readonly onPlayVideoAt: (match: VideoSearchMatchDto) => void
+  readonly onStatusChange?: (status: VideoSearchStatus) => void
 }
 
 export function VideoSearchSection({
   query,
-  onPlayVideoAt
+  onPlayVideoAt,
+  onStatusChange
 }: VideoSearchSectionProps): React.JSX.Element | null {
   const [coverage, setCoverage] = useState<VideoVisualCoverageDto | null>(null)
   const [matches, setMatches] = useState<VideoSearchMatchDto[]>([])
@@ -21,6 +29,11 @@ export function VideoSearchSection({
   const [error, setError] = useState<string | null>(null)
   const requestSeqRef = useRef(0)
   const cancelRef = useRef(false)
+  const onStatusRef = useRef(onStatusChange)
+
+  useEffect(() => {
+    onStatusRef.current = onStatusChange
+  }, [onStatusChange])
 
   const hasApi =
     typeof (window.api as { getVideoVisualCoverage?: unknown } | undefined)
@@ -52,8 +65,12 @@ export function VideoSearchSection({
   const trimmedQuery = query.trim()
 
   useEffect(() => {
-    if (!hasApi || !trimmedQuery) return
+    if (!hasApi || !trimmedQuery) {
+      onStatusRef.current?.({ count: 0, searching: false, error: null })
+      return
+    }
     const seq = ++requestSeqRef.current
+    onStatusRef.current?.({ count: 0, searching: true, error: null })
     const timer = setTimeout(() => {
       setLoading(true)
       setError(null)
@@ -63,11 +80,14 @@ export function VideoSearchSection({
           if (requestSeqRef.current !== seq) return
           setModelReady(res.modelReady)
           setMatches(res.matches)
+          onStatusRef.current?.({ count: res.matches.length, searching: false, error: null })
         })
         .catch(() => {
           if (requestSeqRef.current !== seq) return
           setMatches([])
-          setError('Could not search videos right now.')
+          const msg = 'Could not search videos right now.'
+          setError(msg)
+          onStatusRef.current?.({ count: 0, searching: false, error: msg })
         })
         .finally(() => {
           if (requestSeqRef.current === seq) setLoading(false)
@@ -99,15 +119,22 @@ export function VideoSearchSection({
   }, [])
 
   if (!hasApi) return null
-  if (!trimmedQuery && (!coverage || coverage.pendingVideos === 0) && !error) return null
-  if (coverage && coverage.totalVideos === 0 && !error) return null
-
   const visibleMatches = trimmedQuery ? matches : []
+  if (
+    visibleMatches.length === 0 &&
+    !loading &&
+    !error &&
+    (!coverage || coverage.pendingVideos === 0)
+  ) {
+    return null
+  }
+  if (coverage && coverage.totalVideos === 0 && visibleMatches.length === 0 && !error) return null
 
   return (
     <section
+      id="unified-videos-section"
       aria-label="Matching video scenes"
-      data-testid="video-search-section"
+      data-testid="unified-videos-section"
       style={{
         margin: '8px 0 12px',
         padding: 12,
@@ -125,7 +152,9 @@ export function VideoSearchSection({
           flexWrap: 'wrap'
         }}
       >
-        <strong style={{ fontSize: 13 }}>Videos</strong>
+        <strong style={{ fontSize: 13 }}>
+          Videos{visibleMatches.length > 0 ? ` (${visibleMatches.length})` : ''}
+        </strong>
         {indexing ? (
           <button
             type="button"
@@ -157,6 +186,7 @@ export function VideoSearchSection({
         <p
           role="alert"
           style={{ margin: '6px 0 0', fontSize: 13, color: 'var(--color-danger, #f87171)' }}
+          data-testid="video-search-error"
         >
           {error}
         </p>
@@ -177,7 +207,7 @@ export function VideoSearchSection({
                 type="button"
                 className="btn btn-ghost btn-sm"
                 style={{ width: '100%', justifyContent: 'space-between', textAlign: 'left' }}
-                onClick={() => onPlayVideoAt?.(m.fileLocationId, m.bestTimestampMs)}
+                onClick={() => onPlayVideoAt(m)}
                 data-testid={`video-search-match-${m.fileLocationId}`}
               >
                 <span>{m.originalFilename}</span>

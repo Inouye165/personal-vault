@@ -6,14 +6,22 @@ import type {
 
 const BATCH_SIZE = 10
 
+export interface DocVisualSearchStatus {
+  readonly count: number
+  readonly searching: boolean
+  readonly error: string | null
+}
+
 export interface DocVisualSearchSectionProps {
   readonly query: string
   readonly onSelectDocument?: (fileLocationId: number) => void
+  readonly onStatusChange?: (status: DocVisualSearchStatus) => void
 }
 
 export function DocVisualSearchSection({
   query,
-  onSelectDocument
+  onSelectDocument,
+  onStatusChange
 }: DocVisualSearchSectionProps): React.JSX.Element | null {
   const [coverage, setCoverage] = useState<DocVisualCoverageDto | null>(null)
   const [matches, setMatches] = useState<DocVisualSearchMatchDto[]>([])
@@ -27,6 +35,11 @@ export function DocVisualSearchSection({
   const cancelIndexRef = useRef(false)
   const trimmedQuery = query.trim()
   const latestQueryRef = useRef(trimmedQuery)
+  const onStatusRef = useRef(onStatusChange)
+
+  useEffect(() => {
+    onStatusRef.current = onStatusChange
+  }, [onStatusChange])
 
   useEffect(() => {
     latestQueryRef.current = trimmedQuery
@@ -63,8 +76,12 @@ export function DocVisualSearchSection({
   }, [hasApi])
 
   useEffect(() => {
-    if (!hasApi || !trimmedQuery) return
+    if (!hasApi || !trimmedQuery) {
+      onStatusRef.current?.({ count: 0, searching: false, error: null })
+      return
+    }
     const seq = ++requestSeqRef.current
+    onStatusRef.current?.({ count: 0, searching: true, error: null })
     const timer = setTimeout(() => {
       setLoading(true)
       setError(null)
@@ -75,11 +92,14 @@ export function DocVisualSearchSection({
           setModelReady(res.modelReady)
           setCoverage(res.coverage)
           setMatches(res.matches)
+          onStatusRef.current?.({ count: res.matches.length, searching: false, error: null })
         })
         .catch(() => {
           if (requestSeqRef.current !== seq) return
           setMatches([])
-          setError('Could not search pictures inside documents right now. Please try again.')
+          const msg = 'Could not search pictures inside documents right now. Please try again.'
+          setError(msg)
+          onStatusRef.current?.({ count: 0, searching: false, error: msg })
         })
         .finally(() => {
           if (requestSeqRef.current === seq) setLoading(false)

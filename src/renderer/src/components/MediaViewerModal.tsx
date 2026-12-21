@@ -129,6 +129,7 @@ export interface MediaViewerModalProps {
   readonly onOpenDetails: (item: PhotoItem) => void
   readonly onFindSimilar?: (item: PhotoItem) => void
   readonly onSelectIdentity?: (identityId: string) => void
+  readonly initialSeekMs?: number | null
   readonly onPeopleUpdated?: () => void
   readonly onFavoriteUpdated?: (itemId: number, isFavorite: boolean) => void
   readonly ensureRangeLoaded?: (startIndex: number, endIndex: number) => void
@@ -147,6 +148,7 @@ interface MediaViewerItemContentProps {
   readonly onOpenDetails: (item: PhotoItem) => void
   readonly onFindSimilar?: (item: PhotoItem) => void
   readonly onSelectIdentity?: (identityId: string) => void
+  readonly initialSeekMs?: number | null
   readonly onPeopleUpdated?: () => void
   readonly onFavoriteUpdated?: (itemId: number, isFavorite: boolean) => void
   readonly onNestedDialogChange?: (isOpen: boolean) => void
@@ -164,11 +166,13 @@ function MediaViewerItemContent({
   onOpenDetails,
   onFindSimilar,
   onSelectIdentity,
+  initialSeekMs,
   onPeopleUpdated,
   onFavoriteUpdated,
   onNestedDialogChange
 }: MediaViewerItemContentProps): ReactElement {
   const isVideo = item.mediaKind === 'video'
+  const appliedInitialSeekRef = useRef(false)
   const stageRef = useRef<HTMLDivElement>(null)
   const frameRef = useRef<HTMLDivElement>(null)
   const videoContainerRef = useRef<HTMLDivElement>(null)
@@ -1619,6 +1623,20 @@ function MediaViewerItemContent({
                         setDurationSec(el.duration)
                       }
                       if (
+                        !appliedInitialSeekRef.current &&
+                        typeof initialSeekMs === 'number' &&
+                        Number.isFinite(initialSeekMs) &&
+                        initialSeekMs >= 0
+                      ) {
+                        const targetSec = initialSeekMs / 1000
+                        const clamped =
+                          Number.isFinite(el.duration) && el.duration > 0
+                            ? Math.min(targetSec, Math.max(0, el.duration - 0.1))
+                            : targetSec
+                        el.currentTime = clamped
+                        appliedInitialSeekRef.current = true
+                      }
+                      if (
                         readyVideo.hasVideoTrack &&
                         el.readyState >= 2 &&
                         el.videoWidth === 0 &&
@@ -1998,6 +2016,7 @@ export function MediaViewerModal({
   onOpenDetails,
   onFindSimilar,
   onSelectIdentity,
+  initialSeekMs,
   onPeopleUpdated,
   onFavoriteUpdated,
   ensureRangeLoaded,
@@ -2080,6 +2099,7 @@ export function MediaViewerModal({
           onOpenDetails={onOpenDetails}
           onFindSimilar={onFindSimilar}
           onSelectIdentity={onSelectIdentity}
+          initialSeekMs={initialSeekMs}
           onPeopleUpdated={onPeopleUpdated}
           onFavoriteUpdated={onFavoriteUpdated}
           onNestedDialogChange={setHasNestedDialog}

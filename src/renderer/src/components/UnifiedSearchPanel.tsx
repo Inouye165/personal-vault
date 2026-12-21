@@ -203,6 +203,20 @@ export function UnifiedSearchPanel({
     readonly fileLocationId: number
     readonly text: string | null
   } | null>(null)
+  const [docVisualStatus, setDocVisualStatus] = useState<{
+    readonly count: number
+    readonly searching: boolean
+    readonly error: string | null
+  }>({ count: 0, searching: false, error: null })
+  const [videoSearchStatus, setVideoSearchStatus] = useState<{
+    readonly count: number
+    readonly searching: boolean
+    readonly error: string | null
+  }>({ count: 0, searching: false, error: null })
+  const [standaloneVideo, setStandaloneVideo] = useState<{
+    readonly item: PhotoItem
+    readonly seekMs: number | null
+  } | null>(null)
   const [lookupResult, setLookupResult] = useState<{
     readonly query: string
     readonly items: readonly PeopleLookupMatchDto[]
@@ -386,7 +400,13 @@ export function UnifiedSearchPanel({
   )
 
   const showEmptyResults =
-    !search.isSearchingAny && displayedPhotos.length === 0 && displayedDocs.length === 0
+    !search.isSearchingAny &&
+    !docVisualStatus.searching &&
+    !videoSearchStatus.searching &&
+    displayedPhotos.length === 0 &&
+    displayedDocs.length === 0 &&
+    docVisualStatus.count === 0 &&
+    videoSearchStatus.count === 0
 
   const detailDocText = selectedDocItem
     ? (selectedDocItem.excerpt ??
@@ -885,6 +905,47 @@ export function UnifiedSearchPanel({
               })}
             </div>
           )}
+          {search.hasActiveSearch && (
+            <>
+              <DocVisualSearchSection
+                query={search.submittedQuery}
+                onSelectDocument={(fileLocationId) => {
+                  void window.api?.openDocument({ fileLocationId })
+                }}
+                onStatusChange={setDocVisualStatus}
+              />
+              <VideoSearchSection
+                query={search.submittedQuery}
+                onStatusChange={setVideoSearchStatus}
+                onPlayVideoAt={(match) => {
+                  const now = Date.now()
+                  const syntheticItem: PhotoItem = {
+                    id: match.fileLocationId,
+                    originalPath: match.originalPath,
+                    fileName: match.originalFilename,
+                    extension: match.originalFilename.includes('.')
+                      ? match.originalFilename
+                          .slice(match.originalFilename.lastIndexOf('.'))
+                          .toLowerCase()
+                      : '.mp4',
+                    byteSize: 0,
+                    birthtimeMs: null,
+                    mtimeMs: null,
+                    observedAtMs: now,
+                    hashObservationId: null,
+                    sha256: null,
+                    mediaKind: 'video',
+                    videoDurationMs: match.durationMs,
+                    rating: null,
+                    flag: 'none',
+                    isFavorite: false,
+                    annotationVersion: 0
+                  }
+                  setStandaloneVideo({ item: syntheticItem, seekMs: match.bestTimestampMs })
+                }}
+              />
+            </>
+          )}
           {showEmptyResults && matchedPeople.length === 0 ? (
             <>
               <div className="empty-state-card" data-testid="unified-empty-results">
@@ -980,13 +1041,6 @@ export function UnifiedSearchPanel({
                       : `Showing ${displayedDocs.length}`}
                   </span>
                 </div>
-                <DocVisualSearchSection
-                  query={search.submittedQuery}
-                  onSelectDocument={(fileLocationId) => {
-                    void window.api?.openDocument({ fileLocationId })
-                  }}
-                />
-                <VideoSearchSection query={search.submittedQuery} />
                 <ModalitySetupOrErrorNotice
                   kind="documents"
                   phase={search.documents.semanticPhase}
@@ -1202,16 +1256,26 @@ export function UnifiedSearchPanel({
       </div>
 
       <MediaViewerModal
-        open={resolvedViewerIndex !== null && photoItemsForViewer.length > 0}
-        items={photoItemsForViewer}
-        getItemAtIndex={(idx) => photoItemsForViewer[idx]}
-        totalCount={photoItemsForViewer.length}
-        currentIndex={resolvedViewerIndex}
+        open={
+          standaloneVideo !== null ||
+          (resolvedViewerIndex !== null && photoItemsForViewer.length > 0)
+        }
+        items={standaloneVideo ? [standaloneVideo.item] : photoItemsForViewer}
+        getItemAtIndex={(idx) =>
+          standaloneVideo ? standaloneVideo.item : photoItemsForViewer[idx]
+        }
+        totalCount={standaloneVideo ? 1 : photoItemsForViewer.length}
+        currentIndex={standaloneVideo ? 0 : resolvedViewerIndex}
+        initialSeekMs={standaloneVideo ? standaloneVideo.seekMs : null}
         onNavigate={(nextIdx) => {
+          if (standaloneVideo) return
           const next = displayedPhotos[nextIdx]
           if (next) setViewerPhotoId(next.id)
         }}
-        onClose={() => setViewerPhotoId(null)}
+        onClose={() => {
+          setStandaloneVideo(null)
+          setViewerPhotoId(null)
+        }}
         onOpenDetails={(photo) => {
           setViewerPhotoId(null)
           setSelectedDetail({ kind: 'photo', id: photo.id })
