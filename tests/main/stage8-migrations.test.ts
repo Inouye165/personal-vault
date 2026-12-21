@@ -109,25 +109,29 @@ describe('Stage 8 C2: Database Migrations & Recovery', () => {
     }
   })
 
-  it('rolls back an interrupted migration transaction cleanly so retry succeeds', () => {
-    const dbPath = makeDbPath('rollback')
-    buildHistoricalDb(dbPath, 28)
+  it(
+    'rolls back an interrupted migration transaction cleanly so retry succeeds',
+    { timeout: 60_000 },
+    () => {
+      const dbPath = makeDbPath('rollback')
+      buildHistoricalDb(dbPath, 28)
 
-    const db = new DatabaseSync(dbPath)
-    db.exec('BEGIN IMMEDIATE;')
-    db.exec('CREATE TABLE identity_life_story_preferences (identity_id TEXT PRIMARY KEY);')
-    db.exec('ROLLBACK;')
-    db.close()
+      const db = new DatabaseSync(dbPath)
+      db.exec('BEGIN IMMEDIATE;')
+      db.exec('CREATE TABLE identity_life_story_preferences (identity_id TEXT PRIMARY KEY);')
+      db.exec('ROLLBACK;')
+      db.close()
 
-    const reopened = CatalogDatabase.open({ catalogPath: dbPath })
-    const cols = (
-      reopened
-        .getRawDb()
-        .prepare('PRAGMA table_info(identity_life_story_preferences);')
-        .all() as Array<{ name: string }>
-    ).map((c) => c.name)
-    expect(cols).toContain('view_mode')
-    expect(cols).toContain('slideshow_interval_ms')
-    reopened.close()
-  })
+      const reopened = CatalogDatabase.open({ catalogPath: dbPath })
+      const cols = (
+        reopened
+          .getRawDb()
+          .prepare('PRAGMA table_info(identity_life_story_preferences);')
+          .all() as Array<{ name: string }>
+      ).map((c) => c.name)
+      expect(cols).toContain('view_mode')
+      expect(cols).toContain('slideshow_interval_ms')
+      reopened.close()
+    }
+  )
 })

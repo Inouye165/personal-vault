@@ -896,6 +896,7 @@ if (testModeFatalError) {
       disposeScanVideoReconcile = coordinator.onProgress((progress) => {
         if (progress.status === 'completed') {
           videoMediaReconciler?.triggerReconciliation()
+          autoVideoIndexScheduler?.schedule(2_000)
         }
       })
       videoMediaReconciler.initialize()
@@ -956,6 +957,7 @@ if (testModeFatalError) {
       disposeImportPeopleAuto = vaultCoordinator.onProgress((progress) => {
         if (progress.status === 'completed' && process.env.PV_DISABLE_AUTO_PEOPLE_INDEX !== '1') {
           void peopleRecognitionCoordinator?.triggerAutoIncrementalIfOptedIn()
+          autoVideoIndexScheduler?.schedule(2_000)
         }
       })
       logStartup('peopleRecognitionCoordinator initialized')

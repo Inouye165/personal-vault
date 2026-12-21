@@ -217,6 +217,7 @@ export function UnifiedSearchPanel({
     readonly item: PhotoItem
     readonly seekMs: number | null
   } | null>(null)
+  const [actionError, setActionError] = useState<string | null>(null)
   const [lookupResult, setLookupResult] = useState<{
     readonly query: string
     readonly items: readonly PeopleLookupMatchDto[]
@@ -909,12 +910,22 @@ export function UnifiedSearchPanel({
               })}
             </div>
           )}
+          {actionError && (
+            <div className="empty-state-card" role="alert" data-testid="unified-action-error">
+              <p>{actionError}</p>
+            </div>
+          )}
           {search.hasActiveSearch && (
             <>
               <DocVisualSearchSection
                 query={search.submittedQuery}
                 onSelectDocument={(fileLocationId) => {
-                  void window.api?.openDocument({ fileLocationId })
+                  setActionError(null)
+                  void window.api?.openDocument({ fileLocationId }).catch(() => {
+                    setActionError(
+                      'Could not open that document. It may have been moved or removed.'
+                    )
+                  })
                 }}
                 onStatusChange={setDocVisualStatus}
               />
@@ -922,14 +933,13 @@ export function UnifiedSearchPanel({
                 query={search.submittedQuery}
                 onStatusChange={setVideoSearchStatus}
                 onPlayVideoAt={(match) => {
+                  setActionError(null)
                   const existing = displayedPhotos.find((p) => p.id === match.fileLocationId)
                   const realItem = match.mediaItem ?? existing?.photo
                   if (!realItem) {
-                    setVideoSearchStatus((prev) => ({
-                      ...prev,
-                      error:
-                        'Could not load video details from your catalog. Please refresh search.'
-                    }))
+                    setActionError(
+                      'Could not load video details from your catalog. Please refresh search.'
+                    )
                     return
                   }
                   setStandaloneVideo({ item: realItem, seekMs: match.bestTimestampMs })

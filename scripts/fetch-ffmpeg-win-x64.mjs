@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 /**
  * Obtain and SHA-256 verify the pinned Windows x64 FFmpeg + FFprobe 9.1 essentials build
  * into `build/ffmpeg-win-x64/` (gitignored) for local media inspection, recovery, playback

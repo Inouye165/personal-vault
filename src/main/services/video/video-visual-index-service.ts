@@ -137,6 +137,7 @@ export function parseVideoSearchQuery(rawQuery: string): ParsedVideoQuery {
 }
 
 const VIDEO_EXTENSIONS_SQL = "('.mp4', '.mov', '.m4v', '.webm', '.avi', '.mkv', '.mpg', '.mpeg')"
+const VIDEO_MATCH_SQL = `(fl.media_kind = 'video' OR LOWER(fl.extension) IN ${VIDEO_EXTENSIONS_SQL})`
 
 export class VideoVisualIndexService {
   private readonly catalog: CatalogDatabase
@@ -174,7 +175,7 @@ export class VideoVisualIndexService {
            ON obs.file_location_id = fl.id AND obs.is_current = 1
          INNER JOIN hash_observations ho
            ON ho.discovery_observation_id = obs.id AND ho.is_active = 1
-         WHERE LOWER(fl.extension) IN ${VIDEO_EXTENSIONS_SQL}`
+         WHERE ${VIDEO_MATCH_SQL}`
       )
       .get() as { cnt: number }
 
@@ -333,15 +334,18 @@ export class VideoVisualIndexService {
     this.isIndexing = true
     try {
       const safeLimit = Math.max(1, Math.min(100, Math.floor(options.limit ?? 10)))
-      const rawCandidates = db
-        .prepare(
-          `SELECT fl.id AS file_location_id, ho.sha256 AS content_sha256
+      const candidates: Array<{ file_location_id: number; content_sha256: string }> = []
+      let cursorId = 0
+      const pageSize = Math.max(50, safeLimit * 5)
+      const stmt = db.prepare(
+        `SELECT fl.id AS file_location_id, ho.sha256 AS content_sha256
          FROM file_locations fl
          INNER JOIN discovery_observations obs
            ON obs.file_location_id = fl.id AND obs.is_current = 1
          INNER JOIN hash_observations ho
            ON ho.discovery_observation_id = obs.id AND ho.is_active = 1
-         WHERE LOWER(fl.extension) IN ${VIDEO_EXTENSIONS_SQL}
+         WHERE ${VIDEO_MATCH_SQL}
+           AND fl.id > ?
            AND NOT EXISTS (
              SELECT 1 FROM video_keyframes vk
              WHERE vk.file_location_id = fl.id
@@ -351,14 +355,22 @@ export class VideoVisualIndexService {
            )
          ORDER BY fl.id ASC
          LIMIT ?`
-        )
-        .all(SEMANTIC_MODEL_ID, safeLimit * 3) as Array<{
-        file_location_id: number
-        content_sha256: string
-      }>
-      const candidates = rawCandidates
-        .filter((c) => !this.skippedVideoHashes.has(`${c.file_location_id}:${c.content_sha256}`))
-        .slice(0, safeLimit)
+      )
+      while (candidates.length < safeLimit) {
+        const batch = stmt.all(cursorId, SEMANTIC_MODEL_ID, pageSize) as Array<{
+          file_location_id: number
+          content_sha256: string
+        }>
+        if (batch.length === 0) break
+        for (const row of batch) {
+          cursorId = row.file_location_id
+          if (!this.skippedVideoHashes.has(`${row.file_location_id}:${row.content_sha256}`)) {
+            candidates.push(row)
+            if (candidates.length >= safeLimit) break
+          }
+        }
+        if (batch.length < pageSize) break
+      }
 
       const tempParent = join(this.userDataDir, 'temp-video-keyframes')
       let processedVideos = 0
@@ -382,11 +394,19 @@ export class VideoVisualIndexService {
           ? await probeVideoWithFfprobe(resolved.filePath, tools.ffprobePath)
           : null
 
+        const adaptiveMaxFrames =
+          options.maxFramesPerVideo ??
+          (probe?.durationMs && probe.durationMs > 5 * 60_000
+            ? 12
+            : probe?.durationMs && probe.durationMs > 30_000
+              ? 8
+              : 6)
+
         const extracted = await extractVideoKeyframes({
           sourcePath: resolved.filePath,
           outputDir: tempParent,
           ffmpegPath: tools.ffmpegPath,
-          maxFrames: options.maxFramesPerVideo ?? 6,
+          maxFrames: adaptiveMaxFrames,
           durationMs: probe?.durationMs ?? null,
           signal: options.signal
         })
@@ -497,7 +517,7 @@ export class VideoVisualIndexService {
     const limit = Math.max(1, Math.min(100, Math.floor(options.limit ?? 20)))
     const minScore = options.minScore ?? 0.2
 
-    const whereClauses: string[] = [`LOWER(fl.extension) IN ${VIDEO_EXTENSIONS_SQL}`]
+    const whereClauses: string[] = [VIDEO_MATCH_SQL]
     const params: (string | number)[] = []
 
     if (parsed.needsAttention) {
