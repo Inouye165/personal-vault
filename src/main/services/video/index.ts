@@ -29,6 +29,10 @@ export {
   type FfprobeMediaSummary,
   type VideoToolCapabilities
 } from './ffmpeg-manager'
+export {
+  AutoVideoIndexScheduler,
+  type AutoVideoIndexSchedulerOptions
+} from './auto-video-index-scheduler'
 export { VideoRecoveryService, type VideoRecoveryServiceOptions } from './video-recovery-service'
 export {
   VideoVisualIndexService,

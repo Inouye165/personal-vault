@@ -62,6 +62,7 @@ import { withProfileStartupCoordination } from './services/backup/catalog-recove
 import { createElectronUpdaterAdapter, UpdateCoordinator } from './services/updater'
 import { AppWorkerBudget } from './services/worker-budget'
 import {
+  AutoVideoIndexScheduler,
   VideoMediaReconciler,
   VideoPlaybackCoordinator,
   VideoRecoveryService,
@@ -191,6 +192,7 @@ let updateCoordinator: UpdateCoordinator | null = null
 let videoPlaybackCoordinator: VideoPlaybackCoordinator | null = null
 let videoRecoveryService: VideoRecoveryService | null = null
 let videoVisualIndexService: VideoVisualIndexService | null = null
+let autoVideoIndexScheduler: AutoVideoIndexScheduler | null = null
 let docVisualSearchCoordinator: DocumentVisualSearchCoordinator | null = null
 let videoMediaReconciler: VideoMediaReconciler | null = null
 let disposeScanVideoReconcile: (() => void) | null = null
@@ -352,6 +354,9 @@ if (testModeFatalError) {
           logStartup('shutting down video media reconciler')
           await videoMediaReconciler.shutdown()
           logStartup('video media reconciler shutdown done')
+        }
+        if (autoVideoIndexScheduler) {
+          autoVideoIndexScheduler.shutdown()
         }
         if (videoRecoveryService) {
           videoRecoveryService.shutdown()
@@ -987,6 +992,14 @@ if (testModeFatalError) {
         getModelInstallDir: () => semanticModelManager?.getActiveModelInstallDir() ?? null
       })
 
+      autoVideoIndexScheduler = new AutoVideoIndexScheduler({
+        videoVisualIndexService,
+        batchSize: 3,
+        idleIntervalMs: 2_000,
+        log: logStartup
+      })
+      autoVideoIndexScheduler.schedule(8_000)
+
       docVisualSearchCoordinator = new DocumentVisualSearchCoordinator({
         catalog,
         getModelInstallDir: () => semanticModelManager?.getActiveModelInstallDir() ?? null
@@ -998,6 +1011,7 @@ if (testModeFatalError) {
         videoVisualIndexService,
         videoPlaybackCoordinator,
         documentVisualSearchCoordinator: docVisualSearchCoordinator,
+        catalog,
         userDataDir
       })
 

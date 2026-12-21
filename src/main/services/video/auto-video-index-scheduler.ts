@@ -1,0 +1,149 @@
+/**
+ * Personal Vault — Automatic Background Video Indexing Scheduler (Batch A3)
+ *
+ * Non-blocking, bounded background scheduler that automatically processes
+ * pending videos once FFmpeg/FFprobe and the local CLIP model are ready.
+ * - Yields between batches so browsing and search stay responsive.
+ * - Stops cleanly on shutdown() with AbortSignal cancellation.
+ * - Prevents overlapping runs and respects anti-starvation skipping.
+ */
+
+import type { VideoVisualIndexService } from './video-visual-index-service'
+
+export interface AutoVideoIndexSchedulerOptions {
+  readonly videoVisualIndexService: VideoVisualIndexService
+  readonly batchSize?: number
+  readonly idleIntervalMs?: number
+  readonly log?: (message: string) => void
+}
+
+export class AutoVideoIndexScheduler {
+  private readonly service: VideoVisualIndexService
+  private readonly batchSize: number
+  private readonly idleIntervalMs: number
+  private readonly log?: (message: string) => void
+
+  private timer: ReturnType<typeof setTimeout> | null = null
+  private abortController: AbortController | null = null
+  private isRunning = false
+  private isShutdown = false
+  private pendingKick = false
+
+  public constructor(options: AutoVideoIndexSchedulerOptions) {
+    this.service = options.videoVisualIndexService
+    this.batchSize = Math.max(1, Math.min(10, options.batchSize ?? 3))
+    this.idleIntervalMs = Math.max(50, options.idleIntervalMs ?? 2_000)
+    this.log = options.log
+  }
+
+  public schedule(delayMs = 5_000): void {
+    if (this.isShutdown) return
+    if (this.isRunning) {
+      this.pendingKick = true
+      return
+    }
+    if (this.timer) clearTimeout(this.timer)
+    this.timer = setTimeout(
+      () => {
+        this.timer = null
+        void this.runPass()
+      },
+      Math.max(0, delayMs)
+    )
+    this.timer.unref?.()
+  }
+
+  public async runPass(): Promise<{
+    readonly indexedVideos: number
+    readonly skippedVideos: number
+    readonly stoppedReason: 'complete' | 'unavailable' | 'aborted' | 'error'
+  }> {
+    if (this.isShutdown) {
+      return { indexedVideos: 0, skippedVideos: 0, stoppedReason: 'aborted' }
+    }
+    if (this.isRunning) {
+      this.pendingKick = true
+      return { indexedVideos: 0, skippedVideos: 0, stoppedReason: 'aborted' }
+    }
+
+    this.isRunning = true
+    const ac = new AbortController()
+    this.abortController = ac
+    let totalIndexed = 0
+    let totalSkipped = 0
+
+    try {
+      while (!this.isShutdown && !ac.signal.aborted) {
+        const res = await this.service.indexPendingVideos({
+          limit: this.batchSize,
+          maxFramesPerVideo: 6,
+          signal: ac.signal
+        })
+        totalIndexed += res.indexedVideos
+        totalSkipped += res.skippedVideos
+
+        if (!res.toolsAvailable || !res.modelReady) {
+          return {
+            indexedVideos: totalIndexed,
+            skippedVideos: totalSkipped,
+            stoppedReason: 'unavailable'
+          }
+        }
+        if (ac.signal.aborted) {
+          return {
+            indexedVideos: totalIndexed,
+            skippedVideos: totalSkipped,
+            stoppedReason: 'aborted'
+          }
+        }
+        if (res.processedVideos === 0 || res.coverage.pendingVideos === 0) {
+          return {
+            indexedVideos: totalIndexed,
+            skippedVideos: totalSkipped,
+            stoppedReason: 'complete'
+          }
+        }
+
+        // Yield cooperatively between batches so foreground UI stays responsive
+        await new Promise<void>((resolve) => {
+          const t = setTimeout(resolve, this.idleIntervalMs)
+          t.unref?.()
+        })
+      }
+      return {
+        indexedVideos: totalIndexed,
+        skippedVideos: totalSkipped,
+        stoppedReason: 'aborted'
+      }
+    } catch (err) {
+      this.log?.(
+        `[AutoVideoIndexScheduler] paused: ${err instanceof Error ? err.message : String(err)}`
+      )
+      return {
+        indexedVideos: totalIndexed,
+        skippedVideos: totalSkipped,
+        stoppedReason: 'error'
+      }
+    } finally {
+      this.isRunning = false
+      if (this.abortController === ac) this.abortController = null
+      if (this.pendingKick && !this.isShutdown) {
+        this.pendingKick = false
+        this.schedule(this.idleIntervalMs)
+      }
+    }
+  }
+
+  public shutdown(): void {
+    this.isShutdown = true
+    this.pendingKick = false
+    if (this.timer) {
+      clearTimeout(this.timer)
+      this.timer = null
+    }
+    if (this.abortController) {
+      this.abortController.abort()
+      this.abortController = null
+    }
+  }
+}

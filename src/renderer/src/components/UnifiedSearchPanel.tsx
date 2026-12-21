@@ -403,6 +403,10 @@ export function UnifiedSearchPanel({
     !search.isSearchingAny &&
     !docVisualStatus.searching &&
     !videoSearchStatus.searching &&
+    !docVisualStatus.error &&
+    !videoSearchStatus.error &&
+    !search.photos.semanticErrorMessage &&
+    !search.documents.semanticErrorMessage &&
     displayedPhotos.length === 0 &&
     displayedDocs.length === 0 &&
     docVisualStatus.count === 0 &&
@@ -918,30 +922,17 @@ export function UnifiedSearchPanel({
                 query={search.submittedQuery}
                 onStatusChange={setVideoSearchStatus}
                 onPlayVideoAt={(match) => {
-                  const now = Date.now()
-                  const syntheticItem: PhotoItem = {
-                    id: match.fileLocationId,
-                    originalPath: match.originalPath,
-                    fileName: match.originalFilename,
-                    extension: match.originalFilename.includes('.')
-                      ? match.originalFilename
-                          .slice(match.originalFilename.lastIndexOf('.'))
-                          .toLowerCase()
-                      : '.mp4',
-                    byteSize: 0,
-                    birthtimeMs: null,
-                    mtimeMs: null,
-                    observedAtMs: now,
-                    hashObservationId: null,
-                    sha256: null,
-                    mediaKind: 'video',
-                    videoDurationMs: match.durationMs,
-                    rating: null,
-                    flag: 'none',
-                    isFavorite: false,
-                    annotationVersion: 0
+                  const existing = displayedPhotos.find((p) => p.id === match.fileLocationId)
+                  const realItem = match.mediaItem ?? existing?.photo
+                  if (!realItem) {
+                    setVideoSearchStatus((prev) => ({
+                      ...prev,
+                      error:
+                        'Could not load video details from your catalog. Please refresh search.'
+                    }))
+                    return
                   }
-                  setStandaloneVideo({ item: syntheticItem, seekMs: match.bestTimestampMs })
+                  setStandaloneVideo({ item: realItem, seekMs: match.bestTimestampMs })
                 }}
               />
             </>

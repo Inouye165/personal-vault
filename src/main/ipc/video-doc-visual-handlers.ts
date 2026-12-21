@@ -24,6 +24,7 @@ import {
   VideoToolStatusResponseSchema,
   VideoVisualCoverageDtoSchema
 } from '../../shared/validation/video-doc-visual-schemas'
+import type { CatalogDatabase } from '../services/catalog/database'
 import type { DocumentVisualSearchCoordinator } from '../services/documents/visual-search-coordinator'
 import type { VideoPlaybackCoordinator } from '../services/video/coordinator'
 import type { VideoRecoveryService } from '../services/video/video-recovery-service'
@@ -36,6 +37,7 @@ export interface RegisterVideoDocVisualHandlersOptions {
   readonly videoVisualIndexService: VideoVisualIndexService
   readonly videoPlaybackCoordinator: VideoPlaybackCoordinator
   readonly documentVisualSearchCoordinator: DocumentVisualSearchCoordinator
+  readonly catalog?: CatalogDatabase
   readonly userDataDir: string
 }
 
@@ -48,6 +50,7 @@ export function registerVideoDocVisualHandlers(
     videoVisualIndexService,
     videoPlaybackCoordinator,
     documentVisualSearchCoordinator,
+    catalog,
     userDataDir
   } = options
 
@@ -141,14 +144,50 @@ export function registerVideoDocVisualHandlers(
     })
     const raw = {
       modelReady: res.modelReady,
-      matches: res.matches.map((m) => ({
-        fileLocationId: m.fileLocationId,
-        originalFilename: m.originalFilename,
-        originalPath: m.originalPath,
-        durationMs: m.durationMs,
-        bestTimestampMs: m.bestTimestampMs,
-        matchReason: m.matchReason
-      }))
+      matches: res.matches.map((m) => {
+        const record = catalog?.getFileLocationById(m.fileLocationId)
+        const mediaItem =
+          record && record.category === 'photo'
+            ? {
+                id: record.id,
+                sourceId: record.sourceId,
+                originalPath: record.originalPath,
+                fileName: record.fileName,
+                extension: record.extension,
+                category: 'photo' as const,
+                mediaKind: record.mediaKind,
+                videoContainer: record.videoContainer,
+                videoCodec: record.videoCodec,
+                audioCodec: record.audioCodec,
+                videoDurationMs: record.videoDurationMs,
+                videoWidthPx: record.videoWidthPx,
+                videoHeightPx: record.videoHeightPx,
+                videoStructureError: record.videoStructureError,
+                discoveryObservationId: record.discoveryObservationId,
+                byteSize: record.byteSize,
+                filesystemBirthtimeMs: record.filesystemBirthtimeMs,
+                filesystemMtimeMs: record.filesystemMtimeMs,
+                inferredCaptureTimeMs: record.inferredCaptureTimeMs,
+                firstDiscoveredAtMs: record.firstDiscoveredAtMs,
+                lastSeenAtMs: record.lastSeenAtMs,
+                activeHash: record.activeHash,
+                activeHashVerifiedAtMs: record.activeHashVerifiedAtMs,
+                rating: record.rating,
+                flag: record.flag,
+                isFavorite: record.isFavorite,
+                annotationVersion: record.annotationVersion
+              }
+            : undefined
+        return {
+          fileLocationId: m.fileLocationId,
+          originalFilename: m.originalFilename,
+          originalPath: m.originalPath,
+          durationMs: m.durationMs,
+          bestTimestampMs: m.bestTimestampMs,
+          matchReason: m.matchReason,
+          ...(mediaItem ? { mediaItem } : {})
+        }
+      })
     }
     const validated = validatePayload(VideoSearchResponseSchema, raw)
     if (!validated.success) throw new Error(`Invalid VideoSearchResponse: ${validated.error}`)

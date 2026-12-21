@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { PhotoItemSchema } from './ipc-schemas'
 
 export const VideoToolCapabilitiesSchema = z.object({
   mediaInspection: z.boolean(),
@@ -187,7 +188,8 @@ export const VideoSearchMatchDtoSchema = z.object({
   originalPath: z.string(),
   durationMs: z.number().nullable(),
   bestTimestampMs: z.number().nullable(),
-  matchReason: z.string()
+  matchReason: z.string(),
+  mediaItem: PhotoItemSchema.optional()
 })
 export type VideoSearchMatchDto = z.infer<typeof VideoSearchMatchDtoSchema>
 
