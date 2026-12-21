@@ -10,8 +10,9 @@
  *   and clean shutdown.
  */
 
-import { existsSync, mkdirSync } from 'node:fs'
-import { join } from 'node:path'
+import { createHash } from 'node:crypto'
+import { createReadStream, existsSync, mkdirSync, statSync } from 'node:fs'
+import { join, resolve, sep } from 'node:path'
 import type {
   VideoIntegrityReportDto,
   VideoRecoveryRecordDto,
@@ -252,6 +253,43 @@ export class VideoRecoveryService {
 
     try {
       const resolved = resolveReadableFileLocation(this.catalog, locationId)
+
+      // Reuse an existing verified derived copy of the same mode ONLY after checking containment, size, and SHA-256
+      const existingHistory = this.getRecoveryHistory(locationId)
+      const derivedRoot = resolve(this.derivedMediaDir)
+      for (const rec of existingHistory) {
+        if (
+          rec.mode !== mode ||
+          !rec.decodeVerified ||
+          !rec.derivedPath ||
+          !rec.derivedSha256 ||
+          !rec.derivedByteSize ||
+          (rec.status !== 'recovered' &&
+            rec.status !== 'playable_copy_created' &&
+            rec.status !== 'partial_recovery')
+        ) {
+          continue
+        }
+        const resolvedDerived = resolve(rec.derivedPath)
+        if (!resolvedDerived.toLowerCase().startsWith((derivedRoot + sep).toLowerCase())) continue
+        try {
+          if (!existsSync(resolvedDerived)) continue
+          if (statSync(resolvedDerived).size !== rec.derivedByteSize) continue
+          const actualSha = await new Promise<string>((res, rej) => {
+            const h = createHash('sha256')
+            const s = createReadStream(resolvedDerived)
+            s.on('data', (chunk) => h.update(chunk))
+            s.on('end', () => res(h.digest('hex').toLowerCase()))
+            s.on('error', rej)
+          })
+          if (actualSha === rec.derivedSha256.toLowerCase()) {
+            return rec
+          }
+        } catch {
+          // Derived copy unreadable or corrupted; fall through to regenerate
+        }
+      }
+
       const tools = await resolveLocalFfmpeg({
         resourcesPath: this.resourcesPath,
         userDataDir: this.userDataDir,

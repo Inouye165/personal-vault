@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
+import { DocVisualSearchSection } from './DocVisualSearchSection'
 import {
   AlertCircle,
   ExternalLink,
@@ -978,6 +979,12 @@ export function UnifiedSearchPanel({
                       : `Showing ${displayedDocs.length}`}
                   </span>
                 </div>
+                <DocVisualSearchSection
+                  query={search.submittedQuery}
+                  onSelectDocument={(fileLocationId) => {
+                    void window.api?.openDocument({ fileLocationId })
+                  }}
+                />
                 <ModalitySetupOrErrorNotice
                   kind="documents"
                   phase={search.documents.semanticPhase}

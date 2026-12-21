@@ -39,6 +39,9 @@ jobs:
         shell: powershell
         run: npm run fetch:vcredist
 
+      - name: Fetch and verify FFmpeg & FFprobe 9.1
+        run: npm run fetch:ffmpeg
+
       - name: Build application bundles
         run: npm run build
 
@@ -59,6 +62,9 @@ jobs:
 
       - name: Smoke test unpacked Electron app
         run: npm run smoke:unpacked
+
+      - name: Verify bundled FFmpeg/FFprobe 9.1 & document visual bridge (unpacked)
+        run: npm run verify:video-doc-visual:unpacked
 
       - name: Verify consumer UX & onboarding (unpacked)
         run: npm run verify:consumer-ux:unpacked

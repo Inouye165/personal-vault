@@ -1,0 +1,639 @@
+/**
+ * Personal Vault — Operational Video Visual Indexing & Search Service (Migration 31)
+ *
+ * Indexes representative timestamped video keyframes using the bundled FFmpeg
+ * and local CLIP ViT-B/32 vision encoder:
+ * - Bounded sampling (default 6 frames/video, max 512px) in exclusive temp dirs.
+ * - Near-duplicate frame suppression (cosine > 0.96 vs prior kept frame).
+ * - Incremental indexing & automatic stale-hash invalidation.
+ * - Cancellation via AbortSignal; originals remain strictly read-only.
+ * - Natural-language filtering for duration ("longer than 5 minutes"), year
+ *   ("from 2024"), attention status ("needing attention"), and visual content
+ *   with best-matching `timestampMs` for jump-to-moment playback.
+ */
+
+import { existsSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import type * as OrtType from 'onnxruntime-node'
+import sharp from 'sharp'
+import { resolveReadableFileLocation } from '../backup/recovered-file-resolver'
+import type { CatalogDatabase } from '../catalog/database'
+import {
+  CLIP_IMAGE_SIZE,
+  CLIP_MEAN,
+  CLIP_STD,
+  SEMANTIC_EMBEDDING_DIMENSIONS,
+  SEMANTIC_MODEL_ID
+} from '../semantic/manifest'
+import { embedQueryText } from '../semantic/text-embedder'
+import {
+  normalizeEmbeddingVector,
+  tryDeserializeEmbeddingVector,
+  validateAndSerializeEmbeddingVector
+} from '../semantic/vector'
+import { probeVideoWithFfprobe, resolveLocalFfmpeg } from './ffmpeg-manager'
+import { cleanupKeyframeJobDir, extractVideoKeyframes } from './keyframe-extractor'
+
+const NEAR_DUPLICATE_COSINE_THRESHOLD = 0.96
+
+export interface VideoVisualIndexServiceOptions {
+  readonly catalog: CatalogDatabase
+  readonly userDataDir: string
+  readonly resourcesPath?: string | null
+  readonly isPackaged?: boolean
+  readonly getModelInstallDir: () => string | null
+  readonly embedImage?: (imageBytes: Buffer) => Promise<Float32Array | null>
+  readonly embedText?: (query: string) => Promise<Float32Array | null>
+}
+
+export interface VideoVisualCoverage {
+  readonly totalVideos: number
+  readonly indexedVideos: number
+  readonly pendingVideos: number
+  readonly totalKeyframes: number
+}
+
+export interface VideoVisualIndexSummary {
+  readonly processedVideos: number
+  readonly indexedVideos: number
+  readonly skippedVideos: number
+  readonly keyframesStored: number
+  readonly duplicatesSuppressed: number
+  readonly toolsAvailable: boolean
+  readonly modelReady: boolean
+  readonly coverage: VideoVisualCoverage
+}
+
+export interface VideoSearchMatch {
+  readonly fileLocationId: number
+  readonly originalFilename: string
+  readonly originalPath: string
+  readonly durationMs: number | null
+  readonly bestTimestampMs: number | null
+  readonly matchReason: string
+  readonly score: number
+}
+
+export interface ParsedVideoQuery {
+  readonly visualText: string
+  readonly minDurationMs: number | null
+  readonly maxDurationMs: number | null
+  readonly year: number | null
+  readonly needsAttention: boolean
+}
+
+function dot(a: Float32Array, b: Float32Array): number {
+  let sum = 0
+  const n = Math.min(a.length, b.length)
+  for (let i = 0; i < n; i++) sum += (a[i] ?? 0) * (b[i] ?? 0)
+  return sum
+}
+
+export function parseVideoSearchQuery(rawQuery: string): ParsedVideoQuery {
+  let remaining = rawQuery.trim()
+  let minDurationMs: number | null = null
+  let maxDurationMs: number | null = null
+  let year: number | null = null
+  let needsAttention = false
+
+  if (/\b(needing attention|needs attention|damaged|broken|unplayable)\b/i.test(remaining)) {
+    needsAttention = true
+    remaining = remaining
+      .replace(/\b(needing attention|needs attention|damaged|broken|unplayable)\b/gi, ' ')
+      .trim()
+  }
+
+  const longerMin = remaining.match(
+    /\b(?:longer than|over|more than)\s+(five|\d+)\s*(?:min|mins|minute|minutes)\b/i
+  )
+  if (longerMin) {
+    const val = longerMin[1]?.toLowerCase() === 'five' ? 5 : Number(longerMin[1])
+    if (Number.isFinite(val) && val > 0) minDurationMs = val * 60_000
+    remaining = remaining.replace(longerMin[0], ' ').trim()
+  }
+
+  const shorterMin = remaining.match(
+    /\b(?:shorter than|under|less than)\s+(five|\d+)\s*(?:min|mins|minute|minutes)\b/i
+  )
+  if (shorterMin) {
+    const val = shorterMin[1]?.toLowerCase() === 'five' ? 5 : Number(shorterMin[1])
+    if (Number.isFinite(val) && val > 0) maxDurationMs = val * 60_000
+    remaining = remaining.replace(shorterMin[0], ' ').trim()
+  }
+
+  const yearMatch = remaining.match(/\b(?:from|in)\s+((?:19|20)\d{2})\b/i)
+  if (yearMatch) {
+    year = Number(yearMatch[1])
+    remaining = remaining.replace(yearMatch[0], ' ').trim()
+  }
+
+  // Strip leading filler like "videos of", "videos at the", "videos"
+  const visualText = remaining
+    .replace(/^\s*videos?\s*(?:of|at|with|in|from|containing)?\s*/i, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+
+  return { visualText, minDurationMs, maxDurationMs, year, needsAttention }
+}
+
+const VIDEO_EXTENSIONS_SQL = "('.mp4', '.mov', '.m4v', '.webm', '.avi', '.mkv', '.mpg', '.mpeg')"
+
+export class VideoVisualIndexService {
+  private readonly catalog: CatalogDatabase
+  private readonly userDataDir: string
+  private readonly resourcesPath: string | null
+  private readonly isPackaged: boolean
+  private readonly getModelInstallDir: () => string | null
+  private readonly customEmbedImage?: (bytes: Buffer) => Promise<Float32Array | null>
+  private readonly customEmbedText?: (query: string) => Promise<Float32Array | null>
+
+  private ortModule: typeof OrtType | null = null
+  private visionSession: OrtType.InferenceSession | null = null
+  private visionSessionPath: string | null = null
+  private visionSessionPromise: Promise<OrtType.InferenceSession | null> | null = null
+  private isIndexing = false
+  private readonly skippedVideoHashes = new Set<string>()
+
+  public constructor(options: VideoVisualIndexServiceOptions) {
+    this.catalog = options.catalog
+    this.userDataDir = options.userDataDir
+    this.resourcesPath = options.resourcesPath ?? null
+    this.isPackaged = options.isPackaged ?? false
+    this.getModelInstallDir = options.getModelInstallDir
+    this.customEmbedImage = options.embedImage
+    this.customEmbedText = options.embedText
+  }
+
+  public getCoverage(): VideoVisualCoverage {
+    const db = this.catalog.getRawDb()
+    const totalRow = db
+      .prepare(
+        `SELECT COUNT(*) AS cnt
+         FROM file_locations fl
+         INNER JOIN discovery_observations obs
+           ON obs.file_location_id = fl.id AND obs.is_current = 1
+         INNER JOIN hash_observations ho
+           ON ho.discovery_observation_id = obs.id AND ho.is_active = 1
+         WHERE LOWER(fl.extension) IN ${VIDEO_EXTENSIONS_SQL}`
+      )
+      .get() as { cnt: number }
+
+    const indexedRow = db
+      .prepare(
+        `SELECT COUNT(DISTINCT vk.file_location_id) AS vids, COUNT(*) AS frames
+         FROM video_keyframes vk
+         INNER JOIN discovery_observations obs
+           ON obs.file_location_id = vk.file_location_id AND obs.is_current = 1
+         INNER JOIN hash_observations ho
+           ON ho.discovery_observation_id = obs.id AND ho.is_active = 1 AND ho.sha256 = vk.content_sha256
+         WHERE vk.is_current = 1 AND vk.model_id = ?`
+      )
+      .get(SEMANTIC_MODEL_ID) as { vids: number; frames: number }
+
+    const totalVideos = totalRow?.cnt ?? 0
+    const indexedVideos = indexedRow?.vids ?? 0
+    return {
+      totalVideos,
+      indexedVideos,
+      pendingVideos: Math.max(0, totalVideos - indexedVideos),
+      totalKeyframes: indexedRow?.frames ?? 0
+    }
+  }
+
+  private async getVisionSession(): Promise<OrtType.InferenceSession | null> {
+    const modelDir = this.getModelInstallDir()
+    if (!modelDir) return null
+    const visionPath = join(modelDir, 'onnx', 'vision_model_quantized.onnx')
+    if (!existsSync(visionPath)) return null
+    if (this.visionSession && this.visionSessionPath === visionPath) return this.visionSession
+    if (this.visionSessionPromise) return this.visionSessionPromise
+    this.visionSessionPromise = (async () => {
+      try {
+        if (this.visionSession) {
+          try {
+            await this.visionSession.release()
+          } catch {
+            // ignore
+          }
+          this.visionSession = null
+        }
+        if (!this.ortModule) this.ortModule = await import('onnxruntime-node')
+        const session = await this.ortModule.InferenceSession.create(visionPath, {
+          executionProviders: ['cpu'],
+          graphOptimizationLevel: 'all'
+        })
+        this.visionSession = session
+        this.visionSessionPath = visionPath
+        return session
+      } finally {
+        this.visionSessionPromise = null
+      }
+    })()
+    return this.visionSessionPromise
+  }
+
+  private async embedImageBytes(bytes: Buffer): Promise<Float32Array | null> {
+    if (this.customEmbedImage) return this.customEmbedImage(bytes)
+    const session = await this.getVisionSession()
+    if (!session || !this.ortModule) return null
+    const { data, info } = await sharp(bytes, { failOn: 'none' })
+      .rotate()
+      .resize(CLIP_IMAGE_SIZE, CLIP_IMAGE_SIZE, { fit: 'cover', position: 'centre' })
+      .removeAlpha()
+      .raw()
+      .toBuffer({ resolveWithObject: true })
+    if (info.channels !== 3) return null
+    const numPixels = CLIP_IMAGE_SIZE * CLIP_IMAGE_SIZE
+    const tensorData = new Float32Array(3 * numPixels)
+    for (let i = 0; i < numPixels; i++) {
+      const r = (data[i * 3] ?? 0) / 255
+      const g = (data[i * 3 + 1] ?? 0) / 255
+      const b = (data[i * 3 + 2] ?? 0) / 255
+      tensorData[i] = (r - CLIP_MEAN[0]) / CLIP_STD[0]
+      tensorData[numPixels + i] = (g - CLIP_MEAN[1]) / CLIP_STD[1]
+      tensorData[2 * numPixels + i] = (b - CLIP_MEAN[2]) / CLIP_STD[2]
+    }
+    const inputTensor = new this.ortModule.Tensor('float32', tensorData, [
+      1,
+      3,
+      CLIP_IMAGE_SIZE,
+      CLIP_IMAGE_SIZE
+    ])
+    const outputs = await session.run({ pixel_values: inputTensor })
+    const out = outputs.image_embeds ?? Object.values(outputs)[0]
+    if (!out || !(out.data instanceof Float32Array)) return null
+    return normalizeEmbeddingVector(out.data, SEMANTIC_EMBEDDING_DIMENSIONS)
+  }
+
+  private async embedQuery(text: string): Promise<Float32Array | null> {
+    if (this.customEmbedText) return this.customEmbedText(text)
+    const modelDir = this.getModelInstallDir()
+    if (!modelDir) return null
+    const res = await embedQueryText({ modelDir, queryText: text })
+    return res.status === 'ready' ? res.vector : null
+  }
+
+  public async indexPendingVideos(
+    options: {
+      readonly limit?: number
+      readonly maxFramesPerVideo?: number
+      readonly signal?: AbortSignal
+    } = {}
+  ): Promise<VideoVisualIndexSummary> {
+    const db = this.catalog.getRawDb()
+    const tools = await resolveLocalFfmpeg({
+      resourcesPath: this.resourcesPath,
+      userDataDir: this.userDataDir,
+      isPackaged: this.isPackaged,
+      allowPathFallback: false
+    })
+    if (!tools.ffmpegPath) {
+      return {
+        processedVideos: 0,
+        indexedVideos: 0,
+        skippedVideos: 0,
+        keyframesStored: 0,
+        duplicatesSuppressed: 0,
+        toolsAvailable: false,
+        modelReady: Boolean(this.customEmbedImage || this.getModelInstallDir()),
+        coverage: this.getCoverage()
+      }
+    }
+
+    const modelReady = Boolean(
+      this.customEmbedImage ||
+      (this.getModelInstallDir() &&
+        existsSync(join(this.getModelInstallDir()!, 'onnx', 'vision_model_quantized.onnx')))
+    )
+    if (!modelReady) {
+      return {
+        processedVideos: 0,
+        indexedVideos: 0,
+        skippedVideos: 0,
+        keyframesStored: 0,
+        duplicatesSuppressed: 0,
+        toolsAvailable: true,
+        modelReady: false,
+        coverage: this.getCoverage()
+      }
+    }
+
+    if (this.isIndexing) {
+      return {
+        processedVideos: 0,
+        indexedVideos: 0,
+        skippedVideos: 0,
+        keyframesStored: 0,
+        duplicatesSuppressed: 0,
+        toolsAvailable: true,
+        modelReady: true,
+        coverage: this.getCoverage()
+      }
+    }
+    this.isIndexing = true
+    try {
+      const safeLimit = Math.max(1, Math.min(100, Math.floor(options.limit ?? 10)))
+      const rawCandidates = db
+        .prepare(
+          `SELECT fl.id AS file_location_id, ho.sha256 AS content_sha256
+         FROM file_locations fl
+         INNER JOIN discovery_observations obs
+           ON obs.file_location_id = fl.id AND obs.is_current = 1
+         INNER JOIN hash_observations ho
+           ON ho.discovery_observation_id = obs.id AND ho.is_active = 1
+         WHERE LOWER(fl.extension) IN ${VIDEO_EXTENSIONS_SQL}
+           AND NOT EXISTS (
+             SELECT 1 FROM video_keyframes vk
+             WHERE vk.file_location_id = fl.id
+               AND vk.content_sha256 = ho.sha256
+               AND vk.model_id = ?
+               AND vk.is_current = 1
+           )
+         ORDER BY fl.id ASC
+         LIMIT ?`
+        )
+        .all(SEMANTIC_MODEL_ID, safeLimit * 3) as Array<{
+        file_location_id: number
+        content_sha256: string
+      }>
+      const candidates = rawCandidates
+        .filter((c) => !this.skippedVideoHashes.has(`${c.file_location_id}:${c.content_sha256}`))
+        .slice(0, safeLimit)
+
+      const tempParent = join(this.userDataDir, 'temp-video-keyframes')
+      let processedVideos = 0
+      let indexedVideos = 0
+      let skippedVideos = 0
+      let keyframesStored = 0
+      let duplicatesSuppressed = 0
+
+      for (const cand of candidates) {
+        if (options.signal?.aborted) break
+        processedVideos += 1
+
+        const resolved = resolveReadableFileLocation(this.catalog, cand.file_location_id)
+        if (!resolved.ok || !existsSync(resolved.filePath)) {
+          this.skippedVideoHashes.add(`${cand.file_location_id}:${cand.content_sha256}`)
+          skippedVideos += 1
+          continue
+        }
+
+        const probe = tools.ffprobePath
+          ? await probeVideoWithFfprobe(resolved.filePath, tools.ffprobePath)
+          : null
+
+        const extracted = await extractVideoKeyframes({
+          sourcePath: resolved.filePath,
+          outputDir: tempParent,
+          ffmpegPath: tools.ffmpegPath,
+          maxFrames: options.maxFramesPerVideo ?? 6,
+          durationMs: probe?.durationMs ?? null,
+          signal: options.signal
+        })
+
+        try {
+          if (extracted.status !== 'ok' || extracted.frames.length === 0) {
+            this.skippedVideoHashes.add(`${cand.file_location_id}:${cand.content_sha256}`)
+            skippedVideos += 1
+            continue
+          }
+
+          const kept: Array<{ frameIndex: number; timestampMs: number; blob: Buffer }> = []
+          let prevVec: Float32Array | null = null
+
+          for (const frame of extracted.frames) {
+            if (options.signal?.aborted) break
+            try {
+              const bytes = readFileSync(frame.filePath)
+              const vec = await this.embedImageBytes(bytes)
+              if (!vec) continue
+              if (prevVec && dot(prevVec, vec) > NEAR_DUPLICATE_COSINE_THRESHOLD) {
+                duplicatesSuppressed += 1
+                continue
+              }
+              kept.push({
+                frameIndex: frame.frameIndex,
+                timestampMs: frame.timestampMs,
+                blob: validateAndSerializeEmbeddingVector(vec, SEMANTIC_EMBEDDING_DIMENSIONS)
+              })
+              prevVec = vec
+            } catch {
+              // Skip single unreadable frame
+            }
+          }
+
+          if (options.signal?.aborted || kept.length === 0) {
+            if (!options.signal?.aborted) skippedVideos += 1
+            continue
+          }
+
+          const nowMs = Date.now()
+          db.exec('BEGIN IMMEDIATE;')
+          try {
+            db.prepare(
+              `UPDATE video_keyframes SET is_current = 0
+             WHERE file_location_id = ? AND model_id = ? AND is_current = 1`
+            ).run(cand.file_location_id, SEMANTIC_MODEL_ID)
+
+            const insertStmt = db.prepare(
+              `INSERT INTO video_keyframes (
+              file_location_id, content_sha256, frame_index, timestamp_ms,
+              embedding_dimensions, embedding_blob, model_id, created_at_ms, is_current
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)`
+            )
+            for (const k of kept) {
+              insertStmt.run(
+                cand.file_location_id,
+                cand.content_sha256,
+                k.frameIndex,
+                k.timestampMs,
+                SEMANTIC_EMBEDDING_DIMENSIONS,
+                k.blob,
+                SEMANTIC_MODEL_ID,
+                nowMs
+              )
+            }
+            db.exec('COMMIT;')
+            keyframesStored += kept.length
+            indexedVideos += 1
+          } catch (err) {
+            try {
+              db.exec('ROLLBACK;')
+            } catch {
+              // preserve original error
+            }
+            throw err
+          }
+        } finally {
+          cleanupKeyframeJobDir(extracted.jobTempDir)
+        }
+      }
+
+      return {
+        processedVideos,
+        indexedVideos,
+        skippedVideos,
+        keyframesStored,
+        duplicatesSuppressed,
+        toolsAvailable: true,
+        modelReady: true,
+        coverage: this.getCoverage()
+      }
+    } finally {
+      this.isIndexing = false
+    }
+  }
+
+  public async searchVideos(
+    rawQuery: string,
+    options: { readonly limit?: number; readonly minScore?: number } = {}
+  ): Promise<{
+    readonly parsed: ParsedVideoQuery
+    readonly matches: readonly VideoSearchMatch[]
+    readonly modelReady: boolean
+  }> {
+    const db = this.catalog.getRawDb()
+    const parsed = parseVideoSearchQuery(rawQuery)
+    const limit = Math.max(1, Math.min(100, Math.floor(options.limit ?? 20)))
+    const minScore = options.minScore ?? 0.2
+
+    const whereClauses: string[] = [`LOWER(fl.extension) IN ${VIDEO_EXTENSIONS_SQL}`]
+    const params: (string | number)[] = []
+
+    if (parsed.needsAttention) {
+      whereClauses.push(
+        `vir.review_category IN ('needs_attention', 'possibly_damaged', 'unsupported_format', 'recovery_available')`
+      )
+    }
+    if (parsed.minDurationMs !== null) {
+      whereClauses.push(`vir.duration_ms >= ?`)
+      params.push(parsed.minDurationMs)
+    }
+    if (parsed.maxDurationMs !== null) {
+      whereClauses.push(`vir.duration_ms <= ?`)
+      params.push(parsed.maxDurationMs)
+    }
+    if (parsed.year !== null) {
+      const startMs = Date.UTC(parsed.year, 0, 1)
+      const endMs = Date.UTC(parsed.year + 1, 0, 1)
+      whereClauses.push(
+        `COALESCE(obs.filesystem_mtime_ms, fl.created_at_ms) >= ? AND COALESCE(obs.filesystem_mtime_ms, fl.created_at_ms) < ?`
+      )
+      params.push(startMs, endMs)
+    }
+
+    const baseRows = db
+      .prepare(
+        `SELECT
+           fl.id AS file_location_id,
+           fl.file_name,
+           fl.original_path,
+           ho.sha256 AS content_sha256,
+           vir.duration_ms,
+           vir.review_category
+         FROM file_locations fl
+         INNER JOIN discovery_observations obs
+           ON obs.file_location_id = fl.id AND obs.is_current = 1
+         INNER JOIN hash_observations ho
+           ON ho.discovery_observation_id = obs.id AND ho.is_active = 1
+         LEFT JOIN video_integrity_reports vir
+           ON vir.file_location_id = fl.id
+         WHERE ${whereClauses.join(' AND ')}
+         ORDER BY fl.id ASC`
+      )
+      .all(...params) as Array<{
+      file_location_id: number
+      file_name: string
+      original_path: string
+      content_sha256: string
+      duration_ms: number | null
+      review_category: string | null
+    }>
+
+    if (!parsed.visualText) {
+      return {
+        parsed,
+        modelReady: true,
+        matches: baseRows.slice(0, limit).map((r) => ({
+          fileLocationId: r.file_location_id,
+          originalFilename: r.file_name,
+          originalPath: r.original_path,
+          durationMs: r.duration_ms,
+          bestTimestampMs: null,
+          matchReason: parsed.needsAttention
+            ? 'Needs attention'
+            : parsed.minDurationMs !== null
+              ? `Longer than ${Math.round(parsed.minDurationMs / 60_000)} minutes`
+              : parsed.year !== null
+                ? `From ${parsed.year}`
+                : 'Matching video',
+          score: 1
+        }))
+      }
+    }
+
+    const queryVec = await this.embedQuery(parsed.visualText)
+    if (!queryVec) {
+      return { parsed, modelReady: false, matches: [] }
+    }
+
+    const allowedIds = new Map(baseRows.map((r) => [r.file_location_id, r]))
+    const kfStmt = db.prepare(
+      `SELECT vk.file_location_id, vk.content_sha256, vk.timestamp_ms, vk.embedding_dimensions, vk.embedding_blob
+       FROM video_keyframes vk
+       WHERE vk.is_current = 1 AND vk.model_id = ?`
+    )
+
+    const bestByVideo = new Map<number, VideoSearchMatch>()
+    for (const row of kfStmt.iterate(SEMANTIC_MODEL_ID) as Iterable<{
+      file_location_id: number
+      content_sha256: string
+      timestamp_ms: number
+      embedding_dimensions: number
+      embedding_blob: Uint8Array
+    }>) {
+      const meta = allowedIds.get(row.file_location_id)
+      if (!meta || meta.content_sha256 !== row.content_sha256) continue
+      const vec = tryDeserializeEmbeddingVector(row.embedding_blob, SEMANTIC_EMBEDDING_DIMENSIONS)
+      if (!vec) continue
+      const score = dot(queryVec, vec)
+      if (!Number.isFinite(score) || score < minScore) continue
+
+      const existing = bestByVideo.get(row.file_location_id)
+      if (!existing || score > existing.score) {
+        const secs = Math.floor(row.timestamp_ms / 1000)
+        const mm = Math.floor(secs / 60)
+        const ss = String(secs % 60).padStart(2, '0')
+        bestByVideo.set(row.file_location_id, {
+          fileLocationId: row.file_location_id,
+          originalFilename: meta.file_name,
+          originalPath: meta.original_path,
+          durationMs: meta.duration_ms,
+          bestTimestampMs: row.timestamp_ms,
+          matchReason: `Matched scene around ${mm}:${ss}`,
+          score
+        })
+      }
+    }
+
+    return {
+      parsed,
+      modelReady: true,
+      matches: Array.from(bestByVideo.values())
+        .sort((a, b) => b.score - a.score || a.fileLocationId - b.fileLocationId)
+        .slice(0, limit)
+    }
+  }
+
+  public async dispose(): Promise<void> {
+    if (this.visionSession) {
+      try {
+        await this.visionSession.release()
+      } catch {
+        // ignore
+      }
+      this.visionSession = null
+      this.visionSessionPath = null
+    }
+  }
+}

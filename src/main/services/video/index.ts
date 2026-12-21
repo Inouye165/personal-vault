@@ -31,6 +31,15 @@ export {
 } from './ffmpeg-manager'
 export { VideoRecoveryService, type VideoRecoveryServiceOptions } from './video-recovery-service'
 export {
+  VideoVisualIndexService,
+  parseVideoSearchQuery,
+  type ParsedVideoQuery,
+  type VideoSearchMatch,
+  type VideoVisualCoverage,
+  type VideoVisualIndexServiceOptions,
+  type VideoVisualIndexSummary
+} from './video-visual-index-service'
+export {
   cleanupKeyframeJobDir,
   extractVideoKeyframes,
   type ExtractedVideoKeyframe,

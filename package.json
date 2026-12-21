@@ -8,7 +8,7 @@
   "scripts": {
     "dev": "electron-vite dev",
     "build": "electron-vite build",
-    "build:unpack": "npm run build && electron-builder --dir",
+    "build:unpack": "npm run fetch:ffmpeg && npm run build && electron-builder --dir",
     "build:installer": "npm run verify:vcredist && npm run build && electron-builder --win",
     "verify:windows-candidate": "node scripts/verify-windows-candidate.mjs",
     "build:release": "node scripts/build-release.mjs",
@@ -77,6 +77,7 @@
     "verify:stage6-search:unpacked": "node scripts/verify-electron-stage6-search.mjs --mode=unpacked",
     "verify:life-story": "node scripts/verify-electron-life-story.mjs --mode=built",
     "verify:life-story:unpacked": "node scripts/verify-electron-life-story.mjs --mode=unpacked",
+    "verify:video-doc-visual:unpacked": "node scripts/verify-electron-video-and-doc-visual.mjs",
     "verify:home": "node scripts/verify-electron-home.mjs --mode=built",
     "verify:home:unpacked": "node scripts/verify-electron-home.mjs --mode=unpacked",
     "verify:consumer-ux": "node scripts/verify-electron-consumer-ux.mjs --mode=built",
