@@ -18,7 +18,11 @@ describe('Video FFmpeg resolver and keyframe extraction', () => {
 
   it('reports ffmpeg unavailable honestly when no valid binary is configured', async () => {
     process.env.PV_FFMPEG_PATH = join(tmpdir(), 'definitely-missing-ffmpeg-binary.exe')
-    const res = await resolveLocalFfmpeg({ resourcesPath: null })
+    const res = await resolveLocalFfmpeg({
+      resourcesPath: null,
+      isPackaged: true,
+      allowPathFallback: false
+    })
     expect(res.available).toBe(false)
     expect(res.ffmpegPath).toBeNull()
     expect(res.source).toBe('none')

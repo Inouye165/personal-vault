@@ -361,3 +361,15 @@ Licensed under the Apache License, Version 2.0. Provisioned exclusively on user 
 - **Upstream Project**: `https://huggingface.co/onnx-community/dinov2-small-ONNX` (Meta AI DINOv2 ViT-S/14 ONNX export)
 
 Licensed under the Apache License, Version 2.0. Provisioned exclusively on user opt-in with byte-size and SHA-256 verification before local inference.
+
+---
+
+## 24. FFmpeg & FFprobe (`GyanD/codexffmpeg` — Windows x64 Essentials)
+
+- **Pinned Version**: `9.1` (`essentials_build`)
+- **Archive**: `ffmpeg-9.1-essentials_build.zip` (SHA-256 `b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd`)
+- **Binaries**: `ffmpeg.exe` (`110,590,976` bytes, SHA-256 `ed8f66cb877087a96f5bbb40a2944f0e764f2ad8870d5cb647360d912e62bc07`), `ffprobe.exe` (`110,374,912` bytes, SHA-256 `df0199f606faa88e9ad192732a7c3987acfb647663534c297772e17730611a08`)
+- **License**: GNU General Public License, Version 3.0 or later (`GPL-3.0-or-later`; full `LICENSE` extracted alongside binaries)
+- **Upstream Project**: `https://ffmpeg.org/` and `https://github.com/GyanD/codexffmpeg`
+
+Used strictly offline via validated argument arrays (`shell: false`) for local video inspection, decoding verification, safe copy recovery/conversion, and representative frame sampling. Originals are never modified. See `docs/ffmpeg-provisioning.md`.

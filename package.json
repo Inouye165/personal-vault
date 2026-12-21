@@ -16,6 +16,8 @@
     "verify:updater": "node scripts/verify-updater-windows.mjs",
     "fetch:vcredist": "node scripts/fetch-vcredist-x64.mjs",
     "verify:vcredist": "node scripts/fetch-vcredist-x64.mjs --verify-only",
+    "fetch:ffmpeg": "node scripts/fetch-ffmpeg-win-x64.mjs",
+    "verify:ffmpeg": "node scripts/fetch-ffmpeg-win-x64.mjs --verify-only",
     "smoke:dev": "node scripts/smoke.mjs --mode=dev",
     "smoke:built": "node scripts/smoke.mjs --mode=built",
     "smoke:unpacked": "node scripts/smoke.mjs --mode=unpacked",

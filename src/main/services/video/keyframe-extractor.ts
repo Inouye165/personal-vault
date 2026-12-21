@@ -1,25 +1,38 @@
 /**
  * Personal Vault — Safe Video Keyframe Extractor for Recognition & Search
  *
- * Samples bounded keyframes strictly read-only into a caller-supplied
- * disposable temp directory using validated array args (never a shell).
+ * - Samples bounded representative frames strictly read-only.
+ * - Creates an EXCLUSIVE job-owned temp subdirectory (`mkdtempSync`) inside `outputDir`.
+ * - Never deletes caller-owned files or unrelated `frame-*.jpg` entries.
+ * - Uses validated array args (`shell: false`), `-protocol_whitelist file`, and `-n`.
  */
 
 import { spawn } from 'node:child_process'
-import { existsSync, mkdirSync, readdirSync, rmSync, statSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 
 export interface ExtractedVideoKeyframe {
   readonly frameIndex: number
+  readonly timestampMs: number
   readonly filePath: string
   readonly byteSize: number
 }
 
 export interface VideoKeyframeExtractionResult {
   readonly status: 'ok' | 'ffmpeg_unavailable' | 'cancelled' | 'failed'
+  readonly jobTempDir: string | null
   readonly frames: readonly ExtractedVideoKeyframe[]
   readonly plainSummary: string
   readonly technicalDetail: string | null
+}
+
+export function cleanupKeyframeJobDir(jobTempDir: string | null): void {
+  if (!jobTempDir) return
+  try {
+    rmSync(jobTempDir, { recursive: true, force: true })
+  } catch {
+    // best-effort cleanup of job-owned temp dir only
+  }
 }
 
 export async function extractVideoKeyframes(options: {
@@ -35,6 +48,7 @@ export async function extractVideoKeyframes(options: {
   if (options.signal?.aborted) {
     return {
       status: 'cancelled',
+      jobTempDir: null,
       frames: [],
       plainSummary: 'Video frame analysis was cancelled. Your original video was not changed.',
       technicalDetail: 'aborted_before_start'
@@ -46,6 +60,7 @@ export async function extractVideoKeyframes(options: {
     if (!ffmpegBin || !existsSync(ffmpegBin) || !statSync(ffmpegBin).isFile()) {
       return {
         status: 'ffmpeg_unavailable',
+        jobTempDir: null,
         frames: [],
         plainSummary:
           'Video frame analysis tools aren’t installed in this build yet. Your original video remains safely preserved.',
@@ -55,6 +70,7 @@ export async function extractVideoKeyframes(options: {
   } catch {
     return {
       status: 'ffmpeg_unavailable',
+      jobTempDir: null,
       frames: [],
       plainSummary:
         'Video frame analysis tools aren’t installed in this build yet. Your original video remains safely preserved.',
@@ -68,6 +84,7 @@ export async function extractVideoKeyframes(options: {
     if (!st.isFile() || st.size === 0) {
       return {
         status: 'failed',
+        jobTempDir: null,
         frames: [],
         plainSummary: 'This video file is empty or unreadable.',
         technicalDetail: 'empty_or_non_file_source'
@@ -76,37 +93,25 @@ export async function extractVideoKeyframes(options: {
   } catch (err) {
     return {
       status: 'failed',
+      jobTempDir: null,
       frames: [],
       plainSummary: 'This video file could not be found or opened.',
       technicalDetail: err instanceof Error ? err.message.slice(0, 256) : 'source_inaccessible'
     }
   }
 
-  const outDir = resolve(options.outputDir)
+  const parentDir = resolve(options.outputDir)
+  let jobTempDir: string
   try {
-    mkdirSync(outDir, { recursive: true })
+    mkdirSync(parentDir, { recursive: true })
+    jobTempDir = mkdtempSync(join(parentDir, 'pv-kf-'))
   } catch (err) {
     return {
       status: 'failed',
+      jobTempDir: null,
       frames: [],
       plainSummary: 'Could not prepare a temporary folder for video frame analysis.',
       technicalDetail: err instanceof Error ? err.message.slice(0, 256) : 'output_dir_unavailable'
-    }
-  }
-
-  const cleanupFrameFiles = (dir: string): void => {
-    try {
-      for (const name of readdirSync(dir)) {
-        if (/^frame-\d{3}\.jpg$/i.test(name)) {
-          try {
-            rmSync(join(dir, name), { force: true })
-          } catch {
-            // ignore individual cleanup failure
-          }
-        }
-      }
-    } catch {
-      // ignore cleanup error
     }
   }
 
@@ -120,7 +125,7 @@ export async function extractVideoKeyframes(options: {
     durationMs !== null && durationMs > 1_000
       ? Math.max(0.05, maxFrames / (durationMs / 1000))
       : 0.5
-  const pattern = join(outDir, 'frame-%03d.jpg')
+  const pattern = join(jobTempDir, 'frame-%03d.jpg')
 
   const args = [
     '-nostdin',
@@ -151,17 +156,36 @@ export async function extractVideoKeyframes(options: {
     let stderr = ''
     let cancelled = false
     let timedOut = false
-    const child = spawn(ffmpegBin, args, { shell: false, stdio: ['ignore', 'ignore', 'pipe'] })
-    child.stderr.on('data', (chunk) => {
+    let child: ReturnType<typeof spawn>
+    try {
+      child = spawn(ffmpegBin, args, { shell: false, stdio: ['ignore', 'ignore', 'pipe'] })
+    } catch (err) {
+      resolvePromise({
+        exitCode: -1,
+        stderr: err instanceof Error ? err.message.slice(0, 512) : 'spawn_error',
+        cancelled: false,
+        timedOut: false
+      })
+      return
+    }
+    child.stderr?.on('data', (chunk) => {
       if (stderr.length < 1024) stderr += String(chunk)
     })
     const timer = setTimeout(() => {
       timedOut = true
-      child.kill('SIGKILL')
+      try {
+        child.kill('SIGKILL')
+      } catch {
+        // ignore
+      }
     }, timeoutMs)
     const onAbort = () => {
       cancelled = true
-      child.kill('SIGKILL')
+      try {
+        child.kill('SIGKILL')
+      } catch {
+        // ignore
+      }
     }
     options.signal?.addEventListener('abort', onAbort, { once: true })
     child.on('error', (err) => {
@@ -177,9 +201,10 @@ export async function extractVideoKeyframes(options: {
   })
 
   if (outcome.cancelled) {
-    cleanupFrameFiles(outDir)
+    cleanupKeyframeJobDir(jobTempDir)
     return {
       status: 'cancelled',
+      jobTempDir: null,
       frames: [],
       plainSummary: 'Video frame analysis was cancelled. Your original video was not changed.',
       technicalDetail: 'cancelled_during_run'
@@ -188,17 +213,18 @@ export async function extractVideoKeyframes(options: {
 
   let files: string[]
   try {
-    files = readdirSync(outDir)
+    files = readdirSync(jobTempDir)
       .filter((name) => /^frame-\d{3}\.jpg$/i.test(name))
       .sort()
   } catch {
     files = []
   }
 
-  if (outcome.exitCode !== 0 || files.length === 0) {
-    cleanupFrameFiles(outDir)
+  if (outcome.timedOut || outcome.exitCode !== 0 || files.length === 0) {
+    cleanupKeyframeJobDir(jobTempDir)
     return {
       status: 'failed',
+      jobTempDir: null,
       frames: [],
       plainSummary: outcome.timedOut
         ? 'Video frame analysis took too long and was stopped safely.'
@@ -208,13 +234,15 @@ export async function extractVideoKeyframes(options: {
   }
 
   const frames: ExtractedVideoKeyframe[] = []
+  const stepMs = durationMs !== null && durationMs > 0 ? durationMs / files.length : 2_000
   for (let idx = 0; idx < files.length; idx++) {
     const name = files[idx]
     if (!name) continue
-    const filePath = join(outDir, name)
+    const filePath = join(jobTempDir, name)
     try {
       frames.push({
         frameIndex: idx,
+        timestampMs: Math.round(idx * stepMs),
         filePath,
         byteSize: statSync(filePath).size
       })
@@ -225,6 +253,7 @@ export async function extractVideoKeyframes(options: {
 
   return {
     status: 'ok',
+    jobTempDir,
     frames,
     plainSummary: `Extracted ${frames.length} preview frame${frames.length === 1 ? '' : 's'} for on-device recognition.`,
     technicalDetail: null

@@ -10,7 +10,7 @@
  * Original documents are never modified.
  */
 
-import { readFile } from 'node:fs/promises'
+import { readFile, stat } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { extname } from 'node:path'
 import { Unzip, UnzipInflate } from 'fflate'
@@ -143,10 +143,21 @@ export function extractImagesFromDocxBuffer(
   }
 }
 
+export const MAX_DOC_VISUAL_INPUT_BYTES = 100 * 1024 * 1024
+
 export async function extractVisualsFromDocumentFile(
   filePath: string,
   limits: Partial<DocumentVisualExtractionLimits> = {}
 ): Promise<DocumentVisualExtractionResult> {
+  const fileStat = await stat(filePath)
+  if (!fileStat.isFile() || fileStat.size > MAX_DOC_VISUAL_INPUT_BYTES) {
+    return {
+      visuals: [],
+      truncated: fileStat.size > MAX_DOC_VISUAL_INPUT_BYTES,
+      skippedCount: 1,
+      reason: 'file_too_large'
+    }
+  }
   const ext = extname(filePath).toLowerCase()
   if (ext === '.docx') {
     const raw = await readFile(filePath)
@@ -188,11 +199,25 @@ export async function extractVisualsFromDocumentFile(
       }
     }
     const raw = await readFile(filePath)
-    const doc = await pdfjsLib.getDocument({
+    const loadingTask = pdfjsLib.getDocument({
       data: new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength),
       disableFontFace: true,
       verbosity: 0
-    }).promise
+    }) as {
+      promise: Promise<{
+        numPages: number
+        getPage: (n: number) => Promise<{
+          getViewport: (opts: { scale: number }) => { width: number; height: number }
+          render: (opts: { canvasContext: unknown; viewport: unknown }) => {
+            promise: Promise<void>
+          }
+          cleanup: () => void
+        }>
+        destroy?: () => Promise<void>
+      }>
+      destroy?: () => Promise<void>
+    }
+    const doc = await loadingTask.promise
     const visuals: ExtractedDocumentVisual[] = []
     const pageCount = Math.min(doc.numPages, maxPages)
     const truncated = doc.numPages > maxPages
@@ -221,7 +246,11 @@ export async function extractVisualsFromDocumentFile(
         }
       }
     } finally {
-      await doc.destroy()
+      if (typeof doc.destroy === 'function') {
+        await doc.destroy()
+      } else if (typeof loadingTask.destroy === 'function') {
+        await loadingTask.destroy()
+      }
     }
     return {
       visuals,

@@ -10,7 +10,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { MigrationError, UnsupportedSchemaVersionError } from './errors'
 
-export const CURRENT_SCHEMA_VERSION = 30
+export const CURRENT_SCHEMA_VERSION = 31
 
 export interface Migration {
   readonly version: number
@@ -2356,6 +2356,73 @@ export const MIGRATIONS: readonly Migration[] = [
           ON document_visual_embeddings(file_location_id, is_current);
         CREATE INDEX IF NOT EXISTS idx_doc_visual_emb_model_current
           ON document_visual_embeddings(model_id, model_commit, model_manifest_sha256, is_current);
+      `)
+    }
+  },
+  {
+    version: 31,
+    name: 'video_integrity_recovery_and_keyframes',
+    up: (db) => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS video_integrity_reports (
+          file_location_id INTEGER PRIMARY KEY REFERENCES file_locations(id) ON DELETE CASCADE,
+          detected_format TEXT NOT NULL,
+          extension_mismatch INTEGER NOT NULL DEFAULT 0 CHECK (extension_mismatch IN (0, 1)),
+          copy_verified INTEGER NOT NULL DEFAULT 0 CHECK (copy_verified IN (0, 1)),
+          container_readable INTEGER NOT NULL DEFAULT 0 CHECK (container_readable IN (0, 1)),
+          video_stream_detected INTEGER NOT NULL DEFAULT 0 CHECK (video_stream_detected IN (0, 1)),
+          audio_stream_detected INTEGER NOT NULL DEFAULT 0 CHECK (audio_stream_detected IN (0, 1)),
+          playback_supported INTEGER NOT NULL DEFAULT 0 CHECK (playback_supported IN (0, 1)),
+          integrity_level TEXT NOT NULL CHECK (integrity_level IN ('not_checked', 'structure_only', 'full_decode')),
+          review_category TEXT NOT NULL CHECK (review_category IN ('ready_to_play', 'needs_attention', 'unsupported_format', 'possibly_damaged', 'recovery_available', 'recovered_copy')),
+          plain_summary TEXT NOT NULL,
+          technical_detail TEXT,
+          duration_ms INTEGER,
+          width_px INTEGER,
+          height_px INTEGER,
+          rotation_deg REAL,
+          codec_label TEXT,
+          checked_at_ms INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS video_recovery_records (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          source_location_id INTEGER NOT NULL REFERENCES file_locations(id) ON DELETE CASCADE,
+          mode TEXT NOT NULL CHECK (mode IN ('remux', 'playable_copy', 'partial_recovery')),
+          status TEXT NOT NULL CHECK (status IN ('recovered', 'playable_copy_created', 'partial_recovery', 'unsupported_format', 'unable_to_recover', 'ffmpeg_unavailable', 'cancelled')),
+          derived_path TEXT,
+          derived_sha256 TEXT,
+          derived_byte_size INTEGER,
+          duration_ms INTEGER,
+          width_px INTEGER,
+          height_px INTEGER,
+          video_stream_preserved INTEGER CHECK (video_stream_preserved IS NULL OR video_stream_preserved IN (0, 1)),
+          audio_stream_preserved INTEGER CHECK (audio_stream_preserved IS NULL OR audio_stream_preserved IN (0, 1)),
+          decode_verified INTEGER NOT NULL DEFAULT 0 CHECK (decode_verified IN (0, 1)),
+          comparison_notes TEXT,
+          plain_summary TEXT NOT NULL,
+          technical_detail TEXT,
+          created_at_ms INTEGER NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_video_recovery_source
+          ON video_recovery_records(source_location_id, created_at_ms DESC);
+
+        CREATE TABLE IF NOT EXISTS video_keyframes (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          file_location_id INTEGER NOT NULL REFERENCES file_locations(id) ON DELETE CASCADE,
+          content_sha256 TEXT NOT NULL CHECK (length(content_sha256) = 64),
+          frame_index INTEGER NOT NULL CHECK (frame_index >= 0),
+          timestamp_ms INTEGER NOT NULL CHECK (timestamp_ms >= 0),
+          embedding_dimensions INTEGER CHECK (embedding_dimensions IS NULL OR embedding_dimensions > 0),
+          embedding_blob BLOB,
+          model_id TEXT,
+          created_at_ms INTEGER NOT NULL,
+          is_current INTEGER NOT NULL DEFAULT 1 CHECK (is_current IN (0, 1))
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_video_keyframes_file_current
+          ON video_keyframes(file_location_id, is_current);
       `)
     }
   }

@@ -1,3 +1,4 @@
+import { VideoRecoverySection } from './VideoRecoverySection'
 import {
   useCallback,
   useEffect,
@@ -1527,6 +1528,7 @@ function MediaViewerItemContent({
                       </button>
                     </div>
                   )}
+                  <VideoRecoverySection locationId={item.id} />
                   {defaultPlayerFeedback && (
                     <p
                       className={defaultPlayerFeedback.ok ? 'sub-text' : 'error-text'}
@@ -1699,6 +1701,7 @@ function MediaViewerItemContent({
                     </button>
                   )}
                 </div>
+                <VideoRecoverySection locationId={item.id} />
 
                 {defaultPlayerFeedback && (
                   <div

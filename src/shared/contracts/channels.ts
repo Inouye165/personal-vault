@@ -243,7 +243,15 @@ export const IPC_CHANNELS = {
   TEST_MODE_OPEN_SOURCES_FOLDER: 'test-mode:open-sources-folder',
   PEOPLE_GET_LIFE_STORY: 'people:get-life-story',
   PEOPLE_UPDATE_LIFE_STORY_PREFS: 'people:update-life-story-prefs',
-  PEOPLE_SET_MILESTONE_OVERRIDE: 'people:set-milestone-override'
+  PEOPLE_SET_MILESTONE_OVERRIDE: 'people:set-milestone-override',
+  VIDEO_GET_TOOL_STATUS: 'video:get-tool-status',
+  VIDEO_CHECK_INTEGRITY: 'video:check-integrity',
+  VIDEO_RECOVER: 'video:recover',
+  VIDEO_GET_RECOVERY_HISTORY: 'video:get-recovery-history',
+  VIDEO_CANCEL_OPERATION: 'video:cancel-operation',
+  DOC_VISUAL_GET_COVERAGE: 'doc-visual:get-coverage',
+  DOC_VISUAL_INDEX_PENDING: 'doc-visual:index-pending',
+  DOC_VISUAL_SEARCH: 'doc-visual:search'
 } as const
 
 export type IpcChannel = (typeof IPC_CHANNELS)[keyof typeof IPC_CHANNELS]

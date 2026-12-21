@@ -284,7 +284,15 @@ describe('preload bridge', () => {
         'pausePeopleIndexing',
         'resumePeopleIndexing',
         'cancelPeopleIndexing',
-        'onPeopleIndexProgress'
+        'onPeopleIndexProgress',
+        'getVideoToolStatus',
+        'checkVideoIntegrity',
+        'recoverVideo',
+        'getVideoRecoveryHistory',
+        'cancelVideoOperation',
+        'getDocVisualCoverage',
+        'indexDocVisualPending',
+        'searchDocumentsVisual'
       ].sort()
     )
   })

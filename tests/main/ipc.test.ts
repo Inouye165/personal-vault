@@ -13,6 +13,7 @@ vi.mock('electron', () => ({
 
 import { IPC_CHANNELS } from '../../src/shared/contracts/channels'
 import { registerIpcHandlers } from '../../src/main/ipc/handlers'
+import { registerVideoDocVisualHandlers } from '../../src/main/ipc/video-doc-visual-handlers'
 import { createSenderValidator } from '../../src/main/ipc/sender'
 import { resolveAppLocation } from '../../src/main/navigation'
 import type { ScanJobCoordinator } from '../../src/main/services/jobs'
@@ -32,8 +33,15 @@ const invoke = async (channel: string, event: unknown, ...args: unknown[]) => {
 beforeEach(() => {
   registered.clear()
   const location = resolveAppLocation({ isPackaged: true, rendererUrl: undefined, documentPath })
-  registerIpcHandlers({
-    validateSender: createSenderValidator({ getTrustedWebContentsId: () => TRUSTED_ID, location })
+  const validateSender = createSenderValidator({
+    getTrustedWebContentsId: () => TRUSTED_ID,
+    location
+  })
+  registerIpcHandlers({ validateSender })
+  registerVideoDocVisualHandlers({
+    validateSender,
+    videoRecoveryService: {} as never,
+    documentVisualSearchCoordinator: {} as never
   })
 })
 

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ExternalLink, FileText, FolderPlus, LayoutGrid, List, Search, X } from 'lucide-react'
 import { CopyTextButton } from './CopyTextButton'
+import { DocVisualSearchSection } from './DocVisualSearchSection'
 import { DocumentThumbnail, getDocumentFileType } from './DocumentThumbnail'
 import { ScanJobsPanel, type ScanJobsPanelProps } from './ScanJobsPanel'
 import type {
@@ -678,6 +679,15 @@ export function DocumentsPanel({ scanJobs }: { readonly scanJobs?: ScanJobsPanel
             </div>
           </details>
         </div>
+      )}
+
+      {canBrowse && (
+        <DocVisualSearchSection
+          query={docs.docSearchQuery}
+          onSelectDocument={(fileLocationId) => {
+            void docs.selectDocument(fileLocationId)
+          }}
+        />
       )}
 
       {canBrowse && (

@@ -1,21 +1,68 @@
 /**
- * Personal Vault — Trusted Local FFmpeg / FFprobe Binary Resolver
+ * Personal Vault — Trusted Local FFmpeg / FFprobe Binary Resolver & Probe
  *
- * Strictly read-only discovery: checks explicit env overrides, bundled
- * app resources/bin/, and system PATH. Never uses shell interpolation.
+ * - Verifies `ffmpeg` and `ffprobe` independently via `-version` probe (shell: false).
+ * - Never reports `available: true` unless BOTH binaries are verified.
+ * - Does NOT silently trust arbitrary PATH executables in production.
+ * - When `ffmpeg-manifest.json` exists alongside bundled/managed binaries, validates SHA-256.
+ * - Exposes granular capabilities: mediaInspection, videoDecoding, videoConversion,
+ *   videoRepair, and keyframeExtraction.
  */
 
 import { spawn } from 'node:child_process'
-import { existsSync, statSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { existsSync, readFileSync, statSync } from 'node:fs'
 import { delimiter, join, resolve } from 'node:path'
+
+export interface VideoToolCapabilities {
+  readonly mediaInspection: boolean
+  readonly videoDecoding: boolean
+  readonly videoConversion: boolean
+  readonly videoRepair: boolean
+  readonly keyframeExtraction: boolean
+}
 
 export interface FfmpegResolution {
   readonly available: boolean
   readonly ffmpegPath: string | null
   readonly ffprobePath: string | null
+  readonly ffmpegVersion: string | null
+  readonly ffprobeVersion: string | null
   readonly version: string | null
-  readonly source: 'env' | 'bundled' | 'path' | 'none'
+  readonly source: 'env' | 'bundled' | 'managed' | 'dev_cache' | 'path' | 'none'
+  readonly integrityVerified: boolean
+  readonly capabilities: VideoToolCapabilities
   readonly plainSummary: string
+}
+
+export interface FfprobeMediaSummary {
+  readonly containerReadable: boolean
+  readonly formatName: string | null
+  readonly durationMs: number | null
+  readonly hasVideoStream: boolean
+  readonly hasAudioStream: boolean
+  readonly videoCodec: string | null
+  readonly audioCodec: string | null
+  readonly widthPx: number | null
+  readonly heightPx: number | null
+  readonly rotationDeg: number | null
+  readonly frameRateFps: number | null
+  readonly rawError: string | null
+}
+
+const shaCache = new Map<string, string>()
+
+function sha256FileCached(filePath: string): string {
+  const st = statSync(filePath)
+  const key = `${resolve(filePath)}:${st.size}:${st.mtimeMs}`
+  const cached = shaCache.get(key)
+  if (cached) return cached
+  const hash = createHash('sha256')
+  hash.update(readFileSync(filePath))
+  const digest = hash.digest('hex').toLowerCase()
+  if (shaCache.size > 32) shaCache.clear()
+  shaCache.set(key, digest)
+  return digest
 }
 
 function findInPath(binaryName: string): string | null {
@@ -34,6 +81,15 @@ function findInPath(binaryName: string): string | null {
   return null
 }
 
+function isReadableFile(filePath: string | null | undefined): filePath is string {
+  if (!filePath || !filePath.trim()) return false
+  try {
+    return existsSync(filePath) && statSync(filePath).isFile()
+  } catch {
+    return false
+  }
+}
+
 function probeVersion(binPath: string, timeoutMs = 5_000): Promise<string | null> {
   return new Promise((resolvePromise) => {
     let stdout = ''
@@ -44,6 +100,16 @@ function probeVersion(binPath: string, timeoutMs = 5_000): Promise<string | null
       clearTimeout(timer)
       resolvePromise(value)
     }
+    let child: ReturnType<typeof spawn>
+    try {
+      child = spawn(binPath, ['-version'], {
+        shell: false,
+        stdio: ['ignore', 'pipe', 'ignore']
+      })
+    } catch {
+      finish(null)
+      return
+    }
     const timer = setTimeout(() => {
       try {
         child.kill('SIGKILL')
@@ -53,11 +119,7 @@ function probeVersion(binPath: string, timeoutMs = 5_000): Promise<string | null
       finish(null)
     }, timeoutMs)
 
-    const child = spawn(binPath, ['-version'], {
-      shell: false,
-      stdio: ['ignore', 'pipe', 'ignore']
-    })
-    child.stdout.on('data', (chunk) => {
+    child.stdout?.on('data', (chunk) => {
       if (stdout.length < 256) stdout = (stdout + String(chunk)).slice(0, 256)
     })
     child.on('error', () => finish(null))
@@ -72,79 +134,489 @@ function probeVersion(binPath: string, timeoutMs = 5_000): Promise<string | null
   })
 }
 
+function verifyManifestSha256(dir: string, exeName: string, filePath: string): boolean {
+  const manifestPath = join(dir, 'ffmpeg-manifest.json')
+  if (!existsSync(manifestPath)) return false
+  try {
+    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as {
+      binaries?: Record<string, { sha256?: string }>
+    }
+    const expected = manifest.binaries?.[exeName]?.sha256?.toLowerCase()
+    if (!expected) return false
+    return sha256FileCached(filePath) === expected
+  } catch {
+    return false
+  }
+}
+
+function buildSummary(caps: VideoToolCapabilities): string {
+  if (caps.videoRepair && caps.mediaInspection) {
+    return 'Video checking, repair, conversion, and frame analysis are ready on this computer.'
+  }
+  if (caps.videoDecoding && !caps.mediaInspection) {
+    return 'Video tools are partially available: conversion works, but full video verification requires FFprobe. Your original videos remain safely preserved.'
+  }
+  if (caps.mediaInspection && !caps.videoDecoding) {
+    return 'Video checking is available, but repair and conversion require FFmpeg. Your original videos remain safely preserved.'
+  }
+  return 'Video repair and conversion tools aren’t installed in this build yet. Your original videos remain safely preserved.'
+}
+
 export async function resolveLocalFfmpeg(options?: {
   readonly resourcesPath?: string | null
+  readonly userDataDir?: string | null
+  readonly isPackaged?: boolean
+  readonly allowPathFallback?: boolean
 }): Promise<FfmpegResolution> {
   const exe = process.platform === 'win32' ? '.exe' : ''
   const ffmpegName = `ffmpeg${exe}`
   const ffprobeName = `ffprobe${exe}`
+  const allowPath = options?.allowPathFallback === true
 
   const candidates: Array<{
-    readonly source: 'env' | 'bundled' | 'path'
+    readonly source: 'env' | 'bundled' | 'managed' | 'dev_cache' | 'path'
+    readonly dir: string | null
     readonly ffmpegPath: string | null
     readonly ffprobePath: string | null
+    readonly requireManifestIfPresent: boolean
   }> = [
-    {
-      source: 'env',
-      ffmpegPath: process.env.PV_FFMPEG_PATH?.trim() || null,
-      ffprobePath: process.env.PV_FFPROBE_PATH?.trim() || null
-    },
+    ...(!options?.isPackaged
+      ? [
+          {
+            source: 'env' as const,
+            dir: null,
+            ffmpegPath: process.env.PV_FFMPEG_PATH?.trim() || null,
+            ffprobePath: process.env.PV_FFPROBE_PATH?.trim() || null,
+            requireManifestIfPresent: false
+          }
+        ]
+      : []),
     ...(options?.resourcesPath
       ? [
           {
             source: 'bundled' as const,
+            dir: join(options.resourcesPath, 'bin'),
             ffmpegPath: join(options.resourcesPath, 'bin', ffmpegName),
-            ffprobePath: join(options.resourcesPath, 'bin', ffprobeName)
+            ffprobePath: join(options.resourcesPath, 'bin', ffprobeName),
+            requireManifestIfPresent: true
           }
         ]
       : []),
-    {
-      source: 'path',
-      ffmpegPath: findInPath(ffmpegName),
-      ffprobePath: findInPath(ffprobeName)
-    }
+    ...(options?.userDataDir
+      ? [
+          {
+            source: 'managed' as const,
+            dir: join(options.userDataDir, 'tools', 'ffmpeg'),
+            ffmpegPath: join(options.userDataDir, 'tools', 'ffmpeg', ffmpegName),
+            ffprobePath: join(options.userDataDir, 'tools', 'ffmpeg', ffprobeName),
+            requireManifestIfPresent: true
+          }
+        ]
+      : []),
+    ...(!options?.isPackaged
+      ? [
+          {
+            source: 'dev_cache' as const,
+            dir: join(process.cwd(), 'build', 'ffmpeg-win-x64'),
+            ffmpegPath: join(process.cwd(), 'build', 'ffmpeg-win-x64', ffmpegName),
+            ffprobePath: join(process.cwd(), 'build', 'ffmpeg-win-x64', ffprobeName),
+            requireManifestIfPresent: true
+          }
+        ]
+      : []),
+    ...(allowPath
+      ? [
+          {
+            source: 'path' as const,
+            dir: null,
+            ffmpegPath: findInPath(ffmpegName),
+            ffprobePath: findInPath(ffprobeName),
+            requireManifestIfPresent: false
+          }
+        ]
+      : [])
   ]
 
   for (const candidate of candidates) {
-    if (!candidate.ffmpegPath) continue
-    try {
-      if (!existsSync(candidate.ffmpegPath) || !statSync(candidate.ffmpegPath).isFile()) {
-        continue
-      }
-    } catch {
-      continue
-    }
-    const version = await probeVersion(candidate.ffmpegPath)
-    if (!version) continue
+    let validFfmpeg: string | null = null
+    let ffmpegVersion: string | null = null
+    let ffmpegShaOk: boolean | null = null
 
-    let resolvedProbe: string | null = null
-    if (candidate.ffprobePath && existsSync(candidate.ffprobePath)) {
-      try {
-        if (statSync(candidate.ffprobePath).isFile()) {
-          resolvedProbe = resolve(candidate.ffprobePath)
+    if (isReadableFile(candidate.ffmpegPath)) {
+      if (candidate.requireManifestIfPresent && candidate.dir) {
+        ffmpegShaOk = verifyManifestSha256(candidate.dir, ffmpegName, candidate.ffmpegPath)
+      }
+      if (ffmpegShaOk !== false) {
+        const ver = await probeVersion(candidate.ffmpegPath)
+        if (ver) {
+          validFfmpeg = resolve(candidate.ffmpegPath)
+          ffmpegVersion = ver
         }
-      } catch {
-        resolvedProbe = null
       }
     }
 
-    return {
-      available: true,
-      ffmpegPath: resolve(candidate.ffmpegPath),
-      ffprobePath: resolvedProbe,
-      version,
-      source: candidate.source,
-      plainSummary: 'Video repair and frame analysis tools are ready on this computer.'
+    let validFfprobe: string | null = null
+    let ffprobeVersion: string | null = null
+    let ffprobeShaOk: boolean | null = null
+
+    if (isReadableFile(candidate.ffprobePath)) {
+      if (candidate.requireManifestIfPresent && candidate.dir) {
+        ffprobeShaOk = verifyManifestSha256(candidate.dir, ffprobeName, candidate.ffprobePath)
+      }
+      if (ffprobeShaOk !== false) {
+        const ver = await probeVersion(candidate.ffprobePath)
+        if (ver) {
+          validFfprobe = resolve(candidate.ffprobePath)
+          ffprobeVersion = ver
+        }
+      }
+    }
+
+    if (validFfmpeg || validFfprobe) {
+      const capabilities: VideoToolCapabilities = {
+        mediaInspection: Boolean(validFfprobe),
+        videoDecoding: Boolean(validFfmpeg),
+        videoConversion: Boolean(validFfmpeg),
+        videoRepair: Boolean(validFfmpeg && validFfprobe),
+        keyframeExtraction: Boolean(validFfmpeg)
+      }
+      const integrityVerified = Boolean(
+        (!validFfmpeg || ffmpegShaOk === true) && (!validFfprobe || ffprobeShaOk === true)
+      )
+      return {
+        available: Boolean(validFfmpeg && validFfprobe),
+        ffmpegPath: validFfmpeg,
+        ffprobePath: validFfprobe,
+        ffmpegVersion,
+        ffprobeVersion,
+        version: ffmpegVersion ?? ffprobeVersion,
+        source: candidate.source,
+        integrityVerified,
+        capabilities,
+        plainSummary: buildSummary(capabilities)
+      }
     }
   }
 
+  const noneCaps: VideoToolCapabilities = {
+    mediaInspection: false,
+    videoDecoding: false,
+    videoConversion: false,
+    videoRepair: false,
+    keyframeExtraction: false
+  }
   return {
     available: false,
     ffmpegPath: null,
     ffprobePath: null,
+    ffmpegVersion: null,
+    ffprobeVersion: null,
     version: null,
     source: 'none',
-    plainSummary:
-      'Video repair and conversion tools aren’t installed in this build yet. Your original videos remain safely preserved.'
+    integrityVerified: false,
+    capabilities: noneCaps,
+    plainSummary: buildSummary(noneCaps)
   }
+}
+
+export async function probeVideoWithFfprobe(
+  filePath: string,
+  ffprobePath: string,
+  timeoutMs = 15_000
+): Promise<FfprobeMediaSummary> {
+  if (!isReadableFile(ffprobePath) || !isReadableFile(filePath)) {
+    return {
+      containerReadable: false,
+      formatName: null,
+      durationMs: null,
+      hasVideoStream: false,
+      hasAudioStream: false,
+      videoCodec: null,
+      audioCodec: null,
+      widthPx: null,
+      heightPx: null,
+      rotationDeg: null,
+      frameRateFps: null,
+      rawError: !isReadableFile(ffprobePath) ? 'ffprobe_missing' : 'source_missing'
+    }
+  }
+
+  const args = [
+    '-v',
+    'error',
+    '-protocol_whitelist',
+    'file',
+    '-print_format',
+    'json',
+    '-show_format',
+    '-show_streams',
+    resolve(filePath)
+  ]
+
+  return new Promise((resolvePromise) => {
+    let stdout = ''
+    let stderr = ''
+    let settled = false
+    const finish = (summary: FfprobeMediaSummary) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      resolvePromise(summary)
+    }
+
+    let child: ReturnType<typeof spawn>
+    try {
+      child = spawn(ffprobePath, args, {
+        shell: false,
+        stdio: ['ignore', 'pipe', 'pipe']
+      })
+    } catch (err) {
+      finish({
+        containerReadable: false,
+        formatName: null,
+        durationMs: null,
+        hasVideoStream: false,
+        hasAudioStream: false,
+        videoCodec: null,
+        audioCodec: null,
+        widthPx: null,
+        heightPx: null,
+        rotationDeg: null,
+        frameRateFps: null,
+        rawError: err instanceof Error ? err.message.slice(0, 256) : 'spawn_error'
+      })
+      return
+    }
+
+    const timer = setTimeout(() => {
+      try {
+        child.kill('SIGKILL')
+      } catch {
+        // ignore
+      }
+      finish({
+        containerReadable: false,
+        formatName: null,
+        durationMs: null,
+        hasVideoStream: false,
+        hasAudioStream: false,
+        videoCodec: null,
+        audioCodec: null,
+        widthPx: null,
+        heightPx: null,
+        rotationDeg: null,
+        frameRateFps: null,
+        rawError: 'ffprobe_timeout'
+      })
+    }, timeoutMs)
+
+    child.stdout?.on('data', (chunk) => {
+      if (stdout.length < 256 * 1024) stdout += String(chunk)
+    })
+    child.stderr?.on('data', (chunk) => {
+      if (stderr.length < 2048) stderr += String(chunk)
+    })
+    child.on('error', (err) => {
+      finish({
+        containerReadable: false,
+        formatName: null,
+        durationMs: null,
+        hasVideoStream: false,
+        hasAudioStream: false,
+        videoCodec: null,
+        audioCodec: null,
+        widthPx: null,
+        heightPx: null,
+        rotationDeg: null,
+        frameRateFps: null,
+        rawError: err.message.slice(0, 256)
+      })
+    })
+    child.on('close', (code) => {
+      if (code !== 0 || !stdout.trim()) {
+        finish({
+          containerReadable: false,
+          formatName: null,
+          durationMs: null,
+          hasVideoStream: false,
+          hasAudioStream: false,
+          videoCodec: null,
+          audioCodec: null,
+          widthPx: null,
+          heightPx: null,
+          rotationDeg: null,
+          frameRateFps: null,
+          rawError: stderr.trim().slice(0, 256) || `exit_${code}`
+        })
+        return
+      }
+      try {
+        const parsed = JSON.parse(stdout) as {
+          format?: { format_name?: string; duration?: string }
+          streams?: Array<{
+            codec_type?: string
+            codec_name?: string
+            width?: number
+            height?: number
+            avg_frame_rate?: string
+            tags?: Record<string, string>
+            side_data_list?: Array<{ rotation?: number }>
+          }>
+        }
+        const streams = parsed.streams ?? []
+        const vStream = streams.find((s) => s.codec_type === 'video')
+        const aStream = streams.find((s) => s.codec_type === 'audio')
+        const rawDur = parsed.format?.duration ? Number.parseFloat(parsed.format.duration) : NaN
+        const durationMs = Number.isFinite(rawDur) && rawDur >= 0 ? Math.round(rawDur * 1000) : null
+
+        let rotationDeg: number | null = null
+        if (vStream?.tags?.rotate) {
+          const r = Number.parseFloat(vStream.tags.rotate)
+          if (Number.isFinite(r)) rotationDeg = r
+        } else if (vStream?.side_data_list) {
+          for (const sd of vStream.side_data_list) {
+            if (typeof sd.rotation === 'number' && Number.isFinite(sd.rotation)) {
+              rotationDeg = sd.rotation
+              break
+            }
+          }
+        }
+
+        let frameRateFps: number | null = null
+        if (vStream?.avg_frame_rate) {
+          const [numStr, denStr] = vStream.avg_frame_rate.split('/')
+          const num = Number(numStr)
+          const den = Number(denStr)
+          if (Number.isFinite(num) && Number.isFinite(den) && den > 0 && num > 0) {
+            frameRateFps = Math.round((num / den) * 100) / 100
+          }
+        }
+
+        finish({
+          containerReadable: true,
+          formatName: parsed.format?.format_name ?? null,
+          durationMs,
+          hasVideoStream: Boolean(vStream),
+          hasAudioStream: Boolean(aStream),
+          videoCodec: vStream?.codec_name ?? null,
+          audioCodec: aStream?.codec_name ?? null,
+          widthPx: typeof vStream?.width === 'number' ? vStream.width : null,
+          heightPx: typeof vStream?.height === 'number' ? vStream.height : null,
+          rotationDeg,
+          frameRateFps,
+          rawError: null
+        })
+      } catch {
+        finish({
+          containerReadable: false,
+          formatName: null,
+          durationMs: null,
+          hasVideoStream: false,
+          hasAudioStream: false,
+          videoCodec: null,
+          audioCodec: null,
+          widthPx: null,
+          heightPx: null,
+          rotationDeg: null,
+          frameRateFps: null,
+          rawError: 'ffprobe_invalid_json'
+        })
+      }
+    })
+  })
+}
+
+export async function verifyVideoDecodeWithFfmpeg(
+  filePath: string,
+  ffmpegPath: string,
+  options?: {
+    readonly fullDecode?: boolean
+    readonly timeoutMs?: number
+    readonly signal?: AbortSignal
+  }
+): Promise<{
+  readonly ok: boolean
+  readonly level: 'full_decode' | 'sample_decode' | 'failed'
+  readonly errorDetail: string | null
+}> {
+  if (!isReadableFile(ffmpegPath) || !isReadableFile(filePath)) {
+    return { ok: false, level: 'failed', errorDetail: 'binary_or_file_missing' }
+  }
+  const full = options?.fullDecode === true
+  const args = [
+    '-nostdin',
+    '-hide_banner',
+    '-v',
+    'error',
+    '-protocol_whitelist',
+    'file',
+    '-i',
+    resolve(filePath),
+    ...(full ? [] : ['-t', '3']),
+    '-f',
+    'null',
+    '-'
+  ]
+  const timeoutMs = options?.timeoutMs ?? (full ? 120_000 : 15_000)
+
+  return new Promise((resolvePromise) => {
+    let stderr = ''
+    let settled = false
+    const finish = (res: {
+      ok: boolean
+      level: 'full_decode' | 'sample_decode' | 'failed'
+      errorDetail: string | null
+    }) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      options?.signal?.removeEventListener('abort', onAbort)
+      resolvePromise(res)
+    }
+    const onAbort = () => {
+      try {
+        child.kill('SIGKILL')
+      } catch {
+        // ignore
+      }
+      finish({ ok: false, level: 'failed', errorDetail: 'cancelled' })
+    }
+    let child: ReturnType<typeof spawn>
+    try {
+      child = spawn(ffmpegPath, args, { shell: false, stdio: ['ignore', 'ignore', 'pipe'] })
+    } catch (err) {
+      finish({
+        ok: false,
+        level: 'failed',
+        errorDetail: err instanceof Error ? err.message.slice(0, 256) : 'spawn_error'
+      })
+      return
+    }
+    const timer = setTimeout(() => {
+      try {
+        child.kill('SIGKILL')
+      } catch {
+        // ignore
+      }
+      finish({ ok: false, level: 'failed', errorDetail: 'decode_timeout' })
+    }, timeoutMs)
+    options?.signal?.addEventListener('abort', onAbort, { once: true })
+    child.stderr?.on('data', (chunk) => {
+      if (stderr.length < 2048) stderr += String(chunk)
+    })
+    child.on('error', (err) =>
+      finish({ ok: false, level: 'failed', errorDetail: err.message.slice(0, 256) })
+    )
+    child.on('close', (code) => {
+      if (code === 0 && !stderr.trim()) {
+        finish({ ok: true, level: full ? 'full_decode' : 'sample_decode', errorDetail: null })
+      } else {
+        finish({
+          ok: false,
+          level: 'failed',
+          errorDetail: stderr.trim().slice(0, 256) || `exit_${code}`
+        })
+      }
+    })
+  })
 }

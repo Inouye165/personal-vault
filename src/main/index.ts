@@ -3,6 +3,7 @@ import { appendFileSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { resolveTestModeConfig, type TestModeConfig } from './test-mode'
 import { registerIpcHandlers } from './ipc/handlers'
+import { registerVideoDocVisualHandlers } from './ipc/video-doc-visual-handlers'
 import { createSenderValidator } from './ipc/sender'
 import { resolveAppLocation, secureWebContents } from './navigation'
 import {
@@ -60,7 +61,12 @@ import { inspectRestoredProfileStatus } from './services/backup/restore'
 import { withProfileStartupCoordination } from './services/backup/catalog-recovery'
 import { createElectronUpdaterAdapter, UpdateCoordinator } from './services/updater'
 import { AppWorkerBudget } from './services/worker-budget'
-import { VideoMediaReconciler, VideoPlaybackCoordinator } from './services/video'
+import {
+  VideoMediaReconciler,
+  VideoPlaybackCoordinator,
+  VideoRecoveryService
+} from './services/video'
+import { DocumentVisualSearchCoordinator } from './services/documents/visual-search-coordinator'
 import {
   PEOPLE_APPROVED_DOWNLOAD_HOSTS,
   PeopleModelManager,
@@ -182,6 +188,8 @@ let exportCoordinator: ExportCoordinator | null = null
 let backupCoordinator: BackupCoordinator | null = null
 let updateCoordinator: UpdateCoordinator | null = null
 let videoPlaybackCoordinator: VideoPlaybackCoordinator | null = null
+let videoRecoveryService: VideoRecoveryService | null = null
+let docVisualSearchCoordinator: DocumentVisualSearchCoordinator | null = null
 let videoMediaReconciler: VideoMediaReconciler | null = null
 let disposeScanVideoReconcile: (() => void) | null = null
 let portraitCropService: PortraitCropService | null = null
@@ -342,6 +350,12 @@ if (testModeFatalError) {
           logStartup('shutting down video media reconciler')
           await videoMediaReconciler.shutdown()
           logStartup('video media reconciler shutdown done')
+        }
+        if (videoRecoveryService) {
+          videoRecoveryService.shutdown()
+        }
+        if (docVisualSearchCoordinator) {
+          await docVisualSearchCoordinator.dispose()
         }
         if (videoPlaybackCoordinator) {
           logStartup('shutting down video playback coordinator')
@@ -948,11 +962,31 @@ if (testModeFatalError) {
         log: logStartup
       })
 
+      const senderValidator = createSenderValidator({
+        getTrustedWebContentsId: () => mainWindow?.webContents.id,
+        location
+      })
+
+      videoRecoveryService = new VideoRecoveryService({
+        catalog,
+        userDataDir,
+        resourcesPath: process.resourcesPath,
+        isPackaged: app.isPackaged
+      })
+
+      docVisualSearchCoordinator = new DocumentVisualSearchCoordinator({
+        catalog,
+        getModelInstallDir: () => semanticModelManager?.getActiveModelInstallDir() ?? null
+      })
+
+      registerVideoDocVisualHandlers({
+        validateSender: senderValidator,
+        videoRecoveryService,
+        documentVisualSearchCoordinator: docVisualSearchCoordinator
+      })
+
       registerIpcHandlers({
-        validateSender: createSenderValidator({
-          getTrustedWebContentsId: () => mainWindow?.webContents.id,
-          location
-        }),
+        validateSender: senderValidator,
         catalog,
         portraitCropService,
         peopleModelManager,
