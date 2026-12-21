@@ -69,7 +69,15 @@ function seedConfirmedIdentity(
   db.prepare(
     `INSERT INTO identities (id, kind, species, display_name, normalized_name, is_named, recognition_enabled, is_hidden, is_ignored_unknown, created_at_ms, updated_at_ms)
      VALUES (?, ?, ?, ?, ?, 1, 1, 0, 0, ?, ?)`
-  ).run(opts.id, opts.kind, opts.species, opts.displayName, opts.displayName.toLowerCase(), now, now)
+  ).run(
+    opts.id,
+    opts.kind,
+    opts.species,
+    opts.displayName,
+    opts.displayName.toLowerCase(),
+    now,
+    now
+  )
 
   if (opts.alias) {
     db.prepare(
@@ -129,10 +137,10 @@ describe('VideoIdentityService (shared People & Pets identity graph)', () => {
     const unknownDogVec = basis(3)
     const bbox = { x: 0.1, y: 0.1, w: 0.4, h: 0.4 }
 
-    let togetherLocId = 0
-    let separateLocId = 0
-    let soloLocId = 0
-    let rabbitLocId = 0
+    let togetherLocId: number
+    let separateLocId: number
+    let soloLocId: number
+    let rabbitLocId: number
 
     let catalog = CatalogDatabase.open({ catalogPath: dbPath })
     try {

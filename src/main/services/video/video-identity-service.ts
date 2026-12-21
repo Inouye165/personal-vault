@@ -119,12 +119,14 @@ export class VideoIdentityService {
    */
   private loadReferenceVectors(subjectKind: 'human_face' | 'pet'): Array<{
     identityId: string
+    modelId: string
+    preprocessingVersion: string
     vector: Float32Array
   }> {
     const db = this.catalog.getRawDb()
     const rows = db
       .prepare(
-        `SELECT io.identity_id, ie.vector_blob
+        `SELECT io.identity_id, ie.model_id, ie.preprocessing_version, ie.vector_blob
          FROM identity_observations io
          INNER JOIN identity_embeddings ie ON ie.observation_id = io.id
          INNER JOIN identities i ON i.id = io.identity_id
@@ -136,13 +138,28 @@ export class VideoIdentityService {
            AND i.is_ignored_unknown = 0
            AND i.recognition_enabled = 1`
       )
-      .all(subjectKind) as Array<{ identity_id: string; vector_blob: Uint8Array }>
+      .all(subjectKind) as Array<{
+      identity_id: string
+      model_id: string
+      preprocessing_version: string
+      vector_blob: Uint8Array
+    }>
 
-    const out: Array<{ identityId: string; vector: Float32Array }> = []
+    const out: Array<{
+      identityId: string
+      modelId: string
+      preprocessingVersion: string
+      vector: Float32Array
+    }> = []
     for (const r of rows) {
       try {
         const vec = l2NormalizeFloat32(bufferToFloat32(r.vector_blob))
-        out.push({ identityId: r.identity_id, vector: vec })
+        out.push({
+          identityId: r.identity_id,
+          modelId: r.model_id,
+          preprocessingVersion: r.preprocessing_version,
+          vector: vec
+        })
       } catch {
         // Ignore corrupt/empty reference blobs
       }
@@ -156,7 +173,13 @@ export class VideoIdentityService {
   private matchEmbedding(
     vec: Float32Array,
     subjectKind: 'human_face' | 'pet',
-    refs: ReadonlyArray<{ identityId: string; vector: Float32Array }>
+    refs: ReadonlyArray<{
+      identityId: string
+      modelId: string
+      preprocessingVersion: string
+      vector: Float32Array
+    }>,
+    embedderModelId?: string
   ): {
     identityId: string | null
     assignmentState: 'auto_matched' | 'needs_review' | 'unknown'
@@ -180,6 +203,7 @@ export class VideoIdentityService {
 
     for (const ref of refs) {
       if (ref.vector.length !== vec.length) continue
+      if (embedderModelId && ref.modelId !== embedderModelId) continue
       const sim = cosineSimilarityNormalized(vec, ref.vector)
       const prev = bestByIdentity.get(ref.identityId)
       if (prev === undefined || sim > prev) {
@@ -202,7 +226,10 @@ export class VideoIdentityService {
     const secondScore = ranked[1]?.[1] ?? -1
     const margin = top[1] - secondScore
 
-    if (top[1] >= thresholds.autoSimilarity && (ranked.length === 1 || margin >= thresholds.autoMargin)) {
+    if (
+      top[1] >= thresholds.autoSimilarity &&
+      (ranked.length === 1 || margin >= thresholds.autoMargin)
+    ) {
       return {
         identityId: top[0],
         assignmentState: 'auto_matched',
@@ -298,7 +325,7 @@ export class VideoIdentityService {
 
         const refs = det.subjectKind === 'human_face' ? humanRefs : petRefs
         const match = normalizedVec
-          ? this.matchEmbedding(normalizedVec, det.subjectKind, refs)
+          ? this.matchEmbedding(normalizedVec, det.subjectKind, refs, det.embedderModelId)
           : {
               identityId: null,
               assignmentState: 'unknown' as const,
@@ -317,7 +344,9 @@ export class VideoIdentityService {
           (det.subjectKind === 'human_face' ? HUMAN_EMBEDDER_MODEL_ID : PET_EMBEDDER_MODEL_ID)
         const preprocessingVersion =
           det.preprocessingVersion ??
-          (det.subjectKind === 'human_face' ? HUMAN_PREPROCESSING_VERSION : PET_PREPROCESSING_VERSION)
+          (det.subjectKind === 'human_face'
+            ? HUMAN_PREPROCESSING_VERSION
+            : PET_PREPROCESSING_VERSION)
 
         insertObs.run(
           obsId,
@@ -545,7 +574,7 @@ export class VideoIdentityService {
       }
 
       let bestTimestampMs = matchedBySet[0]![0]!.video_timestamp_ms ?? 0
-      let bestScore = Math.max(...matchedBySet.flatMap((l) => l.map((r) => r.score)))
+      const bestScore = Math.max(...matchedBySet.flatMap((l) => l.map((r) => r.score)))
       let matchReason = `Saw ${resolvedSets.map((s) => s.name).join(', ')} around ${formatTimestamp(bestTimestampMs)}`
 
       if (options.requireTogetherInSameFrame && resolvedSets.length >= 2) {
@@ -554,7 +583,9 @@ export class VideoIdentityService {
         for (const anchor of matchedBySet[0]!) {
           const t0 = anchor.video_timestamp_ms ?? 0
           const allPresent = matchedBySet.every((list) =>
-            list.some((r) => Math.abs((r.video_timestamp_ms ?? 0) - t0) <= VIDEO_CO_OCCURRENCE_WINDOW_MS)
+            list.some(
+              (r) => Math.abs((r.video_timestamp_ms ?? 0) - t0) <= VIDEO_CO_OCCURRENCE_WINDOW_MS
+            )
           )
           if (allPresent) {
             foundCoTimestamp = t0
@@ -566,9 +597,7 @@ export class VideoIdentityService {
         matchReason = `${resolvedSets.map((s) => s.name).join(' and ')} together around ${formatTimestamp(foundCoTimestamp)}`
       }
 
-      const bestState = matchedBySet
-        .flat()
-        .some((r) => r.assignment_state === 'confirmed')
+      const bestState = matchedBySet.flat().some((r) => r.assignment_state === 'confirmed')
         ? 'confirmed'
         : 'auto_matched'
 

@@ -33,10 +33,7 @@ import {
 } from '../semantic/vector'
 import { probeVideoWithFfprobe, resolveLocalFfmpeg } from './ffmpeg-manager'
 import { cleanupKeyframeJobDir, extractVideoKeyframes } from './keyframe-extractor'
-import {
-  VideoIdentityService,
-  type VideoFrameIdentityDetection
-} from './video-identity-service'
+import { VideoIdentityService, type VideoFrameIdentityDetection } from './video-identity-service'
 
 const NEAR_DUPLICATE_COSINE_THRESHOLD = 0.96
 
@@ -468,22 +465,11 @@ export class VideoVisualIndexService {
           }
 
           if (options.signal?.aborted || kept.length === 0) {
-            if (!options.signal?.aborted) skippedVideos += 1
+            if (!options.signal?.aborted) {
+              this.skippedVideoHashes.add(`${cand.file_location_id}:${cand.content_sha256}`)
+              skippedVideos += 1
+            }
             continue
-          }
-
-          const obsRow = db
-            .prepare(
-              `SELECT id FROM discovery_observations WHERE file_location_id = ? AND is_current = 1 LIMIT 1`
-            )
-            .get(cand.file_location_id) as { id: number } | undefined
-          if (obsRow && (this.detectFrameIdentities || frameIdentities.length > 0)) {
-            this.identityService.recordFrameIdentities(
-              cand.file_location_id,
-              obsRow.id,
-              cand.content_sha256,
-              frameIdentities
-            )
           }
 
           const nowMs = Date.now()
@@ -522,6 +508,20 @@ export class VideoVisualIndexService {
               // preserve original error
             }
             throw err
+          }
+
+          const obsRow = db
+            .prepare(
+              `SELECT id FROM discovery_observations WHERE file_location_id = ? AND is_current = 1 LIMIT 1`
+            )
+            .get(cand.file_location_id) as { id: number } | undefined
+          if (obsRow && (this.detectFrameIdentities || frameIdentities.length > 0)) {
+            this.identityService.recordFrameIdentities(
+              cand.file_location_id,
+              obsRow.id,
+              cand.content_sha256,
+              frameIdentities
+            )
           }
         } finally {
           cleanupKeyframeJobDir(extracted.jobTempDir)
@@ -631,15 +631,20 @@ export class VideoVisualIndexService {
       }
     }
 
+    const allowedIds = new Map(baseRows.map((r) => [r.file_location_id, r]))
+
     // Check shared People & Pets identity graph first for named identity / co-occurrence queries
+    // and enforce baseRows filters (needsAttention, minDurationMs, maxDurationMs, year).
     const identityMatches = this.searchIdentityClauses(parsed, limit)
     const bestByVideo = new Map<number, VideoSearchMatch>()
     for (const m of identityMatches) {
+      const meta = allowedIds.get(m.fileLocationId)
+      if (!meta) continue
       bestByVideo.set(m.fileLocationId, {
         fileLocationId: m.fileLocationId,
         originalFilename: m.originalFilename,
         originalPath: m.originalPath,
-        durationMs: null,
+        durationMs: meta.duration_ms,
         bestTimestampMs: m.bestTimestampMs,
         matchReason: m.matchReason,
         score: m.score
@@ -651,7 +656,6 @@ export class VideoVisualIndexService {
       return { parsed, modelReady: false, matches: [] }
     }
 
-    const allowedIds = new Map(baseRows.map((r) => [r.file_location_id, r]))
     if (queryVec) {
       const kfStmt = db.prepare(
         `SELECT vk.file_location_id, vk.content_sha256, vk.timestamp_ms, vk.embedding_dimensions, vk.embedding_blob
@@ -710,7 +714,10 @@ export class VideoVisualIndexService {
     const together = /\btogether\b/i.test(text)
     const withoutDogs = /\bwithout\s+other\s+dogs?\b/i.test(text)
     const cleaned = text
-      .replace(/\b(?:together|without\s+other\s+dogs?|playing\s+outside|outside|as\s+a\s+puppy)\b/gi, ' ')
+      .replace(
+        /\b(?:together|without\s+other\s+dogs?|playing\s+outside|outside|as\s+a\s+puppy)\b/gi,
+        ' '
+      )
       .replace(/\s+/g, ' ')
       .trim()
 

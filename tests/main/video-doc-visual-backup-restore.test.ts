@@ -38,8 +38,8 @@ describe('Backup & Restore of Expanded Features (Migrations 30 & 31 + Video Iden
     const restoredDbPath = join(restoreDir, 'vault-catalog.db')
 
     const now = Date.UTC(2024, 9, 12)
-    let vidLocId = 0
-    let pdfLocId = 0
+    let vidLocId: number
+    let pdfLocId: number
 
     const srcCatalog = CatalogDatabase.open({ catalogPath: srcDbPath })
     try {
@@ -119,7 +119,13 @@ describe('Backup & Restore of Expanded Features (Migrations 30 & 31 + Video Iden
            model_id, model_commit, model_manifest_sha256, preprocessing_version,
            embedding_dimensions, embedding_blob, created_at_ms, is_current
          ) VALUES (?, ?, ?, 'sha', 'pdf_page', 2, 'page:2', 'Xenova/clip-vit-base-patch32', 'pinned', 'manifest', 'v1', 512, ?, ?, 1)`
-      ).run(pdfLocId, pObsId, pdfSha, Buffer.from(kfVec.buffer, kfVec.byteOffset, kfVec.byteLength), now)
+      ).run(
+        pdfLocId,
+        pObsId,
+        pdfSha,
+        Buffer.from(kfVec.buffer, kfVec.byteOffset, kfVec.byteLength),
+        now
+      )
 
       // Seed shared identity + alias + confirmed video observation
       db.prepare(
@@ -153,17 +159,23 @@ describe('Backup & Restore of Expanded Features (Migrations 30 & 31 + Video Iden
       const db = restored.getRawDb()
 
       const ir = db
-        .prepare(`SELECT review_category, duration_ms FROM video_integrity_reports WHERE file_location_id = ?`)
+        .prepare(
+          `SELECT review_category, duration_ms FROM video_integrity_reports WHERE file_location_id = ?`
+        )
         .get(vidLocId) as { review_category: string; duration_ms: number }
       expect(ir).toEqual({ review_category: 'recovery_available', duration_ms: 12000 })
 
       const rr = db
-        .prepare(`SELECT mode, status, decode_verified FROM video_recovery_records WHERE source_location_id = ?`)
+        .prepare(
+          `SELECT mode, status, decode_verified FROM video_recovery_records WHERE source_location_id = ?`
+        )
         .get(vidLocId) as { mode: string; status: string; decode_verified: number }
       expect(rr).toEqual({ mode: 'remux', status: 'recovered', decode_verified: 1 })
 
       const kf = db
-        .prepare(`SELECT COUNT(*) AS cnt FROM video_keyframes WHERE file_location_id = ? AND is_current = 1`)
+        .prepare(
+          `SELECT COUNT(*) AS cnt FROM video_keyframes WHERE file_location_id = ? AND is_current = 1`
+        )
         .get(vidLocId) as { cnt: number }
       expect(kf.cnt).toBe(1)
 

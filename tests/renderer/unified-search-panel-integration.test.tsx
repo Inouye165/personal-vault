@@ -33,7 +33,7 @@ function makeBaseSearch(overrides: Partial<UseUnifiedSearchResult> = {}): UseUni
     hasActiveSearch: true,
     submittedQuery: 'buffalo',
     modality: 'all',
-    viewMode: 'grid',
+    viewMode: 'gallery',
     photoFilters: {
       dateMode: 'any',
       datePreset: 'any',
