@@ -2,6 +2,14 @@
 
 This roadmap documents the staged implementation plan for Personal Vault (`personal-vault`).
 
+> **PR #35 — Operational Video Recovery, Video Intelligence, Document Visual Search & Batch 1B Closeout** (`feat/final-desktop-completion`):
+>
+> - Bundled FFmpeg/FFprobe 9.1 into `resources/bin/` via `scripts/fetch-ffmpeg-win-x64.mjs` (`fflate` + SHA-256 verification), verified standalone with `PATH=""`.
+> - Completed Migration 30 (`document_visual_embeddings`) and Migration 31 (`video_integrity_reports`, `video_recovery_records`, `video_keyframes`) end-to-end wiring (`VideoRecoveryService`, `VideoVisualIndexService`, `VideoIdentityService`, `VideoFrameIdentityDetector`, `AutoVideoIndexScheduler`, `UnifiedSearchPanel` integration).
+> - Hardened video queue anti-starvation, mislabeled `.jpg` discovery (`media_kind = 'video'`), adaptive frame sampling (`6`/`8`/`12`, no hardcoded `maxFramesPerVideo: 6` overrides), identity backfill on model readiness, and mandatory identity/age/scene/`250ms` co-occurrence search gating (including unlisted trailing scene phrases).
+> - Verified real-media operational backup/restore with source unavailable (`tests/main/operational-backup-restore-media.test.ts`), Migration 30/31 DB restore (`tests/main/video-doc-visual-backup-restore.test.ts`), and 7,921-item mixed-media scale + abort cleanup (`tests/main/mixed-media-scale-performance.test.ts`).
+> - Remaining caveats before personal acceptance: real-model YuNet/SFace/RT-DETR/DINOv2 video accuracy acceptance (requires local model weights) and full automated live `<video>` playback/repair UI walkthrough inside packaged Electron.
+>
 > **Stage 4C Usability Repairs, UX Regression Protection & Stage 5 (Age-Aware People & Pet Recognition)** completed on `feat/people-and-pets` (PR `#30`):
 >
 > - Repaired Stage 4C hands-on findings: guided Backup & Restore UX + TEST MODE `SimulatedGoogleDriveService` + non-retryable plain-language errors (`c17d16a`); batched automatic recognized names on Photos thumbnails & Media Viewer with independent persisted Show/Hide names & boxes toggles (`174b24d` + full-width footer polish); `AutoDocumentScheduler` + simplified DocumentsPanel + `DocumentMaintenancePanel` in **Settings → Advanced** (`a5a573a`).

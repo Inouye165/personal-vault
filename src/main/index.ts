@@ -203,6 +203,8 @@ let peopleModelManager: PeopleModelManager | null = null
 let peopleRecognitionCoordinator: PeopleRecognitionCoordinator | null = null
 let disposeScanPeopleAuto: (() => void) | null = null
 let disposeImportPeopleAuto: (() => void) | null = null
+let disposeSemanticVideoAuto: (() => void) | null = null
+let disposePeopleVideoAuto: (() => void) | null = null
 
 function createWindow(): BrowserWindow {
   logStartup('createWindow: initializing BrowserWindow')
@@ -341,6 +343,14 @@ if (testModeFatalError) {
         if (disposeImportPeopleAuto) {
           disposeImportPeopleAuto()
           disposeImportPeopleAuto = null
+        }
+        if (disposeSemanticVideoAuto) {
+          disposeSemanticVideoAuto()
+          disposeSemanticVideoAuto = null
+        }
+        if (disposePeopleVideoAuto) {
+          disposePeopleVideoAuto()
+          disposePeopleVideoAuto = null
         }
         if (peopleRecognitionCoordinator) {
           logStartup('shutting down people recognition coordinator')
@@ -1006,7 +1016,8 @@ if (testModeFatalError) {
         detectFrameIdentities: (bytes, timestampMs) =>
           videoFrameIdentityDetector
             ? videoFrameIdentityDetector.detect(bytes, timestampMs)
-            : Promise.resolve([])
+            : Promise.resolve([]),
+        isIdentityDetectorReady: () => Boolean(videoFrameIdentityDetector?.isAnyModelAvailable())
       })
 
       autoVideoIndexScheduler = new AutoVideoIndexScheduler({
@@ -1016,6 +1027,18 @@ if (testModeFatalError) {
         log: logStartup
       })
       autoVideoIndexScheduler.schedule(8_000)
+
+      disposeSemanticVideoAuto = semanticModelManager.onStatusChange((status) => {
+        if (status.state === 'ready') {
+          autoVideoIndexScheduler?.schedule(2_000)
+        }
+      })
+      disposePeopleVideoAuto = peopleModelManager.onStatus((status) => {
+        if (status.state === 'ready') {
+          videoVisualIndexService?.resetIdentityBackfillTracking()
+          autoVideoIndexScheduler?.schedule(2_000)
+        }
+      })
 
       docVisualSearchCoordinator = new DocumentVisualSearchCoordinator({
         catalog,

@@ -49,6 +49,7 @@ export interface VideoVisualIndexServiceOptions {
     imageBytes: Buffer,
     timestampMs: number
   ) => Promise<readonly VideoFrameIdentityDetection[]>
+  readonly isIdentityDetectorReady?: () => boolean
 }
 
 export interface VideoVisualCoverage {
@@ -156,6 +157,7 @@ export class VideoVisualIndexService {
     bytes: Buffer,
     timestampMs: number
   ) => Promise<readonly VideoFrameIdentityDetection[]>
+  private readonly isIdentityDetectorReady?: () => boolean
   private readonly identityService: VideoIdentityService
 
   private ortModule: typeof OrtType | null = null
@@ -164,6 +166,7 @@ export class VideoVisualIndexService {
   private visionSessionPromise: Promise<OrtType.InferenceSession | null> | null = null
   private isIndexing = false
   private readonly skippedVideoHashes = new Set<string>()
+  private readonly identityCheckedVideoHashes = new Set<string>()
 
   public constructor(options: VideoVisualIndexServiceOptions) {
     this.catalog = options.catalog
@@ -174,7 +177,12 @@ export class VideoVisualIndexService {
     this.customEmbedImage = options.embedImage
     this.customEmbedText = options.embedText
     this.detectFrameIdentities = options.detectFrameIdentities
+    this.isIdentityDetectorReady = options.isIdentityDetectorReady
     this.identityService = new VideoIdentityService(options.catalog)
+  }
+
+  public resetIdentityBackfillTracking(): void {
+    this.identityCheckedVideoHashes.clear()
   }
 
   public getCoverage(): VideoVisualCoverage {
@@ -346,7 +354,11 @@ export class VideoVisualIndexService {
     this.isIndexing = true
     try {
       const safeLimit = Math.max(1, Math.min(100, Math.floor(options.limit ?? 10)))
-      const candidates: Array<{ file_location_id: number; content_sha256: string }> = []
+      const candidates: Array<{
+        file_location_id: number
+        content_sha256: string
+        identityBackfillOnly: boolean
+      }> = []
       let cursorId = 0
       const pageSize = Math.max(50, safeLimit * 5)
       const stmt = db.prepare(
@@ -378,11 +390,67 @@ export class VideoVisualIndexService {
         for (const row of batch) {
           cursorId = row.file_location_id
           if (!this.skippedVideoHashes.has(`${row.file_location_id}:${row.content_sha256}`)) {
-            candidates.push(row)
+            candidates.push({
+              file_location_id: row.file_location_id,
+              content_sha256: row.content_sha256,
+              identityBackfillOnly: false
+            })
             if (candidates.length >= safeLimit) break
           }
         }
         if (batch.length < pageSize) break
+      }
+
+      const identityReady = Boolean(this.detectFrameIdentities && this.isIdentityDetectorReady?.())
+      if (identityReady && candidates.length < safeLimit) {
+        const backfillStmt = db.prepare(
+          `SELECT fl.id AS file_location_id, obs.id AS discovery_observation_id, ho.sha256 AS content_sha256
+           FROM file_locations fl
+           INNER JOIN discovery_observations obs
+             ON obs.file_location_id = fl.id AND obs.is_current = 1
+           INNER JOIN hash_observations ho
+             ON ho.discovery_observation_id = obs.id AND ho.is_active = 1
+           WHERE ${VIDEO_MATCH_SQL}
+             AND fl.id > ?
+             AND EXISTS (
+               SELECT 1 FROM video_keyframes vk
+               WHERE vk.file_location_id = fl.id
+                 AND vk.content_sha256 = ho.sha256
+                 AND vk.model_id = ?
+                 AND vk.is_current = 1
+             )
+             AND NOT EXISTS (
+               SELECT 1 FROM identity_observations io
+               WHERE io.file_location_id = fl.id
+                 AND io.media_kind = 'video'
+                 AND io.content_sha256 = ho.sha256
+                 AND io.is_active = 1
+             )
+           ORDER BY fl.id ASC
+           LIMIT ?`
+        )
+        let bfCursorId = 0
+        while (candidates.length < safeLimit) {
+          const batch = backfillStmt.all(bfCursorId, SEMANTIC_MODEL_ID, pageSize) as Array<{
+            file_location_id: number
+            discovery_observation_id: number
+            content_sha256: string
+          }>
+          if (batch.length === 0) break
+          for (const row of batch) {
+            bfCursorId = row.file_location_id
+            const key = `${row.file_location_id}:${row.content_sha256}`
+            if (!this.skippedVideoHashes.has(key) && !this.identityCheckedVideoHashes.has(key)) {
+              candidates.push({
+                file_location_id: row.file_location_id,
+                content_sha256: row.content_sha256,
+                identityBackfillOnly: true
+              })
+              if (candidates.length >= safeLimit) break
+            }
+          }
+          if (batch.length < pageSize) break
+        }
       }
 
       const tempParent = join(this.userDataDir, 'temp-video-keyframes')
@@ -447,6 +515,7 @@ export class VideoVisualIndexService {
                   // Isolate per-frame identity detection failures
                 }
               }
+              if (cand.identityBackfillOnly) continue
               const vec = await this.embedImageBytes(bytes)
               if (!vec) continue
               if (prevVec && dot(prevVec, vec) > NEAR_DUPLICATE_COSINE_THRESHOLD) {
@@ -464,11 +533,30 @@ export class VideoVisualIndexService {
             }
           }
 
-          if (options.signal?.aborted || kept.length === 0) {
-            if (!options.signal?.aborted) {
-              this.skippedVideoHashes.add(`${cand.file_location_id}:${cand.content_sha256}`)
-              skippedVideos += 1
+          if (options.signal?.aborted) continue
+
+          if (cand.identityBackfillOnly) {
+            const obsRow = db
+              .prepare(
+                `SELECT id FROM discovery_observations WHERE file_location_id = ? AND is_current = 1 LIMIT 1`
+              )
+              .get(cand.file_location_id) as { id: number } | undefined
+            if (obsRow && frameIdentities.length > 0) {
+              this.identityService.recordFrameIdentities(
+                cand.file_location_id,
+                obsRow.id,
+                cand.content_sha256,
+                frameIdentities
+              )
             }
+            this.identityCheckedVideoHashes.add(`${cand.file_location_id}:${cand.content_sha256}`)
+            indexedVideos += 1
+            continue
+          }
+
+          if (kept.length === 0) {
+            this.skippedVideoHashes.add(`${cand.file_location_id}:${cand.content_sha256}`)
+            skippedVideos += 1
             continue
           }
 
@@ -522,6 +610,9 @@ export class VideoVisualIndexService {
               cand.content_sha256,
               frameIdentities
             )
+          }
+          if (identityReady || frameIdentities.length > 0) {
+            this.identityCheckedVideoHashes.add(`${cand.file_location_id}:${cand.content_sha256}`)
           }
         } finally {
           cleanupKeyframeJobDir(extracted.jobTempDir)
@@ -868,14 +959,40 @@ export class VideoVisualIndexService {
       return { isIdentityQuery: false, matches: [], sceneActivityText: '' }
     }
 
-    // Only treat as identity query if every part resolves to a known identity/alias
+    // Only treat as identity query if every part resolves to a known identity/alias.
+    // Otherwise check for a leading known identity/alias followed by unlisted scene/activity
+    // text (e.g. "Dobby at the park" or "Dobby eating") so generic CLIP never bypasses identity.
+    let identityParts = parts
+    let combinedSceneActivityText = sceneActivityText
     if (parts.some((p) => this.identityService.resolveIdentityIdsByName(p).length === 0)) {
-      return { isIdentityQuery: false, matches: [], sceneActivityText: '' }
+      const tokens = cleaned.split(/\s+/).filter(Boolean)
+      let matchedPrefix: string | null = null
+      let trailingTokens: string[] = []
+      if (tokens.length >= 2) {
+        const twoWord = tokens.slice(0, 2).join(' ')
+        if (this.identityService.resolveIdentityIdsByName(twoWord).length > 0) {
+          matchedPrefix = twoWord
+          trailingTokens = tokens.slice(2)
+        }
+      }
+      if (!matchedPrefix && tokens.length >= 2) {
+        const oneWord = tokens[0]!
+        if (this.identityService.resolveIdentityIdsByName(oneWord).length > 0) {
+          matchedPrefix = oneWord
+          trailingTokens = tokens.slice(1)
+        }
+      }
+      if (!matchedPrefix) {
+        return { isIdentityQuery: false, matches: [], sceneActivityText: '' }
+      }
+      identityParts = [matchedPrefix]
+      const trailingScene = trailingTokens.join(' ').trim()
+      combinedSceneActivityText = [sceneActivityText, trailingScene].filter(Boolean).join(' ')
     }
 
     let matches = this.identityService.searchVideosByIdentity({
-      identityNames: parts,
-      requireTogetherInSameFrame: together && parts.length >= 2,
+      identityNames: identityParts,
+      requireTogetherInSameFrame: together && identityParts.length >= 2,
       excludeOtherSpecies: withoutDogs ? 'dog' : null,
       year: parsed.year,
       limit
@@ -883,14 +1000,14 @@ export class VideoVisualIndexService {
 
     if (requirePuppy) {
       matches = matches.filter((m) =>
-        parts.some((name) => this.matchesPuppyAgeEvidence(name, m.fileLocationId))
+        identityParts.some((name) => this.matchesPuppyAgeEvidence(name, m.fileLocationId))
       )
     }
 
     return {
       isIdentityQuery: true,
       matches,
-      sceneActivityText
+      sceneActivityText: combinedSceneActivityText
     }
   }
 

@@ -1,6 +1,7 @@
 // @vitest-environment node
-import { randomUUID } from 'node:crypto'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { createHash, randomUUID } from 'node:crypto'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -288,4 +289,234 @@ describe('Video Search Constraint Enforcement & Adaptive Sampling', () => {
     expect(spy).toHaveBeenCalledTimes(1)
     expect(spy.mock.calls[0]?.[0]).not.toHaveProperty('maxFramesPerVideo')
   })
+
+  it('keeps unlisted scene/activity phrases after a known identity inside the mandatory identity gate', async () => {
+    const workDir = mkdtempSync(join(tmpdir(), 'pv-vid-prefix-'))
+    tempDirs.push(workDir)
+    const dbPath = join(workDir, 'vault-catalog.db')
+    const catalog = CatalogDatabase.open({ catalogPath: dbPath })
+
+    try {
+      const db = catalog.getRawDb()
+      const now = Date.UTC(2024, 5, 1)
+
+      db.prepare(
+        `INSERT INTO identities (id, kind, species, display_name, normalized_name, is_named, recognition_enabled, is_hidden, is_ignored_unknown, created_at_ms, updated_at_ms)
+         VALUES ('id-dobby', 'pet', 'dog', 'Dobby', 'dobby', 1, 1, 0, 0, ?, ?)`
+      ).run(now, now)
+
+      const parkVec = unitVec(11)
+      const indoorVec = unitVec(12)
+
+      // Dobby at the park
+      const vDobbyPark = seedVideoWithKeyframe(catalog, workDir, {
+        name: 'dobby_park.mp4',
+        sha: 'a'.repeat(64),
+        mtimeMs: now,
+        durationMs: 10_000,
+        vec: parkVec
+      })
+      addConfirmedObs(
+        catalog,
+        vDobbyPark.locId,
+        vDobbyPark.obsId,
+        'a'.repeat(64),
+        'id-dobby',
+        'dog',
+        0,
+        now
+      )
+
+      // Unknown dog at the park (MUST be excluded even though CLIP matches "at the park")
+      const vUnknownPark = seedVideoWithKeyframe(catalog, workDir, {
+        name: 'other_park.mp4',
+        sha: 'b'.repeat(64),
+        mtimeMs: now,
+        durationMs: 10_000,
+        vec: parkVec
+      })
+      addConfirmedObs(
+        catalog,
+        vUnknownPark.locId,
+        vUnknownPark.obsId,
+        'b'.repeat(64),
+        null,
+        'dog',
+        0,
+        now
+      )
+
+      // Dobby indoors (MUST be excluded because scene CLIP does not match "at the park")
+      const vDobbyIndoor = seedVideoWithKeyframe(catalog, workDir, {
+        name: 'dobby_indoor.mp4',
+        sha: 'c'.repeat(64),
+        mtimeMs: now,
+        durationMs: 10_000,
+        vec: indoorVec
+      })
+      addConfirmedObs(
+        catalog,
+        vDobbyIndoor.locId,
+        vDobbyIndoor.obsId,
+        'c'.repeat(64),
+        'id-dobby',
+        'dog',
+        0,
+        now
+      )
+
+      const service = new VideoVisualIndexService({
+        catalog,
+        userDataDir: workDir,
+        isPackaged: false,
+        getModelInstallDir: () => null,
+        embedText: async (q) => (q.toLowerCase().includes('park') ? parkVec : indoorVec)
+      })
+
+      const hits = await service.searchVideos('Videos of Dobby at the park', { minScore: 0.5 })
+      expect(hits.matches.map((m) => m.fileLocationId)).toEqual([vDobbyPark.locId])
+    } finally {
+      catalog.close()
+    }
+  })
+
+  it.skipIf(!existsSync(join(process.cwd(), 'build', 'ffmpeg-win-x64', 'ffmpeg.exe')))(
+    'backfills identity observations on previously CLIP-indexed videos without overwriting video_keyframes',
+    async () => {
+      const ffmpegBin = join(process.cwd(), 'build', 'ffmpeg-win-x64', 'ffmpeg.exe')
+      const workDir = mkdtempSync(join(tmpdir(), 'pv-vid-backfill-'))
+      tempDirs.push(workDir)
+      const vidPath = join(workDir, 'clip_backfill.mp4')
+      const gen = spawnSync(
+        ffmpegBin,
+        [
+          '-y',
+          '-loglevel',
+          'error',
+          '-f',
+          'lavfi',
+          '-i',
+          'testsrc=duration=2:size=320x240:rate=10',
+          '-c:v',
+          'libx264',
+          '-pix_fmt',
+          'yuv420p',
+          vidPath
+        ],
+        { shell: false }
+      )
+      expect(gen.status).toBe(0)
+      const digest = createHash('sha256').update(readFileSync(vidPath)).digest('hex')
+
+      const dbPath = join(workDir, 'vault-catalog.db')
+      const catalog = CatalogDatabase.open({ catalogPath: dbPath })
+      try {
+        const db = catalog.getRawDb()
+        const now = Date.UTC(2024, 5, 1)
+        const src = catalog.registerSource(workDir)
+        const loc = db
+          .prepare(
+            `INSERT INTO file_locations (source_id, original_path, normalized_path, file_name, extension, category, media_kind, created_at_ms, updated_at_ms)
+             VALUES (?, ?, ?, 'clip_backfill.mp4', '.mp4', 'photo', 'video', ?, ?)`
+          )
+          .run(src.id, vidPath, vidPath.toLowerCase(), now, now)
+        const locId = Number(loc.lastInsertRowid)
+        const obs = db
+          .prepare(
+            `INSERT INTO discovery_observations (file_location_id, byte_size, filesystem_birthtime_ms, filesystem_mtime_ms, observed_at_ms, last_seen_at_ms, is_current)
+             VALUES (?, ?, ?, ?, ?, ?, 1)`
+          )
+          .run(locId, readFileSync(vidPath).length, now, now, now, now)
+        const obsId = Number(obs.lastInsertRowid)
+        db.prepare(
+          `INSERT INTO hash_observations (file_location_id, discovery_observation_id, sha256, observed_byte_size, observed_mtime_ms, hashed_at_ms, is_active)
+           VALUES (?, ?, ?, ?, ?, ?, 1)`
+        ).run(locId, obsId, digest, readFileSync(vidPath).length, now, now)
+
+        // Pre-seed CLIP keyframe row (simulating video already CLIP-indexed before identity models existed)
+        const vec = unitVec(5)
+        db.prepare(
+          `INSERT INTO video_keyframes (
+             file_location_id, content_sha256, frame_index, timestamp_ms,
+             embedding_dimensions, embedding_blob, model_id, created_at_ms, is_current
+           ) VALUES (?, ?, 0, 500, 512, ?, ?, ?, 1)`
+        ).run(
+          locId,
+          digest,
+          Buffer.from(vec.buffer, vec.byteOffset, vec.byteLength),
+          SEMANTIC_MODEL_ID,
+          now
+        )
+
+        let detectorReady = false
+        const detectSpy = vi.fn().mockResolvedValue([
+          {
+            timestampMs: 500,
+            subjectKind: 'pet' as const,
+            species: 'dog',
+            bbox: { x: 0.1, y: 0.1, w: 0.4, h: 0.4 },
+            detectionConfidence: 0.9,
+            qualityScore: 0.85,
+            embedding: null
+          }
+        ])
+
+        const service = new VideoVisualIndexService({
+          catalog,
+          userDataDir: workDir,
+          isPackaged: false,
+          getModelInstallDir: () => null,
+          embedImage: async () => vec,
+          detectFrameIdentities: detectSpy,
+          isIdentityDetectorReady: () => detectorReady
+        })
+
+        // Before detector is ready, already-CLIP-indexed video is NOT re-scanned
+        const before = await service.indexPendingVideos({ limit: 5, maxFramesPerVideo: 2 })
+        expect(before.processedVideos).toBe(0)
+        expect(detectSpy).not.toHaveBeenCalled()
+
+        // Once detector becomes ready, backfill runs and inserts identity_observations without clobbering video_keyframes
+        detectorReady = true
+        const during = await service.indexPendingVideos({ limit: 5, maxFramesPerVideo: 2 })
+        expect(during.processedVideos).toBe(1)
+        expect(during.indexedVideos).toBe(1)
+        expect(detectSpy).toHaveBeenCalled()
+
+        const kfRows = db
+          .prepare(
+            `SELECT frame_index, timestamp_ms FROM video_keyframes WHERE file_location_id = ? AND is_current = 1`
+          )
+          .all(locId) as Array<{ frame_index: number; timestamp_ms: number }>
+        expect(kfRows).toEqual([{ frame_index: 0, timestamp_ms: 500 }])
+
+        const idObsCount = (
+          db
+            .prepare(
+              `SELECT COUNT(*) AS cnt FROM identity_observations WHERE file_location_id = ? AND media_kind = 'video' AND is_active = 1`
+            )
+            .get(locId) as { cnt: number }
+        ).cnt
+        expect(idObsCount).toBeGreaterThanOrEqual(1)
+
+        // Calling again does not re-scan the already-checked video unless resetIdentityBackfillTracking() is called
+        detectSpy.mockClear()
+        const after = await service.indexPendingVideos({ limit: 5, maxFramesPerVideo: 2 })
+        expect(after.processedVideos).toBe(0)
+        expect(detectSpy).not.toHaveBeenCalled()
+
+        // Removing the active observation and resetting tracking allows clean re-run
+        db.prepare(`UPDATE identity_observations SET is_active = 0 WHERE file_location_id = ?`).run(
+          locId
+        )
+        service.resetIdentityBackfillTracking()
+        const rerun = await service.indexPendingVideos({ limit: 5, maxFramesPerVideo: 2 })
+        expect(rerun.processedVideos).toBe(1)
+        expect(detectSpy).toHaveBeenCalled()
+      } finally {
+        catalog.close()
+      }
+    },
+    60_000
+  )
 })
