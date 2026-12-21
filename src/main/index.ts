@@ -64,7 +64,8 @@ import { AppWorkerBudget } from './services/worker-budget'
 import {
   VideoMediaReconciler,
   VideoPlaybackCoordinator,
-  VideoRecoveryService
+  VideoRecoveryService,
+  VideoVisualIndexService
 } from './services/video'
 import { DocumentVisualSearchCoordinator } from './services/documents/visual-search-coordinator'
 import {
@@ -189,6 +190,7 @@ let backupCoordinator: BackupCoordinator | null = null
 let updateCoordinator: UpdateCoordinator | null = null
 let videoPlaybackCoordinator: VideoPlaybackCoordinator | null = null
 let videoRecoveryService: VideoRecoveryService | null = null
+let videoVisualIndexService: VideoVisualIndexService | null = null
 let docVisualSearchCoordinator: DocumentVisualSearchCoordinator | null = null
 let videoMediaReconciler: VideoMediaReconciler | null = null
 let disposeScanVideoReconcile: (() => void) | null = null
@@ -353,6 +355,9 @@ if (testModeFatalError) {
         }
         if (videoRecoveryService) {
           videoRecoveryService.shutdown()
+        }
+        if (videoVisualIndexService) {
+          await videoVisualIndexService.dispose()
         }
         if (docVisualSearchCoordinator) {
           await docVisualSearchCoordinator.dispose()
@@ -974,6 +979,14 @@ if (testModeFatalError) {
         isPackaged: app.isPackaged
       })
 
+      videoVisualIndexService = new VideoVisualIndexService({
+        catalog,
+        userDataDir,
+        resourcesPath: process.resourcesPath,
+        isPackaged: app.isPackaged,
+        getModelInstallDir: () => semanticModelManager?.getActiveModelInstallDir() ?? null
+      })
+
       docVisualSearchCoordinator = new DocumentVisualSearchCoordinator({
         catalog,
         getModelInstallDir: () => semanticModelManager?.getActiveModelInstallDir() ?? null
@@ -982,7 +995,10 @@ if (testModeFatalError) {
       registerVideoDocVisualHandlers({
         validateSender: senderValidator,
         videoRecoveryService,
-        documentVisualSearchCoordinator: docVisualSearchCoordinator
+        videoVisualIndexService,
+        videoPlaybackCoordinator,
+        documentVisualSearchCoordinator: docVisualSearchCoordinator,
+        userDataDir
       })
 
       registerIpcHandlers({

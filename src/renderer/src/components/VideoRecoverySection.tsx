@@ -8,11 +8,17 @@ import type {
 export interface VideoRecoverySectionProps {
   readonly locationId: number
   readonly className?: string
+  readonly onPlayDerived?: (recoveryId: number) => void
+  readonly playingDerived?: boolean
+  readonly onPlayOriginal?: () => void
 }
 
 export function VideoRecoverySection({
   locationId,
-  className
+  className,
+  onPlayDerived,
+  playingDerived,
+  onPlayOriginal
 }: VideoRecoverySectionProps): React.JSX.Element | null {
   const [tools, setTools] = useState<VideoToolStatusResponse | null>(null)
   const [report, setReport] = useState<VideoIntegrityReportDto | null>(null)
@@ -187,10 +193,35 @@ export function VideoRecoverySection({
       )}
 
       {latest && (
-        <p style={{ margin: '8px 0 0' }} data-testid="video-recovery-latest">
-          <strong>Latest copy:</strong> {latest.plainSummary}
-          {latest.comparisonNotes ? ` (${latest.comparisonNotes})` : ''}
-        </p>
+        <div
+          style={{ marginTop: 8, display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}
+          data-testid="video-recovery-latest"
+        >
+          <p style={{ margin: 0 }}>
+            <strong>Latest copy:</strong> {latest.plainSummary}
+            {latest.comparisonNotes ? ` (${latest.comparisonNotes})` : ''}
+          </p>
+          {latest.decodeVerified && latest.derivedPath && onPlayDerived && !playingDerived && (
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              onClick={() => onPlayDerived(latest.id)}
+              data-testid="video-play-recovered-btn"
+            >
+              {latest.mode === 'remux' ? 'Play repaired video' : 'Play compatible copy'}
+            </button>
+          )}
+          {playingDerived && onPlayOriginal && (
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={onPlayOriginal}
+              data-testid="video-play-original-btn"
+            >
+              Switch back to original
+            </button>
+          )}
+        </div>
       )}
 
       {showDetails && (

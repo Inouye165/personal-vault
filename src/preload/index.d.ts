@@ -2,10 +2,13 @@ import type {
   DocVisualCoverageDto,
   DocVisualIndexPendingResponse,
   DocVisualSearchResponse,
+  VideoIndexPendingResponse,
   VideoIntegrityReportDto,
   VideoRecoveryHistoryResponse,
   VideoRecoveryRecordDto,
-  VideoToolStatusResponse
+  VideoSearchResponse,
+  VideoToolStatusResponse,
+  VideoVisualCoverageDto
 } from '../shared/validation/video-doc-visual-schemas'
 import type {
   UpdateActionResponseDto,
@@ -568,6 +571,19 @@ export interface VaultApi extends PeopleApi {
   ) => Promise<VideoRecoveryRecordDto>
   getVideoRecoveryHistory: (locationId: number) => Promise<VideoRecoveryHistoryResponse>
   cancelVideoOperation: (jobId: string) => Promise<boolean>
+  getVideoVisualCoverage: () => Promise<VideoVisualCoverageDto>
+  indexVideoPending: (options?: {
+    limit?: number
+    maxFramesPerVideo?: number
+  }) => Promise<VideoIndexPendingResponse>
+  searchVideos: (
+    query: string,
+    options?: { limit?: number; minScore?: number }
+  ) => Promise<VideoSearchResponse>
+  prepareDerivedVideoPlayback: (
+    locationId: number,
+    recoveryId: number
+  ) => Promise<VideoPlaybackResult>
   getDocVisualCoverage: () => Promise<DocVisualCoverageDto>
   indexDocVisualPending: (limit?: number) => Promise<DocVisualIndexPendingResponse>
   searchDocumentsVisual: (

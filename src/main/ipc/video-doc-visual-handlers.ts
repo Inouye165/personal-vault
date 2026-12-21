@@ -1,7 +1,8 @@
 import { ipcMain } from 'electron'
+import { join } from 'node:path'
 import { z } from 'zod'
 import { IPC_CHANNELS } from '../../shared/contracts/channels'
-import { validatePayload } from '../../shared/validation/ipc-schemas'
+import { VideoPlaybackResultSchema, validatePayload } from '../../shared/validation/ipc-schemas'
 import {
   DocVisualCoverageDtoSchema,
   DocVisualIndexPendingRequestSchema,
@@ -10,27 +11,45 @@ import {
   DocVisualSearchResponseSchema,
   VideoCancelOperationRequestSchema,
   VideoCheckIntegrityRequestSchema,
+  VideoIndexPendingRequestSchema,
+  VideoIndexPendingResponseSchema,
   VideoIntegrityReportDtoSchema,
+  VideoPrepareDerivedPlaybackRequestSchema,
   VideoRecoverRequestSchema,
   VideoRecoveryHistoryRequestSchema,
   VideoRecoveryHistoryResponseSchema,
   VideoRecoveryRecordDtoSchema,
-  VideoToolStatusResponseSchema
+  VideoSearchRequestSchema,
+  VideoSearchResponseSchema,
+  VideoToolStatusResponseSchema,
+  VideoVisualCoverageDtoSchema
 } from '../../shared/validation/video-doc-visual-schemas'
 import type { DocumentVisualSearchCoordinator } from '../services/documents/visual-search-coordinator'
+import type { VideoPlaybackCoordinator } from '../services/video/coordinator'
 import type { VideoRecoveryService } from '../services/video/video-recovery-service'
+import type { VideoVisualIndexService } from '../services/video/video-visual-index-service'
 import type { SenderValidator } from './sender'
 
 export interface RegisterVideoDocVisualHandlersOptions {
   readonly validateSender: SenderValidator
   readonly videoRecoveryService: VideoRecoveryService
+  readonly videoVisualIndexService: VideoVisualIndexService
+  readonly videoPlaybackCoordinator: VideoPlaybackCoordinator
   readonly documentVisualSearchCoordinator: DocumentVisualSearchCoordinator
+  readonly userDataDir: string
 }
 
 export function registerVideoDocVisualHandlers(
   options: RegisterVideoDocVisualHandlersOptions
 ): void {
-  const { validateSender, videoRecoveryService, documentVisualSearchCoordinator } = options
+  const {
+    validateSender,
+    videoRecoveryService,
+    videoVisualIndexService,
+    videoPlaybackCoordinator,
+    documentVisualSearchCoordinator,
+    userDataDir
+  } = options
 
   const assertAuthorized = (event: Parameters<SenderValidator>[0], channel: string): void => {
     if (!validateSender(event)) {
@@ -88,6 +107,87 @@ export function registerVideoDocVisualHandlers(
     const raw = videoRecoveryService.cancelOperation(parsed.data.jobId)
     const validated = validatePayload(z.boolean(), raw)
     if (!validated.success) throw new Error(`Invalid cancel response: ${validated.error}`)
+    return validated.data
+  })
+
+  ipcMain.handle(IPC_CHANNELS.VIDEO_GET_VISUAL_COVERAGE, async (event) => {
+    assertAuthorized(event, IPC_CHANNELS.VIDEO_GET_VISUAL_COVERAGE)
+    const raw = videoVisualIndexService.getCoverage()
+    const validated = validatePayload(VideoVisualCoverageDtoSchema, raw)
+    if (!validated.success) throw new Error(`Invalid VideoVisualCoverageDto: ${validated.error}`)
+    return validated.data
+  })
+
+  ipcMain.handle(IPC_CHANNELS.VIDEO_INDEX_PENDING, async (event, payload: unknown) => {
+    assertAuthorized(event, IPC_CHANNELS.VIDEO_INDEX_PENDING)
+    const parsed = validatePayload(VideoIndexPendingRequestSchema, payload ?? {})
+    if (!parsed.success) throw new Error(`Invalid VideoIndexPendingRequest: ${parsed.error}`)
+    const raw = await videoVisualIndexService.indexPendingVideos({
+      limit: parsed.data.limit,
+      maxFramesPerVideo: parsed.data.maxFramesPerVideo
+    })
+    const validated = validatePayload(VideoIndexPendingResponseSchema, raw)
+    if (!validated.success) throw new Error(`Invalid VideoIndexPendingResponse: ${validated.error}`)
+    return validated.data
+  })
+
+  ipcMain.handle(IPC_CHANNELS.VIDEO_SEARCH, async (event, payload: unknown) => {
+    assertAuthorized(event, IPC_CHANNELS.VIDEO_SEARCH)
+    const parsed = validatePayload(VideoSearchRequestSchema, payload)
+    if (!parsed.success) throw new Error(`Invalid VideoSearchRequest: ${parsed.error}`)
+    const res = await videoVisualIndexService.searchVideos(parsed.data.query, {
+      limit: parsed.data.limit,
+      minScore: parsed.data.minScore
+    })
+    const raw = {
+      modelReady: res.modelReady,
+      matches: res.matches.map((m) => ({
+        fileLocationId: m.fileLocationId,
+        originalFilename: m.originalFilename,
+        originalPath: m.originalPath,
+        durationMs: m.durationMs,
+        bestTimestampMs: m.bestTimestampMs,
+        matchReason: m.matchReason
+      }))
+    }
+    const validated = validatePayload(VideoSearchResponseSchema, raw)
+    if (!validated.success) throw new Error(`Invalid VideoSearchResponse: ${validated.error}`)
+    return validated.data
+  })
+
+  ipcMain.handle(IPC_CHANNELS.VIDEO_PREPARE_DERIVED_PLAYBACK, async (event, payload: unknown) => {
+    assertAuthorized(event, IPC_CHANNELS.VIDEO_PREPARE_DERIVED_PLAYBACK)
+    const parsed = validatePayload(VideoPrepareDerivedPlaybackRequestSchema, payload)
+    if (!parsed.success)
+      throw new Error(`Invalid VideoPrepareDerivedPlaybackRequest: ${parsed.error}`)
+    const history = videoRecoveryService.getRecoveryHistory(parsed.data.locationId)
+    const record = history.find((r) => r.id === parsed.data.recoveryId)
+    if (
+      !record ||
+      !record.derivedPath ||
+      !record.derivedSha256 ||
+      !record.derivedByteSize ||
+      !record.decodeVerified
+    ) {
+      const errRes = {
+        status: 'error' as const,
+        locationId: parsed.data.locationId,
+        reason: 'That recovered video copy is no longer available.',
+        canOpenInDefaultPlayer: false
+      }
+      const validated = validatePayload(VideoPlaybackResultSchema, errRes)
+      if (!validated.success) throw new Error(`Invalid VideoPlaybackResult: ${validated.error}`)
+      return validated.data
+    }
+    const raw = await videoPlaybackCoordinator.prepareDerivedPlayback({
+      locationId: parsed.data.locationId,
+      derivedPath: record.derivedPath,
+      derivedMediaDir: join(userDataDir, 'derived-media'),
+      expectedSha256: record.derivedSha256,
+      expectedByteSize: record.derivedByteSize
+    })
+    const validated = validatePayload(VideoPlaybackResultSchema, raw)
+    if (!validated.success) throw new Error(`Invalid VideoPlaybackResult: ${validated.error}`)
     return validated.data
   })
 

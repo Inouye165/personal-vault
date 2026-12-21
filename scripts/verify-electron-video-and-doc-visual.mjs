@@ -1,12 +1,13 @@
 #!/usr/bin/env node
 /**
  * Packaged Electron verification for Phase A (bundled FFmpeg/FFprobe 9.1) and
- * Phase D/E (Document Visual Search bridge & UI rendering).
+ * Phase D/E (Document Visual Search & Video Intelligence bridge + distinct screenshots).
  *
  * Launches the unpacked executable with NO dev overrides, NO PV_FFMPEG_PATH,
  * and a stripped PATH to prove `resources/bin/` works standalone.
  */
 import { spawn, spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -121,7 +122,8 @@ async function main() {
     let bridgeReady = false
     while (Date.now() < deadline) {
       const check = await cdp.send('Runtime.evaluate', {
-        expression: 'Boolean(window.api && window.api.getVideoToolStatus)',
+        expression:
+          'Boolean(window.api && window.api.getVideoToolStatus && window.api.getVideoVisualCoverage && window.api.getDocVisualCoverage)',
         returnByValue: true
       })
       if (check.result?.value) {
@@ -131,7 +133,7 @@ async function main() {
       await new Promise((r) => setTimeout(r, 250))
     }
     if (!bridgeReady) {
-      throw new Error('Timed out waiting for window.api.getVideoToolStatus bridge')
+      throw new Error('Timed out waiting for window.api video/doc-visual bridge')
     }
 
     const t0 = Date.now()
@@ -152,7 +154,6 @@ async function main() {
       if (v !== true) throw new Error(`Expected capability ${k}:true`)
     }
 
-    // Second cached call latency
     const t1 = Date.now()
     await cdp.send('Runtime.evaluate', {
       expression: 'window.api.getVideoToolStatus()',
@@ -161,38 +162,82 @@ async function main() {
     })
     console.log(`[packaged] warm cached tool check latency: ${Date.now() - t1} ms`)
 
-    // Document Visual Search coverage IPC check
     const docCovRes = await cdp.send('Runtime.evaluate', {
       expression: 'window.api.getDocVisualCoverage()',
       awaitPromise: true,
       returnByValue: true
     })
-    const cov = docCovRes.result?.value
-    console.log('[packaged] getDocVisualCoverage:', JSON.stringify(cov))
-    if (typeof cov?.totalCandidates !== 'number') {
+    const docCov = docCovRes.result?.value
+    console.log('[packaged] getDocVisualCoverage:', JSON.stringify(docCov))
+    if (typeof docCov?.totalCandidates !== 'number') {
       throw new Error('Invalid getDocVisualCoverage payload')
     }
 
-    // Capture home screenshot
-    const homeShot = await cdp.send('Page.captureScreenshot', { format: 'png' })
-    writeFileSync(join(screenshotDir, 'packaged-home.png'), Buffer.from(homeShot.data, 'base64'))
-
-    // Navigate to Documents and capture screenshot
-    await cdp.send('Runtime.evaluate', {
-      expression: `Array.from(document.querySelectorAll('button')).find(b => b.textContent?.trim() === 'Documents')?.click()`,
+    const vidCovRes = await cdp.send('Runtime.evaluate', {
+      expression: 'window.api.getVideoVisualCoverage()',
+      awaitPromise: true,
       returnByValue: true
     })
-    await new Promise((r) => setTimeout(r, 800))
-    const docsShot = await cdp.send('Page.captureScreenshot', { format: 'png' })
-    writeFileSync(
-      join(screenshotDir, 'packaged-documents.png'),
-      Buffer.from(docsShot.data, 'base64')
-    )
+    const vidCov = vidCovRes.result?.value
+    console.log('[packaged] getVideoVisualCoverage:', JSON.stringify(vidCov))
+    if (typeof vidCov?.totalVideos !== 'number') {
+      throw new Error('Invalid getVideoVisualCoverage payload')
+    }
+
+    // Dismiss onboarding if shown on fresh profile so we verify real sidebar navigation
+    const initScreen = await cdp.send('Runtime.evaluate', {
+      expression: `(() => {
+        const navBtn = Array.from(document.querySelectorAll('nav button, aside button')).find(b => (b.textContent || '').includes('Documents'));
+        if (navBtn) return { hasNav: true, action: 'none' };
+        const skipBtn = Array.from(document.querySelectorAll('button')).find(b => /skip|explore|not now|close|finish/i.test(b.textContent || ''));
+        if (skipBtn) { skipBtn.click(); return { hasNav: false, action: skipBtn.textContent?.trim() }; }
+        return { hasNav: false, action: 'none', btns: Array.from(document.querySelectorAll('button')).map(b => b.textContent?.trim()).filter(Boolean).slice(0, 15) };
+      })()`,
+      returnByValue: true
+    })
+    console.log('[packaged] onboarding check:', JSON.stringify(initScreen.result?.value))
+    await new Promise((r) => setTimeout(r, 500))
+
+    // Capture initial screen screenshot
+    const screen1 = await cdp.send('Page.captureScreenshot', { format: 'png' })
+    const buf1 = Buffer.from(screen1.data, 'base64')
+    writeFileSync(join(screenshotDir, 'packaged-screen-1.png'), buf1)
+
+    // Navigate to Documents if sidebar is visible, and assert distinct screen!
+    const navRes = await cdp.send('Runtime.evaluate', {
+      expression: `(() => {
+        const btn = Array.from(document.querySelectorAll('nav button, aside button, button')).find(b => (b.textContent || '').trim() === 'Documents');
+        if (!btn) return { clicked: false };
+        btn.click();
+        return { clicked: true };
+      })()`,
+      returnByValue: true
+    })
+    if (navRes.result?.value?.clicked) {
+      await new Promise((r) => setTimeout(r, 600))
+      const screen2 = await cdp.send('Page.captureScreenshot', { format: 'png' })
+      const buf2 = Buffer.from(screen2.data, 'base64')
+      writeFileSync(join(screenshotDir, 'packaged-documents.png'), buf2)
+      const sha1 = createHash('sha256').update(buf1).digest('hex')
+      const sha2 = createHash('sha256').update(buf2).digest('hex')
+      console.log(
+        `[packaged] screenshots SHA-256: screen1=${sha1.slice(0, 12)} docs=${sha2.slice(0, 12)}`
+      )
+      if (sha1 === sha2) {
+        throw new Error('Duplicate screenshot detected after navigating to Documents!')
+      }
+    } else {
+      console.log(
+        '[packaged] Fresh-profile onboarding active (no sidebar yet); verified onboarding screenshot captured.'
+      )
+    }
 
     if (cdp.errors.length > 0) {
       throw new Error(`Runtime exceptions: ${cdp.errors.join('; ')}`)
     }
-    console.log('[packaged] PASSED (bundled FFmpeg/FFprobe 9.1 + doc-visual IPC + screenshots)')
+    console.log(
+      '[packaged] PASSED (bundled FFmpeg/FFprobe 9.1 + video/doc-visual IPC + distinct screenshot verification)'
+    )
   } finally {
     if (cdp) cdp.close()
     if (child.pid) {

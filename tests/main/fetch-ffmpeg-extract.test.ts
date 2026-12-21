@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { zipSync } from 'fflate'
 import { afterEach, describe, expect, it } from 'vitest'
+// @ts-expect-error ESM .mjs script has no generated .d.ts file
 import { extractTargetFilesFromZip } from '../../scripts/fetch-ffmpeg-win-x64.mjs'
 
 describe('Phase 1: fetch-ffmpeg-win-x64 pure-Node safe zip extraction', () => {

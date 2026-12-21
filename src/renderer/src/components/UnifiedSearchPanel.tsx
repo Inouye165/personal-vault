@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
 import { DocVisualSearchSection } from './DocVisualSearchSection'
+import { VideoSearchSection } from './VideoSearchSection'
 import {
   AlertCircle,
   ExternalLink,
@@ -985,6 +986,7 @@ export function UnifiedSearchPanel({
                     void window.api?.openDocument({ fileLocationId })
                   }}
                 />
+                <VideoSearchSection query={search.submittedQuery} />
                 <ModalitySetupOrErrorNotice
                   kind="documents"
                   phase={search.documents.semanticPhase}

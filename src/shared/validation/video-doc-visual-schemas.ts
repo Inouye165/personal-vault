@@ -149,3 +149,55 @@ export const DocVisualSearchResponseSchema = z.object({
   coverage: DocVisualCoverageDtoSchema
 })
 export type DocVisualSearchResponse = z.infer<typeof DocVisualSearchResponseSchema>
+
+export const VideoVisualCoverageDtoSchema = z.object({
+  totalVideos: z.number().int().nonnegative(),
+  indexedVideos: z.number().int().nonnegative(),
+  pendingVideos: z.number().int().nonnegative(),
+  totalKeyframes: z.number().int().nonnegative()
+})
+export type VideoVisualCoverageDto = z.infer<typeof VideoVisualCoverageDtoSchema>
+
+export const VideoIndexPendingRequestSchema = z.object({
+  limit: z.number().int().min(1).max(50).optional(),
+  maxFramesPerVideo: z.number().int().min(1).max(12).optional()
+})
+
+export const VideoIndexPendingResponseSchema = z.object({
+  processedVideos: z.number().int().nonnegative(),
+  indexedVideos: z.number().int().nonnegative(),
+  skippedVideos: z.number().int().nonnegative(),
+  keyframesStored: z.number().int().nonnegative(),
+  duplicatesSuppressed: z.number().int().nonnegative(),
+  toolsAvailable: z.boolean(),
+  modelReady: z.boolean(),
+  coverage: VideoVisualCoverageDtoSchema
+})
+export type VideoIndexPendingResponse = z.infer<typeof VideoIndexPendingResponseSchema>
+
+export const VideoSearchRequestSchema = z.object({
+  query: z.string().min(1).max(500),
+  limit: z.number().int().min(1).max(100).optional(),
+  minScore: z.number().min(-1).max(1).optional()
+})
+
+export const VideoSearchMatchDtoSchema = z.object({
+  fileLocationId: z.number().int().positive(),
+  originalFilename: z.string(),
+  originalPath: z.string(),
+  durationMs: z.number().nullable(),
+  bestTimestampMs: z.number().nullable(),
+  matchReason: z.string()
+})
+export type VideoSearchMatchDto = z.infer<typeof VideoSearchMatchDtoSchema>
+
+export const VideoSearchResponseSchema = z.object({
+  modelReady: z.boolean(),
+  matches: z.array(VideoSearchMatchDtoSchema)
+})
+export type VideoSearchResponse = z.infer<typeof VideoSearchResponseSchema>
+
+export const VideoPrepareDerivedPlaybackRequestSchema = z.object({
+  locationId: z.number().int().positive(),
+  recoveryId: z.number().int().positive()
+})

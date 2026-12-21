@@ -249,6 +249,10 @@ export const IPC_CHANNELS = {
   VIDEO_RECOVER: 'video:recover',
   VIDEO_GET_RECOVERY_HISTORY: 'video:get-recovery-history',
   VIDEO_CANCEL_OPERATION: 'video:cancel-operation',
+  VIDEO_GET_VISUAL_COVERAGE: 'video:get-visual-coverage',
+  VIDEO_INDEX_PENDING: 'video:index-pending',
+  VIDEO_SEARCH: 'video:search',
+  VIDEO_PREPARE_DERIVED_PLAYBACK: 'video:prepare-derived-playback',
   DOC_VISUAL_GET_COVERAGE: 'doc-visual:get-coverage',
   DOC_VISUAL_INDEX_PENDING: 'doc-visual:index-pending',
   DOC_VISUAL_SEARCH: 'doc-visual:search'

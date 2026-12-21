@@ -246,6 +246,8 @@ function MediaViewerItemContent({
   // Video state (initialized cleanly per keyed item)
   const [videoLoading, setVideoLoading] = useState(isVideo && hasVideoPlaybackApi)
   const [videoResult, setVideoResult] = useState<VideoPlaybackResult | null>(null)
+  const [originalVideoResult, setOriginalVideoResult] = useState<VideoPlaybackResult | null>(null)
+  const [playingDerived, setPlayingDerived] = useState(false)
   const [videoError, setVideoError] = useState<string | null>(
     isVideo && !hasVideoPlaybackApi ? 'Video playback API is unavailable.' : null
   )
@@ -852,6 +854,40 @@ function MediaViewerItemContent({
       void container.requestFullscreen().catch(() => {})
     }
   }, [])
+
+  const handlePlayDerivedVideo = useCallback(
+    async (recoveryId: number) => {
+      if (!window.api?.prepareDerivedVideoPlayback) return
+      setVideoLoading(true)
+      setVideoError(null)
+      setRuntimeVideoFailure(null)
+      try {
+        const derivedRes = await window.api.prepareDerivedVideoPlayback(item.id, recoveryId)
+        if (derivedRes.status !== 'ready') {
+          setVideoError(derivedRes.reason || 'Could not play recovered copy.')
+          return
+        }
+        if (!playingDerived && videoResult) {
+          setOriginalVideoResult(videoResult)
+        }
+        setVideoResult(derivedRes)
+        setPlayingDerived(true)
+      } catch {
+        setVideoError('Could not load the recovered video copy.')
+      } finally {
+        setVideoLoading(false)
+      }
+    },
+    [item.id, playingDerived, videoResult]
+  )
+
+  const handleSwitchBackToOriginal = useCallback(() => {
+    setPlayingDerived(false)
+    setRuntimeVideoFailure(null)
+    if (originalVideoResult) {
+      setVideoResult(originalVideoResult)
+    }
+  }, [originalVideoResult])
 
   const handleOpenInDefaultPlayer = useCallback(async () => {
     if (!window.api?.openMediaInDefaultPlayer) return
@@ -1528,7 +1564,12 @@ function MediaViewerItemContent({
                       </button>
                     </div>
                   )}
-                  <VideoRecoverySection locationId={item.id} />
+                  <VideoRecoverySection
+                    locationId={item.id}
+                    playingDerived={playingDerived}
+                    onPlayDerived={(recoveryId) => void handlePlayDerivedVideo(recoveryId)}
+                    onPlayOriginal={handleSwitchBackToOriginal}
+                  />
                   {defaultPlayerFeedback && (
                     <p
                       className={defaultPlayerFeedback.ok ? 'sub-text' : 'error-text'}
@@ -1701,7 +1742,12 @@ function MediaViewerItemContent({
                     </button>
                   )}
                 </div>
-                <VideoRecoverySection locationId={item.id} />
+                <VideoRecoverySection
+                  locationId={item.id}
+                  playingDerived={playingDerived}
+                  onPlayDerived={(recoveryId) => void handlePlayDerivedVideo(recoveryId)}
+                  onPlayOriginal={handleSwitchBackToOriginal}
+                />
 
                 {defaultPlayerFeedback && (
                   <div

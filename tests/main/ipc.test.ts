@@ -41,7 +41,10 @@ beforeEach(() => {
   registerVideoDocVisualHandlers({
     validateSender,
     videoRecoveryService: {} as never,
-    documentVisualSearchCoordinator: {} as never
+    videoVisualIndexService: {} as never,
+    videoPlaybackCoordinator: {} as never,
+    documentVisualSearchCoordinator: {} as never,
+    userDataDir: ''
   })
 })
 

@@ -290,6 +290,10 @@ describe('preload bridge', () => {
         'recoverVideo',
         'getVideoRecoveryHistory',
         'cancelVideoOperation',
+        'getVideoVisualCoverage',
+        'indexVideoPending',
+        'searchVideos',
+        'prepareDerivedVideoPlayback',
         'getDocVisualCoverage',
         'indexDocVisualPending',
         'searchDocumentsVisual'
