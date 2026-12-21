@@ -4,6 +4,9 @@
  * into `build/ffmpeg-win-x64/` (gitignored) for local media inspection, recovery, playback
  * conversion, and keyframe extraction.
  *
+ * Uses pure Node.js `fflate` streaming ZIP extraction (zero PowerShell / .NET overload issues),
+ * isolated `mkdtempSync` temp dirs, strict zip-slip path containment checks, and cleanup on error.
+ *
  * Usage:
  *   node scripts/fetch-ffmpeg-win-x64.mjs
  *   node scripts/fetch-ffmpeg-win-x64.mjs --verify-only
@@ -15,16 +18,18 @@ import {
   createWriteStream,
   existsSync,
   mkdirSync,
+  mkdtempSync,
   readFileSync,
   rmSync,
   statSync,
   writeFileSync
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve, sep } from 'node:path'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { fileURLToPath } from 'node:url'
+import { Unzip, UnzipInflate } from 'fflate'
 
 const __dirname = resolve(fileURLToPath(import.meta.url), '..')
 const rootDir = resolve(__dirname, '..')
@@ -40,25 +45,84 @@ export const PINNED_FFMPEG = {
   license: 'GPL-3.0-or-later'
 }
 
+const TARGET_FILES = new Map([
+  ['ffmpeg-9.1-essentials_build/bin/ffmpeg.exe', 'ffmpeg.exe'],
+  ['ffmpeg-9.1-essentials_build/bin/ffprobe.exe', 'ffprobe.exe'],
+  ['ffmpeg-9.1-essentials_build/LICENSE', 'LICENSE']
+])
+
 function sha256File(filePath) {
   const hash = createHash('sha256')
   hash.update(readFileSync(filePath))
   return hash.digest('hex').toLowerCase()
 }
 
-function verifyInstalled() {
-  if (!existsSync(manifestPath)) {
-    throw new Error(`Missing ${manifestPath}`)
+export function extractTargetFilesFromZip(zipFilePath, destDir) {
+  const resolvedDest = resolve(destDir)
+  mkdirSync(resolvedDest, { recursive: true })
+  const zipBytes = readFileSync(zipFilePath)
+  const extracted = new Set()
+  let firstError = null
+
+  const unzip = new Unzip()
+  unzip.register(UnzipInflate)
+
+  unzip.onfile = (file) => {
+    const normalized = file.name.replace(/\\/g, '/')
+    if (normalized.startsWith('/') || normalized.includes('..') || /^[a-zA-Z]:/.test(normalized)) {
+      firstError = firstError ?? new Error(`Unsafe archive path rejected: ${file.name}`)
+      return
+    }
+    const targetName = TARGET_FILES.get(normalized)
+    if (!targetName) return
+
+    const outPath = resolve(join(resolvedDest, targetName))
+    if (!outPath.startsWith(resolvedDest + sep)) {
+      firstError = firstError ?? new Error(`Archive path escaped target dir: ${file.name}`)
+      return
+    }
+    mkdirSync(dirname(outPath), { recursive: true })
+    const chunks = []
+    file.ondata = (err, data, final) => {
+      if (firstError) return
+      if (err) {
+        firstError = err
+        return
+      }
+      if (data && data.length > 0) chunks.push(data)
+      if (final) {
+        writeFileSync(outPath, Buffer.concat(chunks))
+        extracted.add(targetName)
+      }
+    }
+    file.start()
   }
-  const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
+
+  unzip.push(new Uint8Array(zipBytes.buffer, zipBytes.byteOffset, zipBytes.byteLength), true)
+
+  if (firstError) throw firstError
+  for (const required of ['ffmpeg.exe', 'ffprobe.exe']) {
+    if (!extracted.has(required)) {
+      throw new Error(`Extracted archive missing required file: ${required}`)
+    }
+  }
+  return Array.from(extracted)
+}
+
+function verifyInstalled(targetDir = outDir) {
+  const targetManifest = join(targetDir, 'ffmpeg-manifest.json')
+  if (!existsSync(targetManifest)) {
+    throw new Error(`Missing ${targetManifest}`)
+  }
+  const manifest = JSON.parse(readFileSync(targetManifest, 'utf8'))
   if (manifest.version !== PINNED_FFMPEG.version) {
     throw new Error(`Version mismatch: expected ${PINNED_FFMPEG.version}, got ${manifest.version}`)
   }
   for (const name of ['ffmpeg.exe', 'ffprobe.exe']) {
-    const filePath = join(outDir, name)
+    const filePath = join(targetDir, name)
     if (!existsSync(filePath)) throw new Error(`Missing ${filePath}`)
     const actual = sha256File(filePath)
-    const expected = manifest.binaries?.[name]?.sha256
+    const expected = manifest.binaries?.[name]?.sha256?.toLowerCase()
     if (!expected || actual !== expected) {
       throw new Error(`SHA-256 mismatch for ${name}: expected ${expected}, got ${actual}`)
     }
@@ -81,14 +145,12 @@ async function main() {
     console.log(`Already verified: FFmpeg ${existing.version} in ${outDir}`)
     return
   } catch {
-    // proceed to download
+    // proceed to download and replace incomplete/corrupted cache
   }
 
-  const tempWork = join(tmpdir(), `pv-ffmpeg-fetch-${Date.now()}`)
+  const tempWork = mkdtempSync(join(tmpdir(), 'pv-ffmpeg-fetch-'))
   const zipPath = join(tempWork, 'ffmpeg-9.1-essentials_build.zip')
   const extractDir = join(tempWork, 'extract')
-  mkdirSync(extractDir, { recursive: true })
-  mkdirSync(outDir, { recursive: true })
 
   try {
     console.log(`Downloading ${PINNED_FFMPEG.url} ...`)
@@ -106,49 +168,36 @@ async function main() {
     }
     console.log(`Archive SHA-256 verified: ${actualArchiveSha}`)
 
-    const psCmd = `Expand-Archive -LiteralPath '${zipPath.replace(/'/g, "''")}' -DestinationPath '${extractDir.replace(/'/g, "''")}' -Force`
-    const unzip = spawnSync('powershell.exe', ['-NoProfile', '-Command', psCmd], {
-      stdio: 'inherit'
-    })
-    if (unzip.status !== 0) {
-      throw new Error(`Failed to extract archive (exit ${unzip.status})`)
-    }
+    const extracted = extractTargetFilesFromZip(zipPath, extractDir)
+    console.log(`Extracted ${extracted.join(', ')} safely with pure Node.js fflate`)
 
-    const innerRoot = join(extractDir, 'ffmpeg-9.1-essentials_build')
-    const ffmpegSrc = join(innerRoot, 'bin', 'ffmpeg.exe')
-    const ffprobeSrc = join(innerRoot, 'bin', 'ffprobe.exe')
-    const licenseSrc = join(innerRoot, 'LICENSE')
+    const ffmpegSrc = join(extractDir, 'ffmpeg.exe')
+    const ffprobeSrc = join(extractDir, 'ffprobe.exe')
+    const licenseSrc = join(extractDir, 'LICENSE')
 
-    if (!existsSync(ffmpegSrc) || !existsSync(ffprobeSrc)) {
-      throw new Error('Extracted archive missing bin/ffmpeg.exe or bin/ffprobe.exe')
-    }
-
-    const ffmpegDest = join(outDir, 'ffmpeg.exe')
-    const ffprobeDest = join(outDir, 'ffprobe.exe')
-    const licenseDest = join(outDir, 'LICENSE')
-
-    copyFileSync(ffmpegSrc, ffmpegDest)
-    copyFileSync(ffprobeSrc, ffprobeDest)
-    if (existsSync(licenseSrc)) copyFileSync(licenseSrc, licenseDest)
-
-    const ffmpegProbe = spawnSync(ffmpegDest, ['-version'], { encoding: 'utf8', shell: false })
-    const ffprobeProbe = spawnSync(ffprobeDest, ['-version'], { encoding: 'utf8', shell: false })
+    const ffmpegProbe = spawnSync(ffmpegSrc, ['-version'], { encoding: 'utf8', shell: false })
+    const ffprobeProbe = spawnSync(ffprobeSrc, ['-version'], { encoding: 'utf8', shell: false })
     if (ffmpegProbe.status !== 0 || ffprobeProbe.status !== 0) {
       throw new Error('Extracted FFmpeg/FFprobe failed -version probe')
     }
+
+    mkdirSync(outDir, { recursive: true })
+    copyFileSync(ffmpegSrc, join(outDir, 'ffmpeg.exe'))
+    copyFileSync(ffprobeSrc, join(outDir, 'ffprobe.exe'))
+    if (existsSync(licenseSrc)) copyFileSync(licenseSrc, join(outDir, 'LICENSE'))
 
     const manifest = {
       ...PINNED_FFMPEG,
       verifiedAt: new Date().toISOString(),
       binaries: {
         'ffmpeg.exe': {
-          sha256: sha256File(ffmpegDest),
-          byteSize: statSync(ffmpegDest).size,
+          sha256: sha256File(join(outDir, 'ffmpeg.exe')),
+          byteSize: statSync(join(outDir, 'ffmpeg.exe')).size,
           versionLine: ffmpegProbe.stdout.split(/\r?\n/)[0]?.trim() ?? ''
         },
         'ffprobe.exe': {
-          sha256: sha256File(ffprobeDest),
-          byteSize: statSync(ffprobeDest).size,
+          sha256: sha256File(join(outDir, 'ffprobe.exe')),
+          byteSize: statSync(join(outDir, 'ffprobe.exe')).size,
           versionLine: ffprobeProbe.stdout.split(/\r?\n/)[0]?.trim() ?? ''
         }
       }
