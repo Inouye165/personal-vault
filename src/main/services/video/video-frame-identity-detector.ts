@@ -29,13 +29,18 @@ export class VideoFrameIdentityDetector {
   private readonly log?: (message: string) => void
   private humanAdapter: HumanFaceAdapter | null = null
   private petAdapter: PetRecognitionAdapter | null = null
+  private disposed = false
 
   public constructor(options: VideoFrameIdentityDetectorOptions) {
     this.modelManager = options.modelManager
     this.log = options.log
   }
 
-  public isAnyModelAvailable(): boolean {
+  private getAvailableModels(): {
+    readonly hasHuman: boolean
+    readonly hasPet: boolean
+    readonly paths: ReturnType<PeopleModelProvider['getResolvedArtifactPaths']>
+  } {
     const paths = this.modelManager.getResolvedArtifactPaths()
     const hasHuman = Boolean(
       paths.yunetPath &&
@@ -49,6 +54,12 @@ export class VideoFrameIdentityDetector {
       existsSync(paths.rtdetrPath) &&
       existsSync(paths.dinov2Path)
     )
+    return { hasHuman, hasPet, paths }
+  }
+
+  public isAnyModelAvailable(): boolean {
+    if (this.disposed) return false
+    const { hasHuman, hasPet } = this.getAvailableModels()
     return hasHuman || hasPet
   }
 
@@ -56,36 +67,36 @@ export class VideoFrameIdentityDetector {
     imageBytes: Buffer,
     timestampMs: number
   ): Promise<readonly VideoFrameIdentityDetection[]> {
-    const paths = this.modelManager.getResolvedArtifactPaths()
+    if (this.disposed) return []
+    const { hasHuman, hasPet, paths } = this.getAvailableModels()
     const pref = this.modelManager.getExecutionProviderPreference()
-
-    const hasHuman = Boolean(
-      paths.yunetPath &&
-      paths.sfacePath &&
-      existsSync(paths.yunetPath) &&
-      existsSync(paths.sfacePath)
-    )
-    const hasPet = Boolean(
-      paths.rtdetrPath &&
-      paths.dinov2Path &&
-      existsSync(paths.rtdetrPath) &&
-      existsSync(paths.dinov2Path)
-    )
     if (!hasHuman && !hasPet) return []
 
-    const { data: rgb, info } = await sharp(imageBytes, { failOn: 'none' })
-      .rotate()
-      .removeAlpha()
-      .raw()
-      .toBuffer({ resolveWithObject: true })
-    if (info.channels !== 3 || info.width <= 0 || info.height <= 0) return []
+    let rgb: Buffer
+    let info: { width: number; height: number; channels: number }
+    try {
+      const decoded = await sharp(imageBytes, { failOn: 'none' })
+        .rotate()
+        .removeAlpha()
+        .raw()
+        .toBuffer({ resolveWithObject: true })
+      rgb = decoded.data
+      info = decoded.info
+    } catch (err) {
+      this.log?.(
+        `[VideoFrameIdentityDetector] frame decode failed: ${err instanceof Error ? err.message : String(err)}`
+      )
+      return []
+    }
+    if (this.disposed || info.channels !== 3 || info.width <= 0 || info.height <= 0) return []
 
     const detections: VideoFrameIdentityDetection[] = []
 
-    if (hasHuman && paths.yunetPath && paths.sfacePath) {
+    if (hasHuman && paths.yunetPath && paths.sfacePath && !this.disposed) {
       try {
         if (!this.humanAdapter) this.humanAdapter = new HumanFaceAdapter()
         await this.humanAdapter.ensureInitialized(paths.yunetPath, paths.sfacePath, pref)
+        if (this.disposed || !this.humanAdapter) return detections
         const subjects = await this.humanAdapter.detectAndEmbed(rgb, info.width, info.height)
         for (const s of subjects) {
           detections.push({
@@ -111,10 +122,11 @@ export class VideoFrameIdentityDetector {
       }
     }
 
-    if (hasPet && paths.rtdetrPath && paths.dinov2Path) {
+    if (hasPet && paths.rtdetrPath && paths.dinov2Path && !this.disposed) {
       try {
         if (!this.petAdapter) this.petAdapter = new PetRecognitionAdapter()
         await this.petAdapter.ensureInitialized(paths.rtdetrPath, paths.dinov2Path, pref)
+        if (this.disposed || !this.petAdapter) return detections
         const subjects = await this.petAdapter.detectAndEmbed(rgb, info.width, info.height)
         for (const s of subjects) {
           detections.push({
@@ -144,6 +156,7 @@ export class VideoFrameIdentityDetector {
   }
 
   public async dispose(): Promise<void> {
+    this.disposed = true
     if (this.humanAdapter) {
       await this.humanAdapter.dispose().catch(() => {})
       this.humanAdapter = null

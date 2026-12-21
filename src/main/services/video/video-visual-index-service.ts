@@ -644,18 +644,20 @@ export class VideoVisualIndexService {
       const filteredIdentity = identityEval.matches.filter((m) => allowedIds.has(m.fileLocationId))
       const candidateIds = new Set(filteredIdentity.map((m) => m.fileLocationId))
 
-      if (identityEval.sceneActivityText) {
+      if (identityEval.sceneActivityText && candidateIds.size > 0) {
         const sceneVec = await this.embedQuery(identityEval.sceneActivityText)
         if (!sceneVec) {
           return { parsed, modelReady: false, matches: [] }
         }
+        const candIdList = Array.from(candidateIds)
+        const placeholders = candIdList.map(() => '?').join(', ')
         const kfStmt = db.prepare(
           `SELECT vk.file_location_id, vk.content_sha256, vk.timestamp_ms, vk.embedding_blob
            FROM video_keyframes vk
-           WHERE vk.is_current = 1 AND vk.model_id = ?`
+           WHERE vk.is_current = 1 AND vk.model_id = ? AND vk.file_location_id IN (${placeholders})`
         )
         const sceneHitByVideo = new Map<number, { score: number; timestampMs: number }>()
-        for (const row of kfStmt.iterate(SEMANTIC_MODEL_ID) as Iterable<{
+        for (const row of kfStmt.iterate(SEMANTIC_MODEL_ID, ...candIdList) as Iterable<{
           file_location_id: number
           content_sha256: string
           timestamp_ms: number
@@ -841,7 +843,12 @@ export class VideoVisualIndexService {
       .replace(/\s+/g, ' ')
       .trim()
 
-    if (/\brabbits?\b/i.test(cleaned) && cleaned.split(' ').length <= 2) {
+    if (/\brabbits?\b/i.test(cleaned)) {
+      const rabbitExtra = cleaned
+        .replace(/\brabbits?\b/gi, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+      const combinedScene = [sceneActivityText, rabbitExtra].filter(Boolean).join(' ')
       return {
         isIdentityQuery: true,
         matches: this.identityService.searchVideosByIdentity({
@@ -849,7 +856,7 @@ export class VideoVisualIndexService {
           year: parsed.year,
           limit
         }),
-        sceneActivityText
+        sceneActivityText: combinedScene
       }
     }
 

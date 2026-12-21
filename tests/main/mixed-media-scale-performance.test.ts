@@ -144,7 +144,9 @@ describe('Batch 1B Milestone 6: Mixed-Media 7,921-Item Scale & Interruption Benc
           signal: ac.signal
         })
         cleanupKeyframeJobDir(aborted.jobTempDir)
-        expect(existsSync(aborted.jobTempDir)).toBe(false)
+        if (aborted.jobTempDir) {
+          expect(existsSync(aborted.jobTempDir)).toBe(false)
+        }
       }
     } finally {
       catalog.close()

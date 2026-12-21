@@ -204,6 +204,35 @@ describe('Video Search Constraint Enforcement & Adaptive Sampling', () => {
       addConfirmedObs(catalog, vCut.locId, vCut.obsId, '4'.repeat(64), 'id-dobby', 'dog', 0, now)
       addConfirmedObs(catalog, vCut.locId, vCut.obsId, '4'.repeat(64), 'id-molly', 'dog', 600, now)
 
+      // 5. Dobby at 1000ms and Molly at 1200ms (within 250ms same-scene window -> TOGETHER)
+      const vTogether = seedVideoWithKeyframe(catalog, workDir, {
+        name: 'v5.mp4',
+        sha: '5'.repeat(64),
+        mtimeMs: Date.UTC(2024, 5, 4),
+        durationMs: 15_000,
+        vec: indoorVec
+      })
+      addConfirmedObs(
+        catalog,
+        vTogether.locId,
+        vTogether.obsId,
+        '5'.repeat(64),
+        'id-dobby',
+        'dog',
+        1000,
+        now
+      )
+      addConfirmedObs(
+        catalog,
+        vTogether.locId,
+        vTogether.obsId,
+        '5'.repeat(64),
+        'id-molly',
+        'dog',
+        1200,
+        now
+      )
+
       const service = new VideoVisualIndexService({
         catalog,
         userDataDir: workDir,
@@ -224,9 +253,9 @@ describe('Video Search Constraint Enforcement & Adaptive Sampling', () => {
       const longHits = await service.searchVideos('Videos of Dobby longer than five minutes')
       expect(longHits.matches.map((m) => m.fileLocationId)).toEqual([vAdultIndoor.locId])
 
-      // Tight 250ms co-occurrence gate (600ms rapid cut MUST NOT match "together")
+      // Tight 250ms co-occurrence gate: 200ms matches, 600ms rapid cut MUST NOT match "together"
       const togetherHits = await service.searchVideos('Videos of Dobby and Molly together')
-      expect(togetherHits.matches).toHaveLength(0)
+      expect(togetherHits.matches.map((m) => m.fileLocationId)).toEqual([vTogether.locId])
 
       // Exclusion check ("Dobby without other dogs") excludes vCut (has Molly)
       const soloHits = await service.searchVideos('Videos of Dobby without other dogs')
