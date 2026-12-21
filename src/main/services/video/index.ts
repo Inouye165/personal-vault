@@ -44,6 +44,10 @@ export {
   type VideoVisualIndexSummary
 } from './video-visual-index-service'
 export {
+  VideoFrameIdentityDetector,
+  type VideoFrameIdentityDetectorOptions
+} from './video-frame-identity-detector'
+export {
   VideoIdentityService,
   VIDEO_CO_OCCURRENCE_WINDOW_MS,
   type VideoFrameIdentityDetection,

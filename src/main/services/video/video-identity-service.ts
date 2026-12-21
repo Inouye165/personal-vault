@@ -36,7 +36,7 @@ import {
 } from '../people/math'
 import type { NormalizedBbox } from '../people/types'
 
-export const VIDEO_CO_OCCURRENCE_WINDOW_MS = 1_000
+export const VIDEO_CO_OCCURRENCE_WINDOW_MS = 250
 
 export interface VideoFrameIdentityDetection {
   readonly timestampMs: number

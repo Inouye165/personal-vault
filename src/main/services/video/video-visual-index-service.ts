@@ -635,118 +635,256 @@ export class VideoVisualIndexService {
 
     // Check shared People & Pets identity graph first for named identity / co-occurrence queries
     // and enforce baseRows filters (needsAttention, minDurationMs, maxDurationMs, year).
-    const identityMatches = this.searchIdentityClauses(parsed, limit)
+    const identityEval = this.searchIdentityClauses(parsed, limit)
     const bestByVideo = new Map<number, VideoSearchMatch>()
-    for (const m of identityMatches) {
-      const meta = allowedIds.get(m.fileLocationId)
-      if (!meta) continue
-      bestByVideo.set(m.fileLocationId, {
-        fileLocationId: m.fileLocationId,
-        originalFilename: m.originalFilename,
-        originalPath: m.originalPath,
-        durationMs: meta.duration_ms,
-        bestTimestampMs: m.bestTimestampMs,
-        matchReason: m.matchReason,
-        score: m.score
-      })
+
+    if (identityEval.isIdentityQuery) {
+      // Mandatory identity gate: generic CLIP matches can NEVER bypass identity,
+      // co-occurrence, exclusion, age, date, or duration constraints.
+      const filteredIdentity = identityEval.matches.filter((m) => allowedIds.has(m.fileLocationId))
+      const candidateIds = new Set(filteredIdentity.map((m) => m.fileLocationId))
+
+      if (identityEval.sceneActivityText) {
+        const sceneVec = await this.embedQuery(identityEval.sceneActivityText)
+        if (!sceneVec) {
+          return { parsed, modelReady: false, matches: [] }
+        }
+        const kfStmt = db.prepare(
+          `SELECT vk.file_location_id, vk.content_sha256, vk.timestamp_ms, vk.embedding_blob
+           FROM video_keyframes vk
+           WHERE vk.is_current = 1 AND vk.model_id = ?`
+        )
+        const sceneHitByVideo = new Map<number, { score: number; timestampMs: number }>()
+        for (const row of kfStmt.iterate(SEMANTIC_MODEL_ID) as Iterable<{
+          file_location_id: number
+          content_sha256: string
+          timestamp_ms: number
+          embedding_blob: Uint8Array
+        }>) {
+          if (!candidateIds.has(row.file_location_id)) continue
+          const meta = allowedIds.get(row.file_location_id)
+          if (!meta || meta.content_sha256 !== row.content_sha256) continue
+          const vec = tryDeserializeEmbeddingVector(
+            row.embedding_blob,
+            SEMANTIC_EMBEDDING_DIMENSIONS
+          )
+          if (!vec) continue
+          const score = dot(sceneVec, vec)
+          if (!Number.isFinite(score) || score < minScore) continue
+          const prev = sceneHitByVideo.get(row.file_location_id)
+          if (!prev || score > prev.score) {
+            sceneHitByVideo.set(row.file_location_id, { score, timestampMs: row.timestamp_ms })
+          }
+        }
+
+        for (const m of filteredIdentity) {
+          const scene = sceneHitByVideo.get(m.fileLocationId)
+          if (!scene) continue
+          const meta = allowedIds.get(m.fileLocationId)!
+          bestByVideo.set(m.fileLocationId, {
+            fileLocationId: m.fileLocationId,
+            originalFilename: m.originalFilename,
+            originalPath: m.originalPath,
+            durationMs: meta.duration_ms,
+            bestTimestampMs: m.bestTimestampMs,
+            matchReason: `${m.matchReason} (${identityEval.sceneActivityText})`,
+            score: Math.min(1, m.score * 0.5 + scene.score * 0.5)
+          })
+        }
+      } else {
+        for (const m of filteredIdentity) {
+          const meta = allowedIds.get(m.fileLocationId)!
+          bestByVideo.set(m.fileLocationId, {
+            fileLocationId: m.fileLocationId,
+            originalFilename: m.originalFilename,
+            originalPath: m.originalPath,
+            durationMs: meta.duration_ms,
+            bestTimestampMs: m.bestTimestampMs,
+            matchReason: m.matchReason,
+            score: m.score
+          })
+        }
+      }
+
+      return {
+        parsed,
+        modelReady: true,
+        matches: Array.from(bestByVideo.values())
+          .sort((a, b) => b.score - a.score || a.fileLocationId - b.fileLocationId)
+          .slice(0, limit)
+      }
     }
 
     const queryVec = await this.embedQuery(parsed.visualText)
-    if (!queryVec && bestByVideo.size === 0) {
+    if (!queryVec) {
       return { parsed, modelReady: false, matches: [] }
     }
 
-    if (queryVec) {
-      const kfStmt = db.prepare(
-        `SELECT vk.file_location_id, vk.content_sha256, vk.timestamp_ms, vk.embedding_dimensions, vk.embedding_blob
-         FROM video_keyframes vk
-         WHERE vk.is_current = 1 AND vk.model_id = ?`
-      )
+    const kfStmt = db.prepare(
+      `SELECT vk.file_location_id, vk.content_sha256, vk.timestamp_ms, vk.embedding_dimensions, vk.embedding_blob
+       FROM video_keyframes vk
+       WHERE vk.is_current = 1 AND vk.model_id = ?`
+    )
 
-      for (const row of kfStmt.iterate(SEMANTIC_MODEL_ID) as Iterable<{
-        file_location_id: number
-        content_sha256: string
-        timestamp_ms: number
-        embedding_dimensions: number
-        embedding_blob: Uint8Array
-      }>) {
-        const meta = allowedIds.get(row.file_location_id)
-        if (!meta || meta.content_sha256 !== row.content_sha256) continue
-        const vec = tryDeserializeEmbeddingVector(row.embedding_blob, SEMANTIC_EMBEDDING_DIMENSIONS)
-        if (!vec) continue
-        const score = dot(queryVec, vec)
-        if (!Number.isFinite(score) || score < minScore) continue
+    for (const row of kfStmt.iterate(SEMANTIC_MODEL_ID) as Iterable<{
+      file_location_id: number
+      content_sha256: string
+      timestamp_ms: number
+      embedding_dimensions: number
+      embedding_blob: Uint8Array
+    }>) {
+      const meta = allowedIds.get(row.file_location_id)
+      if (!meta || meta.content_sha256 !== row.content_sha256) continue
+      const vec = tryDeserializeEmbeddingVector(row.embedding_blob, SEMANTIC_EMBEDDING_DIMENSIONS)
+      if (!vec) continue
+      const score = dot(queryVec, vec)
+      if (!Number.isFinite(score) || score < minScore) continue
 
-        const existing = bestByVideo.get(row.file_location_id)
-        if (!existing || score > existing.score) {
-          const secs = Math.floor(row.timestamp_ms / 1000)
-          const mm = Math.floor(secs / 60)
-          const ss = String(secs % 60).padStart(2, '0')
-          bestByVideo.set(row.file_location_id, {
-            fileLocationId: row.file_location_id,
-            originalFilename: meta.file_name,
-            originalPath: meta.original_path,
-            durationMs: meta.duration_ms,
-            bestTimestampMs: row.timestamp_ms,
-            matchReason: `Matched scene around ${mm}:${ss}`,
-            score
-          })
-        }
+      const existing = bestByVideo.get(row.file_location_id)
+      if (!existing || score > existing.score) {
+        const secs = Math.floor(row.timestamp_ms / 1000)
+        const mm = Math.floor(secs / 60)
+        const ss = String(secs % 60).padStart(2, '0')
+        bestByVideo.set(row.file_location_id, {
+          fileLocationId: row.file_location_id,
+          originalFilename: meta.file_name,
+          originalPath: meta.original_path,
+          durationMs: meta.duration_ms,
+          bestTimestampMs: row.timestamp_ms,
+          matchReason: `Matched scene around ${mm}:${ss}`,
+          score
+        })
       }
     }
 
     return {
       parsed,
-      modelReady: Boolean(queryVec) || bestByVideo.size > 0,
+      modelReady: true,
       matches: Array.from(bestByVideo.values())
         .sort((a, b) => b.score - a.score || a.fileLocationId - b.fileLocationId)
         .slice(0, limit)
     }
   }
 
+  private matchesPuppyAgeEvidence(identityName: string, fileLocationId: number): boolean {
+    const db = this.catalog.getRawDb()
+    const idIds = this.identityService.resolveIdentityIdsByName(identityName)
+    if (idIds.length === 0) return false
+
+    const vidRow = db
+      .prepare(
+        `SELECT COALESCE(obs.filesystem_mtime_ms, fl.created_at_ms) AS media_ms
+         FROM file_locations fl
+         INNER JOIN discovery_observations obs
+           ON obs.file_location_id = fl.id AND obs.is_current = 1
+         WHERE fl.id = ? LIMIT 1`
+      )
+      .get(fileLocationId) as { media_ms: number } | undefined
+    if (!vidRow?.media_ms) return false
+
+    for (const id of idIds) {
+      const row = db
+        .prepare(
+          `SELECT birth_precision, birth_date_iso, birth_year FROM identities WHERE id = ? LIMIT 1`
+        )
+        .get(id) as
+        | { birth_precision: string; birth_date_iso: string | null; birth_year: number | null }
+        | undefined
+      if (!row || row.birth_precision === 'unknown') continue
+
+      let birthMs: number | null = null
+      if (row.birth_date_iso) {
+        const parsed = Date.parse(row.birth_date_iso)
+        if (Number.isFinite(parsed)) birthMs = parsed
+      } else if (row.birth_year) {
+        birthMs = Date.UTC(row.birth_year, 0, 1)
+      }
+      if (birthMs === null) continue
+
+      const ageYears = (vidRow.media_ms - birthMs) / (365.2425 * 86_400_000)
+      if (ageYears >= -0.05 && ageYears <= 1.25) return true
+    }
+    return false
+  }
+
   private searchIdentityClauses(
     parsed: ParsedVideoQuery,
     limit: number
-  ): ReturnType<VideoIdentityService['searchVideosByIdentity']> {
+  ): {
+    readonly isIdentityQuery: boolean
+    readonly matches: ReturnType<VideoIdentityService['searchVideosByIdentity']>
+    readonly sceneActivityText: string
+  } {
     const text = parsed.visualText.trim()
-    if (!text) return []
+    if (!text) return { isIdentityQuery: false, matches: [], sceneActivityText: '' }
 
     const together = /\btogether\b/i.test(text)
     const withoutDogs = /\bwithout\s+other\s+dogs?\b/i.test(text)
+    const requirePuppy = /\bas\s+a\s+puppy\b/i.test(text)
+
+    // Preserve visual/activity conditions instead of silently dropping them
+    const activityMatches = text.match(
+      /\b(?:playing\s+outside|outside|indoors?|playing|resting|sleeping|running|swimming|at\s+the\s+beach|on\s+the\s+beach)\b/gi
+    )
+    const sceneActivityText = activityMatches
+      ? activityMatches
+          .map((s) => s.trim().toLowerCase())
+          .filter((v, i, arr) => arr.indexOf(v) === i)
+          .join(' ')
+      : ''
+
     const cleaned = text
       .replace(
-        /\b(?:together|without\s+other\s+dogs?|playing\s+outside|outside|as\s+a\s+puppy)\b/gi,
+        /\b(?:together|without\s+other\s+dogs?|as\s+a\s+puppy|playing\s+outside|outside|indoors?|playing|resting|sleeping|running|swimming|at\s+the\s+beach|on\s+the\s+beach)\b/gi,
         ' '
       )
       .replace(/\s+/g, ' ')
       .trim()
 
     if (/\brabbits?\b/i.test(cleaned) && cleaned.split(' ').length <= 2) {
-      return this.identityService.searchVideosByIdentity({
-        species: 'rabbit',
-        year: parsed.year,
-        limit
-      })
+      return {
+        isIdentityQuery: true,
+        matches: this.identityService.searchVideosByIdentity({
+          species: 'rabbit',
+          year: parsed.year,
+          limit
+        }),
+        sceneActivityText
+      }
     }
 
     const parts = cleaned
       .split(/\s+(?:and|&|with)\s+/i)
       .map((s) => s.trim())
       .filter((s) => s.length > 0 && s.length <= 40)
-    if (parts.length === 0) return []
+    if (parts.length === 0) {
+      return { isIdentityQuery: false, matches: [], sceneActivityText: '' }
+    }
 
     // Only treat as identity query if every part resolves to a known identity/alias
     if (parts.some((p) => this.identityService.resolveIdentityIdsByName(p).length === 0)) {
-      return []
+      return { isIdentityQuery: false, matches: [], sceneActivityText: '' }
     }
 
-    return this.identityService.searchVideosByIdentity({
+    let matches = this.identityService.searchVideosByIdentity({
       identityNames: parts,
       requireTogetherInSameFrame: together && parts.length >= 2,
       excludeOtherSpecies: withoutDogs ? 'dog' : null,
       year: parsed.year,
       limit
     })
+
+    if (requirePuppy) {
+      matches = matches.filter((m) =>
+        parts.some((name) => this.matchesPuppyAgeEvidence(name, m.fileLocationId))
+      )
+    }
+
+    return {
+      isIdentityQuery: true,
+      matches,
+      sceneActivityText
+    }
   }
 
   public async dispose(): Promise<void> {

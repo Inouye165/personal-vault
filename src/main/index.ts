@@ -63,6 +63,7 @@ import { createElectronUpdaterAdapter, UpdateCoordinator } from './services/upda
 import { AppWorkerBudget } from './services/worker-budget'
 import {
   AutoVideoIndexScheduler,
+  VideoFrameIdentityDetector,
   VideoMediaReconciler,
   VideoPlaybackCoordinator,
   VideoRecoveryService,
@@ -192,6 +193,7 @@ let updateCoordinator: UpdateCoordinator | null = null
 let videoPlaybackCoordinator: VideoPlaybackCoordinator | null = null
 let videoRecoveryService: VideoRecoveryService | null = null
 let videoVisualIndexService: VideoVisualIndexService | null = null
+let videoFrameIdentityDetector: VideoFrameIdentityDetector | null = null
 let autoVideoIndexScheduler: AutoVideoIndexScheduler | null = null
 let docVisualSearchCoordinator: DocumentVisualSearchCoordinator | null = null
 let videoMediaReconciler: VideoMediaReconciler | null = null
@@ -363,6 +365,10 @@ if (testModeFatalError) {
         }
         if (videoVisualIndexService) {
           await videoVisualIndexService.dispose()
+        }
+        if (videoFrameIdentityDetector) {
+          await videoFrameIdentityDetector.dispose()
+          videoFrameIdentityDetector = null
         }
         if (docVisualSearchCoordinator) {
           await docVisualSearchCoordinator.dispose()
@@ -986,12 +992,21 @@ if (testModeFatalError) {
         isPackaged: app.isPackaged
       })
 
+      videoFrameIdentityDetector = new VideoFrameIdentityDetector({
+        modelManager: peopleModelManager,
+        log: logStartup
+      })
+
       videoVisualIndexService = new VideoVisualIndexService({
         catalog,
         userDataDir,
         resourcesPath: process.resourcesPath,
         isPackaged: app.isPackaged,
-        getModelInstallDir: () => semanticModelManager?.getActiveModelInstallDir() ?? null
+        getModelInstallDir: () => semanticModelManager?.getActiveModelInstallDir() ?? null,
+        detectFrameIdentities: (bytes, timestampMs) =>
+          videoFrameIdentityDetector
+            ? videoFrameIdentityDetector.detect(bytes, timestampMs)
+            : Promise.resolve([])
       })
 
       autoVideoIndexScheduler = new AutoVideoIndexScheduler({

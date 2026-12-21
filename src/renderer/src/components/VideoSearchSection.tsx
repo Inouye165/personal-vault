@@ -105,7 +105,7 @@ export function VideoSearchSection({
     setError(null)
     try {
       while (!cancelRef.current) {
-        const res = await window.api.indexVideoPending({ limit: 5, maxFramesPerVideo: 6 })
+        const res = await window.api.indexVideoPending({ limit: 5 })
         setCoverage(res.coverage)
         setModelReady(res.modelReady)
         if (!res.toolsAvailable || !res.modelReady || res.processedVideos === 0) break

@@ -76,7 +76,6 @@ export class AutoVideoIndexScheduler {
       while (!this.isShutdown && !ac.signal.aborted) {
         const res = await this.service.indexPendingVideos({
           limit: this.batchSize,
-          maxFramesPerVideo: 6,
           signal: ac.signal
         })
         totalIndexed += res.indexedVideos
