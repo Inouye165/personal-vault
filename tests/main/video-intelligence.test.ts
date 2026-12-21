@@ -169,4 +169,119 @@ describe('Phase C: Video Intelligence & Natural-Language Query Parsing', () => {
     },
     60_000
   )
+
+  it.skipIf(!HAS_REAL_FFMPEG)(
+    'prevents queue starvation past >50 skipped videos and discovers mislabeled .jpg videos via media_kind=video',
+    async () => {
+      const workDir = mkdtempSync(join(tmpdir(), 'pv-vid-starve-'))
+      tempDirs.push(workDir)
+      const vidPath = join(workDir, 'mislabeled_clip.jpg')
+      const gen = spawnSync(
+        FFMPEG_BIN,
+        [
+          '-y',
+          '-loglevel',
+          'error',
+          '-f',
+          'lavfi',
+          '-i',
+          'testsrc=duration=2:size=320x240:rate=10',
+          '-f',
+          'mp4',
+          '-c:v',
+          'libx264',
+          '-pix_fmt',
+          'yuv420p',
+          vidPath
+        ],
+        { shell: false }
+      )
+      expect(gen.status).toBe(0)
+      const bytes = readFileSync(vidPath)
+      const digest = sha256(bytes)
+
+      const dbPath = join(workDir, 'vault-catalog.db')
+      const catalog = CatalogDatabase.open({ catalogPath: dbPath })
+      try {
+        const db = catalog.getRawDb()
+        const src = catalog.registerSource(workDir)
+        const now = Date.UTC(2024, 7, 1)
+
+        // Insert 55 missing/unreadable video rows ahead of the real video
+        // (pageSize for limit=1 is 50, so pre-filter LIMIT would starve forever).
+        for (let i = 0; i < 55; i++) {
+          const fakePath = join(workDir, `missing_${i}.mp4`)
+          const loc = db
+            .prepare(
+              `INSERT INTO file_locations (source_id, original_path, normalized_path, file_name, extension, category, media_kind, created_at_ms, updated_at_ms)
+               VALUES (?, ?, ?, ?, '.mp4', 'photo', 'video', ?, ?)`
+            )
+            .run(src.id, fakePath, fakePath.toLowerCase(), `missing_${i}.mp4`, now, now)
+          const locId = Number(loc.lastInsertRowid)
+          const obs = db
+            .prepare(
+              `INSERT INTO discovery_observations (file_location_id, byte_size, filesystem_birthtime_ms, filesystem_mtime_ms, observed_at_ms, last_seen_at_ms, is_current)
+               VALUES (?, 1024, ?, ?, ?, ?, 1)`
+            )
+            .run(locId, now, now, now, now)
+          const obsId = Number(obs.lastInsertRowid)
+          db.prepare(
+            `INSERT INTO hash_observations (file_location_id, discovery_observation_id, sha256, observed_byte_size, observed_mtime_ms, hashed_at_ms, is_active)
+             VALUES (?, ?, ?, 1024, ?, ?, 1)`
+          ).run(locId, obsId, `deadbeef${String(i).padStart(56, '0')}`, now, now)
+        }
+
+        // Insert the valid mislabeled .jpg video after all 55 bad entries
+        const loc = db
+          .prepare(
+            `INSERT INTO file_locations (source_id, original_path, normalized_path, file_name, extension, category, media_kind, created_at_ms, updated_at_ms)
+             VALUES (?, ?, ?, ?, '.jpg', 'photo', 'video', ?, ?)`
+          )
+          .run(src.id, vidPath, vidPath.toLowerCase(), 'mislabeled_clip.jpg', now, now)
+        const goodLocId = Number(loc.lastInsertRowid)
+        const obs = db
+          .prepare(
+            `INSERT INTO discovery_observations (file_location_id, byte_size, filesystem_birthtime_ms, filesystem_mtime_ms, observed_at_ms, last_seen_at_ms, is_current)
+             VALUES (?, ?, ?, ?, ?, ?, 1)`
+          )
+          .run(goodLocId, bytes.length, now, now, now, now)
+        const obsId = Number(obs.lastInsertRowid)
+        db.prepare(
+          `INSERT INTO hash_observations (file_location_id, discovery_observation_id, sha256, observed_byte_size, observed_mtime_ms, hashed_at_ms, is_active)
+           VALUES (?, ?, ?, ?, ?, ?, 1)`
+        ).run(goodLocId, obsId, digest, bytes.length, now, now)
+
+        const dogVec = unitVec(7)
+        const service = new VideoVisualIndexService({
+          catalog,
+          userDataDir: workDir,
+          isPackaged: false,
+          getModelInstallDir: () => null,
+          embedImage: async () => dogVec,
+          embedText: async () => dogVec
+        })
+
+        // Coverage must include the mislabeled .jpg video classified as media_kind='video'
+        expect(service.getCoverage().totalVideos).toBe(56)
+
+        // Drain all 55 missing videos plus the 1 valid video using limit=1 batches
+        // (or a single limit=100 batch) — the valid video must be indexed with no starvation.
+        let indexedTotal = 0
+        for (let pass = 0; pass < 60 && indexedTotal === 0; pass++) {
+          const res = await service.indexPendingVideos({ limit: 1, maxFramesPerVideo: 2 })
+          indexedTotal += res.indexedVideos
+        }
+        expect(indexedTotal).toBe(1)
+
+        const hits = await service.searchVideos('Videos of a dog', { minScore: 0.5 })
+        expect(hits.matches).toHaveLength(1)
+        expect(hits.matches[0]?.fileLocationId).toBe(goodLocId)
+        expect(hits.matches[0]?.originalFilename).toBe('mislabeled_clip.jpg')
+        expect(sha256(readFileSync(vidPath))).toBe(digest)
+      } finally {
+        catalog.close()
+      }
+    },
+    60_000
+  )
 })

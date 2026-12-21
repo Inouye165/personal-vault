@@ -44,6 +44,14 @@ export {
   type VideoVisualIndexSummary
 } from './video-visual-index-service'
 export {
+  VideoIdentityService,
+  VIDEO_CO_OCCURRENCE_WINDOW_MS,
+  type VideoFrameIdentityDetection,
+  type VideoIdentityRecordSummary,
+  type VideoIdentitySearchMatch,
+  type VideoIdentitySearchOptions
+} from './video-identity-service'
+export {
   cleanupKeyframeJobDir,
   extractVideoKeyframes,
   type ExtractedVideoKeyframe,

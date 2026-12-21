@@ -374,11 +374,18 @@ export function UnifiedSearchPanel({
     search.showMoreDocuments()
   }
 
+  const extraVisualCount = docVisualStatus.count + videoSearchStatus.count
+  const headingIsLoading =
+    search.combined.isLoadingInitial || docVisualStatus.searching || videoSearchStatus.searching
+  const headingDisplayedCount = search.combined.displayedCount + extraVisualCount
+  const headingExactTotal =
+    search.combined.exactTotal !== null ? search.combined.exactTotal + extraVisualCount : null
+
   const headingText = formatResultsHeading({
     query: search.submittedQuery,
-    isLoading: search.combined.isLoadingInitial,
-    exactTotal: search.combined.exactTotal,
-    displayedCount: search.combined.displayedCount
+    isLoading: headingIsLoading,
+    exactTotal: headingExactTotal,
+    displayedCount: headingDisplayedCount
   })
 
   const photoResult = search.photos.semanticResponse?.result ?? null

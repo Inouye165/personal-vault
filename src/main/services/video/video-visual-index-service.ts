@@ -33,6 +33,10 @@ import {
 } from '../semantic/vector'
 import { probeVideoWithFfprobe, resolveLocalFfmpeg } from './ffmpeg-manager'
 import { cleanupKeyframeJobDir, extractVideoKeyframes } from './keyframe-extractor'
+import {
+  VideoIdentityService,
+  type VideoFrameIdentityDetection
+} from './video-identity-service'
 
 const NEAR_DUPLICATE_COSINE_THRESHOLD = 0.96
 
@@ -44,6 +48,10 @@ export interface VideoVisualIndexServiceOptions {
   readonly getModelInstallDir: () => string | null
   readonly embedImage?: (imageBytes: Buffer) => Promise<Float32Array | null>
   readonly embedText?: (query: string) => Promise<Float32Array | null>
+  readonly detectFrameIdentities?: (
+    imageBytes: Buffer,
+    timestampMs: number
+  ) => Promise<readonly VideoFrameIdentityDetection[]>
 }
 
 export interface VideoVisualCoverage {
@@ -147,6 +155,11 @@ export class VideoVisualIndexService {
   private readonly getModelInstallDir: () => string | null
   private readonly customEmbedImage?: (bytes: Buffer) => Promise<Float32Array | null>
   private readonly customEmbedText?: (query: string) => Promise<Float32Array | null>
+  private readonly detectFrameIdentities?: (
+    bytes: Buffer,
+    timestampMs: number
+  ) => Promise<readonly VideoFrameIdentityDetection[]>
+  private readonly identityService: VideoIdentityService
 
   private ortModule: typeof OrtType | null = null
   private visionSession: OrtType.InferenceSession | null = null
@@ -163,6 +176,8 @@ export class VideoVisualIndexService {
     this.getModelInstallDir = options.getModelInstallDir
     this.customEmbedImage = options.embedImage
     this.customEmbedText = options.embedText
+    this.detectFrameIdentities = options.detectFrameIdentities
+    this.identityService = new VideoIdentityService(options.catalog)
   }
 
   public getCoverage(): VideoVisualCoverage {
@@ -338,7 +353,7 @@ export class VideoVisualIndexService {
       let cursorId = 0
       const pageSize = Math.max(50, safeLimit * 5)
       const stmt = db.prepare(
-        `SELECT fl.id AS file_location_id, ho.sha256 AS content_sha256
+        `SELECT fl.id AS file_location_id, obs.id AS discovery_observation_id, ho.sha256 AS content_sha256
          FROM file_locations fl
          INNER JOIN discovery_observations obs
            ON obs.file_location_id = fl.id AND obs.is_current = 1
@@ -359,6 +374,7 @@ export class VideoVisualIndexService {
       while (candidates.length < safeLimit) {
         const batch = stmt.all(cursorId, SEMANTIC_MODEL_ID, pageSize) as Array<{
           file_location_id: number
+          discovery_observation_id: number
           content_sha256: string
         }>
         if (batch.length === 0) break
@@ -419,12 +435,21 @@ export class VideoVisualIndexService {
           }
 
           const kept: Array<{ frameIndex: number; timestampMs: number; blob: Buffer }> = []
+          const frameIdentities: VideoFrameIdentityDetection[] = []
           let prevVec: Float32Array | null = null
 
           for (const frame of extracted.frames) {
             if (options.signal?.aborted) break
             try {
               const bytes = readFileSync(frame.filePath)
+              if (this.detectFrameIdentities) {
+                try {
+                  const found = await this.detectFrameIdentities(bytes, frame.timestampMs)
+                  if (found.length > 0) frameIdentities.push(...found)
+                } catch {
+                  // Isolate per-frame identity detection failures
+                }
+              }
               const vec = await this.embedImageBytes(bytes)
               if (!vec) continue
               if (prevVec && dot(prevVec, vec) > NEAR_DUPLICATE_COSINE_THRESHOLD) {
@@ -445,6 +470,20 @@ export class VideoVisualIndexService {
           if (options.signal?.aborted || kept.length === 0) {
             if (!options.signal?.aborted) skippedVideos += 1
             continue
+          }
+
+          const obsRow = db
+            .prepare(
+              `SELECT id FROM discovery_observations WHERE file_location_id = ? AND is_current = 1 LIMIT 1`
+            )
+            .get(cand.file_location_id) as { id: number } | undefined
+          if (obsRow && (this.detectFrameIdentities || frameIdentities.length > 0)) {
+            this.identityService.recordFrameIdentities(
+              cand.file_location_id,
+              obsRow.id,
+              cand.content_sha256,
+              frameIdentities
+            )
           }
 
           const nowMs = Date.now()
@@ -592,57 +631,115 @@ export class VideoVisualIndexService {
       }
     }
 
+    // Check shared People & Pets identity graph first for named identity / co-occurrence queries
+    const identityMatches = this.searchIdentityClauses(parsed, limit)
+    const bestByVideo = new Map<number, VideoSearchMatch>()
+    for (const m of identityMatches) {
+      bestByVideo.set(m.fileLocationId, {
+        fileLocationId: m.fileLocationId,
+        originalFilename: m.originalFilename,
+        originalPath: m.originalPath,
+        durationMs: null,
+        bestTimestampMs: m.bestTimestampMs,
+        matchReason: m.matchReason,
+        score: m.score
+      })
+    }
+
     const queryVec = await this.embedQuery(parsed.visualText)
-    if (!queryVec) {
+    if (!queryVec && bestByVideo.size === 0) {
       return { parsed, modelReady: false, matches: [] }
     }
 
     const allowedIds = new Map(baseRows.map((r) => [r.file_location_id, r]))
-    const kfStmt = db.prepare(
-      `SELECT vk.file_location_id, vk.content_sha256, vk.timestamp_ms, vk.embedding_dimensions, vk.embedding_blob
-       FROM video_keyframes vk
-       WHERE vk.is_current = 1 AND vk.model_id = ?`
-    )
+    if (queryVec) {
+      const kfStmt = db.prepare(
+        `SELECT vk.file_location_id, vk.content_sha256, vk.timestamp_ms, vk.embedding_dimensions, vk.embedding_blob
+         FROM video_keyframes vk
+         WHERE vk.is_current = 1 AND vk.model_id = ?`
+      )
 
-    const bestByVideo = new Map<number, VideoSearchMatch>()
-    for (const row of kfStmt.iterate(SEMANTIC_MODEL_ID) as Iterable<{
-      file_location_id: number
-      content_sha256: string
-      timestamp_ms: number
-      embedding_dimensions: number
-      embedding_blob: Uint8Array
-    }>) {
-      const meta = allowedIds.get(row.file_location_id)
-      if (!meta || meta.content_sha256 !== row.content_sha256) continue
-      const vec = tryDeserializeEmbeddingVector(row.embedding_blob, SEMANTIC_EMBEDDING_DIMENSIONS)
-      if (!vec) continue
-      const score = dot(queryVec, vec)
-      if (!Number.isFinite(score) || score < minScore) continue
+      for (const row of kfStmt.iterate(SEMANTIC_MODEL_ID) as Iterable<{
+        file_location_id: number
+        content_sha256: string
+        timestamp_ms: number
+        embedding_dimensions: number
+        embedding_blob: Uint8Array
+      }>) {
+        const meta = allowedIds.get(row.file_location_id)
+        if (!meta || meta.content_sha256 !== row.content_sha256) continue
+        const vec = tryDeserializeEmbeddingVector(row.embedding_blob, SEMANTIC_EMBEDDING_DIMENSIONS)
+        if (!vec) continue
+        const score = dot(queryVec, vec)
+        if (!Number.isFinite(score) || score < minScore) continue
 
-      const existing = bestByVideo.get(row.file_location_id)
-      if (!existing || score > existing.score) {
-        const secs = Math.floor(row.timestamp_ms / 1000)
-        const mm = Math.floor(secs / 60)
-        const ss = String(secs % 60).padStart(2, '0')
-        bestByVideo.set(row.file_location_id, {
-          fileLocationId: row.file_location_id,
-          originalFilename: meta.file_name,
-          originalPath: meta.original_path,
-          durationMs: meta.duration_ms,
-          bestTimestampMs: row.timestamp_ms,
-          matchReason: `Matched scene around ${mm}:${ss}`,
-          score
-        })
+        const existing = bestByVideo.get(row.file_location_id)
+        if (!existing || score > existing.score) {
+          const secs = Math.floor(row.timestamp_ms / 1000)
+          const mm = Math.floor(secs / 60)
+          const ss = String(secs % 60).padStart(2, '0')
+          bestByVideo.set(row.file_location_id, {
+            fileLocationId: row.file_location_id,
+            originalFilename: meta.file_name,
+            originalPath: meta.original_path,
+            durationMs: meta.duration_ms,
+            bestTimestampMs: row.timestamp_ms,
+            matchReason: `Matched scene around ${mm}:${ss}`,
+            score
+          })
+        }
       }
     }
 
     return {
       parsed,
-      modelReady: true,
+      modelReady: Boolean(queryVec) || bestByVideo.size > 0,
       matches: Array.from(bestByVideo.values())
         .sort((a, b) => b.score - a.score || a.fileLocationId - b.fileLocationId)
         .slice(0, limit)
     }
+  }
+
+  private searchIdentityClauses(
+    parsed: ParsedVideoQuery,
+    limit: number
+  ): ReturnType<VideoIdentityService['searchVideosByIdentity']> {
+    const text = parsed.visualText.trim()
+    if (!text) return []
+
+    const together = /\btogether\b/i.test(text)
+    const withoutDogs = /\bwithout\s+other\s+dogs?\b/i.test(text)
+    const cleaned = text
+      .replace(/\b(?:together|without\s+other\s+dogs?|playing\s+outside|outside|as\s+a\s+puppy)\b/gi, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+
+    if (/\brabbits?\b/i.test(cleaned) && cleaned.split(' ').length <= 2) {
+      return this.identityService.searchVideosByIdentity({
+        species: 'rabbit',
+        year: parsed.year,
+        limit
+      })
+    }
+
+    const parts = cleaned
+      .split(/\s+(?:and|&|with)\s+/i)
+      .map((s) => s.trim())
+      .filter((s) => s.length > 0 && s.length <= 40)
+    if (parts.length === 0) return []
+
+    // Only treat as identity query if every part resolves to a known identity/alias
+    if (parts.some((p) => this.identityService.resolveIdentityIdsByName(p).length === 0)) {
+      return []
+    }
+
+    return this.identityService.searchVideosByIdentity({
+      identityNames: parts,
+      requireTogetherInSameFrame: together && parts.length >= 2,
+      excludeOtherSpecies: withoutDogs ? 'dog' : null,
+      year: parsed.year,
+      limit
+    })
   }
 
   public async dispose(): Promise<void> {
