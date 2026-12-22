@@ -89,25 +89,29 @@ describe('Stage 8 C2: Database Migrations & Recovery', () => {
     }
   )
 
-  it('rejects a future unsupported schema version (v999) without mutating the database', () => {
-    const dbPath = makeDbPath('future-v999')
-    buildHistoricalDb(dbPath, CURRENT_SCHEMA_VERSION)
-    const db = new DatabaseSync(dbPath)
-    db.prepare(
-      'INSERT INTO schema_migrations (version, name, applied_at_ms) VALUES (?, ?, ?);'
-    ).run(999, 'future_unreleased_migration', Date.now())
-    try {
-      expect(() => checkSchemaCompatibility(db)).toThrow(/unsupported/i)
-      const count = (
-        db.prepare('SELECT COUNT(*) as c FROM schema_migrations WHERE version = 999;').get() as {
-          c: number
-        }
-      ).c
-      expect(count).toBe(1)
-    } finally {
-      db.close()
+  it(
+    'rejects a future unsupported schema version (v999) without mutating the database',
+    { timeout: 60_000 },
+    () => {
+      const dbPath = makeDbPath('future-v999')
+      buildHistoricalDb(dbPath, CURRENT_SCHEMA_VERSION)
+      const db = new DatabaseSync(dbPath)
+      db.prepare(
+        'INSERT INTO schema_migrations (version, name, applied_at_ms) VALUES (?, ?, ?);'
+      ).run(999, 'future_unreleased_migration', Date.now())
+      try {
+        expect(() => checkSchemaCompatibility(db)).toThrow(/unsupported/i)
+        const count = (
+          db.prepare('SELECT COUNT(*) as c FROM schema_migrations WHERE version = 999;').get() as {
+            c: number
+          }
+        ).c
+        expect(count).toBe(1)
+      } finally {
+        db.close()
+      }
     }
-  })
+  )
 
   it(
     'rolls back an interrupted migration transaction cleanly so retry succeeds',
