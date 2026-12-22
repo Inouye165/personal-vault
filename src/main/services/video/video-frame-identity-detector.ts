@@ -167,69 +167,93 @@ export class VideoFrameIdentityDetector {
 
     const detections: VideoFrameIdentityDetection[] = []
 
-    if (shouldRunHuman && paths.yunetPath && paths.sfacePath && !this.disposed) {
-      try {
-        if (!this.humanAdapter) this.humanAdapter = new HumanFaceAdapter()
-        await this.humanAdapter.ensureInitialized(paths.yunetPath, paths.sfacePath, pref)
-        if (this.disposed || !this.humanAdapter) {
-          humanOutcome = 'skipped'
-        } else {
-          const subjects = await this.humanAdapter.detectAndEmbed(rgb, info.width, info.height)
-          for (const s of subjects) {
-            detections.push({
-              timestampMs,
-              subjectKind: s.subjectKind,
-              species: s.species,
-              bbox: s.bbox,
-              detectionConfidence: s.confidence,
-              qualityScore: s.qualityScore,
-              embedding: s.vector,
-              detectorModelId: s.detectorModelId,
-              detectorVersion: s.detectorVersion,
-              embedderModelId: s.modelId,
-              modelCommit: s.modelCommit,
-              modelManifestSha256: s.modelManifestSha256,
-              preprocessingVersion: s.preprocessingVersion
-            })
+    if (shouldRunHuman && paths.yunetPath && paths.sfacePath) {
+      if (this.disposed) {
+        humanOutcome = 'skipped'
+      } else {
+        try {
+          if (!this.humanAdapter) this.humanAdapter = new HumanFaceAdapter()
+          await this.humanAdapter.ensureInitialized(paths.yunetPath, paths.sfacePath, pref)
+          if (this.disposed || !this.humanAdapter) {
+            humanOutcome = 'skipped'
+          } else {
+            const subjects = await this.humanAdapter.detectAndEmbed(rgb, info.width, info.height)
+            if (this.disposed) {
+              humanOutcome = 'skipped'
+            } else {
+              for (const s of subjects) {
+                detections.push({
+                  timestampMs,
+                  subjectKind: s.subjectKind,
+                  species: s.species,
+                  bbox: s.bbox,
+                  detectionConfidence: s.confidence,
+                  qualityScore: s.qualityScore,
+                  embedding: s.vector,
+                  detectorModelId: s.detectorModelId,
+                  detectorVersion: s.detectorVersion,
+                  embedderModelId: s.modelId,
+                  modelCommit: s.modelCommit,
+                  modelManifestSha256: s.modelManifestSha256,
+                  preprocessingVersion: s.preprocessingVersion
+                })
+              }
+            }
+          }
+        } catch (err) {
+          if (this.disposed) {
+            humanOutcome = 'skipped'
+          } else {
+            humanOutcome = 'model_failed'
+            humanError = err instanceof Error ? err.message : String(err)
+            this.log?.(`[VideoFrameIdentityDetector] human detection failed: ${humanError}`)
           }
         }
-      } catch (err) {
-        humanOutcome = 'model_failed'
-        humanError = err instanceof Error ? err.message : String(err)
-        this.log?.(`[VideoFrameIdentityDetector] human detection failed: ${humanError}`)
       }
     }
 
-    if (shouldRunPet && paths.rtdetrPath && paths.dinov2Path && !this.disposed) {
-      try {
-        if (!this.petAdapter) this.petAdapter = new PetRecognitionAdapter()
-        await this.petAdapter.ensureInitialized(paths.rtdetrPath, paths.dinov2Path, pref)
-        if (this.disposed || !this.petAdapter) {
-          petOutcome = 'skipped'
-        } else {
-          const subjects = await this.petAdapter.detectAndEmbed(rgb, info.width, info.height)
-          for (const s of subjects) {
-            detections.push({
-              timestampMs,
-              subjectKind: s.subjectKind,
-              species: s.species,
-              bbox: s.bbox,
-              detectionConfidence: s.confidence,
-              qualityScore: s.qualityScore,
-              embedding: s.vector,
-              detectorModelId: s.detectorModelId,
-              detectorVersion: s.detectorVersion,
-              embedderModelId: s.modelId,
-              modelCommit: s.modelCommit,
-              modelManifestSha256: s.modelManifestSha256,
-              preprocessingVersion: s.preprocessingVersion
-            })
+    if (shouldRunPet && paths.rtdetrPath && paths.dinov2Path) {
+      if (this.disposed) {
+        petOutcome = 'skipped'
+      } else {
+        try {
+          if (!this.petAdapter) this.petAdapter = new PetRecognitionAdapter()
+          await this.petAdapter.ensureInitialized(paths.rtdetrPath, paths.dinov2Path, pref)
+          if (this.disposed || !this.petAdapter) {
+            petOutcome = 'skipped'
+          } else {
+            const subjects = await this.petAdapter.detectAndEmbed(rgb, info.width, info.height)
+            if (this.disposed) {
+              petOutcome = 'skipped'
+            } else {
+              for (const s of subjects) {
+                detections.push({
+                  timestampMs,
+                  subjectKind: s.subjectKind,
+                  species: s.species,
+                  bbox: s.bbox,
+                  detectionConfidence: s.confidence,
+                  qualityScore: s.qualityScore,
+                  embedding: s.vector,
+                  detectorModelId: s.detectorModelId,
+                  detectorVersion: s.detectorVersion,
+                  embedderModelId: s.modelId,
+                  modelCommit: s.modelCommit,
+                  modelManifestSha256: s.modelManifestSha256,
+                  preprocessingVersion: s.preprocessingVersion
+                })
+              }
+            }
+          }
+        } catch (err) {
+          if (this.disposed) {
+            petOutcome = 'skipped'
+          } else {
+            petOutcome = 'model_failed'
+            petError = err instanceof Error ? err.message : String(err)
+            this.log?.(`[VideoFrameIdentityDetector] pet detection failed: ${petError}`)
           }
         }
-      } catch (err) {
-        petOutcome = 'model_failed'
-        petError = err instanceof Error ? err.message : String(err)
-        this.log?.(`[VideoFrameIdentityDetector] pet detection failed: ${petError}`)
       }
     }
 

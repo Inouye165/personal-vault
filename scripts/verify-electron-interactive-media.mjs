@@ -303,6 +303,14 @@ async function main() {
     if (recVal.status !== 'recovered')
       throw new Error(`Unexpected recovery status: ${recVal.status}`)
     if (recVal.r1Id !== recVal.r2Id) throw new Error('Duplicate recovery copy was not deduplicated')
+    if (recVal.badCategory !== 'possibly_damaged') {
+      throw new Error(
+        `Expected corrupt.mp4 reviewCategory=possibly_damaged, got ${recVal.badCategory}`
+      )
+    }
+    if (!recVal.origUrl || !recVal.origUrl.startsWith('pv-media://')) {
+      throw new Error(`Expected original pv-media:// streamUrl, got ${recVal.origUrl}`)
+    }
     const derivedUrl = recVal.playback?.streamUrl
     if (!derivedUrl || !derivedUrl.startsWith('pv-media://')) {
       throw new Error(`Expected pv-media:// playback URL, got ${JSON.stringify(recVal.playback)}`)

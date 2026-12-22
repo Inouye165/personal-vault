@@ -403,6 +403,43 @@ describe('Milestones 1–3: Video Identity Backfill Lifecycle, Independent Modal
           model_version: HUMAN_RECOGNITION_VERSION,
           status: 'completed_no_subjects'
         })
+
+        // Stale auto-detected human observation from Step 1 MUST now be deactivated (High #2 fix)
+        const activeAutoHuman = (
+          db
+            .prepare(
+              `SELECT COUNT(*) AS cnt FROM identity_observations
+               WHERE file_location_id = ? AND media_kind = 'video'
+                 AND subject_kind = 'human_face' AND detection_source = 'auto_detector' AND is_active = 1`
+            )
+            .get(locId) as { cnt: number }
+        ).cnt
+        expect(activeAutoHuman).toBe(0)
+
+        // Confirmed user labels MUST survive upgrades returning 0 detections
+        const obsRow = db
+          .prepare(
+            `SELECT id FROM discovery_observations WHERE file_location_id = ? AND is_current = 1 LIMIT 1`
+          )
+          .get(locId) as { id: number }
+        db.prepare(
+          `INSERT INTO identity_observations (
+             id, file_location_id, discovery_observation_id, content_sha256, content_revision,
+             media_kind, video_timestamp_ms, subject_kind, species,
+             bbox_x, bbox_y, bbox_w, bbox_h,
+             detection_source, assignment_state, is_active, created_at_ms, updated_at_ms
+           ) VALUES ('confirmed-keep', ?, ?, '0000000000000000000000000000000000000000000000000000000000000000', 'sha', 'video', 0, 'human_face', 'human', 0.1, 0.1, 0.2, 0.2, 'user_manual', 'confirmed', 1, ?, ?)`
+        ).run(locId, obsRow.id, now, now)
+        db.prepare(
+          `UPDATE video_identity_processing SET model_version = 'old-v0' WHERE file_location_id = ? AND modality = 'human'`
+        ).run(locId)
+        await restarted.indexPendingVideos({ limit: 5 })
+        const stillConfirmed = (
+          db
+            .prepare(`SELECT is_active FROM identity_observations WHERE id = 'confirmed-keep'`)
+            .get() as { is_active: number }
+        ).is_active
+        expect(stillConfirmed).toBe(1)
       } finally {
         catalog.close()
       }

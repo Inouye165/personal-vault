@@ -187,7 +187,6 @@ export class VideoVisualIndexService {
   private visionSessionPromise: Promise<OrtType.InferenceSession | null> | null = null
   private isIndexing = false
   private readonly skippedVideoHashes = new Set<string>()
-  private readonly identityCheckedVideoHashes = new Set<string>()
   private readonly sessionFailedIdentityKeys = new Set<string>()
 
   public constructor(options: VideoVisualIndexServiceOptions) {
@@ -205,10 +204,12 @@ export class VideoVisualIndexService {
     this.identityService = new VideoIdentityService(options.catalog)
   }
 
-  public resetIdentityBackfillTracking(): void {
-    this.identityCheckedVideoHashes.clear()
+  public resetIdentityRetryState(): void {
     this.sessionFailedIdentityKeys.clear()
-    this.skippedVideoHashes.clear()
+  }
+
+  public resetIdentityBackfillTracking(): void {
+    this.sessionFailedIdentityKeys.clear()
   }
 
   private getEffectiveModalityAvailability(): VideoIdentityModalityAvailability {
@@ -282,20 +283,35 @@ export class VideoVisualIndexService {
     let pendingHumanVideos = 0
     let pendingPetVideos = 0
     let pendingIdentityVideos = 0
-    let failedIdentityVideos = 0
 
-    const failedRow = db
-      .prepare(
-        `SELECT COUNT(DISTINCT vip.file_location_id) AS cnt
-         FROM video_identity_processing vip
-         INNER JOIN discovery_observations obs
-           ON obs.file_location_id = vip.file_location_id AND obs.is_current = 1
-         INNER JOIN hash_observations ho
-           ON ho.discovery_observation_id = obs.id AND ho.is_active = 1 AND ho.sha256 = vip.content_sha256
-         WHERE vip.status IN ('failed', 'interrupted')`
-      )
-      .get() as { cnt: number }
-    failedIdentityVideos = failedRow?.cnt ?? 0
+    let failedIdentityVideos = 0
+    if (avail.humanAvailable || avail.petAvailable) {
+      const failClauses: string[] = []
+      const failParams: string[] = []
+      if (avail.humanAvailable) {
+        failClauses.push(`(vip.modality = 'human' AND vip.model_version = ?)`)
+        failParams.push(HUMAN_RECOGNITION_VERSION)
+      }
+      if (avail.petAvailable) {
+        failClauses.push(`(vip.modality = 'pet' AND vip.model_version = ?)`)
+        failParams.push(PET_RECOGNITION_VERSION)
+      }
+      const failedRow = db
+        .prepare(
+          `SELECT COUNT(DISTINCT vip.file_location_id) AS cnt
+           FROM video_identity_processing vip
+           INNER JOIN file_locations fl ON fl.id = vip.file_location_id
+           INNER JOIN discovery_observations obs
+             ON obs.file_location_id = vip.file_location_id AND obs.is_current = 1
+           INNER JOIN hash_observations ho
+             ON ho.discovery_observation_id = obs.id AND ho.is_active = 1 AND ho.sha256 = vip.content_sha256
+           WHERE ${VIDEO_MATCH_SQL}
+             AND vip.status IN ('failed', 'interrupted')
+             AND (${failClauses.join(' OR ')})`
+        )
+        .get(...failParams) as { cnt: number }
+      failedIdentityVideos = failedRow?.cnt ?? 0
+    }
 
     if (avail.humanAvailable) {
       const r = db
@@ -679,7 +695,6 @@ export class VideoVisualIndexService {
             if (
               (needHuman || needPet) &&
               !this.skippedVideoHashes.has(key) &&
-              !this.identityCheckedVideoHashes.has(key) &&
               !this.sessionFailedIdentityKeys.has(key)
             ) {
               candidates.push({
@@ -852,6 +867,11 @@ export class VideoVisualIndexService {
                       res.humanOutcome === 'model_failed'
                     ) {
                       humanFailedErr = res.humanError ?? res.humanOutcome
+                    } else if (
+                      res.humanOutcome === 'skipped' ||
+                      res.humanOutcome === 'unavailable'
+                    ) {
+                      humanFailedErr = humanFailedErr ?? `Human check ${res.humanOutcome}`
                     }
                   }
                   if (cand.runPet) {
@@ -861,6 +881,8 @@ export class VideoVisualIndexService {
                       res.petOutcome === 'model_failed'
                     ) {
                       petFailedErr = res.petError ?? res.petOutcome
+                    } else if (res.petOutcome === 'skipped' || res.petOutcome === 'unavailable') {
+                      petFailedErr = petFailedErr ?? `Pet check ${res.petOutcome}`
                     }
                   }
                 } catch (err) {
@@ -901,8 +923,8 @@ export class VideoVisualIndexService {
               prevVec = vec
             } catch (err) {
               const msg = err instanceof Error ? err.message : String(err)
-              if (cand.runHuman && !humanRanOk) humanFailedErr = msg
-              if (cand.runPet && !petRanOk) petFailedErr = msg
+              if (cand.runHuman) humanFailedErr = msg
+              if (cand.runPet) petFailedErr = msg
             }
           }
 
@@ -999,15 +1021,13 @@ export class VideoVisualIndexService {
                   ? completedModalities.includes('human')
                   : completedModalities.includes('pet')
               )
-              if (filteredDetections.length > 0 || !cand.identityBackfillOnly) {
-                this.identityService.recordFrameIdentities(
-                  cand.file_location_id,
-                  obsRow.id,
-                  cand.content_sha256,
-                  filteredDetections,
-                  { modalities: completedModalities }
-                )
-              }
+              this.identityService.recordFrameIdentities(
+                cand.file_location_id,
+                obsRow.id,
+                cand.content_sha256,
+                filteredDetections,
+                { modalities: completedModalities }
+              )
             }
 
             if (anyFailed) {
@@ -1024,6 +1044,9 @@ export class VideoVisualIndexService {
           }
 
           if (kept.length === 0) {
+            if (cand.runHuman || cand.runPet) {
+              persistIdentityOutcomes()
+            }
             this.skippedVideoHashes.add(candKey)
             skippedVideos += 1
             continue

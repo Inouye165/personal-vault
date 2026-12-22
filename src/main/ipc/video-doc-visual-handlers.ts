@@ -125,6 +125,7 @@ export function registerVideoDocVisualHandlers(
     assertAuthorized(event, IPC_CHANNELS.VIDEO_INDEX_PENDING)
     const parsed = validatePayload(VideoIndexPendingRequestSchema, payload ?? {})
     if (!parsed.success) throw new Error(`Invalid VideoIndexPendingRequest: ${parsed.error}`)
+    videoVisualIndexService.resetIdentityRetryState()
     const raw = await videoVisualIndexService.indexPendingVideos({
       limit: parsed.data.limit,
       maxFramesPerVideo: parsed.data.maxFramesPerVideo

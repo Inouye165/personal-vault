@@ -109,7 +109,8 @@ export function VideoSearchSection({
         setCoverage(res.coverage)
         setModelReady(res.modelReady)
         if (!res.toolsAvailable || !res.modelReady || res.processedVideos === 0) break
-        if (res.coverage.pendingVideos === 0) break
+        const pendingIdentity = res.coverage.pendingIdentityVideos ?? 0
+        if (res.coverage.pendingVideos === 0 && pendingIdentity === 0) break
       }
     } catch {
       setError('Video scanning paused unexpectedly. You can retry safely.')
