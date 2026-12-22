@@ -1069,6 +1069,13 @@ if (testModeFatalError) {
         userDataDir
       })
 
+      const testSelectRootsRaw =
+        testModeConfig.enabled && process.env.PV_TEST_SELECT_ROOTS
+          ? process.env.PV_TEST_SELECT_ROOTS.split(';')
+              .map((p) => p.trim())
+              .filter(Boolean)
+          : null
+
       registerIpcHandlers({
         validateSender: senderValidator,
         catalog,
@@ -1102,7 +1109,17 @@ if (testModeFatalError) {
         updateCoordinator,
         userDataDir,
         testModeConfig,
-        getMainWindow: () => mainWindow
+        getMainWindow: () => mainWindow,
+        ...(testSelectRootsRaw && testSelectRootsRaw.length > 0 && testModeConfig.enabled
+          ? {
+              selectDirectories: async () => {
+                const validated = testSelectRootsRaw.map((p) =>
+                  testModeConfig.assertPathAllowed(p, 'test source folder selection')
+                )
+                return { cancelled: false, filePaths: validated }
+              }
+            }
+          : {})
       })
       logStartup('registerIpcHandlers completed')
 

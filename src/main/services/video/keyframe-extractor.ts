@@ -116,7 +116,7 @@ export async function extractVideoKeyframes(options: {
   }
 
   const maxFrames = Math.max(1, Math.min(20, Math.floor(options.maxFrames ?? 6)))
-  const maxLongEdge = Math.max(160, Math.min(1024, Math.floor(options.maxLongEdgePx ?? 512)))
+  const maxLongEdge = Math.max(160, Math.min(1024, Math.floor(options.maxLongEdgePx ?? 768)))
   const durationMs =
     typeof options.durationMs === 'number' && Number.isFinite(options.durationMs)
       ? options.durationMs

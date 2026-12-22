@@ -8,7 +8,7 @@ import type {
 export interface VideoRecoverySectionProps {
   readonly locationId: number
   readonly className?: string
-  readonly onPlayDerived?: (recoveryId: number) => void
+  readonly onPlayDerived?: (recoveryId: number) => void | Promise<void>
   readonly playingDerived?: boolean
   readonly onPlayOriginal?: () => void
 }
@@ -201,16 +201,33 @@ export function VideoRecoverySection({
             <strong>Latest copy:</strong> {latest.plainSummary}
             {latest.comparisonNotes ? ` (${latest.comparisonNotes})` : ''}
           </p>
-          {latest.decodeVerified && latest.derivedPath && onPlayDerived && !playingDerived && (
-            <button
-              type="button"
-              className="btn btn-primary btn-sm"
-              onClick={() => onPlayDerived(latest.id)}
-              data-testid="video-play-recovered-btn"
-            >
-              {latest.mode === 'remux' ? 'Play repaired video' : 'Play compatible copy'}
-            </button>
-          )}
+          {latest.decodeVerified &&
+            (latest.derivedPath ||
+              latest.status === 'recovered' ||
+              latest.status === 'playable_copy_created' ||
+              latest.status === 'partial_recovery') &&
+            onPlayDerived &&
+            !playingDerived && (
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                onClick={() => {
+                  void Promise.resolve(onPlayDerived(latest.id)).then(async () => {
+                    if (!latest.derivedPath) {
+                      try {
+                        const refreshed = await window.api.getVideoRecoveryHistory(locationId)
+                        setHistory(refreshed.records)
+                      } catch {
+                        // ignore refresh failure
+                      }
+                    }
+                  })
+                }}
+                data-testid="video-play-recovered-btn"
+              >
+                {latest.mode === 'remux' ? 'Play repaired video' : 'Play compatible copy'}
+              </button>
+            )}
           {playingDerived && onPlayOriginal && (
             <button
               type="button"

@@ -377,7 +377,7 @@ describe('Stage 2 Identity Foundation — Migration 25 & IdentityRepository', ()
     vec[0] = 1
     const embed = {
       modelId: 'onnx-community/dinov2-small-ONNX',
-      modelCommit: '08c606e3123472a388efa59181b727d428f69bbd',
+      modelCommit: '08c606e3123472a388efa59181b677d428f69bbd',
       modelManifestSha256: 'test-manifest',
       preprocessingVersion: 'rtdetr-640-tight-dinov2-center-patch-cls@v1',
       vector: vec

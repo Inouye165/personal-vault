@@ -49,6 +49,8 @@ import type { CatalogDatabase } from '../services/catalog'
 import type { DocumentExtractionCoordinator } from '../services/documents'
 import type { DocumentClassificationCoordinator } from '../services/documents/classification/coordinator'
 import { DocumentGalleryPreviewCoordinator } from '../services/documents/gallery-preview-coordinator'
+import { join } from 'node:path'
+import { resolveReadableFileLocation } from '../services/backup/recovered-file-resolver'
 import { openCatalogedDocument } from '../services/documents/open-document'
 import type { DocumentOcrCoordinator, OcrModelManager } from '../services/documents/ocr'
 import type {
@@ -144,18 +146,38 @@ export function registerDocumentIpcHandlers({
     const req = validatePayload(GetDocumentDetailRequestSchema, rawRequest)
     if (!req.success) throw new Error(`Invalid documents:open request: ${req.error}`)
     if (testModeConfig?.enabled && catalog && !catalog.isClosed()) {
-      const loc = catalog.getFileLocationById(req.data.fileLocationId)
-      if (loc) {
-        testModeConfig.assertPathAllowed(loc.originalPath, 'document')
+      const resolved =
+        typeof catalog.getLocationReadResolutionContext === 'function'
+          ? resolveReadableFileLocation(catalog, req.data.fileLocationId, {
+              verifyPayloadHash: false,
+              preferVaultCopy: true,
+              allowVaultCopyFallbackForUnavailableSource: true
+            })
+          : null
+      if (resolved?.ok) {
+        testModeConfig.assertPathAllowed(resolved.filePath, 'document')
+      } else {
+        const rec = catalog.getFileLocationById(req.data.fileLocationId)
+        if (rec) {
+          testModeConfig.assertPathAllowed(rec.originalPath, 'document')
+        }
       }
     }
     const result = catalog
-      ? await openCatalogedDocument(catalog, req.data.fileLocationId, (path) => {
-          if (testModeConfig?.enabled) {
-            testModeConfig.assertPathAllowed(path, 'document')
-          }
-          return shell.openPath(path)
-        })
+      ? await openCatalogedDocument(
+          catalog,
+          req.data.fileLocationId,
+          (path) => {
+            if (testModeConfig?.enabled) {
+              testModeConfig.assertPathAllowed(path, 'document')
+            }
+            return shell.openPath(path)
+          },
+          undefined,
+          testModeConfig?.enabled
+            ? { tempOpenDir: join(testModeConfig.userDataDir, 'temp-doc-open') }
+            : undefined
+        )
       : { error: 'The document library is unavailable.' }
     return OpenDocumentResponseSchema.parse(result)
   })

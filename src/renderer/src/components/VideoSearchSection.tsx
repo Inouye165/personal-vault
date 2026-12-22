@@ -22,12 +22,16 @@ export function VideoSearchSection({
   onStatusChange
 }: VideoSearchSectionProps): React.JSX.Element | null {
   const [coverage, setCoverage] = useState<VideoVisualCoverageDto | null>(null)
-  const [matches, setMatches] = useState<VideoSearchMatchDto[]>([])
+  const [matchesState, setMatchesState] = useState<{
+    readonly query: string
+    readonly items: VideoSearchMatchDto[]
+  }>({ query: '', items: [] })
   const [modelReady, setModelReady] = useState(true)
   const [indexing, setIndexing] = useState(false)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const requestSeqRef = useRef(0)
+  const latestQueryRef = useRef('')
   const cancelRef = useRef(false)
   const onStatusRef = useRef(onStatusChange)
 
@@ -65,7 +69,12 @@ export function VideoSearchSection({
   const trimmedQuery = query.trim()
 
   useEffect(() => {
+    latestQueryRef.current = trimmedQuery
+  }, [trimmedQuery])
+
+  useEffect(() => {
     if (!hasApi || !trimmedQuery) {
+      requestSeqRef.current += 1
       onStatusRef.current?.({ count: 0, searching: false, error: null })
       return
     }
@@ -79,12 +88,12 @@ export function VideoSearchSection({
         .then((res) => {
           if (requestSeqRef.current !== seq) return
           setModelReady(res.modelReady)
-          setMatches(res.matches)
+          setMatchesState({ query: trimmedQuery, items: res.matches })
           onStatusRef.current?.({ count: res.matches.length, searching: false, error: null })
         })
         .catch(() => {
           if (requestSeqRef.current !== seq) return
-          setMatches([])
+          setMatchesState({ query: trimmedQuery, items: [] })
           const msg = 'Could not search videos right now.'
           setError(msg)
           onStatusRef.current?.({ count: 0, searching: false, error: msg })
@@ -112,15 +121,29 @@ export function VideoSearchSection({
         const pendingIdentity = res.coverage.pendingIdentityVideos ?? 0
         if (res.coverage.pendingVideos === 0 && pendingIdentity === 0) break
       }
+      if (trimmedQuery && !cancelRef.current && latestQueryRef.current === trimmedQuery) {
+        const seq = ++requestSeqRef.current
+        const searchRes = await window.api.searchVideos(trimmedQuery, { limit: 12 })
+        if (requestSeqRef.current === seq && latestQueryRef.current === trimmedQuery) {
+          setModelReady(searchRes.modelReady)
+          setMatchesState({ query: trimmedQuery, items: searchRes.matches })
+          onStatusRef.current?.({
+            count: searchRes.matches.length,
+            searching: false,
+            error: null
+          })
+        }
+      }
     } catch {
       setError('Video scanning paused unexpectedly. You can retry safely.')
     } finally {
       setIndexing(false)
     }
-  }, [])
+  }, [trimmedQuery])
 
   if (!hasApi) return null
-  const visibleMatches = trimmedQuery ? matches : []
+  const visibleMatches =
+    trimmedQuery && matchesState.query === trimmedQuery ? matchesState.items : []
   const pendingVisualCount = coverage?.pendingVideos ?? 0
   const pendingIdentityCount = coverage?.pendingIdentityVideos ?? 0
   const failedIdentityCount = coverage?.failedIdentityVideos ?? 0

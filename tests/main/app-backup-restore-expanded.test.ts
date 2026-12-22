@@ -31,6 +31,7 @@ import { normalizeEmbeddingVector } from '../../src/main/services/semantic/vecto
 import { initializeVault } from '../../src/main/services/vault/identity'
 import { writeVaultManifest } from '../../src/main/services/vault/manifest'
 import type { VaultManifest } from '../../src/main/services/vault/types'
+import { openCatalogedDocument } from '../../src/main/services/documents/open-document'
 import {
   VideoIdentityService,
   VideoRecoveryService,
@@ -459,6 +460,15 @@ describe('Milestone 6: Actual Encrypted App Backup & Restore (Expanded Media + M
       expect(probe?.hasVideoStream).toBe(true)
 
       // 7. Verify restored catalog schema v32, Migrations 30–32, identity search, annotations & collections
+      // Also isolate original profile and original vault to prove zero silent references remain
+      const isolatedProfile = `${profileDir}.isolated`
+      const isolatedVault = `${vaultDir}.isolated`
+      const fsMod = await import('node:fs')
+      fsMod.renameSync(profileDir, isolatedProfile)
+      fsMod.renameSync(vaultDir, isolatedVault)
+      expect(existsSync(profileDir)).toBe(false)
+      expect(existsSync(vaultDir)).toBe(false)
+
       const restoredCatalog = CatalogDatabase.open({
         catalogPath: join(restoredProfile, 'vault-catalog.db')
       })
@@ -493,17 +503,77 @@ describe('Milestone 6: Actual Encrypted App Backup & Restore (Expanded Media + M
         expect(hits[0]?.fileLocationId).toBe(vidLocId!)
         expect(hits[0]?.bestTimestampMs).toBe(1000)
 
+        // Restored recovery record MUST NOT point to inaccessible original profile derived-media path
         const recRow = db
           .prepare(
-            `SELECT derived_sha256, status FROM video_recovery_records WHERE source_location_id = ?`
+            `SELECT id, derived_path, derived_sha256, status FROM video_recovery_records WHERE source_location_id = ?`
           )
-          .get(vidLocId!) as { derived_sha256: string; status: string }
-        expect(recRow).toEqual({ derived_sha256: recoveredSha!, status: 'recovered' })
+          .get(vidLocId!) as {
+          id: number
+          derived_path: string | null
+          derived_sha256: string
+          status: string
+        }
+        expect(recRow.derived_path).toBeNull()
+        expect(recRow.derived_sha256).toBe(recoveredSha!)
+        expect(recRow.status).toBe('recovered')
+
+        // Playing/ensuring the restored recovered video automatically regenerates it from the restored vault copy
+        const restoredRecSvc = new VideoRecoveryService({
+          catalog: restoredCatalog,
+          userDataDir: restoredProfile,
+          isPackaged: false
+        })
+        const regenerated = await restoredRecSvc.ensureDerivedCopyAvailable(vidLocId!, recRow.id)
+        expect(regenerated).not.toBeNull()
+        expect(regenerated!.derivedPath).toBeTruthy()
+        expect(regenerated!.derivedPath!.toLowerCase()).toContain(
+          join(restoredProfile, 'derived-media').toLowerCase()
+        )
+        expect(regenerated!.derivedPath!.toLowerCase()).not.toContain(profileDir.toLowerCase())
+        expect(existsSync(regenerated!.derivedPath!)).toBe(true)
+        const regenProbe = await probeVideoWithFfprobe(regenerated!.derivedPath!, FFPROBE_BIN)
+        expect(regenProbe?.hasVideoStream).toBe(true)
+
+        // Restored documents (PDF & DOCX) open cleanly via read-only temp copy from restored vault
+        const docLocs = restoredCatalog
+          .queryFileLocations({ limit: 20 })
+          .items.filter((l) => l.category === 'document')
+        expect(docLocs.length).toBeGreaterThanOrEqual(2)
+        const launchedPaths: string[] = []
+        for (const docLoc of docLocs) {
+          const openRes = await openCatalogedDocument(
+            restoredCatalog,
+            docLoc.id,
+            async (p) => {
+              launchedPaths.push(p)
+              return ''
+            },
+            async (p) => {
+              launchedPaths.push(p)
+              return null
+            },
+            { tempOpenDir: join(restoredProfile, 'temp-doc-open') }
+          )
+          expect(openRes.error).toBeNull()
+        }
+        expect(launchedPaths.length).toBe(docLocs.length)
+        for (const lp of launchedPaths) {
+          expect(existsSync(lp)).toBe(true)
+          expect(lp.toLowerCase()).not.toContain(sourceDir.toLowerCase())
+        }
 
         const colNames = (
           db.prepare(`SELECT name FROM collections`).all() as Array<{ name: string }>
         ).map((c) => c.name)
         expect(colNames).toContain('Expanded Memories')
+
+        // Restore annotations/favorites survived
+        const photoRow = restoredCatalog
+          .queryFileLocations({ limit: 20 })
+          .items.find((l) => l.fileName === 'photo-01.jpg')!
+        expect(photoRow.rating).toBe(5)
+        expect(photoRow.flag).toBe('pick')
       } finally {
         restoredCatalog.close()
       }

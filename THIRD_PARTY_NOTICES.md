@@ -355,7 +355,7 @@ Licensed under the Apache License, Version 2.0. Provisioned exclusively on user 
 
 ## 23. DINOv2 ViT-S/14 Pet Feature Extractor (`onnx-community/dinov2-small-ONNX`)
 
-- **Pinned Revision**: `onnx-community/dinov2-small-ONNX@08c606e3123472a388efa59181b727d428f69bbd` (`onnx/model.onnx`)
+- **Pinned Revision**: `onnx-community/dinov2-small-ONNX@08c606e3123472a388efa59181b677d428f69bbd` (`onnx/model.onnx`)
 - **Verified Integrity**: `88,513,997` bytes, SHA-256 `e8bb471e1a9d00fd7241a213d95f7b3b75aa0b238c5b69923f2586c1fa729246`
 - **License**: Apache License, Version 2.0 (`Apache-2.0`)
 - **Upstream Project**: `https://huggingface.co/onnx-community/dinov2-small-ONNX` (Meta AI DINOv2 ViT-S/14 ONNX export)

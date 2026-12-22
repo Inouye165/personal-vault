@@ -1397,13 +1397,21 @@ export function registerIpcHandlers({
     }
     const { locationId } = parsed.data
     if (testModeConfig?.enabled && catalog && !catalog.isClosed()) {
-      const loc = catalog.getFileLocationById(locationId)
-      if (loc) {
-        testModeConfig.assertPathAllowed(loc.originalPath, 'video playback')
-      }
-      const resolved = resolveReadableFileLocation(catalog, locationId)
-      if (resolved.ok) {
+      const resolved =
+        typeof catalog.getLocationReadResolutionContext === 'function'
+          ? resolveReadableFileLocation(catalog, locationId, {
+              verifyPayloadHash: false,
+              preferVaultCopy: true,
+              allowVaultCopyFallbackForUnavailableSource: true
+            })
+          : null
+      if (resolved?.ok) {
         testModeConfig.assertPathAllowed(resolved.filePath, 'video playback')
+      } else {
+        const rec = catalog.getFileLocationById(locationId)
+        if (rec) {
+          testModeConfig.assertPathAllowed(rec.originalPath, 'video playback')
+        }
       }
     }
     const validateVideoResult = (res: VideoPlaybackResult): VideoPlaybackResult => {
@@ -1443,13 +1451,21 @@ export function registerIpcHandlers({
         throw new Error(`Invalid incoming OpenInDefaultPlayerRequest in main: ${parsed.error}`)
       }
       if (testModeConfig?.enabled && catalog && !catalog.isClosed()) {
-        const loc = catalog.getFileLocationById(parsed.data.locationId)
-        if (loc) {
-          testModeConfig.assertPathAllowed(loc.originalPath, 'video playback')
-        }
-        const resolved = resolveReadableFileLocation(catalog, parsed.data.locationId)
-        if (resolved.ok) {
+        const resolved =
+          typeof catalog.getLocationReadResolutionContext === 'function'
+            ? resolveReadableFileLocation(catalog, parsed.data.locationId, {
+                verifyPayloadHash: false,
+                preferVaultCopy: true,
+                allowVaultCopyFallbackForUnavailableSource: true
+              })
+            : null
+        if (resolved?.ok) {
           testModeConfig.assertPathAllowed(resolved.filePath, 'video playback')
+        } else {
+          const rec = catalog.getFileLocationById(parsed.data.locationId)
+          if (rec) {
+            testModeConfig.assertPathAllowed(rec.originalPath, 'video playback')
+          }
         }
       }
       const res: OpenInDefaultPlayerResponse = videoPlaybackCoordinator

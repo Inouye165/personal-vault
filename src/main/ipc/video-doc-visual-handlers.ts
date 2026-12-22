@@ -200,8 +200,10 @@ export function registerVideoDocVisualHandlers(
     const parsed = validatePayload(VideoPrepareDerivedPlaybackRequestSchema, payload)
     if (!parsed.success)
       throw new Error(`Invalid VideoPrepareDerivedPlaybackRequest: ${parsed.error}`)
-    const history = videoRecoveryService.getRecoveryHistory(parsed.data.locationId)
-    const record = history.find((r) => r.id === parsed.data.recoveryId)
+    const record = await videoRecoveryService.ensureDerivedCopyAvailable(
+      parsed.data.locationId,
+      parsed.data.recoveryId
+    )
     if (
       !record ||
       !record.derivedPath ||
@@ -212,7 +214,7 @@ export function registerVideoDocVisualHandlers(
       const errRes = {
         status: 'error' as const,
         locationId: parsed.data.locationId,
-        reason: 'That recovered video copy is no longer available.',
+        reason: 'That recovered video copy could not be loaded or recreated from your vault.',
         canOpenInDefaultPlayer: false
       }
       const validated = validatePayload(VideoPlaybackResultSchema, errRes)

@@ -75,7 +75,11 @@ export class VideoRecoveryService {
       throw new Error(`Video location ${locationId} not found in catalog`)
     }
 
-    const resolved = resolveReadableFileLocation(this.catalog, locationId)
+    const resolved = resolveReadableFileLocation(this.catalog, locationId, {
+      verifyPayloadHash: false,
+      preferVaultCopy: true,
+      allowVaultCopyFallbackForUnavailableSource: true
+    })
     const nowMs = Date.now()
     if (!resolved.ok || !existsSync(resolved.filePath)) {
       const dto: VideoIntegrityReportDto = {
@@ -252,7 +256,11 @@ export class VideoRecoveryService {
     }
 
     try {
-      const resolved = resolveReadableFileLocation(this.catalog, locationId)
+      const resolved = resolveReadableFileLocation(this.catalog, locationId, {
+        verifyPayloadHash: false,
+        preferVaultCopy: true,
+        allowVaultCopyFallbackForUnavailableSource: true
+      })
 
       // Reuse an existing verified derived copy of the same mode ONLY after checking containment, size, and SHA-256
       const existingHistory = this.getRecoveryHistory(locationId)
@@ -385,6 +393,149 @@ export class VideoRecoveryService {
     return {
       id: Number(info.lastInsertRowid),
       ...rec
+    }
+  }
+
+  public async ensureDerivedCopyAvailable(
+    locationId: number,
+    recoveryId: number
+  ): Promise<VideoRecoveryRecordDto | null> {
+    const history = this.getRecoveryHistory(locationId)
+    const record = history.find((r) => r.id === recoveryId)
+    if (!record) return null
+
+    const isRecoverableStatus =
+      record.status === 'recovered' ||
+      record.status === 'playable_copy_created' ||
+      record.status === 'partial_recovery'
+    if (!record.decodeVerified || !isRecoverableStatus) {
+      return null
+    }
+
+    const derivedRoot = resolve(this.derivedMediaDir)
+    if (record.derivedPath && record.derivedSha256 && record.derivedByteSize) {
+      const resolvedDerived = resolve(record.derivedPath)
+      if (resolvedDerived.toLowerCase().startsWith((derivedRoot + sep).toLowerCase())) {
+        try {
+          if (
+            existsSync(resolvedDerived) &&
+            statSync(resolvedDerived).size === record.derivedByteSize
+          ) {
+            const actualSha = await new Promise<string>((res, rej) => {
+              const h = createHash('sha256')
+              const s = createReadStream(resolvedDerived)
+              s.on('data', (chunk) => h.update(chunk))
+              s.on('end', () => res(h.digest('hex').toLowerCase()))
+              s.on('error', rej)
+            })
+            if (actualSha === record.derivedSha256.toLowerCase()) {
+              return record
+            }
+          }
+        } catch {
+          // Missing or corrupted local derived copy; fall through to regenerate
+        }
+      }
+    }
+
+    // Derived cache is excluded from backup snapshots (or cleared on restore).
+    // Automatically regenerate from the verified source/vault copy into this profile's derived-media dir.
+    const resolvedSource = resolveReadableFileLocation(this.catalog, locationId, {
+      verifyPayloadHash: false,
+      preferVaultCopy: true,
+      allowVaultCopyFallbackForUnavailableSource: true
+    })
+    if (!resolvedSource.ok || !existsSync(resolvedSource.filePath)) {
+      return null
+    }
+
+    const tools = await resolveLocalFfmpeg({
+      resourcesPath: this.resourcesPath,
+      userDataDir: this.userDataDir,
+      isPackaged: this.isPackaged,
+      allowPathFallback: false
+    })
+    mkdirSync(this.derivedMediaDir, { recursive: true })
+    const result = await runSafeVideoRecovery({
+      sourcePath: resolvedSource.filePath,
+      outputDir: this.derivedMediaDir,
+      mode: record.mode,
+      ffmpegPath: tools.ffmpegPath,
+      ffprobePath: tools.ffprobePath
+    })
+    if (
+      !result.outputPath ||
+      !result.outputSha256 ||
+      !result.outputByteSize ||
+      !result.comparison?.decodeVerified
+    ) {
+      return null
+    }
+
+    const updatedAtMs = Date.now()
+    this.catalog
+      .getRawDb()
+      .prepare(
+        `UPDATE video_recovery_records
+         SET status = ?,
+             derived_path = ?,
+             derived_sha256 = ?,
+             derived_byte_size = ?,
+             duration_ms = ?,
+             width_px = ?,
+             height_px = ?,
+             video_stream_preserved = ?,
+             audio_stream_preserved = ?,
+             decode_verified = ?,
+             comparison_notes = ?,
+             plain_summary = ?,
+             technical_detail = ?,
+             created_at_ms = ?
+         WHERE id = ? AND source_location_id = ?`
+      )
+      .run(
+        result.status,
+        result.outputPath,
+        result.outputSha256,
+        result.outputByteSize,
+        result.comparison.recovered?.durationMs ?? record.durationMs,
+        result.comparison.recovered?.widthPx ?? record.widthPx,
+        result.comparison.recovered?.heightPx ?? record.heightPx,
+        result.comparison.videoStreamPreserved === null
+          ? null
+          : result.comparison.videoStreamPreserved
+            ? 1
+            : 0,
+        result.comparison.audioStreamPreserved === null
+          ? null
+          : result.comparison.audioStreamPreserved
+            ? 1
+            : 0,
+        1,
+        result.comparison.notes ?? record.comparisonNotes,
+        result.plainSummary,
+        result.technicalDetail,
+        updatedAtMs,
+        record.id,
+        locationId
+      )
+
+    return {
+      ...record,
+      status: result.status,
+      derivedPath: result.outputPath,
+      derivedSha256: result.outputSha256,
+      derivedByteSize: result.outputByteSize,
+      durationMs: result.comparison.recovered?.durationMs ?? record.durationMs,
+      widthPx: result.comparison.recovered?.widthPx ?? record.widthPx,
+      heightPx: result.comparison.recovered?.heightPx ?? record.heightPx,
+      videoStreamPreserved: result.comparison.videoStreamPreserved ?? record.videoStreamPreserved,
+      audioStreamPreserved: result.comparison.audioStreamPreserved ?? record.audioStreamPreserved,
+      decodeVerified: true,
+      comparisonNotes: result.comparison.notes ?? record.comparisonNotes,
+      plainSummary: result.plainSummary,
+      technicalDetail: result.technicalDetail,
+      createdAtMs: updatedAtMs
     }
   }
 

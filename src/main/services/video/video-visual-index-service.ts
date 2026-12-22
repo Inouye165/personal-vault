@@ -449,6 +449,18 @@ export class VideoVisualIndexService {
     return this.visionSessionPromise
   }
 
+  private async isUniformBlankFrame(bytes: Buffer): Promise<boolean> {
+    if (this.customEmbedImage) return false
+    try {
+      const stats = await sharp(bytes).stats()
+      const rgb = stats.channels.slice(0, 3)
+      if (rgb.length < 3) return false
+      return rgb.every((ch) => Number.isFinite(ch.stdev) && ch.stdev < 3.0)
+    } catch {
+      return false
+    }
+  }
+
   private async embedImageBytes(bytes: Buffer): Promise<Float32Array | null> {
     if (this.customEmbedImage) return this.customEmbedImage(bytes)
     const session = await this.getVisionSession()
@@ -723,7 +735,11 @@ export class VideoVisualIndexService {
         processedVideos += 1
         const candKey = `${cand.file_location_id}:${cand.content_sha256}`
 
-        const resolved = resolveReadableFileLocation(this.catalog, cand.file_location_id)
+        const resolved = resolveReadableFileLocation(this.catalog, cand.file_location_id, {
+          verifyPayloadHash: false,
+          preferVaultCopy: true,
+          allowVaultCopyFallbackForUnavailableSource: true
+        })
         if (!resolved.ok || !existsSync(resolved.filePath)) {
           this.skippedVideoHashes.add(candKey)
           if (cand.runHuman) {
@@ -833,7 +849,12 @@ export class VideoVisualIndexService {
             continue
           }
 
-          const kept: Array<{ frameIndex: number; timestampMs: number; blob: Buffer }> = []
+          const kept: Array<{
+            frameIndex: number
+            timestampMs: number
+            blob: Buffer
+            isBlank: boolean
+          }> = []
           const frameIdentities: VideoFrameIdentityDetection[] = []
           let humanFailedErr: string | null = null
           let petFailedErr: string | null = null
@@ -915,10 +936,12 @@ export class VideoVisualIndexService {
                 duplicatesSuppressed += 1
                 continue
               }
+              const isBlank = await this.isUniformBlankFrame(bytes)
               kept.push({
                 frameIndex: frame.frameIndex,
                 timestampMs: frame.timestampMs,
-                blob: validateAndSerializeEmbeddingVector(vec, SEMANTIC_EMBEDDING_DIMENSIONS)
+                blob: validateAndSerializeEmbeddingVector(vec, SEMANTIC_EMBEDDING_DIMENSIONS),
+                isBlank
               })
               prevVec = vec
             } catch (err) {
@@ -1052,6 +1075,10 @@ export class VideoVisualIndexService {
             continue
           }
 
+          // Drop uniform/solid blank fade frames when real scene frames exist;
+          // retain them only if every extracted frame in the video is solid-color.
+          const framesToStore = kept.some((k) => !k.isBlank) ? kept.filter((k) => !k.isBlank) : kept
+
           const nowMs = Date.now()
           db.exec('BEGIN IMMEDIATE;')
           try {
@@ -1066,7 +1093,7 @@ export class VideoVisualIndexService {
               embedding_dimensions, embedding_blob, model_id, created_at_ms, is_current
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)`
             )
-            for (const k of kept) {
+            for (const k of framesToStore) {
               insertStmt.run(
                 cand.file_location_id,
                 cand.content_sha256,
@@ -1079,7 +1106,7 @@ export class VideoVisualIndexService {
               )
             }
             db.exec('COMMIT;')
-            keyframesStored += kept.length
+            keyframesStored += framesToStore.length
             indexedVideos += 1
           } catch (err) {
             try {
@@ -1124,7 +1151,9 @@ export class VideoVisualIndexService {
     const db = this.catalog.getRawDb()
     const parsed = parseVideoSearchQuery(rawQuery)
     const limit = Math.max(1, Math.min(100, Math.floor(options.limit ?? 20)))
-    const minScore = options.minScore ?? 0.2
+    // Above real-scene negative/gibberish CLIP ViT-B/32 scores (~0.15-0.19)
+    // while preserving genuine semantic matches (~0.25-0.32+).
+    const minScore = options.minScore ?? 0.23
 
     const whereClauses: string[] = [VIDEO_MATCH_SQL]
     const params: (string | number)[] = []

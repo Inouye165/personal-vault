@@ -13,6 +13,7 @@ import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import type * as OrtType from 'onnxruntime-node'
 import sharp from 'sharp'
+import { resolveReadableFileLocation } from '../backup/recovered-file-resolver'
 import {
   getDocumentVisualCoverage,
   listDocumentsNeedingVisualIndex,
@@ -208,17 +209,19 @@ export class DocumentVisualSearchCoordinator {
       if (options.signal?.aborted) break
       processedDocuments += 1
 
-      if (!existsSync(candidate.originalPath)) {
+      const resolved = resolveReadableFileLocation(this.catalog, candidate.fileLocationId, {
+        verifyPayloadHash: false,
+        preferVaultCopy: true,
+        allowVaultCopyFallbackForUnavailableSource: true
+      })
+      if (!resolved.ok || !existsSync(resolved.filePath)) {
         skippedDocuments += 1
         continue
       }
 
       let extracted
       try {
-        extracted = await extractVisualsFromDocumentFile(
-          candidate.originalPath,
-          this.extractionLimits
-        )
+        extracted = await extractVisualsFromDocumentFile(resolved.filePath, this.extractionLimits)
       } catch {
         skippedDocuments += 1
         continue

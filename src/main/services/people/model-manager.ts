@@ -372,6 +372,7 @@ export class PeopleModelManager {
     let bestHumanOk = false
     let bestPetOk = false
     let bestBytes = 0
+    const corruptErrors: string[] = []
 
     for (const rootCandidate of candidateDirs) {
       if (!existsSync(rootCandidate)) continue
@@ -381,12 +382,17 @@ export class PeopleModelManager {
       let humanOk = true
       let petOk = true
       let verifiedBytes = 0
+      const candidateCorrupt: string[] = []
       for (const spec of this.artifacts) {
         const target = join(rootCandidate, spec.relativePath)
+        const targetExists = existsSync(target)
         const okRes = await verifyArtifactFile(rootCandidate, target, spec.byteSize, spec.sha256)
         if (okRes.ok) {
           verifiedBytes += spec.byteSize
         } else {
+          if (targetExists) {
+            candidateCorrupt.push(`${spec.label}: ${okRes.error}`)
+          }
           if (spec.group === 'human') humanOk = false
           else petOk = false
         }
@@ -397,7 +403,11 @@ export class PeopleModelManager {
         bestHumanOk = humanOk
         bestPetOk = petOk
         bestBytes = verifiedBytes
+        corruptErrors.length = 0
+        corruptErrors.push(...candidateCorrupt)
         if (humanOk && petOk) break
+      } else if (corruptErrors.length === 0 && candidateCorrupt.length > 0) {
+        corruptErrors.push(...candidateCorrupt)
       }
     }
 
@@ -405,8 +415,16 @@ export class PeopleModelManager {
     this.humanReady = bestHumanOk
     this.petReady = bestPetOk
     this.downloadedBytes = bestBytes
-    this.state = bestHumanOk && bestPetOk ? 'ready' : 'unprovisioned'
-    this.error = null
+    if (bestHumanOk && bestPetOk) {
+      this.state = 'ready'
+      this.error = null
+    } else if (corruptErrors.length > 0) {
+      this.state = 'error'
+      this.error = `Cached recognition model failed integrity verification and needs to be re-downloaded. (${corruptErrors[0]})`
+    } else {
+      this.state = 'unprovisioned'
+      this.error = null
+    }
     this.emitStatus()
     return { allReady: bestHumanOk && bestPetOk }
   }
@@ -465,6 +483,7 @@ export class PeopleModelManager {
         }
       }
 
+      let responseStarted = false
       const req = mod.get(
         url,
         {
@@ -501,9 +520,11 @@ export class PeopleModelManager {
           }
 
           mkdirSync(dirname(destPath), { recursive: true })
+          responseStarted = true
           let totalReceived = 0
+          let activeFileTask: Promise<void> | null = null
 
-          void (async () => {
+          activeFileTask = (async () => {
             const handle = await open(destPath, 'w')
             try {
               for await (const chunk of res) {
@@ -522,20 +543,30 @@ export class PeopleModelManager {
               await handle.close()
             }
           })()
-            .then(() => settle())
-            .catch(settle)
+          activeFileTask.then(() => settle()).catch(settle)
+          signal.addEventListener(
+            'abort',
+            () => {
+              void activeFileTask?.finally(() => settle(new Error('Model setup cancelled')))
+            },
+            { once: true }
+          )
         }
       )
 
       const onAbort = (): void => {
         req.destroy(new Error('Model setup cancelled'))
-        settle(new Error('Model setup cancelled'))
+        if (!responseStarted) {
+          settle(new Error('Model setup cancelled'))
+        }
       }
       signal.addEventListener('abort', onAbort, { once: true })
       req.setTimeout(SOCKET_INACTIVITY_TIMEOUT_MS, () => {
         req.destroy(new Error('Model download timed out waiting for server response'))
       })
-      req.on('error', settle)
+      req.on('error', (err) => {
+        if (!signal.aborted) settle(err)
+      })
     })
   }
 
@@ -611,7 +642,11 @@ export class PeopleModelManager {
       await this.verifyInstalledModels()
       return this.getStatus()
     } catch (err) {
-      rmSync(stagingDir, { recursive: true, force: true })
+      try {
+        rmSync(stagingDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
+      } catch {
+        // Best-effort cleanup; initialize() also removes leftover .staging-* dirs
+      }
       const cancelled = controller.signal.aborted
       this.state = cancelled ? 'unprovisioned' : 'error'
       this.error = cancelled ? null : err instanceof Error ? err.message : String(err)
