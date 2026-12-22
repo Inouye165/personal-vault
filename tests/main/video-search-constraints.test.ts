@@ -505,10 +505,11 @@ describe('Video Search Constraint Enforcement & Adaptive Sampling', () => {
         expect(after.processedVideos).toBe(0)
         expect(detectSpy).not.toHaveBeenCalled()
 
-        // Removing the active observation and resetting tracking allows clean re-run
+        // Removing the durable processing state (e.g. model upgrade/reprocess) and resetting tracking allows clean re-run
         db.prepare(`UPDATE identity_observations SET is_active = 0 WHERE file_location_id = ?`).run(
           locId
         )
+        db.prepare(`DELETE FROM video_identity_processing WHERE file_location_id = ?`).run(locId)
         service.resetIdentityBackfillTracking()
         const rerun = await service.indexPendingVideos({ limit: 5, maxFramesPerVideo: 2 })
         expect(rerun.processedVideos).toBe(1)

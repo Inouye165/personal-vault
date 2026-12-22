@@ -95,7 +95,11 @@ export class AutoVideoIndexScheduler {
             stoppedReason: 'aborted'
           }
         }
-        if (res.processedVideos === 0 || res.coverage.pendingVideos === 0) {
+        const pendingIdentity = res.coverage.pendingIdentityVideos ?? 0
+        if (
+          res.processedVideos === 0 ||
+          (res.coverage.pendingVideos === 0 && pendingIdentity === 0)
+        ) {
           return {
             indexedVideos: totalIndexed,
             skippedVideos: totalSkipped,

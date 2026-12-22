@@ -1017,7 +1017,21 @@ if (testModeFatalError) {
           videoFrameIdentityDetector
             ? videoFrameIdentityDetector.detect(bytes, timestampMs)
             : Promise.resolve([]),
-        isIdentityDetectorReady: () => Boolean(videoFrameIdentityDetector?.isAnyModelAvailable())
+        detectFrameIdentitiesDetailed: (bytes, timestampMs, opts) =>
+          videoFrameIdentityDetector
+            ? videoFrameIdentityDetector.detectDetailed(bytes, timestampMs, opts)
+            : Promise.resolve({
+                detections: [],
+                humanOutcome: 'unavailable' as const,
+                petOutcome: 'unavailable' as const,
+                humanError: null,
+                petError: null
+              }),
+        isIdentityDetectorReady: () => Boolean(videoFrameIdentityDetector?.isAnyModelAvailable()),
+        getIdentityModalityAvailability: () =>
+          videoFrameIdentityDetector
+            ? videoFrameIdentityDetector.getModalityAvailability()
+            : { humanAvailable: false, petAvailable: false }
       })
 
       autoVideoIndexScheduler = new AutoVideoIndexScheduler({

@@ -31,8 +31,13 @@ import {
   tryDeserializeEmbeddingVector,
   validateAndSerializeEmbeddingVector
 } from '../semantic/vector'
+import { HUMAN_RECOGNITION_VERSION, PET_RECOGNITION_VERSION } from '../people/manifest'
 import { probeVideoWithFfprobe, resolveLocalFfmpeg } from './ffmpeg-manager'
 import { cleanupKeyframeJobDir, extractVideoKeyframes } from './keyframe-extractor'
+import type {
+  VideoFrameIdentityDetectResult,
+  VideoIdentityModalityAvailability
+} from './video-frame-identity-detector'
 import { VideoIdentityService, type VideoFrameIdentityDetection } from './video-identity-service'
 
 const NEAR_DUPLICATE_COSINE_THRESHOLD = 0.96
@@ -49,7 +54,13 @@ export interface VideoVisualIndexServiceOptions {
     imageBytes: Buffer,
     timestampMs: number
   ) => Promise<readonly VideoFrameIdentityDetection[]>
+  readonly detectFrameIdentitiesDetailed?: (
+    imageBytes: Buffer,
+    timestampMs: number,
+    options?: { readonly runHuman?: boolean; readonly runPet?: boolean }
+  ) => Promise<VideoFrameIdentityDetectResult>
   readonly isIdentityDetectorReady?: () => boolean
+  readonly getIdentityModalityAvailability?: () => VideoIdentityModalityAvailability
 }
 
 export interface VideoVisualCoverage {
@@ -57,6 +68,10 @@ export interface VideoVisualCoverage {
   readonly indexedVideos: number
   readonly pendingVideos: number
   readonly totalKeyframes: number
+  readonly pendingIdentityVideos: number
+  readonly failedIdentityVideos: number
+  readonly pendingHumanVideos: number
+  readonly pendingPetVideos: number
 }
 
 export interface VideoVisualIndexSummary {
@@ -157,7 +172,13 @@ export class VideoVisualIndexService {
     bytes: Buffer,
     timestampMs: number
   ) => Promise<readonly VideoFrameIdentityDetection[]>
+  private readonly detectFrameIdentitiesDetailed?: (
+    bytes: Buffer,
+    timestampMs: number,
+    options?: { readonly runHuman?: boolean; readonly runPet?: boolean }
+  ) => Promise<VideoFrameIdentityDetectResult>
   private readonly isIdentityDetectorReady?: () => boolean
+  private readonly getIdentityModalityAvailability?: () => VideoIdentityModalityAvailability
   private readonly identityService: VideoIdentityService
 
   private ortModule: typeof OrtType | null = null
@@ -167,6 +188,7 @@ export class VideoVisualIndexService {
   private isIndexing = false
   private readonly skippedVideoHashes = new Set<string>()
   private readonly identityCheckedVideoHashes = new Set<string>()
+  private readonly sessionFailedIdentityKeys = new Set<string>()
 
   public constructor(options: VideoVisualIndexServiceOptions) {
     this.catalog = options.catalog
@@ -177,12 +199,57 @@ export class VideoVisualIndexService {
     this.customEmbedImage = options.embedImage
     this.customEmbedText = options.embedText
     this.detectFrameIdentities = options.detectFrameIdentities
+    this.detectFrameIdentitiesDetailed = options.detectFrameIdentitiesDetailed
     this.isIdentityDetectorReady = options.isIdentityDetectorReady
+    this.getIdentityModalityAvailability = options.getIdentityModalityAvailability
     this.identityService = new VideoIdentityService(options.catalog)
   }
 
   public resetIdentityBackfillTracking(): void {
     this.identityCheckedVideoHashes.clear()
+    this.sessionFailedIdentityKeys.clear()
+    this.skippedVideoHashes.clear()
+  }
+
+  private getEffectiveModalityAvailability(): VideoIdentityModalityAvailability {
+    if (this.getIdentityModalityAvailability) {
+      return this.getIdentityModalityAvailability()
+    }
+    const ready = Boolean(this.isIdentityDetectorReady?.())
+    return { humanAvailable: ready, petAvailable: ready }
+  }
+
+  private upsertIdentityProcessingStatus(
+    fileLocationId: number,
+    contentSha256: string,
+    modality: 'human' | 'pet',
+    modelVersion: string,
+    status: 'completed_with_subjects' | 'completed_no_subjects' | 'failed' | 'interrupted',
+    subjectsFound: number,
+    errorMessage: string | null
+  ): void {
+    const db = this.catalog.getRawDb()
+    db.prepare(
+      `INSERT INTO video_identity_processing (
+         file_location_id, content_sha256, modality, model_version, status, subjects_found, error_message, processed_at_ms
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(file_location_id, modality) DO UPDATE SET
+         content_sha256 = excluded.content_sha256,
+         model_version = excluded.model_version,
+         status = excluded.status,
+         subjects_found = excluded.subjects_found,
+         error_message = excluded.error_message,
+         processed_at_ms = excluded.processed_at_ms`
+    ).run(
+      fileLocationId,
+      contentSha256,
+      modality,
+      modelVersion,
+      status,
+      subjectsFound,
+      errorMessage,
+      Date.now()
+    )
   }
 
   public getCoverage(): VideoVisualCoverage {
@@ -211,13 +278,126 @@ export class VideoVisualIndexService {
       )
       .get(SEMANTIC_MODEL_ID) as { vids: number; frames: number }
 
+    const avail = this.getEffectiveModalityAvailability()
+    let pendingHumanVideos = 0
+    let pendingPetVideos = 0
+    let pendingIdentityVideos = 0
+    let failedIdentityVideos = 0
+
+    const failedRow = db
+      .prepare(
+        `SELECT COUNT(DISTINCT vip.file_location_id) AS cnt
+         FROM video_identity_processing vip
+         INNER JOIN discovery_observations obs
+           ON obs.file_location_id = vip.file_location_id AND obs.is_current = 1
+         INNER JOIN hash_observations ho
+           ON ho.discovery_observation_id = obs.id AND ho.is_active = 1 AND ho.sha256 = vip.content_sha256
+         WHERE vip.status IN ('failed', 'interrupted')`
+      )
+      .get() as { cnt: number }
+    failedIdentityVideos = failedRow?.cnt ?? 0
+
+    if (avail.humanAvailable) {
+      const r = db
+        .prepare(
+          `SELECT COUNT(*) AS cnt
+           FROM file_locations fl
+           INNER JOIN discovery_observations obs
+             ON obs.file_location_id = fl.id AND obs.is_current = 1
+           INNER JOIN hash_observations ho
+             ON ho.discovery_observation_id = obs.id AND ho.is_active = 1
+           WHERE ${VIDEO_MATCH_SQL}
+             AND NOT EXISTS (
+               SELECT 1 FROM video_identity_processing vip
+               WHERE vip.file_location_id = fl.id
+                 AND vip.content_sha256 = ho.sha256
+                 AND vip.modality = 'human'
+                 AND vip.model_version = ?
+                 AND vip.status IN ('completed_with_subjects', 'completed_no_subjects')
+             )`
+        )
+        .get(HUMAN_RECOGNITION_VERSION) as { cnt: number }
+      pendingHumanVideos = r?.cnt ?? 0
+    }
+
+    if (avail.petAvailable) {
+      const r = db
+        .prepare(
+          `SELECT COUNT(*) AS cnt
+           FROM file_locations fl
+           INNER JOIN discovery_observations obs
+             ON obs.file_location_id = fl.id AND obs.is_current = 1
+           INNER JOIN hash_observations ho
+             ON ho.discovery_observation_id = obs.id AND ho.is_active = 1
+           WHERE ${VIDEO_MATCH_SQL}
+             AND NOT EXISTS (
+               SELECT 1 FROM video_identity_processing vip
+               WHERE vip.file_location_id = fl.id
+                 AND vip.content_sha256 = ho.sha256
+                 AND vip.modality = 'pet'
+                 AND vip.model_version = ?
+                 AND vip.status IN ('completed_with_subjects', 'completed_no_subjects')
+             )`
+        )
+        .get(PET_RECOGNITION_VERSION) as { cnt: number }
+      pendingPetVideos = r?.cnt ?? 0
+    }
+
+    if (avail.humanAvailable || avail.petAvailable) {
+      const clauses: string[] = []
+      const params: string[] = []
+      if (avail.humanAvailable) {
+        clauses.push(
+          `NOT EXISTS (
+             SELECT 1 FROM video_identity_processing vip
+             WHERE vip.file_location_id = fl.id
+               AND vip.content_sha256 = ho.sha256
+               AND vip.modality = 'human'
+               AND vip.model_version = ?
+               AND vip.status IN ('completed_with_subjects', 'completed_no_subjects')
+           )`
+        )
+        params.push(HUMAN_RECOGNITION_VERSION)
+      }
+      if (avail.petAvailable) {
+        clauses.push(
+          `NOT EXISTS (
+             SELECT 1 FROM video_identity_processing vip
+             WHERE vip.file_location_id = fl.id
+               AND vip.content_sha256 = ho.sha256
+               AND vip.modality = 'pet'
+               AND vip.model_version = ?
+               AND vip.status IN ('completed_with_subjects', 'completed_no_subjects')
+           )`
+        )
+        params.push(PET_RECOGNITION_VERSION)
+      }
+      const r = db
+        .prepare(
+          `SELECT COUNT(*) AS cnt
+           FROM file_locations fl
+           INNER JOIN discovery_observations obs
+             ON obs.file_location_id = fl.id AND obs.is_current = 1
+           INNER JOIN hash_observations ho
+             ON ho.discovery_observation_id = obs.id AND ho.is_active = 1
+           WHERE ${VIDEO_MATCH_SQL}
+             AND (${clauses.join(' OR ')})`
+        )
+        .get(...params) as { cnt: number }
+      pendingIdentityVideos = r?.cnt ?? 0
+    }
+
     const totalVideos = totalRow?.cnt ?? 0
     const indexedVideos = indexedRow?.vids ?? 0
     return {
       totalVideos,
       indexedVideos,
       pendingVideos: Math.max(0, totalVideos - indexedVideos),
-      totalKeyframes: indexedRow?.frames ?? 0
+      totalKeyframes: indexedRow?.frames ?? 0,
+      pendingIdentityVideos,
+      failedIdentityVideos,
+      pendingHumanVideos,
+      pendingPetVideos
     }
   }
 
@@ -354,10 +534,18 @@ export class VideoVisualIndexService {
     this.isIndexing = true
     try {
       const safeLimit = Math.max(1, Math.min(100, Math.floor(options.limit ?? 10)))
+      const avail = this.getEffectiveModalityAvailability()
+      const hasIdentityCallback = Boolean(
+        this.detectFrameIdentitiesDetailed || this.detectFrameIdentities
+      )
+      const identityReady = hasIdentityCallback && (avail.humanAvailable || avail.petAvailable)
+
       const candidates: Array<{
         file_location_id: number
         content_sha256: string
         identityBackfillOnly: boolean
+        runHuman: boolean
+        runPet: boolean
       }> = []
       let cursorId = 0
       const pageSize = Math.max(50, safeLimit * 5)
@@ -393,7 +581,9 @@ export class VideoVisualIndexService {
             candidates.push({
               file_location_id: row.file_location_id,
               content_sha256: row.content_sha256,
-              identityBackfillOnly: false
+              identityBackfillOnly: false,
+              runHuman: avail.humanAvailable,
+              runPet: avail.petAvailable
             })
             if (candidates.length >= safeLimit) break
           }
@@ -401,10 +591,46 @@ export class VideoVisualIndexService {
         if (batch.length < pageSize) break
       }
 
-      const identityReady = Boolean(this.detectFrameIdentities && this.isIdentityDetectorReady?.())
       if (identityReady && candidates.length < safeLimit) {
+        const missingClauses: string[] = []
+        const missingParams: string[] = []
+        if (avail.humanAvailable) {
+          missingClauses.push(
+            `NOT EXISTS (
+               SELECT 1 FROM video_identity_processing vip
+               WHERE vip.file_location_id = fl.id
+                 AND vip.content_sha256 = ho.sha256
+                 AND vip.modality = 'human'
+                 AND vip.model_version = ?
+                 AND vip.status IN ('completed_with_subjects', 'completed_no_subjects')
+             )`
+          )
+          missingParams.push(HUMAN_RECOGNITION_VERSION)
+        }
+        if (avail.petAvailable) {
+          missingClauses.push(
+            `NOT EXISTS (
+               SELECT 1 FROM video_identity_processing vip
+               WHERE vip.file_location_id = fl.id
+                 AND vip.content_sha256 = ho.sha256
+                 AND vip.modality = 'pet'
+                 AND vip.model_version = ?
+                 AND vip.status IN ('completed_with_subjects', 'completed_no_subjects')
+             )`
+          )
+          missingParams.push(PET_RECOGNITION_VERSION)
+        }
+
         const backfillStmt = db.prepare(
-          `SELECT fl.id AS file_location_id, obs.id AS discovery_observation_id, ho.sha256 AS content_sha256
+          `SELECT
+             fl.id AS file_location_id,
+             ho.sha256 AS content_sha256,
+             (SELECT status FROM video_identity_processing vip
+              WHERE vip.file_location_id = fl.id AND vip.content_sha256 = ho.sha256
+                AND vip.modality = 'human' AND vip.model_version = ?) AS human_status,
+             (SELECT status FROM video_identity_processing vip
+              WHERE vip.file_location_id = fl.id AND vip.content_sha256 = ho.sha256
+                AND vip.modality = 'pet' AND vip.model_version = ?) AS pet_status
            FROM file_locations fl
            INNER JOIN discovery_observations obs
              ON obs.file_location_id = fl.id AND obs.is_current = 1
@@ -419,32 +645,49 @@ export class VideoVisualIndexService {
                  AND vk.model_id = ?
                  AND vk.is_current = 1
              )
-             AND NOT EXISTS (
-               SELECT 1 FROM identity_observations io
-               WHERE io.file_location_id = fl.id
-                 AND io.media_kind = 'video'
-                 AND io.content_sha256 = ho.sha256
-                 AND io.is_active = 1
-             )
+             AND (${missingClauses.join(' OR ')})
            ORDER BY fl.id ASC
            LIMIT ?`
         )
         let bfCursorId = 0
         while (candidates.length < safeLimit) {
-          const batch = backfillStmt.all(bfCursorId, SEMANTIC_MODEL_ID, pageSize) as Array<{
+          const batch = backfillStmt.all(
+            HUMAN_RECOGNITION_VERSION,
+            PET_RECOGNITION_VERSION,
+            bfCursorId,
+            SEMANTIC_MODEL_ID,
+            ...missingParams,
+            pageSize
+          ) as Array<{
             file_location_id: number
-            discovery_observation_id: number
             content_sha256: string
+            human_status: string | null
+            pet_status: string | null
           }>
           if (batch.length === 0) break
           for (const row of batch) {
             bfCursorId = row.file_location_id
             const key = `${row.file_location_id}:${row.content_sha256}`
-            if (!this.skippedVideoHashes.has(key) && !this.identityCheckedVideoHashes.has(key)) {
+            const needHuman =
+              avail.humanAvailable &&
+              row.human_status !== 'completed_with_subjects' &&
+              row.human_status !== 'completed_no_subjects'
+            const needPet =
+              avail.petAvailable &&
+              row.pet_status !== 'completed_with_subjects' &&
+              row.pet_status !== 'completed_no_subjects'
+            if (
+              (needHuman || needPet) &&
+              !this.skippedVideoHashes.has(key) &&
+              !this.identityCheckedVideoHashes.has(key) &&
+              !this.sessionFailedIdentityKeys.has(key)
+            ) {
               candidates.push({
                 file_location_id: row.file_location_id,
                 content_sha256: row.content_sha256,
-                identityBackfillOnly: true
+                identityBackfillOnly: true,
+                runHuman: needHuman,
+                runPet: needPet
               })
               if (candidates.length >= safeLimit) break
             }
@@ -463,10 +706,36 @@ export class VideoVisualIndexService {
       for (const cand of candidates) {
         if (options.signal?.aborted) break
         processedVideos += 1
+        const candKey = `${cand.file_location_id}:${cand.content_sha256}`
 
         const resolved = resolveReadableFileLocation(this.catalog, cand.file_location_id)
         if (!resolved.ok || !existsSync(resolved.filePath)) {
-          this.skippedVideoHashes.add(`${cand.file_location_id}:${cand.content_sha256}`)
+          this.skippedVideoHashes.add(candKey)
+          if (cand.runHuman) {
+            this.upsertIdentityProcessingStatus(
+              cand.file_location_id,
+              cand.content_sha256,
+              'human',
+              HUMAN_RECOGNITION_VERSION,
+              'failed',
+              0,
+              'Video file is unavailable'
+            )
+          }
+          if (cand.runPet) {
+            this.upsertIdentityProcessingStatus(
+              cand.file_location_id,
+              cand.content_sha256,
+              'pet',
+              PET_RECOGNITION_VERSION,
+              'failed',
+              0,
+              'Video file is unavailable'
+            )
+          }
+          if (cand.runHuman || cand.runPet) {
+            this.sessionFailedIdentityKeys.add(candKey)
+          }
           skippedVideos += 1
           continue
         }
@@ -494,25 +763,127 @@ export class VideoVisualIndexService {
 
         try {
           if (extracted.status !== 'ok' || extracted.frames.length === 0) {
-            this.skippedVideoHashes.add(`${cand.file_location_id}:${cand.content_sha256}`)
+            if (options.signal?.aborted) {
+              if (cand.runHuman) {
+                this.upsertIdentityProcessingStatus(
+                  cand.file_location_id,
+                  cand.content_sha256,
+                  'human',
+                  HUMAN_RECOGNITION_VERSION,
+                  'interrupted',
+                  0,
+                  'Cancelled before completion'
+                )
+              }
+              if (cand.runPet) {
+                this.upsertIdentityProcessingStatus(
+                  cand.file_location_id,
+                  cand.content_sha256,
+                  'pet',
+                  PET_RECOGNITION_VERSION,
+                  'interrupted',
+                  0,
+                  'Cancelled before completion'
+                )
+              }
+              continue
+            }
+            this.skippedVideoHashes.add(candKey)
+            if (cand.runHuman) {
+              this.upsertIdentityProcessingStatus(
+                cand.file_location_id,
+                cand.content_sha256,
+                'human',
+                HUMAN_RECOGNITION_VERSION,
+                'failed',
+                0,
+                'Could not extract frames from video'
+              )
+            }
+            if (cand.runPet) {
+              this.upsertIdentityProcessingStatus(
+                cand.file_location_id,
+                cand.content_sha256,
+                'pet',
+                PET_RECOGNITION_VERSION,
+                'failed',
+                0,
+                'Could not extract frames from video'
+              )
+            }
+            if (cand.runHuman || cand.runPet) {
+              this.sessionFailedIdentityKeys.add(candKey)
+            }
             skippedVideos += 1
             continue
           }
 
           const kept: Array<{ frameIndex: number; timestampMs: number; blob: Buffer }> = []
           const frameIdentities: VideoFrameIdentityDetection[] = []
+          let humanFailedErr: string | null = null
+          let petFailedErr: string | null = null
+          let humanRanOk = false
+          let petRanOk = false
+          let humanFound = 0
+          let petFound = 0
           let prevVec: Float32Array | null = null
 
           for (const frame of extracted.frames) {
             if (options.signal?.aborted) break
             try {
               const bytes = readFileSync(frame.filePath)
-              if (this.detectFrameIdentities) {
+              if (this.detectFrameIdentitiesDetailed && (cand.runHuman || cand.runPet)) {
+                try {
+                  const res = await this.detectFrameIdentitiesDetailed(bytes, frame.timestampMs, {
+                    runHuman: cand.runHuman,
+                    runPet: cand.runPet
+                  })
+                  if (res.detections.length > 0) {
+                    frameIdentities.push(...res.detections)
+                    for (const d of res.detections) {
+                      if (d.subjectKind === 'human_face') humanFound += 1
+                      else petFound += 1
+                    }
+                  }
+                  if (cand.runHuman) {
+                    if (res.humanOutcome === 'ok') humanRanOk = true
+                    else if (
+                      res.humanOutcome === 'decode_failed' ||
+                      res.humanOutcome === 'model_failed'
+                    ) {
+                      humanFailedErr = res.humanError ?? res.humanOutcome
+                    }
+                  }
+                  if (cand.runPet) {
+                    if (res.petOutcome === 'ok') petRanOk = true
+                    else if (
+                      res.petOutcome === 'decode_failed' ||
+                      res.petOutcome === 'model_failed'
+                    ) {
+                      petFailedErr = res.petError ?? res.petOutcome
+                    }
+                  }
+                } catch (err) {
+                  const msg = err instanceof Error ? err.message : String(err)
+                  if (cand.runHuman) humanFailedErr = msg
+                  if (cand.runPet) petFailedErr = msg
+                }
+              } else if (this.detectFrameIdentities && (cand.runHuman || cand.runPet)) {
                 try {
                   const found = await this.detectFrameIdentities(bytes, frame.timestampMs)
-                  if (found.length > 0) frameIdentities.push(...found)
-                } catch {
-                  // Isolate per-frame identity detection failures
+                  if (found.length > 0) {
+                    frameIdentities.push(...found)
+                    for (const d of found) {
+                      if (d.subjectKind === 'human_face') humanFound += 1
+                      else petFound += 1
+                    }
+                  }
+                  if (cand.runHuman) humanRanOk = true
+                  if (cand.runPet) petRanOk = true
+                } catch (err) {
+                  const msg = err instanceof Error ? err.message : String(err)
+                  if (cand.runHuman) humanFailedErr = msg
+                  if (cand.runPet) petFailedErr = msg
                 }
               }
               if (cand.identityBackfillOnly) continue
@@ -528,34 +899,132 @@ export class VideoVisualIndexService {
                 blob: validateAndSerializeEmbeddingVector(vec, SEMANTIC_EMBEDDING_DIMENSIONS)
               })
               prevVec = vec
-            } catch {
-              // Skip single unreadable frame
+            } catch (err) {
+              const msg = err instanceof Error ? err.message : String(err)
+              if (cand.runHuman && !humanRanOk) humanFailedErr = msg
+              if (cand.runPet && !petRanOk) petFailedErr = msg
             }
           }
 
-          if (options.signal?.aborted) continue
+          if (options.signal?.aborted) {
+            if (cand.runHuman) {
+              this.upsertIdentityProcessingStatus(
+                cand.file_location_id,
+                cand.content_sha256,
+                'human',
+                HUMAN_RECOGNITION_VERSION,
+                'interrupted',
+                humanFound,
+                'Cancelled before completion'
+              )
+            }
+            if (cand.runPet) {
+              this.upsertIdentityProcessingStatus(
+                cand.file_location_id,
+                cand.content_sha256,
+                'pet',
+                PET_RECOGNITION_VERSION,
+                'interrupted',
+                petFound,
+                'Cancelled before completion'
+              )
+            }
+            continue
+          }
 
-          if (cand.identityBackfillOnly) {
+          const persistIdentityOutcomes = (): boolean => {
             const obsRow = db
               .prepare(
                 `SELECT id FROM discovery_observations WHERE file_location_id = ? AND is_current = 1 LIMIT 1`
               )
               .get(cand.file_location_id) as { id: number } | undefined
-            if (obsRow && frameIdentities.length > 0) {
-              this.identityService.recordFrameIdentities(
-                cand.file_location_id,
-                obsRow.id,
-                cand.content_sha256,
-                frameIdentities
-              )
+            const completedModalities: ('human' | 'pet')[] = []
+            let anyFailed = false
+
+            if (cand.runHuman) {
+              if (humanFailedErr) {
+                anyFailed = true
+                this.upsertIdentityProcessingStatus(
+                  cand.file_location_id,
+                  cand.content_sha256,
+                  'human',
+                  HUMAN_RECOGNITION_VERSION,
+                  'failed',
+                  humanFound,
+                  humanFailedErr
+                )
+              } else if (humanRanOk) {
+                completedModalities.push('human')
+                this.upsertIdentityProcessingStatus(
+                  cand.file_location_id,
+                  cand.content_sha256,
+                  'human',
+                  HUMAN_RECOGNITION_VERSION,
+                  humanFound > 0 ? 'completed_with_subjects' : 'completed_no_subjects',
+                  humanFound,
+                  null
+                )
+              }
             }
-            this.identityCheckedVideoHashes.add(`${cand.file_location_id}:${cand.content_sha256}`)
-            indexedVideos += 1
+
+            if (cand.runPet) {
+              if (petFailedErr) {
+                anyFailed = true
+                this.upsertIdentityProcessingStatus(
+                  cand.file_location_id,
+                  cand.content_sha256,
+                  'pet',
+                  PET_RECOGNITION_VERSION,
+                  'failed',
+                  petFound,
+                  petFailedErr
+                )
+              } else if (petRanOk) {
+                completedModalities.push('pet')
+                this.upsertIdentityProcessingStatus(
+                  cand.file_location_id,
+                  cand.content_sha256,
+                  'pet',
+                  PET_RECOGNITION_VERSION,
+                  petFound > 0 ? 'completed_with_subjects' : 'completed_no_subjects',
+                  petFound,
+                  null
+                )
+              }
+            }
+
+            if (obsRow && completedModalities.length > 0) {
+              const filteredDetections = frameIdentities.filter((d) =>
+                d.subjectKind === 'human_face'
+                  ? completedModalities.includes('human')
+                  : completedModalities.includes('pet')
+              )
+              if (filteredDetections.length > 0 || !cand.identityBackfillOnly) {
+                this.identityService.recordFrameIdentities(
+                  cand.file_location_id,
+                  obsRow.id,
+                  cand.content_sha256,
+                  filteredDetections,
+                  { modalities: completedModalities }
+                )
+              }
+            }
+
+            if (anyFailed) {
+              this.sessionFailedIdentityKeys.add(candKey)
+            }
+            return anyFailed
+          }
+
+          if (cand.identityBackfillOnly) {
+            const anyFailed = persistIdentityOutcomes()
+            if (anyFailed) skippedVideos += 1
+            else indexedVideos += 1
             continue
           }
 
           if (kept.length === 0) {
-            this.skippedVideoHashes.add(`${cand.file_location_id}:${cand.content_sha256}`)
+            this.skippedVideoHashes.add(candKey)
             skippedVideos += 1
             continue
           }
@@ -598,21 +1067,8 @@ export class VideoVisualIndexService {
             throw err
           }
 
-          const obsRow = db
-            .prepare(
-              `SELECT id FROM discovery_observations WHERE file_location_id = ? AND is_current = 1 LIMIT 1`
-            )
-            .get(cand.file_location_id) as { id: number } | undefined
-          if (obsRow && (this.detectFrameIdentities || frameIdentities.length > 0)) {
-            this.identityService.recordFrameIdentities(
-              cand.file_location_id,
-              obsRow.id,
-              cand.content_sha256,
-              frameIdentities
-            )
-          }
-          if (identityReady || frameIdentities.length > 0) {
-            this.identityCheckedVideoHashes.add(`${cand.file_location_id}:${cand.content_sha256}`)
+          if (cand.runHuman || cand.runPet) {
+            persistIdentityOutcomes()
           }
         } finally {
           cleanupKeyframeJobDir(extracted.jobTempDir)

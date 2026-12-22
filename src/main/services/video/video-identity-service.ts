@@ -268,12 +268,16 @@ export class VideoIdentityService {
     fileLocationId: number,
     discoveryObservationId: number,
     contentSha256: string,
-    detections: readonly VideoFrameIdentityDetection[]
+    detections: readonly VideoFrameIdentityDetection[],
+    options: { readonly modalities?: readonly ('human' | 'pet')[] } = {}
   ): VideoIdentityRecordSummary {
     const db = this.catalog.getRawDb()
     const humanRefs = this.loadReferenceVectors('human_face')
     const petRefs = this.loadReferenceVectors('pet')
     const nowMs = Date.now()
+    const targetModalities = options.modalities
+    const replaceHuman = !targetModalities || targetModalities.includes('human')
+    const replacePet = !targetModalities || targetModalities.includes('pet')
 
     let observationsInserted = 0
     let autoMatched = 0
@@ -282,16 +286,41 @@ export class VideoIdentityService {
 
     db.exec('BEGIN IMMEDIATE;')
     try {
-      // Deactivate only stale auto-detected video observations; never touch confirmed user labels
-      db.prepare(
-        `UPDATE identity_observations
-         SET is_active = 0, updated_at_ms = ?
-         WHERE file_location_id = ?
-           AND media_kind = 'video'
-           AND detection_source = 'auto_detector'
-           AND assignment_state != 'confirmed'
-           AND is_active = 1`
-      ).run(nowMs, fileLocationId)
+      // Deactivate only stale auto-detected video observations for the modality(ies)
+      // being replaced; never touch confirmed user labels or the other modality.
+      if (replaceHuman && replacePet) {
+        db.prepare(
+          `UPDATE identity_observations
+           SET is_active = 0, updated_at_ms = ?
+           WHERE file_location_id = ?
+             AND media_kind = 'video'
+             AND detection_source = 'auto_detector'
+             AND assignment_state != 'confirmed'
+             AND is_active = 1`
+        ).run(nowMs, fileLocationId)
+      } else if (replaceHuman) {
+        db.prepare(
+          `UPDATE identity_observations
+           SET is_active = 0, updated_at_ms = ?
+           WHERE file_location_id = ?
+             AND media_kind = 'video'
+             AND subject_kind = 'human_face'
+             AND detection_source = 'auto_detector'
+             AND assignment_state != 'confirmed'
+             AND is_active = 1`
+        ).run(nowMs, fileLocationId)
+      } else if (replacePet) {
+        db.prepare(
+          `UPDATE identity_observations
+           SET is_active = 0, updated_at_ms = ?
+           WHERE file_location_id = ?
+             AND media_kind = 'video'
+             AND subject_kind = 'pet'
+             AND detection_source = 'auto_detector'
+             AND assignment_state != 'confirmed'
+             AND is_active = 1`
+        ).run(nowMs, fileLocationId)
+      }
 
       const insertObs = db.prepare(
         `INSERT INTO identity_observations (

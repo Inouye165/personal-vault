@@ -120,11 +120,16 @@ export function VideoSearchSection({
 
   if (!hasApi) return null
   const visibleMatches = trimmedQuery ? matches : []
+  const pendingVisualCount = coverage?.pendingVideos ?? 0
+  const pendingIdentityCount = coverage?.pendingIdentityVideos ?? 0
+  const failedIdentityCount = coverage?.failedIdentityVideos ?? 0
+  const hasPendingWork = pendingVisualCount > 0 || pendingIdentityCount > 0
   if (
     visibleMatches.length === 0 &&
     !loading &&
     !error &&
-    (!coverage || coverage.pendingVideos === 0)
+    !hasPendingWork &&
+    failedIdentityCount === 0
   ) {
     return null
   }
@@ -168,7 +173,7 @@ export function VideoSearchSection({
           </button>
         ) : (
           coverage &&
-          coverage.pendingVideos > 0 &&
+          (hasPendingWork || failedIdentityCount > 0) &&
           modelReady && (
             <button
               type="button"
@@ -176,11 +181,27 @@ export function VideoSearchSection({
               onClick={() => void handleScanAll()}
               data-testid="video-search-index-btn"
             >
-              {`Scan videos (${coverage.pendingVideos} remaining)`}
+              {pendingVisualCount > 0
+                ? `Scan videos (${pendingVisualCount} remaining)`
+                : failedIdentityCount > 0
+                  ? `Retry video checks (${failedIdentityCount})`
+                  : `Check videos for people & pets (${pendingIdentityCount})`}
             </button>
           )
         )}
       </div>
+
+      {!indexing && failedIdentityCount > 0 && (
+        <p
+          role="status"
+          style={{ margin: '6px 0 0', fontSize: 12, opacity: 0.85 }}
+          data-testid="video-search-identity-failed"
+        >
+          {failedIdentityCount === 1
+            ? '1 video could not be checked for people or pets. Try again when ready.'
+            : `${failedIdentityCount} videos could not be checked for people or pets. Try again when ready.`}
+        </p>
+      )}
 
       {error && (
         <p

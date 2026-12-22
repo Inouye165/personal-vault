@@ -7,9 +7,11 @@
  * through the exact same pinned models as photographs.
  *
  * - Lazy initialization: zero startup cost when models are missing or idle.
- * - Graceful degradation: returns empty detections without crashing when
- *   recognition models are not yet installed.
- * - Explicit disposal on shutdown to release ONNX sessions cleanly.
+ * - Independent modality tracking: human and pet models can be installed or
+ *   fail independently without masking the other modality.
+ * - Honest outcomes: distinguishes `ok`, `unavailable`, `decode_failed`,
+ *   `model_failed`, and `skipped` so callers never mark failed runs complete.
+ * - Explicit disposal guard preventing races against in-flight inference.
  */
 
 import { existsSync } from 'node:fs'
@@ -18,6 +20,22 @@ import { HumanFaceAdapter } from '../people/human-adapter'
 import type { PeopleModelProvider } from '../people/coordinator'
 import { PetRecognitionAdapter } from '../people/pet-adapter'
 import type { VideoFrameIdentityDetection } from './video-identity-service'
+
+export type VideoFrameModalityOutcome =
+  'ok' | 'unavailable' | 'decode_failed' | 'model_failed' | 'skipped'
+
+export interface VideoIdentityModalityAvailability {
+  readonly humanAvailable: boolean
+  readonly petAvailable: boolean
+}
+
+export interface VideoFrameIdentityDetectResult {
+  readonly detections: readonly VideoFrameIdentityDetection[]
+  readonly humanOutcome: VideoFrameModalityOutcome
+  readonly petOutcome: VideoFrameModalityOutcome
+  readonly humanError: string | null
+  readonly petError: string | null
+}
 
 export interface VideoFrameIdentityDetectorOptions {
   readonly modelManager: PeopleModelProvider
@@ -57,21 +75,54 @@ export class VideoFrameIdentityDetector {
     return { hasHuman, hasPet, paths }
   }
 
-  public isAnyModelAvailable(): boolean {
-    if (this.disposed) return false
+  public getModalityAvailability(): VideoIdentityModalityAvailability {
+    if (this.disposed) {
+      return { humanAvailable: false, petAvailable: false }
+    }
     const { hasHuman, hasPet } = this.getAvailableModels()
-    return hasHuman || hasPet
+    return { humanAvailable: hasHuman, petAvailable: hasPet }
   }
 
-  public async detect(
-    imageBytes: Buffer,
-    timestampMs: number
-  ): Promise<readonly VideoFrameIdentityDetection[]> {
-    if (this.disposed) return []
-    const { hasHuman, hasPet, paths } = this.getAvailableModels()
-    const pref = this.modelManager.getExecutionProviderPreference()
-    if (!hasHuman && !hasPet) return []
+  public isAnyModelAvailable(): boolean {
+    const { humanAvailable, petAvailable } = this.getModalityAvailability()
+    return humanAvailable || petAvailable
+  }
 
+  public async detectDetailed(
+    imageBytes: Buffer,
+    timestampMs: number,
+    options: { readonly runHuman?: boolean; readonly runPet?: boolean } = {}
+  ): Promise<VideoFrameIdentityDetectResult> {
+    if (this.disposed) {
+      return {
+        detections: [],
+        humanOutcome: 'skipped',
+        petOutcome: 'skipped',
+        humanError: null,
+        petError: null
+      }
+    }
+
+    const { hasHuman, hasPet, paths } = this.getAvailableModels()
+    const wantHuman = options.runHuman !== false
+    const wantPet = options.runPet !== false
+
+    let humanOutcome: VideoFrameModalityOutcome = !wantHuman
+      ? 'skipped'
+      : hasHuman
+        ? 'ok'
+        : 'unavailable'
+    let petOutcome: VideoFrameModalityOutcome = !wantPet ? 'skipped' : hasPet ? 'ok' : 'unavailable'
+    let humanError: string | null = null
+    let petError: string | null = null
+
+    const shouldRunHuman = wantHuman && hasHuman
+    const shouldRunPet = wantPet && hasPet
+    if (!shouldRunHuman && !shouldRunPet) {
+      return { detections: [], humanOutcome, petOutcome, humanError, petError }
+    }
+
+    const pref = this.modelManager.getExecutionProviderPreference()
     let rgb: Buffer
     let info: { width: number; height: number; channels: number }
     try {
@@ -83,76 +134,114 @@ export class VideoFrameIdentityDetector {
       rgb = decoded.data
       info = decoded.info
     } catch (err) {
-      this.log?.(
-        `[VideoFrameIdentityDetector] frame decode failed: ${err instanceof Error ? err.message : String(err)}`
-      )
-      return []
+      const msg = err instanceof Error ? err.message : String(err)
+      this.log?.(`[VideoFrameIdentityDetector] frame decode failed: ${msg}`)
+      return {
+        detections: [],
+        humanOutcome: shouldRunHuman ? 'decode_failed' : humanOutcome,
+        petOutcome: shouldRunPet ? 'decode_failed' : petOutcome,
+        humanError: shouldRunHuman ? msg : null,
+        petError: shouldRunPet ? msg : null
+      }
     }
-    if (this.disposed || info.channels !== 3 || info.width <= 0 || info.height <= 0) return []
+
+    if (this.disposed) {
+      return {
+        detections: [],
+        humanOutcome: shouldRunHuman ? 'skipped' : humanOutcome,
+        petOutcome: shouldRunPet ? 'skipped' : petOutcome,
+        humanError: null,
+        petError: null
+      }
+    }
+    if (info.channels !== 3 || info.width <= 0 || info.height <= 0) {
+      const msg = `Unexpected decoded frame shape: ${info.width}x${info.height}x${info.channels}`
+      return {
+        detections: [],
+        humanOutcome: shouldRunHuman ? 'decode_failed' : humanOutcome,
+        petOutcome: shouldRunPet ? 'decode_failed' : petOutcome,
+        humanError: shouldRunHuman ? msg : null,
+        petError: shouldRunPet ? msg : null
+      }
+    }
 
     const detections: VideoFrameIdentityDetection[] = []
 
-    if (hasHuman && paths.yunetPath && paths.sfacePath && !this.disposed) {
+    if (shouldRunHuman && paths.yunetPath && paths.sfacePath && !this.disposed) {
       try {
         if (!this.humanAdapter) this.humanAdapter = new HumanFaceAdapter()
         await this.humanAdapter.ensureInitialized(paths.yunetPath, paths.sfacePath, pref)
-        if (this.disposed || !this.humanAdapter) return detections
-        const subjects = await this.humanAdapter.detectAndEmbed(rgb, info.width, info.height)
-        for (const s of subjects) {
-          detections.push({
-            timestampMs,
-            subjectKind: s.subjectKind,
-            species: s.species,
-            bbox: s.bbox,
-            detectionConfidence: s.confidence,
-            qualityScore: s.qualityScore,
-            embedding: s.vector,
-            detectorModelId: s.detectorModelId,
-            detectorVersion: s.detectorVersion,
-            embedderModelId: s.modelId,
-            modelCommit: s.modelCommit,
-            modelManifestSha256: s.modelManifestSha256,
-            preprocessingVersion: s.preprocessingVersion
-          })
+        if (this.disposed || !this.humanAdapter) {
+          humanOutcome = 'skipped'
+        } else {
+          const subjects = await this.humanAdapter.detectAndEmbed(rgb, info.width, info.height)
+          for (const s of subjects) {
+            detections.push({
+              timestampMs,
+              subjectKind: s.subjectKind,
+              species: s.species,
+              bbox: s.bbox,
+              detectionConfidence: s.confidence,
+              qualityScore: s.qualityScore,
+              embedding: s.vector,
+              detectorModelId: s.detectorModelId,
+              detectorVersion: s.detectorVersion,
+              embedderModelId: s.modelId,
+              modelCommit: s.modelCommit,
+              modelManifestSha256: s.modelManifestSha256,
+              preprocessingVersion: s.preprocessingVersion
+            })
+          }
         }
       } catch (err) {
-        this.log?.(
-          `[VideoFrameIdentityDetector] human detection failed: ${err instanceof Error ? err.message : String(err)}`
-        )
+        humanOutcome = 'model_failed'
+        humanError = err instanceof Error ? err.message : String(err)
+        this.log?.(`[VideoFrameIdentityDetector] human detection failed: ${humanError}`)
       }
     }
 
-    if (hasPet && paths.rtdetrPath && paths.dinov2Path && !this.disposed) {
+    if (shouldRunPet && paths.rtdetrPath && paths.dinov2Path && !this.disposed) {
       try {
         if (!this.petAdapter) this.petAdapter = new PetRecognitionAdapter()
         await this.petAdapter.ensureInitialized(paths.rtdetrPath, paths.dinov2Path, pref)
-        if (this.disposed || !this.petAdapter) return detections
-        const subjects = await this.petAdapter.detectAndEmbed(rgb, info.width, info.height)
-        for (const s of subjects) {
-          detections.push({
-            timestampMs,
-            subjectKind: s.subjectKind,
-            species: s.species,
-            bbox: s.bbox,
-            detectionConfidence: s.confidence,
-            qualityScore: s.qualityScore,
-            embedding: s.vector,
-            detectorModelId: s.detectorModelId,
-            detectorVersion: s.detectorVersion,
-            embedderModelId: s.modelId,
-            modelCommit: s.modelCommit,
-            modelManifestSha256: s.modelManifestSha256,
-            preprocessingVersion: s.preprocessingVersion
-          })
+        if (this.disposed || !this.petAdapter) {
+          petOutcome = 'skipped'
+        } else {
+          const subjects = await this.petAdapter.detectAndEmbed(rgb, info.width, info.height)
+          for (const s of subjects) {
+            detections.push({
+              timestampMs,
+              subjectKind: s.subjectKind,
+              species: s.species,
+              bbox: s.bbox,
+              detectionConfidence: s.confidence,
+              qualityScore: s.qualityScore,
+              embedding: s.vector,
+              detectorModelId: s.detectorModelId,
+              detectorVersion: s.detectorVersion,
+              embedderModelId: s.modelId,
+              modelCommit: s.modelCommit,
+              modelManifestSha256: s.modelManifestSha256,
+              preprocessingVersion: s.preprocessingVersion
+            })
+          }
         }
       } catch (err) {
-        this.log?.(
-          `[VideoFrameIdentityDetector] pet detection failed: ${err instanceof Error ? err.message : String(err)}`
-        )
+        petOutcome = 'model_failed'
+        petError = err instanceof Error ? err.message : String(err)
+        this.log?.(`[VideoFrameIdentityDetector] pet detection failed: ${petError}`)
       }
     }
 
-    return detections
+    return { detections, humanOutcome, petOutcome, humanError, petError }
+  }
+
+  public async detect(
+    imageBytes: Buffer,
+    timestampMs: number
+  ): Promise<readonly VideoFrameIdentityDetection[]> {
+    const res = await this.detectDetailed(imageBytes, timestampMs)
+    return res.detections
   }
 
   public async dispose(): Promise<void> {

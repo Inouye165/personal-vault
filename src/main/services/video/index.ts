@@ -45,7 +45,10 @@ export {
 } from './video-visual-index-service'
 export {
   VideoFrameIdentityDetector,
-  type VideoFrameIdentityDetectorOptions
+  type VideoFrameIdentityDetectorOptions,
+  type VideoFrameIdentityDetectResult,
+  type VideoFrameModalityOutcome,
+  type VideoIdentityModalityAvailability
 } from './video-frame-identity-detector'
 export {
   VideoIdentityService,

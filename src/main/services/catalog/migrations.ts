@@ -10,7 +10,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { MigrationError, UnsupportedSchemaVersionError } from './errors'
 
-export const CURRENT_SCHEMA_VERSION = 31
+export const CURRENT_SCHEMA_VERSION = 32
 
 export interface Migration {
   readonly version: number
@@ -2423,6 +2423,28 @@ export const MIGRATIONS: readonly Migration[] = [
 
         CREATE INDEX IF NOT EXISTS idx_video_keyframes_file_current
           ON video_keyframes(file_location_id, is_current);
+      `)
+    }
+  },
+  {
+    version: 32,
+    name: 'video_identity_processing_status',
+    up: (db) => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS video_identity_processing (
+          file_location_id INTEGER NOT NULL REFERENCES file_locations(id) ON DELETE CASCADE,
+          content_sha256 TEXT NOT NULL CHECK (length(content_sha256) = 64),
+          modality TEXT NOT NULL CHECK (modality IN ('human', 'pet')),
+          model_version TEXT NOT NULL,
+          status TEXT NOT NULL CHECK (status IN ('completed_with_subjects', 'completed_no_subjects', 'failed', 'interrupted')),
+          subjects_found INTEGER NOT NULL DEFAULT 0,
+          error_message TEXT,
+          processed_at_ms INTEGER NOT NULL,
+          PRIMARY KEY (file_location_id, modality)
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_video_id_proc_modality_status
+          ON video_identity_processing(modality, status);
       `)
     }
   }

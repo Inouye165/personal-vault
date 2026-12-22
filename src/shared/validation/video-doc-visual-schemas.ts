@@ -155,7 +155,11 @@ export const VideoVisualCoverageDtoSchema = z.object({
   totalVideos: z.number().int().nonnegative(),
   indexedVideos: z.number().int().nonnegative(),
   pendingVideos: z.number().int().nonnegative(),
-  totalKeyframes: z.number().int().nonnegative()
+  totalKeyframes: z.number().int().nonnegative(),
+  pendingIdentityVideos: z.number().int().nonnegative().default(0),
+  failedIdentityVideos: z.number().int().nonnegative().default(0),
+  pendingHumanVideos: z.number().int().nonnegative().default(0),
+  pendingPetVideos: z.number().int().nonnegative().default(0)
 })
 export type VideoVisualCoverageDto = z.infer<typeof VideoVisualCoverageDtoSchema>
 
