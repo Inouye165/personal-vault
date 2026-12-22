@@ -443,7 +443,7 @@ describe('Milestone 6: Actual Encrypted App Backup & Restore (Expanded Media + M
       const restoredProfile = join(restoreRoot, 'profile')
       const restoredVault = join(restoreRoot, 'vault')
       await restoreRecoveryPointToIsolatedProfile({
-        jobId: 'exp-rst-job-1',
+        restoreJobId: 'exp-rst-job-1',
         backupRepoDir: backupDir,
         snapshotId,
         recoverySecret,

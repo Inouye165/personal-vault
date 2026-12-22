@@ -137,13 +137,17 @@ describe('Milestone 4: Real-Model Video Identity Acceptance (YuNet + SFace + RT-
             state: 'ready',
             humanReady: true,
             petReady: true,
-            executionProviderPreference: 'cpu',
-            executionProviderUsed: 'cpu',
-            downloadedBytes: 0,
             totalBytes: 0,
-            currentArtifact: null,
-            optedIn: true,
-            error: null
+            downloadedBytes: 0,
+            installDir: MODELS_ROOT,
+            executionProvider: 'cpu',
+            activeProviderDescription: 'CPU (local test)',
+            error: null,
+            details: {
+              humanModelLabel: 'YuNet + SFace',
+              petModelLabel: 'RT-DETR + DINOv2',
+              experimentalPetNote: 'Local acceptance eval'
+            }
           }),
           getResolvedArtifactPaths: () => ({
             yunetPath: YUNET,
