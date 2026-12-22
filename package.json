@@ -78,6 +78,7 @@
     "verify:life-story": "node scripts/verify-electron-life-story.mjs --mode=built",
     "verify:life-story:unpacked": "node scripts/verify-electron-life-story.mjs --mode=unpacked",
     "verify:video-doc-visual:unpacked": "node scripts/verify-electron-video-and-doc-visual.mjs",
+    "verify:interactive-media:unpacked": "node scripts/verify-electron-interactive-media.mjs",
     "verify:home": "node scripts/verify-electron-home.mjs --mode=built",
     "verify:home:unpacked": "node scripts/verify-electron-home.mjs --mode=unpacked",
     "verify:consumer-ux": "node scripts/verify-electron-consumer-ux.mjs --mode=built",
