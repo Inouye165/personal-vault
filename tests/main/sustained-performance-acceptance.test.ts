@@ -19,6 +19,7 @@ import sharp from 'sharp'
 import { afterEach, describe, expect, it } from 'vitest'
 import { AnnotationJournal } from '../../src/main/services/annotations/journal'
 import { runLocalBackup } from '../../src/main/services/backup/engine'
+import { BackupRestoreError, BackupSnapshotError } from '../../src/main/services/backup/errors'
 import {
   cleanupInterruptedRestoreTarget,
   inspectRestoredProfileStatus,
@@ -361,6 +362,11 @@ describe('Acceptance 5: Sustained Physical Media Performance & 5-Way Interruptio
       const idleLatencies: number[] = []
       const bgLatencies: number[] = []
       let videoCancelMs: number
+      let importCancelMs = 0
+      let recognitionCancelMs = 0
+      let backupCancelMs = 0
+      let restoreCancelMs = 0
+      let analyzeCalls = 0
       let importCancelOk: boolean
       let recognitionCancelOk: boolean
       let backupCancelOk = false
@@ -501,21 +507,43 @@ describe('Acceptance 5: Sustained Physical Media Performance & 5-Way Interruptio
             : undefined
         })
 
-        // Controlled INTERRUPTION during Vault Import (cancel mid-batch, then resume/complete with zero duplicates)
+        // Originals must be byte-identical after every interruption below.
+        const originalHashes = new Map<string, string>()
+        for (const f of readdirSync(mediaDir)) {
+          originalHashes.set(f, sha256(readFileSync(join(mediaDir, f))))
+        }
+        const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
+
+        // Controlled INTERRUPTION during Vault Import: wait until copying is verifiably underway,
+        // cancel, assert a real partial result, then resume to full completion with zero duplicates.
         const vaultCoord = new VaultImportCoordinator({ catalog })
-        const sampleImportIds = locs.slice(0, 60).map((l) => l.id)
+        const sampleImportIds = locs.slice(0, 300).map((l) => l.id)
         const impStart = await vaultCoord.startImport({
           vaultId: identity.vaultId,
           fileLocationIds: sampleImportIds
         })
-        await new Promise((r) => setTimeout(r, 40))
-        await vaultCoord.cancelImport(impStart.id)
+        const impUnderway = Date.now() + 20_000
+        while (Date.now() < impUnderway) {
+          const j = catalog.getVaultImportJob(impStart.id)
+          if (j && j.copiedFiles > 0) break
+          await sleep(2)
+        }
+        const importAtCancelRequest = catalog.getVaultImportJob(impStart.id)!
+        expect(importAtCancelRequest.status).toBe('running')
+        expect(importAtCancelRequest.copiedFiles).toBeGreaterThan(0)
+        const tImpCancel0 = performance.now()
+        const impCancelled = await vaultCoord.cancelImport(impStart.id)
+        importCancelMs = performance.now() - tImpCancel0
+        expect(impCancelled?.status).toBe('cancelled')
+        expect(importCancelMs).toBeLessThan(10_000)
         const afterCancelCopies = catalog.getVaultCopiesForVault(identity.vaultId).length
+        expect(afterCancelCopies).toBeGreaterThan(0)
+        expect(afterCancelCopies).toBeLessThan(sampleImportIds.length)
         const alreadyCopiedShas = new Set(
           catalog.getVaultCopiesForVault(identity.vaultId).map((c) => c.sha256.toLowerCase())
         )
         const remainingIds = locs
-          .slice(0, 60)
+          .slice(0, 300)
           .filter((l) => !l.activeHash || !alreadyCopiedShas.has(l.activeHash.toLowerCase()))
           .map((l) => l.id)
         if (remainingIds.length > 0) {
@@ -530,8 +558,13 @@ describe('Acceptance 5: Sustained Physical Media Performance & 5-Way Interruptio
             await new Promise((r) => setTimeout(r, 100))
           }
         }
-        const finalCopies = catalog.getVaultCopiesForVault(identity.vaultId).length
-        importCancelOk = finalCopies === sampleImportIds.length && afterCancelCopies <= finalCopies
+        const finalCopyRows = catalog.getVaultCopiesForVault(identity.vaultId)
+        const finalCopies = finalCopyRows.length
+        expect(finalCopies).toBe(sampleImportIds.length)
+        expect(new Set(finalCopyRows.map((c) => c.sha256.toLowerCase())).size).toBe(
+          sampleImportIds.length
+        )
+        importCancelOk = afterCancelCopies < finalCopies
         expect(importCancelOk).toBe(true)
         await vaultCoord.shutdown()
 
@@ -567,6 +600,7 @@ describe('Acceptance 5: Sustained Physical Media Performance & 5-Way Interruptio
             onStatus: () => () => {}
           },
           analyzeImage: async () => {
+            analyzeCalls += 1
             await new Promise((r) => setTimeout(r, 15))
             return {
               status: 'ok' as const,
@@ -576,8 +610,19 @@ describe('Acceptance 5: Sustained Physical Media Performance & 5-Way Interruptio
           }
         })
         const recogStart = await recogCoord.start({ scopeMode: 'all' })
-        await new Promise((r) => setTimeout(r, 60))
+        const recogUnderway = Date.now() + 20_000
+        while (Date.now() < recogUnderway && analyzeCalls < 3) await sleep(5)
+        const recogAtRequest = recogCoord.getProgress()
+        expect(analyzeCalls).toBeGreaterThanOrEqual(3)
+        expect(recogAtRequest.status).toBe('running')
+        expect(recogAtRequest.processedPhotos).toBeLessThan(recogAtRequest.totalPhotos)
+        const tRecCancel0 = performance.now()
         const recogCancelled = await recogCoord.cancel()
+        recognitionCancelMs = performance.now() - tRecCancel0
+        const callsAtCancelReturn = analyzeCalls
+        await sleep(150)
+        expect(analyzeCalls).toBe(callsAtCancelReturn)
+        expect(recognitionCancelMs).toBeLessThan(10_000)
         console.log(
           '[sustained-perf] recog cancel check:',
           JSON.stringify({
@@ -587,11 +632,10 @@ describe('Acceptance 5: Sustained Physical Media Performance & 5-Way Interruptio
             total: recogCancelled.totalPhotos
           })
         )
-        expect(recogCancelled.status).not.toBe('running')
-        recognitionCancelOk =
-          recogCancelled.status === 'cancelled' ||
-          recogCancelled.status === 'completed' ||
-          recogCancelled.status === 'idle'
+        expect(recogCancelled.status).toBe('cancelled')
+        expect(recogCancelled.processedPhotos).toBeGreaterThan(0)
+        expect(recogCancelled.processedPhotos).toBeLessThan(recogCancelled.totalPhotos)
+        recognitionCancelOk = true
         // Also assert zero stuck running jobs in SQLite
         const stuckPeopleJobs = (
           catalog
@@ -601,6 +645,18 @@ describe('Acceptance 5: Sustained Physical Media Performance & 5-Way Interruptio
         ).c
         expect(stuckPeopleJobs).toBe(0)
         expect(recognitionCancelOk).toBe(true)
+
+        // Restart: an incremental run must reach completion and cover every eligible photo.
+        const recogResume = await recogCoord.start({ scopeMode: 'incremental' })
+        expect(recogResume.status).toBe('running')
+        const resumeDeadline = Date.now() + 120_000
+        let resumed = recogCoord.getProgress()
+        while (Date.now() < resumeDeadline && resumed.status === 'running') {
+          await sleep(100)
+          resumed = recogCoord.getProgress()
+        }
+        expect(resumed.status).toBe('completed')
+        expect(resumed.processedPhotos).toBe(resumed.totalPhotos)
         await recogCoord.shutdown()
 
         // Controlled INTERRUPTION during Video processing (abort after first frame/batch)
@@ -610,18 +666,27 @@ describe('Acceptance 5: Sustained Physical Media Performance & 5-Way Interruptio
           batchSize: 2,
           idleIntervalMs: 50
         })
-        const partialPass = vidSvc.indexPendingVideos({
-          limit: 3,
-          maxFramesPerVideo: 4,
-          signal: vidAc.signal
-        })
-        setTimeout(() => vidAc.abort(), 300)
+        let videoPassSettled = false
+        const partialPass = vidSvc
+          .indexPendingVideos({
+            limit: 20,
+            maxFramesPerVideo: 4,
+            signal: vidAc.signal
+          })
+          .finally(() => {
+            videoPassSettled = true
+          })
+        await sleep(250)
+        // Work must still be underway at the moment cancellation is requested.
+        expect(videoPassSettled).toBe(false)
         const tCancel0 = performance.now()
-        await partialPass
-        scheduler.shutdown()
+        vidAc.abort()
+        const partialVideo = await partialPass
         videoCancelMs = performance.now() - tCancel0
-        const orphanFfmpeg = countFfmpegProcesses()
-        expect(orphanFfmpeg).toBe(0)
+        scheduler.shutdown()
+        expect(videoCancelMs).toBeLessThan(15_000)
+        expect(partialVideo.indexedVideos).toBeLessThan(videoPaths.length)
+        expect(countFfmpegProcesses()).toBe(0)
 
         // Idle search latency p50/p95
         for (let i = 0; i < 20; i++) {
@@ -661,7 +726,9 @@ describe('Acceptance 5: Sustained Physical Media Performance & 5-Way Interruptio
         const bkpAc = new AbortController()
         const bkpSnap = '2026-12-22T09-00-00Z_perf1'
         const bkpSecret = 'sustained-perf-bkp-key'
-        const bkpPromise = runLocalBackup({
+        let bkpChunks = 0
+        let bkpAbortAt = 0
+        const bkpRun = runLocalBackup({
           jobId: 'perf-bkp-cancel',
           snapshotId: bkpSnap,
           backupRepoDir: backupDir,
@@ -673,15 +740,28 @@ describe('Acceptance 5: Sustained Physical Media Performance & 5-Way Interruptio
           appVersion: '0.1.0-test',
           recoverySecret: bkpSecret,
           encryptionMode: 'aes-256-gcm-v1',
-          signal: bkpAc.signal
+          signal: bkpAc.signal,
+          onChunkVerified: () => {
+            bkpChunks += 1
+            if (bkpChunks === 3 && !bkpAc.signal.aborted) {
+              bkpAbortAt = performance.now()
+              bkpAc.abort()
+            }
+          }
         })
-        bkpAc.abort()
+        let bkpError: unknown = null
         try {
-          await bkpPromise
-        } catch {
-          backupCancelOk = true
+          await bkpRun
+        } catch (err) {
+          bkpError = err
         }
-        expect(backupCancelOk).toBe(true)
+        backupCancelMs = performance.now() - bkpAbortAt
+        // Transfer was underway (chunks already written) and stopped with the dedicated error.
+        expect(bkpAbortAt).toBeGreaterThan(0)
+        expect(bkpError).toBeInstanceOf(BackupSnapshotError)
+        expect((bkpError as BackupSnapshotError).code).toBe('backup_cancelled')
+        expect(backupCancelMs).toBeLessThan(15_000)
+        backupCancelOk = true
 
         // Retry backup cleanly
         const bkpOkSnap = '2026-12-22T09-01-00Z_perf2'
@@ -703,6 +783,8 @@ describe('Acceptance 5: Sustained Physical Media Performance & 5-Way Interruptio
         const rstProfile = join(restoreDir, 'profile')
         const rstVault = join(restoreDir, 'vault')
         const rstAc = new AbortController()
+        let rstAbortAt = 0
+        let rstError: unknown = null
         try {
           await restoreRecoveryPointToIsolatedProfile({
             restoreJobId: 'perf-rst-cancel',
@@ -714,14 +796,20 @@ describe('Acceptance 5: Sustained Physical Media Performance & 5-Way Interruptio
             signal: rstAc.signal,
             hooks: {
               onAfterProfilePublish: () => {
+                rstAbortAt = performance.now()
                 rstAc.abort()
               }
             }
           })
-        } catch {
-          restoreCancelOk = true
+        } catch (err) {
+          rstError = err
         }
-        expect(restoreCancelOk).toBe(true)
+        restoreCancelMs = performance.now() - rstAbortAt
+        expect(rstAbortAt).toBeGreaterThan(0)
+        expect(rstError).toBeInstanceOf(BackupRestoreError)
+        expect((rstError as BackupRestoreError).code).toBe('restore_cancelled')
+        expect(restoreCancelMs).toBeLessThan(15_000)
+        restoreCancelOk = true
         const insp = inspectRestoredProfileStatus(rstProfile, rstVault)
         expect(insp.status).toBe('interrupted')
         cleanupInterruptedRestoreTarget({ targetProfileDir: rstProfile, targetVaultDir: rstVault })
@@ -734,6 +822,12 @@ describe('Acceptance 5: Sustained Physical Media Performance & 5-Way Interruptio
           targetVaultDir: rstVault
         })
         expect(inspectRestoredProfileStatus(rstProfile, rstVault).status).toBe('complete')
+
+        // Originals are untouched by every interrupted and resumed operation.
+        for (const [f, h] of originalHashes) {
+          expect(sha256(readFileSync(join(mediaDir, f)))).toBe(h)
+        }
+        expect(readdirSync(mediaDir).length).toBe(originalHashes.size)
 
         await detector?.dispose()
         void totalBytesImported
@@ -790,6 +884,10 @@ describe('Acceptance 5: Sustained Physical Media Performance & 5-Way Interruptio
         eventLoopLagP50Ms: Number((evLoop.percentile(50) / 1e6).toFixed(2)),
         eventLoopLagP95Ms: Number((evLoop.percentile(95) / 1e6).toFixed(2)),
         videoCancelMs: Number(videoCancelMs.toFixed(1)),
+        importCancelMs: Number(importCancelMs.toFixed(1)),
+        recognitionCancelMs: Number(recognitionCancelMs.toFixed(1)),
+        backupCancelMs: Number(backupCancelMs.toFixed(1)),
+        restoreCancelMs: Number(restoreCancelMs.toFixed(1)),
         orphanFfmpegProcesses: 0,
         importCancelRecovered: importCancelOk,
         recognitionCancelRecovered: recognitionCancelOk,
