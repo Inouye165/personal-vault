@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { chmod, copyFile, mkdir, stat } from 'node:fs/promises'
+import { createReadStream } from 'node:fs'
+import { chmod, copyFile, mkdir, readdir, stat, unlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, extname, isAbsolute, join } from 'node:path'
 import { resolveReadableFileLocation } from '../backup/recovered-file-resolver'
@@ -38,6 +39,100 @@ function sanitizeTempDocName(fileName: string, extension: string): string {
   const rawStem = extname(fileName) ? fileName.slice(0, -extname(fileName).length) : fileName
   const safeStem = rawStem.replace(/[^a-zA-Z0-9._-]+/g, '_').slice(0, 64) || 'document'
   return `${safeStem}${extension}`
+}
+
+const TEMP_PREFIX_LENGTH = 16
+const DEFAULT_STALE_TEMP_MS = 24 * 60 * 60 * 1000
+
+function sha256File(filePath: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const hash = createHash('sha256')
+    const stream = createReadStream(filePath)
+    stream.on('error', reject)
+    stream.on('data', (chunk) => hash.update(chunk))
+    stream.on('end', () => resolve(hash.digest('hex')))
+  })
+}
+
+/**
+ * Stage a read-only copy of a vault document for opening in an external app.
+ * - Never overwrites a file whose content no longer matches the vault copy: an
+ *   externally edited copy is preserved and a new numbered copy is opened instead.
+ * - The file name starts with the vault copy's SHA-256 prefix, so cleanup can tell
+ *   untouched copies (safe to delete) from edited ones (always kept).
+ */
+async function prepareReadOnlyTempCopy(args: {
+  readonly tempRoot: string
+  readonly prefix: string
+  readonly safeName: string
+  readonly vaultFilePath: string
+  readonly expectedSha256: string
+}): Promise<{ readonly path: string }> {
+  const ext = extname(args.safeName)
+  const stem = args.safeName.slice(0, args.safeName.length - ext.length)
+  for (let attempt = 0; attempt < 50; attempt += 1) {
+    const suffix = attempt === 0 ? '' : `-${attempt + 1}`
+    const candidate = join(args.tempRoot, `${args.prefix}-${stem}${suffix}${ext}`)
+    const existing = await stat(candidate).catch(() => null)
+    if (!existing) {
+      await copyFile(args.vaultFilePath, candidate)
+      await chmod(candidate, 0o444).catch(() => {})
+      return { path: candidate }
+    }
+    if ((await sha256File(candidate).catch(() => null)) === args.expectedSha256) {
+      await chmod(candidate, 0o444).catch(() => {})
+      return { path: candidate }
+    }
+    // Existing file differs (edited or damaged): keep it and try the next name.
+  }
+  throw new Error('Too many staged copies of this document')
+}
+
+export interface StagedDocumentCleanupResult {
+  readonly removed: number
+  readonly keptEdited: number
+  readonly keptRecent: number
+}
+
+/**
+ * Remove stale, unmodified staged copies. Edited copies are never deleted.
+ */
+export async function cleanupStagedDocumentCopies(
+  tempRoot: string,
+  options: { readonly maxAgeMs?: number; readonly now?: number } = {}
+): Promise<StagedDocumentCleanupResult> {
+  const maxAge = options.maxAgeMs ?? DEFAULT_STALE_TEMP_MS
+  const now = options.now ?? Date.now()
+  const pattern = new RegExp(`^([0-9a-f]{${TEMP_PREFIX_LENGTH}})-`)
+  let removed = 0
+  let keptEdited = 0
+  let keptRecent = 0
+  const names = await readdir(tempRoot).catch(() => [] as string[])
+  for (const name of names) {
+    const m = pattern.exec(name)
+    if (!m) continue
+    const full = join(tempRoot, name)
+    const st = await stat(full).catch(() => null)
+    if (!st?.isFile()) continue
+    if (now - st.mtimeMs < maxAge) {
+      keptRecent += 1
+      continue
+    }
+    const digest = await sha256File(full).catch(() => null)
+    if (!digest || !digest.startsWith(m[1]!)) {
+      keptEdited += 1
+      continue
+    }
+    await chmod(full, 0o600).catch(() => {})
+    if (
+      await unlink(full).then(
+        () => true,
+        () => false
+      )
+    )
+      removed += 1
+  }
+  return { removed, keptEdited, keptRecent }
 }
 
 export async function openCatalogedDocument(
@@ -89,25 +184,30 @@ export async function openCatalogedDocument(
     if (resolvedVault.ok && resolvedVault.mode === 'vault_copy') {
       const tempRoot = options?.tempOpenDir ?? join(tmpdir(), 'pv-doc-open-readonly')
       await mkdir(tempRoot, { recursive: true })
-      const prefix = createHash('sha256')
-        .update(resolvedVault.expectedSha256 ?? resolvedVault.filePath)
-        .digest('hex')
-        .slice(0, 12)
-      const tempPath = join(
-        tempRoot,
-        `${prefix}-${sanitizeTempDocName(basename(original), extension)}`
-      )
+      let expected: string
       try {
-        await chmod(tempPath, 0o600).catch(() => {})
-        await copyFile(resolvedVault.filePath, tempPath)
-        await chmod(tempPath, 0o444).catch(() => {})
-        path = tempPath
+        expected = (
+          resolvedVault.expectedSha256 ?? (await sha256File(resolvedVault.filePath))
+        ).toLowerCase()
+      } catch {
+        return { error: 'Could not prepare a read-only copy of this restored document.' }
+      }
+      const prefix = expected.slice(0, TEMP_PREFIX_LENGTH)
+      const safeName = sanitizeTempDocName(basename(original), extension)
+      try {
+        const prepared = await prepareReadOnlyTempCopy({
+          tempRoot,
+          prefix,
+          safeName,
+          vaultFilePath: resolvedVault.filePath,
+          expectedSha256: expected
+        })
+        path = prepared.path
       } catch {
         return { error: 'Could not prepare a read-only copy of this restored document.' }
       }
     }
   }
-
   if (!path) {
     if (source.sourceKind !== 'user') {
       return { error: 'Open a separate restored copy to edit this document.' }

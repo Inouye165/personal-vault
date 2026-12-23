@@ -1,4 +1,4 @@
-import { dialog, shell, type BrowserWindow } from 'electron'
+import { app, dialog, shell, type BrowserWindow } from 'electron'
 import { IPC_CHANNELS } from '../../shared/contracts/channels'
 import {
   CancelDocumentTileRequestSchema,
@@ -174,9 +174,12 @@ export function registerDocumentIpcHandlers({
             return shell.openPath(path)
           },
           undefined,
-          testModeConfig?.enabled
-            ? { tempOpenDir: join(testModeConfig.userDataDir, 'temp-doc-open') }
-            : undefined
+          {
+            tempOpenDir: join(
+              testModeConfig?.enabled ? testModeConfig.userDataDir : app.getPath('userData'),
+              'temp-doc-open'
+            )
+          }
         )
       : { error: 'The document library is unavailable.' }
     return OpenDocumentResponseSchema.parse(result)

@@ -2,6 +2,7 @@
 import { spawnSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -31,7 +32,10 @@ import { normalizeEmbeddingVector } from '../../src/main/services/semantic/vecto
 import { initializeVault } from '../../src/main/services/vault/identity'
 import { writeVaultManifest } from '../../src/main/services/vault/manifest'
 import type { VaultManifest } from '../../src/main/services/vault/types'
-import { openCatalogedDocument } from '../../src/main/services/documents/open-document'
+import {
+  cleanupStagedDocumentCopies,
+  openCatalogedDocument
+} from '../../src/main/services/documents/open-document'
 import {
   VideoIdentityService,
   VideoRecoveryService,
@@ -562,6 +566,39 @@ describe('Milestone 6: Actual Encrypted App Backup & Restore (Expanded Media + M
           expect(existsSync(lp)).toBe(true)
           expect(lp.toLowerCase()).not.toContain(sourceDir.toLowerCase())
         }
+
+        // Staged copies are read-only; a copy edited elsewhere is never overwritten or deleted.
+        const firstDoc = docLocs[0]!
+        const stagedPath = launchedPaths[0]!
+        expect(() => writeFileSync(stagedPath, Buffer.from('x'))).toThrow()
+        const pristine = readFileSync(stagedPath)
+        chmodSync(stagedPath, 0o600)
+        writeFileSync(stagedPath, Buffer.concat([pristine, Buffer.from('USER EDIT')]))
+        const reopenPaths: string[] = []
+        const reopen = await openCatalogedDocument(
+          restoredCatalog,
+          firstDoc.id,
+          async (p) => {
+            reopenPaths.push(p)
+            return ''
+          },
+          async (p) => {
+            reopenPaths.push(p)
+            return null
+          },
+          { tempOpenDir: join(restoredProfile, 'temp-doc-open') }
+        )
+        expect(reopen.error).toBeNull()
+        expect(reopenPaths[0]).not.toBe(stagedPath)
+        expect(readFileSync(reopenPaths[0]!).equals(pristine)).toBe(true)
+        expect(readFileSync(stagedPath).toString('latin1')).toContain('USER EDIT')
+        const cleanup = await cleanupStagedDocumentCopies(join(restoredProfile, 'temp-doc-open'), {
+          maxAgeMs: 0
+        })
+        expect(cleanup.keptEdited).toBe(1)
+        expect(cleanup.removed).toBeGreaterThanOrEqual(docLocs.length)
+        expect(readFileSync(stagedPath).toString('latin1')).toContain('USER EDIT')
+        expect(existsSync(reopenPaths[0]!)).toBe(false)
 
         const colNames = (
           db.prepare(`SELECT name FROM collections`).all() as Array<{ name: string }>

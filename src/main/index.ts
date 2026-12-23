@@ -31,6 +31,7 @@ import {
   PhotoMetadataCoordinator
 } from './services/metadata'
 import { DocumentExtractionCoordinator } from './services/documents'
+import { cleanupStagedDocumentCopies } from './services/documents/open-document'
 import { attachAutoDocumentProcessingScheduler } from './services/documents/auto-document-scheduler'
 import { DocumentClassificationCoordinator } from './services/documents/classification/coordinator'
 import { DocumentGalleryPreviewCoordinator } from './services/documents/gallery-preview-coordinator'
@@ -1123,6 +1124,10 @@ if (testModeFatalError) {
       })
       logStartup('registerIpcHandlers completed')
 
+      // Remove stale, untouched read-only document copies; externally edited copies are kept.
+      void cleanupStagedDocumentCopies(join(app.getPath('userData'), 'temp-doc-open')).catch(
+        () => {}
+      )
       createWindow()
       updateCoordinator.scheduleStartupCheck()
 

@@ -362,15 +362,15 @@ describe('Acceptance 5: Sustained Physical Media Performance & 5-Way Interruptio
       const idleLatencies: number[] = []
       const bgLatencies: number[] = []
       let videoCancelMs: number
-      let importCancelMs = 0
-      let recognitionCancelMs = 0
-      let backupCancelMs = 0
-      let restoreCancelMs = 0
+      let importCancelMs: number
+      let recognitionCancelMs: number
+      let backupCancelMs: number
+      let restoreCancelMs: number
       let analyzeCalls = 0
       let importCancelOk: boolean
       let recognitionCancelOk: boolean
-      let backupCancelOk = false
-      let restoreCancelOk = false
+      let backupCancelOk: boolean
+      let restoreCancelOk: boolean
 
       try {
         const identity = initializeVault({ vaultPath: vaultDir, vaultName: 'Sustained Perf Vault' })
