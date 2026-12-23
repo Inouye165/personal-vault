@@ -27,6 +27,8 @@
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import {
+  appendFileSync,
+  chmodSync,
   cpSync,
   existsSync,
   mkdirSync,
@@ -290,6 +292,111 @@ async function waitForVideoReadyAndAdvancing(cdp, label) {
   return res
 }
 
+// Filled from the generated source files (the DOCX zip embeds timestamps, so it is not reproducible).
+const sourceDocShas = { pdfSha: '', docxSha: '' }
+
+const DOC_ERROR_PATTERN =
+  /Could not prepare|document is unavailable|file type could not be verified|original is unavailable|Windows couldn.t open|Open a separate restored copy/i
+
+function readOpenerLog(profileDir) {
+  const p = join(profileDir, 'test-doc-opener.log')
+  if (!existsSync(p)) return []
+  return readFileSync(p, 'utf8')
+    .split(/\r?\n/)
+    .filter(Boolean)
+    .map((l) => JSON.parse(l))
+}
+
+async function evalValue(cdp, expression) {
+  return (
+    await cdp.send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true })
+  ).result?.value
+}
+
+/**
+ * Drives the REAL Documents screen: select the row, press the primary "Open" button, and
+ * verify the controlled TEST MODE opener (PV_TEST_DOC_OPENER=record; it replaces only the
+ * external-application launch) received a verified read-only copy staged from the restored
+ * vault. A catalog record lookup alone is never treated as "opened".
+ */
+async function openRestoredDocumentViaUi(cdp, profileDir, fileName, expectedSha, label) {
+  await clickSelector(cdp, '[data-testid="nav-documents"]')
+  await waitForSelector(cdp, '.documents-row-btn')
+  const before = readOpenerLog(profileDir).length
+  const picked = await evalValue(
+    cdp,
+    `(() => { const b=[...document.querySelectorAll('.documents-row-btn')].find(x=>x.textContent?.includes(${JSON.stringify(fileName)})); if(!b) return false; b.click(); return true })()`
+  )
+  if (!picked) throw new Error(`[${label}] ${fileName} row not found in Documents`)
+  await waitForSelector(cdp, '[data-testid="document-detail-filename"]')
+  const shown = await evalValue(
+    cdp,
+    `document.querySelector('[data-testid="document-detail-filename"]')?.textContent ?? ''`
+  )
+  if (!shown.includes(fileName))
+    throw new Error(`[${label}] detail shows "${shown}", wanted ${fileName}`)
+  const clicked = await evalValue(
+    cdp,
+    `(() => { const b=document.querySelector('.documents-detail-actions .btn-primary'); if(!b||b.disabled) return false; b.click(); return true })()`
+  )
+  if (!clicked) throw new Error(`[${label}] Open button unavailable for ${fileName}`)
+  const deadline = Date.now() + 15_000
+  while (readOpenerLog(profileDir).length <= before && Date.now() < deadline) await sleep(100)
+  const entries = readOpenerLog(profileDir)
+  if (entries.length <= before) {
+    const body = await evalValue(cdp, `document.body.innerText.slice(0, 600)`)
+    throw new Error(`[${label}] opener never received ${fileName}. Screen: ${body}`)
+  }
+  const entry = entries[entries.length - 1]
+  const screenText = await evalValue(cdp, `document.body.innerText`)
+  if (DOC_ERROR_PATTERN.test(screenText)) throw new Error(`[${label}] error shown for ${fileName}`)
+  if (entry.sha256 !== expectedSha)
+    throw new Error(`[${label}] staged ${fileName} does not match restored vault copy`)
+  if (!entry.readOnly) throw new Error(`[${label}] staged ${fileName} is not read-only`)
+  if (!entry.path.toLowerCase().startsWith(join(profileDir, 'temp-doc-open').toLowerCase()))
+    throw new Error(`[${label}] staged path outside the restored profile: ${entry.path}`)
+  if (entry.path.toLowerCase().includes(`${sandboxRoot}${'\\'}sources`.toLowerCase()))
+    throw new Error(`[${label}] staged path points at the original source: ${entry.path}`)
+  if (existsSync(join(sandboxRoot, 'sources', fileName)))
+    throw new Error(`[${label}] original source file still exists`)
+  console.log(
+    `[restored-media] ${label}: opened ${fileName} via UI -> ${entry.path} (read-only, sha ok)`
+  )
+  return entry
+}
+
+async function verifyRestoredDocumentOpening(cdp, profileDir, label, protectEdits) {
+  const { pdfSha, docxSha } = sourceDocShas
+  const pdf = await openRestoredDocumentViaUi(
+    cdp,
+    profileDir,
+    'restore_notes.pdf',
+    pdfSha,
+    `${label}/pdf`
+  )
+  await openRestoredDocumentViaUi(cdp, profileDir, 'restore_journal.docx', docxSha, `${label}/docx`)
+  if (!protectEdits) return pdf
+  // Simulate an external edit of the staged PDF, then open again through the UI.
+  chmodSync(pdf.path, 0o600)
+  appendFileSync(pdf.path, '\n% USER EDIT\n')
+  const editedBytes = readFileSync(pdf.path)
+  const again = await openRestoredDocumentViaUi(
+    cdp,
+    profileDir,
+    'restore_notes.pdf',
+    pdfSha,
+    `${label}/pdf-reopen`
+  )
+  if (again.path === pdf.path)
+    throw new Error(`[${label}] edited staged copy was reused or overwritten`)
+  if (!readFileSync(pdf.path).equals(editedBytes))
+    throw new Error(`[${label}] edited copy lost user edit`)
+  console.log(
+    `[restored-media] ${label}: externally edited copy preserved; fresh copy opened instead`
+  )
+  return { edited: pdf.path, editedBytes }
+}
+
 async function main() {
   if (!existsSync(exe)) throw new Error(`Missing unpacked executable: ${exe}`)
   if (!existsSync(ffmpegBin) || !existsSync(ffprobeBin)) {
@@ -323,6 +430,8 @@ async function main() {
     join(srcDir, 'restore_journal.docx'),
     buildSimpleDocx('Personal Vault Restored DOCX Check')
   )
+  sourceDocShas.pdfSha = sha256(readFileSync(join(srcDir, 'restore_notes.pdf')))
+  sourceDocShas.docxSha = sha256(readFileSync(join(srcDir, 'restore_journal.docx')))
   const vidPath = join(srcDir, 'restore_clip.mp4')
   const gen = spawnSync(
     ffmpegBin,
@@ -547,7 +656,8 @@ async function main() {
   )
 
   // Step 3: Launch actual packaged Personal Vault.exe on the RESTORED profile & verify real UI usability!
-  let rApp = await launchApp(restoredProfile)
+  let editedAfterFirst
+  let rApp = await launchApp(restoredProfile, { PV_TEST_DOC_OPENER: 'record' })
   try {
     // Dismiss onboarding if shown
     await rApp.cdp.send('Runtime.evaluate', {
@@ -671,6 +781,13 @@ async function main() {
       })
     ).result?.value
     console.log('[restored-media] restored document records:', JSON.stringify(docIds))
+    if (existsSync(srcDir)) throw new Error('Original source directory unexpectedly exists')
+    editedAfterFirst = await verifyRestoredDocumentOpening(
+      rApp.cdp,
+      restoredProfile,
+      'restored',
+      true
+    )
 
     if (rApp.cdp.errors.length > 0) {
       throw new Error(`Renderer exceptions: ${rApp.cdp.errors.join('; ')}`)
@@ -680,7 +797,7 @@ async function main() {
   }
 
   // Step 4: Restart packaged app on restored profile and verify persistence!
-  let rApp2 = await launchApp(restoredProfile)
+  let rApp2 = await launchApp(restoredProfile, { PV_TEST_DOC_OPENER: 'record' })
   try {
     await rApp2.cdp.send('Runtime.evaluate', {
       expression: `(() => {
@@ -695,6 +812,12 @@ async function main() {
     await clickSelector(rApp2.cdp, '[data-testid="video-play-recovered-btn"]')
     await sleep(800)
     await waitForVideoReadyAndAdvancing(rApp2.cdp, 'after-restart-recovered')
+    await verifyRestoredDocumentOpening(rApp2.cdp, restoredProfile, 'after-restart', false)
+    if (
+      editedAfterFirst &&
+      !readFileSync(editedAfterFirst.edited).equals(editedAfterFirst.editedBytes)
+    )
+      throw new Error('Edited staged copy changed across restart')
     if (rApp2.cdp.errors.length > 0) {
       throw new Error(`Renderer exceptions after restart: ${rApp2.cdp.errors.join('; ')}`)
     }

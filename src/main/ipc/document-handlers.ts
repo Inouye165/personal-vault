@@ -49,6 +49,8 @@ import type { CatalogDatabase } from '../services/catalog'
 import type { DocumentExtractionCoordinator } from '../services/documents'
 import type { DocumentClassificationCoordinator } from '../services/documents/classification/coordinator'
 import { DocumentGalleryPreviewCoordinator } from '../services/documents/gallery-preview-coordinator'
+import { createHash } from 'node:crypto'
+import { appendFileSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { resolveReadableFileLocation } from '../services/backup/recovered-file-resolver'
 import { openCatalogedDocument } from '../services/documents/open-document'
@@ -163,6 +165,25 @@ export function registerDocumentIpcHandlers({
         }
       }
     }
+    // TEST MODE only: PV_TEST_DOC_OPENER=record replaces the external application launch with a
+    // recorder so acceptance runs never start the user's real PDF/Word applications. Without it,
+    // the real OS opener is used (also in TEST MODE).
+    const recordOpens =
+      testModeConfig?.enabled === true && process.env.PV_TEST_DOC_OPENER === 'record'
+    const recordOpen = async (path: string): Promise<null> => {
+      if (!testModeConfig?.enabled) return null
+      const stat = statSync(path)
+      appendFileSync(
+        join(testModeConfig.userDataDir, 'test-doc-opener.log'),
+        `${JSON.stringify({
+          path,
+          size: stat.size,
+          readOnly: (stat.mode & 0o222) === 0,
+          sha256: createHash('sha256').update(readFileSync(path)).digest('hex')
+        })}\n`
+      )
+      return null
+    }
     const result = catalog
       ? await openCatalogedDocument(
           catalog,
@@ -171,9 +192,14 @@ export function registerDocumentIpcHandlers({
             if (testModeConfig?.enabled) {
               testModeConfig.assertPathAllowed(path, 'document')
             }
-            return shell.openPath(path)
+            return recordOpens ? recordOpen(path).then(() => '') : shell.openPath(path)
           },
-          undefined,
+          recordOpens
+            ? (path) => {
+                if (testModeConfig?.enabled) testModeConfig.assertPathAllowed(path, 'document')
+                return recordOpen(path)
+              }
+            : undefined,
           {
             tempOpenDir: join(
               testModeConfig?.enabled ? testModeConfig.userDataDir : app.getPath('userData'),

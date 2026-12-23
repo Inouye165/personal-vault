@@ -269,6 +269,12 @@ async function buildRepoFixture(options: {
   }
 }
 
+// 2E runs two real backups plus a coordinator resume (snapshot worker threads, fsync-heavy).
+// Measured: ~1.1 s on a quiet machine, 17.8-20.7 s with 2x-core CPU burners and a continuous
+// fsync writer (2 of 3 loaded runs hit the 20 s default; failures were pure timeouts, with no
+// assertion failures). The budget absorbs shared-CI starvation without hiding hangs.
+const AUD22_HEAVY_TEST_TIMEOUT_MS = 60_000
+
 describe('AUD-22 backup safety: snapshot IDs, read containment, repository identity, malformed metadata', () => {
   const cleanups: Array<() => Promise<void> | void> = []
 
@@ -745,173 +751,177 @@ describe('AUD-22 backup safety: snapshot IDs, read containment, repository ident
     expect(statSync(join(corruptRepoDir, BACKUP_REPO_IDENTITY_FILE)).isFile()).toBe(true)
   })
 
-  it('2E. Rejects dangling/broken ancestor & leaf symlinks, write/claim transport symlinks, object/repository symlinks, and foreign reconciliation/IPC mismatch', async () => {
-    const rootDir = mkdtempSync(join(tmpdir(), 'pv-aud22-2e-'))
-    cleanups.push(() => rmSync(rootDir, { recursive: true, force: true }))
+  it(
+    '2E. Rejects dangling/broken ancestor & leaf symlinks, write/claim transport symlinks, object/repository symlinks, and foreign reconciliation/IPC mismatch',
+    async () => {
+      const rootDir = mkdtempSync(join(tmpdir(), 'pv-aud22-2e-'))
+      cleanups.push(() => rmSync(rootDir, { recursive: true, force: true }))
 
-    const fxA = await buildRepoFixture({
-      rootDir,
-      label: 'primary',
-      encryptionMode: 'aes-256-gcm-v1',
-      snapshotId: 'snap-primary-ok'
-    })
-    const fxForeign = await buildRepoFixture({
-      rootDir,
-      label: 'foreign',
-      encryptionMode: 'aes-256-gcm-v1',
-      snapshotId: 'snap-foreign-on-disk'
-    })
+      const fxA = await buildRepoFixture({
+        rootDir,
+        label: 'primary',
+        encryptionMode: 'aes-256-gcm-v1',
+        snapshotId: 'snap-primary-ok'
+      })
+      const fxForeign = await buildRepoFixture({
+        rootDir,
+        label: 'foreign',
+        encryptionMode: 'aes-256-gcm-v1',
+        snapshotId: 'snap-foreign-on-disk'
+      })
 
-    // 1. Dangling (broken) symlink at leaf AND ancestor must fail containment immediately
-    const missingTarget = join(rootDir, 'does-not-exist-target')
-    const danglingLeaf = join(rootDir, 'dangling-leaf-repo')
-    symlinkSync(missingTarget, danglingLeaf, process.platform === 'win32' ? 'junction' : 'dir')
-    const nestedUnderDanglingAncestor = join(danglingLeaf, 'nested-repo')
+      // 1. Dangling (broken) symlink at leaf AND ancestor must fail containment immediately
+      const missingTarget = join(rootDir, 'does-not-exist-target')
+      const danglingLeaf = join(rootDir, 'dangling-leaf-repo')
+      symlinkSync(missingTarget, danglingLeaf, process.platform === 'win32' ? 'junction' : 'dir')
+      const nestedUnderDanglingAncestor = join(danglingLeaf, 'nested-repo')
 
-    expect(() => resolveValidatedLocalBackupRepoDir(danglingLeaf)).toThrow(BackupContainmentError)
-    expect(() => resolveValidatedLocalBackupRepoDir(nestedUnderDanglingAncestor)).toThrow(
-      BackupContainmentError
-    )
-    expect(() =>
-      validateBackupDestinationPath({
-        destinationDir: nestedUnderDanglingAncestor,
-        sourceRoots: [fxA.sourceDir],
-        vaultRoots: [fxA.vaultDir],
+      expect(() => resolveValidatedLocalBackupRepoDir(danglingLeaf)).toThrow(BackupContainmentError)
+      expect(() => resolveValidatedLocalBackupRepoDir(nestedUnderDanglingAncestor)).toThrow(
+        BackupContainmentError
+      )
+      expect(() =>
+        validateBackupDestinationPath({
+          destinationDir: nestedUnderDanglingAncestor,
+          sourceRoots: [fxA.sourceDir],
+          vaultRoots: [fxA.vaultDir],
+          userDataDir: fxA.userDataDir,
+          allowUnavailableDestination: true
+        })
+      ).toThrow(BackupContainmentError)
+      expect(() => listRecoveryPoints(nestedUnderDanglingAncestor)).toThrow(BackupContainmentError)
+
+      // 2. LocalFsTransport write / claim / remove-in-progress reject junction targets inside snapshots/ and objects/
+      const victimDir = join(rootDir, 'external-victim')
+      mkdirSync(victimDir, { recursive: true })
+      writeFileSync(join(victimDir, BACKUP_SNAPSHOT_IN_PROGRESS_FILE), 'do-not-delete', 'utf8')
+      const injectedSnap = join(fxA.repoDir, BACKUP_SNAPSHOTS_DIR, 'snap-injected-write')
+      symlinkSync(victimDir, injectedSnap, process.platform === 'win32' ? 'junction' : 'dir')
+
+      const transport = new LocalFsTransport({ repositoryDir: fxA.repoDir })
+      await expect(
+        transport.claimOrResumeSnapshotInProgress('snap-injected-write', {
+          formatVersion: 1,
+          schema: 'pv_backup_in_progress_v1',
+          jobId: 'job-x',
+          snapshotId: 'snap-injected-write',
+          repositoryId: fxA.repositoryId,
+          startedAtMs: 1000
+        })
+      ).rejects.toThrow(BackupContainmentError)
+      await expect(transport.removeSnapshotInProgress('snap-injected-write')).rejects.toThrow(
+        BackupContainmentError
+      )
+      expect(readFileSync(join(victimDir, BACKUP_SNAPSHOT_IN_PROGRESS_FILE), 'utf8')).toBe(
+        'do-not-delete'
+      )
+      await expect(
+        transport.writeSnapshotManifest('snap-injected-write', Buffer.from('{}'), 'job-x')
+      ).rejects.toThrow(BackupContainmentError)
+      await expect(
+        transport.writeObjectAtomic('f'.repeat(64), Buffer.from('abc'), 'job-x')
+      ).resolves.toBeUndefined()
+      // Object bucket junction rejected cleanly
+      const linkedBucket = join(fxA.repoDir, BACKUP_OBJECTS_DIR, 'aa')
+      const victimBucket = join(rootDir, 'victim-bucket')
+      mkdirSync(victimBucket, { recursive: true })
+      symlinkSync(victimBucket, linkedBucket, process.platform === 'win32' ? 'junction' : 'dir')
+      await expect(
+        transport.writeObjectAtomic('aa' + '0'.repeat(62), Buffer.from('xyz'), 'job-x')
+      ).rejects.toThrow(BackupContainmentError)
+
+      // 3. Coordinator crash reconciliation refuses foreign snapshot identity even if complete.json exists on disk
+      const cat = CatalogDatabase.open({ catalogPath: join(fxA.userDataDir, 'vault-catalog.db') })
+      const coord = new BackupCoordinator({
+        catalog: cat,
         userDataDir: fxA.userDataDir,
-        allowUnavailableDestination: true
+        appVersion: '0.1.0-aud22',
+        kdfParams: TEST_KDF
       })
-    ).toThrow(BackupContainmentError)
-    expect(() => listRecoveryPoints(nestedUnderDanglingAncestor)).toThrow(BackupContainmentError)
-
-    // 2. LocalFsTransport write / claim / remove-in-progress reject junction targets inside snapshots/ and objects/
-    const victimDir = join(rootDir, 'external-victim')
-    mkdirSync(victimDir, { recursive: true })
-    writeFileSync(join(victimDir, BACKUP_SNAPSHOT_IN_PROGRESS_FILE), 'do-not-delete', 'utf8')
-    const injectedSnap = join(fxA.repoDir, BACKUP_SNAPSHOTS_DIR, 'snap-injected-write')
-    symlinkSync(victimDir, injectedSnap, process.platform === 'win32' ? 'junction' : 'dir')
-
-    const transport = new LocalFsTransport({ repositoryDir: fxA.repoDir })
-    await expect(
-      transport.claimOrResumeSnapshotInProgress('snap-injected-write', {
-        formatVersion: 1,
-        schema: 'pv_backup_in_progress_v1',
-        jobId: 'job-x',
-        snapshotId: 'snap-injected-write',
+      coord.initialize()
+      cleanups.push(async () => {
+        await coord.shutdown().catch(() => {})
+        cat.close()
+      })
+      const destA = coord.listDestinations()[0]!
+      const repo = cat.getBackupRepository()
+      const foreignJob = repo.createJob({
+        id: randomUUID(),
+        destinationId: destA.id,
+        snapshotId: fxForeign.snapshotId,
         repositoryId: fxA.repositoryId,
-        startedAtMs: 1000
+        status: 'interrupted',
+        stagingDir: null,
+        startedAtMs: Date.now()
       })
-    ).rejects.toThrow(BackupContainmentError)
-    await expect(transport.removeSnapshotInProgress('snap-injected-write')).rejects.toThrow(
-      BackupContainmentError
-    )
-    expect(readFileSync(join(victimDir, BACKUP_SNAPSHOT_IN_PROGRESS_FILE), 'utf8')).toBe(
-      'do-not-delete'
-    )
-    await expect(
-      transport.writeSnapshotManifest('snap-injected-write', Buffer.from('{}'), 'job-x')
-    ).rejects.toThrow(BackupContainmentError)
-    await expect(
-      transport.writeObjectAtomic('f'.repeat(64), Buffer.from('abc'), 'job-x')
-    ).resolves.toBeUndefined()
-    // Object bucket junction rejected cleanly
-    const linkedBucket = join(fxA.repoDir, BACKUP_OBJECTS_DIR, 'aa')
-    const victimBucket = join(rootDir, 'victim-bucket')
-    mkdirSync(victimBucket, { recursive: true })
-    symlinkSync(victimBucket, linkedBucket, process.platform === 'win32' ? 'junction' : 'dir')
-    await expect(
-      transport.writeObjectAtomic('aa' + '0'.repeat(62), Buffer.from('xyz'), 'job-x')
-    ).rejects.toThrow(BackupContainmentError)
-
-    // 3. Coordinator crash reconciliation refuses foreign snapshot identity even if complete.json exists on disk
-    const cat = CatalogDatabase.open({ catalogPath: join(fxA.userDataDir, 'vault-catalog.db') })
-    const coord = new BackupCoordinator({
-      catalog: cat,
-      userDataDir: fxA.userDataDir,
-      appVersion: '0.1.0-aud22',
-      kdfParams: TEST_KDF
-    })
-    coord.initialize()
-    cleanups.push(async () => {
-      await coord.shutdown().catch(() => {})
-      cat.close()
-    })
-    const destA = coord.listDestinations()[0]!
-    const repo = cat.getBackupRepository()
-    const foreignJob = repo.createJob({
-      id: randomUUID(),
-      destinationId: destA.id,
-      snapshotId: fxForeign.snapshotId,
-      repositoryId: fxA.repositoryId,
-      status: 'interrupted',
-      stagingDir: null,
-      startedAtMs: Date.now()
-    })
-    // Point destA temporarily or test IPC auto-enforcement against foreign repo path
-    const handlers = new Map<string, (...args: unknown[]) => Promise<unknown> | unknown>()
-    registerBackupIpcHandlers({
-      handle: (ch, fn) => {
-        handlers.set(ch, fn)
-      },
-      backupCoordinator: coord,
-      catalog: cat,
-      userDataDir: fxA.userDataDir
-    })
-    const listHandler = handlers.get('backup:list-recovery-points')!
-    const verifyHandler = handlers.get('backup:verify-recovery-point')!
-    const restoreHandler = handlers.get('backup:restore-recovery-point')!
-
-    // Calling IPC on destA's registered path auto-enforces destA.repositoryId and succeeds
-    await expect(listHandler({ backupRepoDir: fxA.repoDir })).resolves.toMatchObject({
-      repositoryId: fxA.repositoryId
-    })
-    // Passing mismatched expectedRepositoryId over IPC fails cleanly
-    await expect(
-      listHandler({ backupRepoDir: fxA.repoDir, expectedRepositoryId: fxForeign.repositoryId })
-    ).rejects.toMatchObject({
-      code: 'repository_mismatch'
-    })
-    await expect(
-      verifyHandler({
-        backupRepoDir: fxA.repoDir,
-        snapshotId: fxA.snapshotId,
-        expectedRepositoryId: fxForeign.repositoryId,
-        recoverySecret: TEST_SECRET
+      // Point destA temporarily or test IPC auto-enforcement against foreign repo path
+      const handlers = new Map<string, (...args: unknown[]) => Promise<unknown> | unknown>()
+      registerBackupIpcHandlers({
+        handle: (ch, fn) => {
+          handlers.set(ch, fn)
+        },
+        backupCoordinator: coord,
+        catalog: cat,
+        userDataDir: fxA.userDataDir
       })
-    ).rejects.toMatchObject({ code: 'repository_mismatch' })
-    await expect(
-      restoreHandler({
-        backupRepoDir: fxA.repoDir,
-        snapshotId: fxA.snapshotId,
-        targetProfileDir: join(rootDir, 'ipc-mismatch-prof'),
-        targetVaultDir: join(rootDir, 'ipc-mismatch-vault'),
-        expectedRepositoryId: fxForeign.repositoryId,
-        recoverySecret: TEST_SECRET
-      })
-    ).rejects.toMatchObject({ code: 'repository_mismatch' })
-    // Unconfigured folder ("restore from another backup folder") works when no explicit mismatch is sent
-    await expect(listHandler({ backupRepoDir: fxForeign.repoDir })).resolves.toMatchObject({
-      repositoryId: fxForeign.repositoryId
-    })
+      const listHandler = handlers.get('backup:list-recovery-points')!
+      const verifyHandler = handlers.get('backup:verify-recovery-point')!
+      const restoreHandler = handlers.get('backup:restore-recovery-point')!
 
-    // Place a complete foreign snapshot with matching snapshotId inside fxA's snapshots/ dir;
-    // Coordinator resume MUST refuse foreign repositoryId adoption, abandon old job, and run a replacement
-    const colocatedForeignSnapDir = join(fxA.repoDir, BACKUP_SNAPSHOTS_DIR, fxForeign.snapshotId)
-    mkdirSync(colocatedForeignSnapDir, { recursive: true })
-    copyFileSync(
-      join(
-        fxForeign.repoDir,
-        BACKUP_SNAPSHOTS_DIR,
-        fxForeign.snapshotId,
-        BACKUP_SNAPSHOT_COMPLETE_FILE
-      ),
-      join(colocatedForeignSnapDir, BACKUP_SNAPSHOT_COMPLETE_FILE)
-    )
-    const resumed = await coord.resumeBackup(foreignJob.id, { recoverySecret: TEST_SECRET })
-    const completed = await coord.waitForCompletion()
-    expect(completed?.status).toBe('completed')
-    expect(resumed.snapshotId).not.toBe(fxForeign.snapshotId)
-    expect(cat.getBackupRepository().getJob(foreignJob.id)?.status).toBe('abandoned')
-    expect(sha256Hex(readFileSync(fxA.srcPath))).toBe(fxA.srcSha)
-    expect(sha256Hex(readFileSync(fxForeign.srcPath))).toBe(fxForeign.srcSha)
-  })
+      // Calling IPC on destA's registered path auto-enforces destA.repositoryId and succeeds
+      await expect(listHandler({ backupRepoDir: fxA.repoDir })).resolves.toMatchObject({
+        repositoryId: fxA.repositoryId
+      })
+      // Passing mismatched expectedRepositoryId over IPC fails cleanly
+      await expect(
+        listHandler({ backupRepoDir: fxA.repoDir, expectedRepositoryId: fxForeign.repositoryId })
+      ).rejects.toMatchObject({
+        code: 'repository_mismatch'
+      })
+      await expect(
+        verifyHandler({
+          backupRepoDir: fxA.repoDir,
+          snapshotId: fxA.snapshotId,
+          expectedRepositoryId: fxForeign.repositoryId,
+          recoverySecret: TEST_SECRET
+        })
+      ).rejects.toMatchObject({ code: 'repository_mismatch' })
+      await expect(
+        restoreHandler({
+          backupRepoDir: fxA.repoDir,
+          snapshotId: fxA.snapshotId,
+          targetProfileDir: join(rootDir, 'ipc-mismatch-prof'),
+          targetVaultDir: join(rootDir, 'ipc-mismatch-vault'),
+          expectedRepositoryId: fxForeign.repositoryId,
+          recoverySecret: TEST_SECRET
+        })
+      ).rejects.toMatchObject({ code: 'repository_mismatch' })
+      // Unconfigured folder ("restore from another backup folder") works when no explicit mismatch is sent
+      await expect(listHandler({ backupRepoDir: fxForeign.repoDir })).resolves.toMatchObject({
+        repositoryId: fxForeign.repositoryId
+      })
+
+      // Place a complete foreign snapshot with matching snapshotId inside fxA's snapshots/ dir;
+      // Coordinator resume MUST refuse foreign repositoryId adoption, abandon old job, and run a replacement
+      const colocatedForeignSnapDir = join(fxA.repoDir, BACKUP_SNAPSHOTS_DIR, fxForeign.snapshotId)
+      mkdirSync(colocatedForeignSnapDir, { recursive: true })
+      copyFileSync(
+        join(
+          fxForeign.repoDir,
+          BACKUP_SNAPSHOTS_DIR,
+          fxForeign.snapshotId,
+          BACKUP_SNAPSHOT_COMPLETE_FILE
+        ),
+        join(colocatedForeignSnapDir, BACKUP_SNAPSHOT_COMPLETE_FILE)
+      )
+      const resumed = await coord.resumeBackup(foreignJob.id, { recoverySecret: TEST_SECRET })
+      const completed = await coord.waitForCompletion()
+      expect(completed?.status).toBe('completed')
+      expect(resumed.snapshotId).not.toBe(fxForeign.snapshotId)
+      expect(cat.getBackupRepository().getJob(foreignJob.id)?.status).toBe('abandoned')
+      expect(sha256Hex(readFileSync(fxA.srcPath))).toBe(fxA.srcSha)
+      expect(sha256Hex(readFileSync(fxForeign.srcPath))).toBe(fxForeign.srcSha)
+    },
+    AUD22_HEAVY_TEST_TIMEOUT_MS
+  )
 })

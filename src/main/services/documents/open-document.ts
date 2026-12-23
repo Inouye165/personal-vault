@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process'
-import { createHash } from 'node:crypto'
-import { createReadStream } from 'node:fs'
-import { chmod, copyFile, mkdir, readdir, stat, unlink } from 'node:fs/promises'
+import { createHash, randomBytes } from 'node:crypto'
+import { constants as fsConstants, createReadStream } from 'node:fs'
+import { chmod, copyFile, link, mkdir, readdir, stat, unlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, extname, isAbsolute, join } from 'node:path'
 import { resolveReadableFileLocation } from '../backup/recovered-file-resolver'
@@ -42,6 +42,7 @@ function sanitizeTempDocName(fileName: string, extension: string): string {
 }
 
 const TEMP_PREFIX_LENGTH = 16
+const PARTIAL_PREFIX = '.partial-'
 const DEFAULT_STALE_TEMP_MS = 24 * 60 * 60 * 1000
 
 function sha256File(filePath: string): Promise<string> {
@@ -61,7 +62,7 @@ function sha256File(filePath: string): Promise<string> {
  * - The file name starts with the vault copy's SHA-256 prefix, so cleanup can tell
  *   untouched copies (safe to delete) from edited ones (always kept).
  */
-async function prepareReadOnlyTempCopy(args: {
+export async function stageReadOnlyDocumentCopy(args: {
   readonly tempRoot: string
   readonly prefix: string
   readonly safeName: string
@@ -70,22 +71,54 @@ async function prepareReadOnlyTempCopy(args: {
 }): Promise<{ readonly path: string }> {
   const ext = extname(args.safeName)
   const stem = args.safeName.slice(0, args.safeName.length - ext.length)
-  for (let attempt = 0; attempt < 50; attempt += 1) {
-    const suffix = attempt === 0 ? '' : `-${attempt + 1}`
-    const candidate = join(args.tempRoot, `${args.prefix}-${stem}${suffix}${ext}`)
-    const existing = await stat(candidate).catch(() => null)
-    if (!existing) {
-      await copyFile(args.vaultFilePath, candidate)
-      await chmod(candidate, 0o444).catch(() => {})
-      return { path: candidate }
+  // Build the verified copy under a private, unpredictable name first. A reader can then
+  // never observe a half-written staged file, and two concurrent opens cannot truncate
+  // each other's output.
+  const partial = join(args.tempRoot, `${PARTIAL_PREFIX}${randomBytes(8).toString('hex')}`)
+  try {
+    await copyFile(args.vaultFilePath, partial, fsConstants.COPYFILE_EXCL)
+    if ((await sha256File(partial)) !== args.expectedSha256) {
+      throw new Error('Vault copy changed while staging')
     }
-    if ((await sha256File(candidate).catch(() => null)) === args.expectedSha256) {
-      await chmod(candidate, 0o444).catch(() => {})
-      return { path: candidate }
+    for (let attempt = 0; attempt < 50; attempt += 1) {
+      const suffix = attempt === 0 ? '' : `-${attempt + 1}`
+      const candidate = join(args.tempRoot, `${args.prefix}-${stem}${suffix}${ext}`)
+      try {
+        // link() fails with EEXIST instead of replacing: publishing is atomic and never
+        // overwrites a copy that may be open or edited in another application.
+        await link(partial, candidate)
+        // Drop the private name before restricting permissions: both names share one inode.
+        await unlink(partial).catch(() => {})
+        await chmod(candidate, 0o444).catch(() => {})
+        return { path: candidate }
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException).code
+        if (code === 'EEXIST') {
+          // fall through to the existing-copy checks below
+        } else if (code === 'EPERM' || code === 'ENOTSUP' || code === 'EXDEV') {
+          // Hard links unsupported on this volume: exclusive copy is equally non-overwriting.
+          try {
+            await copyFile(partial, candidate, fsConstants.COPYFILE_EXCL)
+            await chmod(candidate, 0o444).catch(() => {})
+            return { path: candidate }
+          } catch (copyErr) {
+            if ((copyErr as NodeJS.ErrnoException).code !== 'EEXIST') throw copyErr
+          }
+        } else {
+          throw err
+        }
+      }
+      if ((await sha256File(candidate).catch(() => null)) === args.expectedSha256) {
+        await chmod(candidate, 0o444).catch(() => {})
+        return { path: candidate }
+      }
+      // Existing file differs (edited or damaged): keep it and try the next name.
     }
-    // Existing file differs (edited or damaged): keep it and try the next name.
+    throw new Error('Too many staged copies of this document')
+  } finally {
+    // The partial is never made read-only, so removal is always permitted.
+    await unlink(partial).catch(() => {})
   }
-  throw new Error('Too many staged copies of this document')
 }
 
 export interface StagedDocumentCleanupResult {
@@ -109,6 +142,22 @@ export async function cleanupStagedDocumentCopies(
   let keptRecent = 0
   const names = await readdir(tempRoot).catch(() => [] as string[])
   for (const name of names) {
+    if (name.startsWith(PARTIAL_PREFIX)) {
+      // Leftover from an interrupted staging step; never visible to the user.
+      const partialPath = join(tempRoot, name)
+      const pst = await stat(partialPath).catch(() => null)
+      if (pst?.isFile() && now - pst.mtimeMs >= maxAge) {
+        await chmod(partialPath, 0o600).catch(() => {})
+        if (
+          await unlink(partialPath).then(
+            () => true,
+            () => false
+          )
+        )
+          removed += 1
+      }
+      continue
+    }
     const m = pattern.exec(name)
     if (!m) continue
     const full = join(tempRoot, name)
@@ -195,7 +244,7 @@ export async function openCatalogedDocument(
       const prefix = expected.slice(0, TEMP_PREFIX_LENGTH)
       const safeName = sanitizeTempDocName(basename(original), extension)
       try {
-        const prepared = await prepareReadOnlyTempCopy({
+        const prepared = await stageReadOnlyDocumentCopy({
           tempRoot,
           prefix,
           safeName,
