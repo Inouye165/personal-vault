@@ -1,6 +1,7 @@
 import { app, BrowserWindow, dialog, protocol, safeStorage } from 'electron'
 import { appendFileSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
+import { monitorEventLoopDelay } from 'node:perf_hooks'
 import { resolveTestModeConfig, type TestModeConfig } from './test-mode'
 import { registerIpcHandlers } from './ipc/handlers'
 import { registerVideoDocVisualHandlers } from './ipc/video-doc-visual-handlers'
@@ -1128,6 +1129,38 @@ if (testModeFatalError) {
       void cleanupStagedDocumentCopies(join(app.getPath('userData'), 'temp-doc-open')).catch(
         () => {}
       )
+      // Strictly gated TEST MODE main-process responsiveness logger (no overhead unless enabled).
+      if (testModeConfig.enabled && process.env.PV_TEST_PERF_LOG === '1') {
+        const perfLogPath = join(testModeConfig.userDataDir, 'main-perf.jsonl')
+        const loopHist = monitorEventLoopDelay({ resolution: 20 })
+        loopHist.enable()
+        const flushPerfSample = (): void => {
+          try {
+            const mem = process.memoryUsage()
+            const line = JSON.stringify({
+              ts: Date.now(),
+              p50Ms: Number((loopHist.percentile(50) / 1e6).toFixed(2)),
+              p95Ms: Number((loopHist.percentile(95) / 1e6).toFixed(2)),
+              p99Ms: Number((loopHist.percentile(99) / 1e6).toFixed(2)),
+              maxMs: Number((loopHist.max / 1e6).toFixed(2)),
+              meanMs: Number((loopHist.mean / 1e6).toFixed(2)),
+              rssMB: Number((mem.rss / (1024 * 1024)).toFixed(1)),
+              heapUsedMB: Number((mem.heapUsed / (1024 * 1024)).toFixed(1))
+            })
+            appendFileSync(perfLogPath, `${line}\n`, 'utf8')
+            loopHist.reset()
+          } catch {
+            /* ignore telemetry write failure in TEST MODE */
+          }
+        }
+        const perfTimer = setInterval(flushPerfSample, 1000)
+        perfTimer.unref?.()
+        app.once('before-quit', () => {
+          clearInterval(perfTimer)
+          flushPerfSample()
+          loopHist.disable()
+        })
+      }
       createWindow()
       updateCoordinator.scheduleStartupCheck()
 

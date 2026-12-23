@@ -83,6 +83,8 @@
     "verify:packaged-ui:unpacked": "node scripts/verify-electron-packaged-ui-acceptance.mjs",
     "verify:restored-media:unpacked": "node scripts/verify-electron-restored-media.mjs",
     "verify:sustained-perf": "node -e \"process.env.PV_RUN_SUSTAINED_PERF='1'; const { spawnSync } = require('node:child_process'); const r = spawnSync(process.platform==='win32'?'npx.cmd':'npx', ['vitest','run','tests/main/sustained-performance-acceptance.test.ts'], { stdio: 'inherit', shell: true }); process.exit(r.status ?? 1);\"",
+    "audit:responsiveness": "node scripts/audit-packaged-responsiveness.mjs",
+    "audit:visual-inventory": "node scripts/audit-visual-inventory.mjs",
     "verify:home": "node scripts/verify-electron-home.mjs --mode=built",
     "verify:home:unpacked": "node scripts/verify-electron-home.mjs --mode=unpacked",
     "verify:consumer-ux": "node scripts/verify-electron-consumer-ux.mjs --mode=built",
