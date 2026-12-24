@@ -2717,23 +2717,31 @@ select:focus-visible {
 }
 
 .original-photo-modal .btn-ghost,
-[data-theme='dark'] [data-testid='video-recovery-section'] .btn-ghost {
+[data-theme='dark'] [data-testid='video-recovery-section'] .btn-ghost,
+[data-theme='light'] [data-testid='video-recovery-section'].video-recovery-dark-surface .btn-ghost {
   color: #e2e8f0;
   border-color: rgba(255, 255, 255, 0.22);
 }
 
 .original-photo-modal .btn-ghost:hover:not(:disabled),
-[data-theme='dark'] [data-testid='video-recovery-section'] .btn-ghost:hover:not(:disabled) {
+[data-theme='dark'] [data-testid='video-recovery-section'] .btn-ghost:hover:not(:disabled),
+[data-theme='light']
+  [data-testid='video-recovery-section'].video-recovery-dark-surface
+  .btn-ghost:hover:not(:disabled) {
   background: rgba(255, 255, 255, 0.12);
   color: #ffffff;
 }
 
-[data-theme='light'] [data-testid='video-recovery-section'] .btn-ghost {
+[data-theme='light']
+  [data-testid='video-recovery-section']:not(.video-recovery-dark-surface)
+  .btn-ghost {
   color: var(--text-main);
   border-color: var(--border-strong);
 }
 
-[data-theme='light'] [data-testid='video-recovery-section'] .btn-ghost:hover:not(:disabled) {
+[data-theme='light']
+  [data-testid='video-recovery-section']:not(.video-recovery-dark-surface)
+  .btn-ghost:hover:not(:disabled) {
   background: var(--bg-hover);
   color: var(--text-main);
 }

@@ -2713,11 +2713,21 @@ export function BackupRestorePanel({
                     <span className="backup-metric-value">
                       {formatTimestamp(latestTimestampMs)}
                     </span>
-                    {isLatestCompleted && !effectiveLatestVerifiedAtMs && (
-                      <span className="backup-metric-sub">
-                        Not yet verified — select Verify backup to check every file.
-                      </span>
-                    )}
+                    {isLatestCompleted &&
+                      !effectiveLatestVerifiedAtMs &&
+                      !persistedLatestVerifiedAtMs && (
+                        <span className="backup-metric-sub">
+                          Not yet verified — select Verify backup to check every file.
+                        </span>
+                      )}
+                    {isLatestCompleted &&
+                      !effectiveLatestVerifiedAtMs &&
+                      persistedLatestVerifiedAtMs && (
+                        <span className="backup-metric-sub">
+                          Last verified {formatTimestamp(persistedLatestVerifiedAtMs)} — select
+                          Verify backup to check again.
+                        </span>
+                      )}
                     {isLatestCompleted && effectiveLatestVerifiedAtMs && (
                       <span className="backup-metric-sub">
                         Verified on {formatTimestamp(effectiveLatestVerifiedAtMs)}

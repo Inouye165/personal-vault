@@ -514,12 +514,18 @@ async function main() {
           })()`
         )
 
-        // Reload cleanly (verifies onboarding does NOT repeat after completion!)
+        // Reload cleanly (verifies onboarding does NOT repeat and People & Pets is the default landing page!)
         await cdp.send('Page.reload', { ignoreCache: false })
         await waitForSelector(
           cdp,
+          '[data-testid="nav-people"][aria-current="page"]',
+          'People & Pets landing on reload (no repeat onboarding)'
+        )
+        await evaluate(cdp, `document.querySelector('[data-testid="nav-home"]')?.click()`)
+        await waitForSelector(
+          cdp,
           '[data-testid="home-search-input"]',
-          'Home on reload (no repeat onboarding)'
+          'Home on reload (after navigating from People & Pets)'
         )
         await waitForSelector(cdp, '[data-testid="home-people-row"]', 'Home People & Pets row')
         await waitForCondition(
@@ -753,8 +759,15 @@ async function main() {
       fn: async (cdp) => {
         await waitForSelector(
           cdp,
+          '[data-testid="nav-people"][aria-current="page"]',
+          'People & Pets restored after restart without repeating onboarding'
+        )
+        await checkNoHorizontalOverflow(cdp, 'People & Pets 1280x720 @ 125% DPI')
+        await evaluate(cdp, `document.querySelector('[data-testid="nav-home"]')?.click()`)
+        await waitForSelector(
+          cdp,
           '[data-testid="home-search-input"]',
-          'Home restored after restart without repeating onboarding'
+          'Home accessible after restart'
         )
         await checkNoHorizontalOverflow(cdp, 'Home 1280x720 @ 125% DPI')
       }
@@ -892,6 +905,7 @@ async function main() {
         )
         await cdp.send('Page.reload', { ignoreCache: false })
         await waitForSelector(cdp, '[data-testid="nav-home"]', 'Nav ready for docs-only Home')
+        await evaluate(cdp, `document.querySelector('[data-testid="nav-home"]')?.click()`)
         await evaluate(
           cdp,
           `document.querySelector('[data-testid="scan-continue-to-library-btn"]')?.click()`
@@ -927,6 +941,7 @@ async function main() {
         )
         await cdp.send('Page.reload', { ignoreCache: false })
         await waitForSelector(cdp, '[data-testid="nav-home"]', 'Nav ready for no-docs Home')
+        await evaluate(cdp, `document.querySelector('[data-testid="nav-home"]')?.click()`)
         await evaluate(
           cdp,
           `document.querySelector('[data-testid="scan-continue-to-library-btn"]')?.click()`

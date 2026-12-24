@@ -983,7 +983,9 @@ async function main() {
     // Wait briefly for documents/thumbnails to settle
     await sleep(600)
 
-    // 0. Scan Completion Card (if shown right after scan), then continue to Home
+    // 0. Open Home so Scan Completion Card (if shown right after scan) is visible and dismissed cleanly
+    await click(popApp.cdp, '[data-testid="nav-home"]')
+    await sleep(300)
     if (await waitForSelector(popApp.cdp, '[data-testid="scan-completion-card"]', 2500)) {
       await capture(
         popApp.cdp,
@@ -996,8 +998,7 @@ async function main() {
       await sleep(300)
     }
 
-    // 1. Home (landing page)
-    await click(popApp.cdp, '[data-testid="nav-home"]')
+    // 1. Home (populated view)
     await capture(
       popApp.cdp,
       'home',

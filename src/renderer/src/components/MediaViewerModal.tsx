@@ -1773,6 +1773,7 @@ function MediaViewerItemContent({
                   )}
                 </div>
                 <VideoRecoverySection
+                  className="video-recovery-dark-surface"
                   locationId={item.id}
                   playingDerived={playingDerived}
                   onPlayDerived={(recoveryId) => void handlePlayDerivedVideo(recoveryId)}
