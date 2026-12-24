@@ -2,9 +2,9 @@
 
 Personal Vault checks its configured update feed at startup. **Check for updates** is also available next to the version in the sidebar. If a newer build is available, **Update now** downloads it and restarts Personal Vault after active vault writes and backups finish. **Later** leaves the running version in use. A failed check or download can be retried.
 
-## Automated GitHub Releases on merge to `main`
+## Manual GitHub Releases (`workflow_dispatch`)
 
-Every merge (push) to `main` triggers [`.github/workflows/release-windows.yml`](../.github/workflows/release-windows.yml) on `windows-latest`:
+[`.github/workflows/release-windows.yml`](../.github/workflows/release-windows.yml) runs manually via `workflow_dispatch` on `windows-latest` (so stacked PR merges into `main` never auto-publish unsigned releases):
 
 1. Installs dependencies (`npm ci`), verifies the pinned Microsoft-signed `vc_redist.x64.exe` (`npm run fetch:vcredist`), and runs `npm run build`, `npm run typecheck`, zero-warning `npm run lint -- --max-warnings=0`, and `npm test` (where tests needing optional gitignored local CLIP/OCR weights automatically report skipped when those weights are not present locally, while all offline deterministic tests run on clean CI). To run optional local-model suites locally as well, provision the pinned model caches into `spikes/` before running `npm test`.
 2. Computes the next strictly increasing SemVer tag (`v0.1.1`, `v0.1.2`, ...) via `scripts/compute-release-version.mjs` from existing tags/releases and `package.json`. Manual `workflow_dispatch` also accepts an optional explicit `version` override.
