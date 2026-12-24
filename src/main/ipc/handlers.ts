@@ -253,7 +253,8 @@ import { validateSourceRootNotAppInternal } from '../services/discovery/app-excl
 import {
   copyExternalTestFolder,
   getTestModeSampleFolderInfo,
-  previewExternalTestFolder
+  previewExternalTestFolder,
+  resolveTestModeSampleFolderPath
 } from '../services/test-mode-import'
 
 export interface IpcHandlerOptions {
@@ -447,7 +448,7 @@ export function registerIpcHandlers({
 
   handle(IPC_CHANNELS.APP_GET_INFO, (): AppInfo => {
     const sampleFolderPath = testModeConfig?.enabled
-      ? getTestModeSampleFolderInfo(testModeConfig).sampleDir
+      ? resolveTestModeSampleFolderPath(testModeConfig)
       : null
     const result = validatePayload(AppInfoSchema, {
       name: testModeConfig?.enabled ? testModeConfig.appName : 'Personal Vault',

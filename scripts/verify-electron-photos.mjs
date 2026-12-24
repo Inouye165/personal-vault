@@ -1037,7 +1037,19 @@ async function main() {
         )
       }
 
+      // On narrower/shorter CI displays with the TEST MODE banner visible, scrolling UP to Page 0
+      // may mount only the initial Phase 1 fixture rows (indices 0..5) before photo_000001.jpg.
+      const page0FixtureNames = new Set([
+        'camera_raw.cr2',
+        'iphone_shot.heic',
+        'photo1_copy.jpg',
+        'photo1_landscape.jpg',
+        'photo2_portrait_exif.jpg'
+      ])
       const hasExpected = stats.filenames.some((f) => {
+        if (minExpectedIdx === 1 && page0FixtureNames.has(f)) {
+          return true
+        }
         const m = f.match(/photo_(\d+)\.jpg/)
         if (m) {
           const num = parseInt(m[1], 10)
