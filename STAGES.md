@@ -6,7 +6,7 @@ This tracker covers development through an accepted **personal Windows x64 deskt
 
 ## Current position
 
-Stages 1–7 are complete. Stage 8A–8C verification is recorded below. Ron accepted the personal Windows x64 candidate `b6e608b` on November 24, 2026, closing Stage 8D. Post-8D desktop completion work (PR `#35`, `feat/final-desktop-completion`: bundled FFmpeg/FFprobe 9.1, Migrations 30–31 document visual search, video recovery, video intelligence & shared identity detector wiring, backfill, and search constraint gating) is verified in PR CI awaiting final product-quality audit and approval; see [HANDOFF.md](HANDOFF.md) and [TODO.md](TODO.md). Public release is outside the roadmap.
+Stages 1–7 are complete. Stage 8A–8C verification is recorded below. Ron accepted the personal Windows x64 candidate `b6e608b` on November 24, 2026, closing Stage 8D. Post-8D desktop completion work (PR `#35`, `feat/final-desktop-completion`: bundled FFmpeg/FFprobe 9.1, Migrations 30–32, Operational Acceptance Closeout, Batch A reliability closeout & visual inventory, and Batch B consumer corrections, UX restoration, regression prevention & packaged verification) is verified locally and pushed for CI; **Batch C** (final independent engineering reviews, installer/upgrade/rollback verification, and release-readiness signoff) remains next. See [HANDOFF.md](HANDOFF.md), [TODO.md](TODO.md), and [docs/batch-b-tracking.md](docs/batch-b-tracking.md). Public release is outside the roadmap.
 
 ## All stages
 
