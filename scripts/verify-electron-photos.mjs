@@ -879,9 +879,13 @@ async function main() {
     let lastMainEventLoopMean = 0
 
     async function sampleWorkloadMetrics() {
-      const t0 = performance.now()
-      await evaluate(cdp, `window.api.getAppInfo()`)
-      ipcRoundTripLatencies.push(performance.now() - t0)
+      const ipcMs = await evaluate(
+        cdp,
+        `(async () => { const t0 = performance.now(); await window.api.getAppInfo(); return performance.now() - t0; })()`
+      )
+      if (typeof ipcMs === 'number' && Number.isFinite(ipcMs)) {
+        ipcRoundTripLatencies.push(ipcMs)
+      }
 
       const diag = await evaluate(cdp, `window.api.getPhotosDiagnostics()`)
       if (diag) {
