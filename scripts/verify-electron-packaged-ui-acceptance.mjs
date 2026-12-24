@@ -377,12 +377,15 @@ async function readVideoState(cdp) {
         return {
           src: v.currentSrc || v.src || '',
           readyState: v.readyState,
+          networkState: v.networkState,
           duration: v.duration,
           videoWidth: v.videoWidth,
           videoHeight: v.videoHeight,
           currentTime: v.currentTime,
           paused: v.paused,
-          muted: v.muted
+          muted: v.muted,
+          error: v.error ? { code: v.error.code, message: v.error.message || '' } : null,
+          runtimeFailure: document.querySelector('[data-testid="video-runtime-error"], [data-testid="video-unplayable-card"]')?.textContent?.trim() || null
         };
       })()`,
       returnByValue: true
@@ -398,7 +401,7 @@ async function waitForVideoLoaded(cdp, expectedDifferentFromSrc = null) {
       st &&
       st.src.startsWith('pv-media://video/') &&
       (!expectedDifferentFromSrc || st.src !== expectedDifferentFromSrc) &&
-      st.readyState >= 1 &&
+      st.readyState >= 2 &&
       st.duration > 0 &&
       st.videoWidth > 0
     ) {
@@ -856,28 +859,43 @@ async function main() {
     const initialVid = await waitForVideoLoaded(app.cdp)
     console.log('[ui-accept] C. Opened real MediaViewerModal <video>:', JSON.stringify(initialVid))
 
-    // Mute via UI button, then Play via UI button, verify advancing currentTime
+    // Mute via UI button, then Play via UI button, and poll deterministically for playback progress
     await clickSelector(app.cdp, '[data-testid="video-mute-btn"]')
     await clickSelector(app.cdp, '[data-testid="video-play-pause-btn"]')
-    await sleep(900)
-    const playingState = await readVideoState(app.cdp)
-    if (!playingState || playingState.currentTime <= 0.1) {
+    let playingState = null
+    const playDeadline = Date.now() + 6_000
+    while (Date.now() < playDeadline) {
+      playingState = await readVideoState(app.cdp)
+      if (playingState && !playingState.paused && playingState.currentTime > 0.1) break
+      await sleep(150)
+    }
+    if (!playingState || playingState.paused || playingState.currentTime <= 0.1) {
       throw new Error(
         `Expected advancing currentTime while playing: ${JSON.stringify(playingState)}`
       )
     }
     shots.push(await capturePng(app.cdp, 'ui-viewer-video-playing.png'))
 
-    // Pause via UI button
+    // Pause via UI button and poll deterministically
     await clickSelector(app.cdp, '[data-testid="video-play-pause-btn"]')
-    await sleep(250)
-    const pausedState = await readVideoState(app.cdp)
+    let pausedState = null
+    const pauseDeadline = Date.now() + 3_000
+    while (Date.now() < pauseDeadline) {
+      pausedState = await readVideoState(app.cdp)
+      if (pausedState?.paused) break
+      await sleep(100)
+    }
     if (!pausedState?.paused) throw new Error('Expected video to pause after clicking Pause')
 
-    // Seek via real seek slider
+    // Seek via real seek slider and poll deterministically
     await setInputValue(app.cdp, '[data-testid="video-seek-slider"]', 3.5, false)
-    await sleep(500)
-    const seekedState = await readVideoState(app.cdp)
+    let seekedState = null
+    const seekDeadline = Date.now() + 4_000
+    while (Date.now() < seekDeadline) {
+      seekedState = await readVideoState(app.cdp)
+      if (seekedState && Math.abs(seekedState.currentTime - 3.5) < 0.7) break
+      await sleep(100)
+    }
     console.log('[ui-accept] seeked state:', JSON.stringify(seekedState))
     if (!seekedState || seekedState.currentTime < 2.5) {
       throw new Error(`Seek slider failed: ${JSON.stringify(seekedState)}`)

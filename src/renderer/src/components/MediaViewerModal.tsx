@@ -819,6 +819,9 @@ function MediaViewerItemContent({
       const playPromise = videoEl.play?.()
       if (playPromise && typeof playPromise.catch === 'function') {
         void playPromise.catch((err: unknown) => {
+          if (err instanceof Error && err.name === 'AbortError') {
+            return
+          }
           setRuntimeVideoFailure(
             err instanceof Error ? err.message : 'Unable to start video playback inside the app.'
           )
