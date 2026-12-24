@@ -11,7 +11,7 @@
 
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, readFileSync, statSync } from 'node:fs'
+import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs'
 import { delimiter, join, resolve } from 'node:path'
 
 export interface VideoToolCapabilities {
@@ -51,18 +51,33 @@ export interface FfprobeMediaSummary {
 }
 
 const shaCache = new Map<string, string>()
+const shaInFlight = new Map<string, Promise<string>>()
 
-function sha256FileCached(filePath: string): string {
+function sha256FileCached(filePath: string): Promise<string> {
   const st = statSync(filePath)
   const key = `${resolve(filePath)}:${st.size}:${st.mtimeMs}`
   const cached = shaCache.get(key)
-  if (cached) return cached
-  const hash = createHash('sha256')
-  hash.update(readFileSync(filePath))
-  const digest = hash.digest('hex').toLowerCase()
-  if (shaCache.size > 32) shaCache.clear()
-  shaCache.set(key, digest)
-  return digest
+  if (cached) return Promise.resolve(cached)
+  const inFlight = shaInFlight.get(key)
+  if (inFlight) return inFlight
+
+  const promise = new Promise<string>((resolvePromise, rejectPromise) => {
+    const hash = createHash('sha256')
+    const stream = createReadStream(filePath, { highWaterMark: 256 * 1024 })
+    stream.on('data', (chunk) => hash.update(chunk))
+    stream.on('error', (err) => rejectPromise(err))
+    stream.on('end', () => {
+      const digest = hash.digest('hex').toLowerCase()
+      if (shaCache.size > 32) shaCache.clear()
+      shaCache.set(key, digest)
+      resolvePromise(digest)
+    })
+  }).finally(() => {
+    shaInFlight.delete(key)
+  })
+
+  shaInFlight.set(key, promise)
+  return promise
 }
 
 function findInPath(binaryName: string): string | null {
@@ -134,7 +149,11 @@ function probeVersion(binPath: string, timeoutMs = 5_000): Promise<string | null
   })
 }
 
-function verifyManifestSha256(dir: string, exeName: string, filePath: string): boolean {
+async function verifyManifestSha256(
+  dir: string,
+  exeName: string,
+  filePath: string
+): Promise<boolean> {
   const manifestPath = join(dir, 'ffmpeg-manifest.json')
   if (!existsSync(manifestPath)) return false
   try {
@@ -143,7 +162,7 @@ function verifyManifestSha256(dir: string, exeName: string, filePath: string): b
     }
     const expected = manifest.binaries?.[exeName]?.sha256?.toLowerCase()
     if (!expected) return false
-    return sha256FileCached(filePath) === expected
+    return (await sha256FileCached(filePath)) === expected
   } catch {
     return false
   }
@@ -244,7 +263,7 @@ export async function resolveLocalFfmpeg(options?: {
 
     if (isReadableFile(candidate.ffmpegPath)) {
       if (candidate.requireManifestIfPresent && candidate.dir) {
-        ffmpegShaOk = verifyManifestSha256(candidate.dir, ffmpegName, candidate.ffmpegPath)
+        ffmpegShaOk = await verifyManifestSha256(candidate.dir, ffmpegName, candidate.ffmpegPath)
       }
       if (ffmpegShaOk !== false) {
         const ver = await probeVersion(candidate.ffmpegPath)
@@ -261,7 +280,7 @@ export async function resolveLocalFfmpeg(options?: {
 
     if (isReadableFile(candidate.ffprobePath)) {
       if (candidate.requireManifestIfPresent && candidate.dir) {
-        ffprobeShaOk = verifyManifestSha256(candidate.dir, ffprobeName, candidate.ffprobePath)
+        ffprobeShaOk = await verifyManifestSha256(candidate.dir, ffprobeName, candidate.ffprobePath)
       }
       if (ffprobeShaOk !== false) {
         const ver = await probeVersion(candidate.ffprobePath)

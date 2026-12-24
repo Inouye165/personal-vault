@@ -73,6 +73,7 @@ import {
   VideoRecoveryService,
   VideoVisualIndexService
 } from './services/video'
+import { OnnxMediaWorkerClient } from './services/onnx'
 import { DocumentVisualSearchCoordinator } from './services/documents/visual-search-coordinator'
 import {
   PEOPLE_APPROVED_DOWNLOAD_HOSTS,
@@ -195,6 +196,7 @@ let exportCoordinator: ExportCoordinator | null = null
 let backupCoordinator: BackupCoordinator | null = null
 let updateCoordinator: UpdateCoordinator | null = null
 let videoPlaybackCoordinator: VideoPlaybackCoordinator | null = null
+let onnxMediaWorkerClient: OnnxMediaWorkerClient | null = null
 let videoRecoveryService: VideoRecoveryService | null = null
 let videoVisualIndexService: VideoVisualIndexService | null = null
 let videoFrameIdentityDetector: VideoFrameIdentityDetector | null = null
@@ -386,6 +388,10 @@ if (testModeFatalError) {
         }
         if (docVisualSearchCoordinator) {
           await docVisualSearchCoordinator.dispose()
+        }
+        if (onnxMediaWorkerClient) {
+          await onnxMediaWorkerClient.shutdown()
+          onnxMediaWorkerClient = null
         }
         await releaseTextSession().catch(() => undefined)
         if (videoPlaybackCoordinator) {
@@ -1014,6 +1020,8 @@ if (testModeFatalError) {
         location
       })
 
+      onnxMediaWorkerClient = new OnnxMediaWorkerClient({ log: logStartup })
+
       videoRecoveryService = new VideoRecoveryService({
         catalog,
         userDataDir,
@@ -1023,6 +1031,7 @@ if (testModeFatalError) {
 
       videoFrameIdentityDetector = new VideoFrameIdentityDetector({
         modelManager: peopleModelManager,
+        onnxClient: onnxMediaWorkerClient,
         log: logStartup
       })
 
@@ -1032,6 +1041,7 @@ if (testModeFatalError) {
         resourcesPath: process.resourcesPath,
         isPackaged: app.isPackaged,
         getModelInstallDir: () => semanticModelManager?.getActiveModelInstallDir() ?? null,
+        onnxClient: onnxMediaWorkerClient,
         detectFrameIdentities: (bytes, timestampMs) =>
           videoFrameIdentityDetector
             ? videoFrameIdentityDetector.detect(bytes, timestampMs)
@@ -1059,23 +1069,28 @@ if (testModeFatalError) {
         idleIntervalMs: 2_000,
         log: logStartup
       })
-      autoVideoIndexScheduler.schedule(8_000)
+      if (process.env.PV_DISABLE_AUTO_VIDEO_INDEX !== '1') {
+        autoVideoIndexScheduler.schedule(8_000)
+      }
 
       disposeSemanticVideoAuto = semanticModelManager.onStatusChange((status) => {
-        if (status.state === 'ready') {
+        if (status.state === 'ready' && process.env.PV_DISABLE_AUTO_VIDEO_INDEX !== '1') {
           autoVideoIndexScheduler?.schedule(2_000)
         }
       })
       disposePeopleVideoAuto = peopleModelManager.onStatus((status) => {
         if (status.state === 'ready') {
           videoVisualIndexService?.resetIdentityBackfillTracking()
-          autoVideoIndexScheduler?.schedule(2_000)
+          if (process.env.PV_DISABLE_AUTO_VIDEO_INDEX !== '1') {
+            autoVideoIndexScheduler?.schedule(2_000)
+          }
         }
       })
 
       docVisualSearchCoordinator = new DocumentVisualSearchCoordinator({
         catalog,
-        getModelInstallDir: () => semanticModelManager?.getActiveModelInstallDir() ?? null
+        getModelInstallDir: () => semanticModelManager?.getActiveModelInstallDir() ?? null,
+        onnxClient: onnxMediaWorkerClient
       })
 
       registerVideoDocVisualHandlers({

@@ -67,7 +67,8 @@ export default defineConfig({
           ),
           document_classify_worker: resolve('src/main/services/documents/classification/worker.ts'),
           backup_snapshot_worker: resolve('src/main/services/backup/snapshot-worker.ts'),
-          people_recognition_worker: resolve('src/main/services/people/recognition-worker.ts')
+          people_recognition_worker: resolve('src/main/services/people/recognition-worker.ts'),
+          onnx_media_worker: resolve('src/main/services/onnx/media-inference-worker.ts')
         }
       }
     }

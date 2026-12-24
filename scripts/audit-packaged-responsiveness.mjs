@@ -633,7 +633,7 @@ async function launchApp(profileDir, mediaDir) {
   cleanEnv.PV_DISABLE_AUTO_SEMANTIC_INDEX = '1'
   cleanEnv.PV_DISABLE_AUTO_PEOPLE_INDEX = '1'
   cleanEnv.PV_DISABLE_AUTO_DOCUMENT_PROCESSING = '1'
-  cleanEnv.PV_DISABLE_AUTO_VIDEO_INDEX = '1'
+  // Intentionally do NOT set PV_DISABLE_AUTO_VIDEO_INDEX: verify real background ONNX worker behavior.
 
   const child = spawn(
     exe,

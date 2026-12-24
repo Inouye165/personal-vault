@@ -25,6 +25,7 @@ import {
   SEMANTIC_EMBEDDING_DIMENSIONS,
   SEMANTIC_MODEL_ID
 } from '../semantic/manifest'
+import type { OnnxMediaWorkerClient } from '../onnx/media-inference-client'
 import { embedQueryText } from '../semantic/text-embedder'
 import {
   normalizeEmbeddingVector,
@@ -48,6 +49,7 @@ export interface VideoVisualIndexServiceOptions {
   readonly resourcesPath?: string | null
   readonly isPackaged?: boolean
   readonly getModelInstallDir: () => string | null
+  readonly onnxClient?: OnnxMediaWorkerClient
   readonly embedImage?: (imageBytes: Buffer) => Promise<Float32Array | null>
   readonly embedText?: (query: string) => Promise<Float32Array | null>
   readonly detectFrameIdentities?: (
@@ -166,6 +168,7 @@ export class VideoVisualIndexService {
   private readonly resourcesPath: string | null
   private readonly isPackaged: boolean
   private readonly getModelInstallDir: () => string | null
+  private readonly onnxClient?: OnnxMediaWorkerClient
   private readonly customEmbedImage?: (bytes: Buffer) => Promise<Float32Array | null>
   private readonly customEmbedText?: (query: string) => Promise<Float32Array | null>
   private readonly detectFrameIdentities?: (
@@ -195,6 +198,7 @@ export class VideoVisualIndexService {
     this.resourcesPath = options.resourcesPath ?? null
     this.isPackaged = options.isPackaged ?? false
     this.getModelInstallDir = options.getModelInstallDir
+    this.onnxClient = options.onnxClient
     this.customEmbedImage = options.embedImage
     this.customEmbedText = options.embedText
     this.detectFrameIdentities = options.detectFrameIdentities
@@ -465,6 +469,13 @@ export class VideoVisualIndexService {
 
   private async embedImageBytes(bytes: Buffer): Promise<Float32Array | null> {
     if (this.customEmbedImage) return this.customEmbedImage(bytes)
+    if (this.onnxClient) {
+      const modelDir = this.getModelInstallDir()
+      if (!modelDir || !existsSync(join(modelDir, 'onnx', 'vision_model_quantized.onnx'))) {
+        return null
+      }
+      return this.onnxClient.embedClipImage(modelDir, bytes, SEMANTIC_EMBEDDING_DIMENSIONS)
+    }
     const session = await this.getVisionSession()
     if (!session || !this.ortModule) return null
     const { data, info } = await sharp(bytes, { failOn: 'none' })
@@ -510,6 +521,9 @@ export class VideoVisualIndexService {
     if (this.customEmbedText) return this.customEmbedText(text)
     const modelDir = this.getModelInstallDir()
     if (!modelDir) return null
+    if (this.onnxClient) {
+      return this.onnxClient.embedClipText(modelDir, text)
+    }
     const res = await embedQueryText({ modelDir, queryText: text })
     return res.status === 'ready' ? res.vector : null
   }

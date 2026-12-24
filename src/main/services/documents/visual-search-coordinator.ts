@@ -34,6 +34,7 @@ import {
   SEMANTIC_PREPROCESSING_VERSION,
   computeManifestSha256
 } from '../semantic/manifest'
+import type { OnnxMediaWorkerClient } from '../onnx/media-inference-client'
 import { embedQueryText } from '../semantic/text-embedder'
 import { normalizeEmbeddingVector } from '../semantic/vector'
 import {
@@ -44,6 +45,7 @@ import {
 export interface DocumentVisualSearchCoordinatorOptions {
   readonly catalog: CatalogDatabase
   readonly getModelInstallDir: () => string | null
+  readonly onnxClient?: OnnxMediaWorkerClient
   readonly extractionLimits?: Partial<DocumentVisualExtractionLimits>
   readonly modelMeta?: DocumentVisualModelMeta
   readonly embedImage?: (imageBytes: Buffer) => Promise<Float32Array | null>
@@ -63,6 +65,7 @@ export interface DocumentVisualIndexSummary {
 export class DocumentVisualSearchCoordinator {
   private readonly catalog: CatalogDatabase
   private readonly getModelInstallDir: () => string | null
+  private readonly onnxClient?: OnnxMediaWorkerClient
   private readonly extractionLimits: Partial<DocumentVisualExtractionLimits>
   private readonly modelMeta: DocumentVisualModelMeta
   private readonly customEmbedImage?: (imageBytes: Buffer) => Promise<Float32Array | null>
@@ -75,6 +78,7 @@ export class DocumentVisualSearchCoordinator {
   public constructor(options: DocumentVisualSearchCoordinatorOptions) {
     this.catalog = options.catalog
     this.getModelInstallDir = options.getModelInstallDir
+    this.onnxClient = options.onnxClient
     this.extractionLimits = options.extractionLimits ?? {}
     this.modelMeta = options.modelMeta ?? {
       modelId: SEMANTIC_MODEL_ID,
@@ -127,6 +131,14 @@ export class DocumentVisualSearchCoordinator {
   private async embedImageBytes(imageBytes: Buffer): Promise<Float32Array | null> {
     if (this.customEmbedImage) {
       return this.customEmbedImage(imageBytes)
+    }
+    if (this.onnxClient) {
+      const modelDir = this.getModelInstallDir()
+      if (!modelDir || !existsSync(join(modelDir, 'onnx', 'vision_model_quantized.onnx'))) {
+        return null
+      }
+      const targetDims = this.modelMeta.dimensions ?? SEMANTIC_EMBEDDING_DIMENSIONS
+      return this.onnxClient.embedClipImage(modelDir, imageBytes, targetDims)
     }
     const session = await this.getVisionSession()
     if (!session || !this.ortModule) return null
@@ -181,6 +193,9 @@ export class DocumentVisualSearchCoordinator {
     }
     const modelDir = this.getModelInstallDir()
     if (!modelDir) return null
+    if (this.onnxClient) {
+      return this.onnxClient.embedClipText(modelDir, query)
+    }
     const res = await embedQueryText({ modelDir, queryText: query })
     if (res.status !== 'ready') return null
     return res.vector

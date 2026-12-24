@@ -19,6 +19,7 @@ import sharp from 'sharp'
 import { HumanFaceAdapter } from '../people/human-adapter'
 import type { PeopleModelProvider } from '../people/coordinator'
 import { PetRecognitionAdapter } from '../people/pet-adapter'
+import type { OnnxMediaWorkerClient } from '../onnx/media-inference-client'
 import type { VideoFrameIdentityDetection } from './video-identity-service'
 
 export type VideoFrameModalityOutcome =
@@ -39,11 +40,13 @@ export interface VideoFrameIdentityDetectResult {
 
 export interface VideoFrameIdentityDetectorOptions {
   readonly modelManager: PeopleModelProvider
+  readonly onnxClient?: OnnxMediaWorkerClient
   readonly log?: (message: string) => void
 }
 
 export class VideoFrameIdentityDetector {
   private readonly modelManager: PeopleModelProvider
+  private readonly onnxClient?: OnnxMediaWorkerClient
   private readonly log?: (message: string) => void
   private humanAdapter: HumanFaceAdapter | null = null
   private petAdapter: PetRecognitionAdapter | null = null
@@ -51,6 +54,7 @@ export class VideoFrameIdentityDetector {
 
   public constructor(options: VideoFrameIdentityDetectorOptions) {
     this.modelManager = options.modelManager
+    this.onnxClient = options.onnxClient
     this.log = options.log
   }
 
@@ -123,6 +127,40 @@ export class VideoFrameIdentityDetector {
     }
 
     const pref = this.modelManager.getExecutionProviderPreference()
+    if (this.onnxClient) {
+      try {
+        return await this.onnxClient.detectVideoFrameIdentities({
+          imageBytes,
+          timestampMs,
+          executionProviderPreference: pref,
+          yunetPath: paths.yunetPath ?? null,
+          sfacePath: paths.sfacePath ?? null,
+          rtdetrPath: paths.rtdetrPath ?? null,
+          dinov2Path: paths.dinov2Path ?? null,
+          runHuman: wantHuman,
+          runPet: wantPet
+        })
+      } catch (err) {
+        if (this.disposed) {
+          return {
+            detections: [],
+            humanOutcome: shouldRunHuman ? 'skipped' : humanOutcome,
+            petOutcome: shouldRunPet ? 'skipped' : petOutcome,
+            humanError: null,
+            petError: null
+          }
+        }
+        const msg = err instanceof Error ? err.message : String(err)
+        this.log?.(`[VideoFrameIdentityDetector] worker detection failed: ${msg}`)
+        return {
+          detections: [],
+          humanOutcome: shouldRunHuman ? 'model_failed' : humanOutcome,
+          petOutcome: shouldRunPet ? 'model_failed' : petOutcome,
+          humanError: shouldRunHuman ? msg : null,
+          petError: shouldRunPet ? msg : null
+        }
+      }
+    }
     let rgb: Buffer
     let info: { width: number; height: number; channels: number }
     try {
