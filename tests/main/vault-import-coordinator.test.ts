@@ -371,6 +371,201 @@ describe('VaultImportCoordinator', () => {
     expect(existsSync(join(vaultDir, 'files', prefix2, sha2))).toBe(false)
   })
 
+  it('resumeImport immediately reflects running status, skips completed items, and prevents duplicates', async () => {
+    const identity = initializeVault({ vaultPath: vaultDir, vaultName: 'My Vault' })
+    db.registerVault({
+      vaultId: identity.vaultId,
+      vaultPath: vaultDir,
+      name: 'My Vault',
+      createdAtMs: identity.createdAtMs
+    })
+    db.registerSource(sourceDir)
+
+    const file1 = join(sourceDir, 'one.jpg')
+    const file2 = join(sourceDir, 'two.jpg')
+    const c1 = Buffer.from('content-one-111')
+    const c2 = Buffer.from('content-two-222')
+    writeFileSync(file1, c1)
+    writeFileSync(file2, c2)
+    const s1 = statSync(file1)
+    const s2 = statSync(file2)
+    const h1 = createHash('sha256').update(c1).digest('hex')
+    const h2 = createHash('sha256').update(c2).digest('hex')
+
+    db.persistDiscoveryBatch(sourceDir, [
+      {
+        originalPath: file1,
+        fileName: 'one.jpg',
+        extension: '.jpg',
+        category: 'photo',
+        byteSize: c1.length,
+        birthtimeMs: s1.birthtimeMs,
+        mtimeMs: s1.mtimeMs,
+        discoveredAtMs: 1730000000000
+      },
+      {
+        originalPath: file2,
+        fileName: 'two.jpg',
+        extension: '.jpg',
+        category: 'photo',
+        byteSize: c2.length,
+        birthtimeMs: s2.birthtimeMs,
+        mtimeMs: s2.mtimeMs,
+        discoveredAtMs: 1730000000000
+      }
+    ])
+    db.recordHashObservationsBatch([
+      {
+        originalPath: file1,
+        sha256: h1,
+        observedByteSize: c1.length,
+        observedMtimeMs: s1.mtimeMs,
+        hashedAtMs: 1730000100000
+      },
+      {
+        originalPath: file2,
+        sha256: h2,
+        observedByteSize: c2.length,
+        observedMtimeMs: s2.mtimeMs,
+        hashedAtMs: 1730000100000
+      }
+    ])
+
+    const copiedPaths: string[] = []
+    let releaseSecondCopy!: () => void
+    const secondCopyStarted = new Promise<void>((resolve) => {
+      releaseSecondCopy = resolve
+    })
+    let allowSecondFinish!: () => void
+    const secondFinishGate = new Promise<void>((resolve) => {
+      allowSecondFinish = resolve
+    })
+
+    const gatedCoordinator = new VaultImportCoordinator({
+      catalog: db,
+      copyAndVerifyFn: async (params) => {
+        copiedPaths.push(params.source.fileName)
+        if (params.source.fileName === 'two.jpg') {
+          releaseSecondCopy()
+          await secondFinishGate
+        }
+        return await import('../../src/main/services/vault/copier').then((m) =>
+          m.copyAndVerifyFileToVault(params)
+        )
+      }
+    })
+
+    const cands = db.getImportCandidates({ vaultId: identity.vaultId, limit: 10 }).items
+    const job = db.createVaultImportJob({
+      jobId: 'resume-live-job',
+      vaultId: identity.vaultId,
+      totalFiles: 2,
+      totalBytes: c1.length + c2.length,
+      items: cands.map((c) => ({
+        fileLocationId: c.fileLocationId,
+        discoveryObservationId: c.discoveryObservationId,
+        hashObservationId: c.hashObservationId,
+        sha256: c.sha256,
+        byteSize: c.byteSize
+      }))
+    })
+    // Simulate file1 already copied & verified before pause
+    const firstCopy = await import('../../src/main/services/vault/copier').then((m) =>
+      m.copyAndVerifyFileToVault({
+        vaultPath: vaultDir,
+        vaultId: identity.vaultId,
+        importJobId: job.id,
+        source: {
+          fileLocationId: cands[0]!.fileLocationId,
+          discoveryObservationId: cands[0]!.discoveryObservationId,
+          originalPath: cands[0]!.originalPath,
+          fileName: cands[0]!.fileName,
+          extension: cands[0]!.extension,
+          category: cands[0]!.category,
+          recordedFacts: {
+            byteSize: cands[0]!.byteSize,
+            filesystemBirthtimeMs: cands[0]!.filesystemBirthtimeMs,
+            filesystemMtimeMs: cands[0]!.filesystemMtimeMs,
+            firstDiscoveredAtMs: Date.now(),
+            lastSeenAtMs: Date.now(),
+            hashObservationId: cands[0]!.hashObservationId,
+            hashVerifiedAtMs: Date.now()
+          },
+          inferredMetadata: { inferredCaptureTimeMs: null },
+          reviewDecisions: { isPreferred: false, duplicateReviewStatus: null },
+          expectedSha256: cands[0]!.sha256,
+          expectedByteSize: cands[0]!.byteSize
+        }
+      })
+    )
+    expect(firstCopy.status).toBe('success')
+    if (firstCopy.status !== 'success') return
+    const vc = db.recordVaultCopy({
+      vaultId: identity.vaultId,
+      sha256: firstCopy.sha256,
+      byteSize: firstCopy.byteSize,
+      relativePath: firstCopy.relativePath,
+      manifestRelativePath: firstCopy.manifestRelativePath,
+      verifiedAtMs: Date.now()
+    })
+    db.updateVaultImportItem({
+      jobId: job.id,
+      fileLocationId: cands[0]!.fileLocationId,
+      status: 'completed',
+      vaultCopyId: vc.id,
+      completedAtMs: Date.now()
+    })
+    db.updateVaultImportProgress({
+      jobId: job.id,
+      copiedFiles: 1,
+      copiedBytes: cands[0]!.byteSize,
+      verifiedFiles: 1,
+      failedFiles: 1 // stale failed count from prior attempt must be reset on resume
+    })
+    db.updateVaultImportStatus(job.id, 'paused')
+
+    const progressEvents: Array<{ status: string; copiedFiles: number; failedFiles: number }> = []
+    gatedCoordinator.onProgress((p) => {
+      progressEvents.push({
+        status: p.status,
+        copiedFiles: p.copiedFiles,
+        failedFiles: p.failedFiles
+      })
+    })
+
+    // Must be allowed to resume a paused job!
+    const resumed = await gatedCoordinator.resumeImport(job.id)
+    expect(resumed.status).toBe('running')
+    expect(resumed.copiedFiles).toBe(1)
+    expect(resumed.failedFiles).toBe(0)
+
+    // Active job getter must immediately return live 'running' status (never stale 'paused')
+    const activeNow = gatedCoordinator.getActiveImportJob()
+    expect(activeNow?.status).toBe('running')
+    expect(activeNow?.copiedFiles).toBe(1)
+    expect(activeNow?.failedFiles).toBe(0)
+
+    // Immediate progress event must reflect 'running' with baseline counts
+    expect(progressEvents[0]).toEqual({ status: 'running', copiedFiles: 1, failedFiles: 0 })
+
+    // Duplicate simultaneous startImport and resumeImport must be rejected
+    await expect(
+      gatedCoordinator.startImport({ vaultId: identity.vaultId, selection: 'all_unimported' })
+    ).rejects.toThrow()
+    await expect(gatedCoordinator.resumeImport(job.id)).rejects.toThrow()
+
+    await secondCopyStarted
+    // File 1 must NOT be copied again
+    expect(copiedPaths).toEqual(['two.jpg'])
+
+    allowSecondFinish()
+    const finished = await gatedCoordinator.waitForCompletion()
+    expect(finished.status).toBe('completed')
+    expect(finished.copiedFiles).toBe(2)
+    expect(finished.verifiedFiles).toBe(2)
+    expect(finished.failedFiles).toBe(0)
+  })
+
   it('marks job status as failed when all items fail', async () => {
     const identity = initializeVault({ vaultPath: vaultDir, vaultName: 'My Vault' })
     db.registerVault({

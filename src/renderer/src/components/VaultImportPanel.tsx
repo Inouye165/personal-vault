@@ -151,6 +151,21 @@ export function VaultImportPanel({
     if (typeof window.api?.onImportProgress !== 'function') return
     const unsubscribe = window.api.onImportProgress((evt) => {
       setProgress(evt)
+      setActiveJob((prev) =>
+        prev && prev.id === evt.jobId
+          ? {
+              ...prev,
+              status: evt.status,
+              totalFiles: evt.totalFiles,
+              totalBytes: evt.totalBytes,
+              copiedFiles: evt.copiedFiles,
+              copiedBytes: evt.copiedBytes,
+              verifiedFiles: evt.verifiedFiles,
+              failedFiles: evt.failedFiles,
+              errorMessage: evt.errorMessage ?? prev.errorMessage
+            }
+          : prev
+      )
       if (
         evt.status === 'completed' ||
         evt.status === 'cancelled' ||
@@ -288,9 +303,25 @@ export function VaultImportPanel({
   }
 
   const handleResumeImport = async () => {
+    setActionError(null)
     try {
       const res = await window.api.resumeImport(activeJob?.id)
-      if (res.job) setActiveJob(res.job)
+      if (res.job) {
+        setActiveJob(res.job)
+        setProgress({
+          jobId: res.job.id,
+          vaultId: res.job.vaultId,
+          status: res.job.status,
+          phase: res.job.status === 'running' ? 'copying' : 'idle',
+          totalFiles: res.job.totalFiles,
+          totalBytes: res.job.totalBytes,
+          copiedFiles: res.job.copiedFiles,
+          copiedBytes: res.job.copiedBytes,
+          verifiedFiles: res.job.verifiedFiles,
+          failedFiles: res.job.failedFiles,
+          errorMessage: res.job.errorMessage ?? undefined
+        })
+      }
     } catch (err) {
       setActionError((err as Error).message)
     }

@@ -521,6 +521,15 @@ async function main() {
     await runScanAndWait(cdp, [photosDir])
     await openPhotosAndSemanticPanel(cdp)
 
+    // Expand Advanced technical details where model provisioning diagnostics live
+    await evaluate(
+      cdp,
+      `(() => {
+        const adv = document.querySelector('[data-testid="semantic-advanced-details"]');
+        if (adv && !adv.open) adv.open = true;
+      })()`
+    )
+
     // Verify initial state is missing, ~149 MiB is displayed, and no auto-download occurred
     const initialDomCheck = await evaluate(
       cdp,
@@ -543,6 +552,7 @@ async function main() {
       )
     }
     if (
+      !initialDomCheck.noteText.includes('offline semantic similarity search') &&
       !initialDomCheck.noteText.includes('offline semantic search') ||
       !initialDomCheck.noteText.includes('not factual labels')
     ) {
@@ -854,13 +864,20 @@ async function main() {
     // Re-open SemanticIndexPanel in Settings -> Advanced after scrolling Photos grid
     await openPhotosAndSemanticPanel(cdp)
     // Verify DOM partial-coverage banner is honest (does not claim every photo was indexed)
+    const statusPillText = await evaluate(
+      cdp,
+      `document.querySelector('[data-testid="semantic-consumer-status-pill"]')?.textContent ?? ''`
+    )
     const summaryText = await evaluate(
       cdp,
-      `document.querySelector('[data-testid="semantic-index-summary"]')?.textContent ?? ''`
+      `document.querySelector('[data-testid="semantic-exceptions-box"]')?.textContent ?? ''`
     )
-    if (!summaryText.includes('Completed with partial coverage')) {
+    if (
+      !statusPillText.includes('Finished with exceptions') ||
+      !summaryText.includes("couldn't be prepared for visual search")
+    ) {
       throw new Error(
-        `Expected honest partial coverage notice when unsupported/failed items exist, got: ${summaryText}`
+        `Expected honest partial coverage notice when unsupported/failed items exist, got pill="${statusPillText}" box="${summaryText}"`
       )
     }
 

@@ -1,6 +1,6 @@
 {
   "name": "personal-vault",
-  "version": "0.1.0",
+  "version": "0.1.3",
   "description": "Personal Vault - Photo and Document Catalog & Vault Desktop Application",
   "private": true,
   "main": "./out/main/index.js",

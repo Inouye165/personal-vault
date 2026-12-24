@@ -21,11 +21,20 @@ import type {
   BirthdaySpec,
   IdentityFilter,
   IdentityKind,
-  IdentitySummaryDto
+  IdentitySummaryDto,
+  PeopleAttentionItemDto
 } from '../../../shared/validation/people-ipc-schemas'
 import { usePeoplePets } from '../hooks/usePeoplePets'
+import { PortalMenuPopover } from './PortalMenuPopover'
+import {
+  consumerPhaseClass,
+  consumerPhaseLabel,
+  describeProcessingFileError,
+  type ConsumerJobPhase
+} from '../utils/processing-errors'
 import { DuplicateNameDialog } from './people/DuplicateNameDialog'
 import { GuidedNamingModal } from './people/GuidedNamingModal'
+import { IdentityCorrectionModal } from './people/IdentityCorrectionModal'
 import { IdentityDetailView } from './people/IdentityDetailView'
 import { PeopleCard } from './people/PeopleCard'
 import {
@@ -109,6 +118,7 @@ export function PeoplePetsPanel({
     assignObservation,
     bulkConfirmObservations,
     mergeIdentities,
+    reclassifyIdentity,
     splitObservations,
     deleteIdentity,
     setPhotoUserDate,
@@ -130,7 +140,14 @@ export function PeoplePetsPanel({
   const [showManageMenu, setShowManageMenu] = useState(false)
   const manageMenuRef = useRef<HTMLDivElement | null>(null)
   const manageBtnRef = useRef<HTMLButtonElement | null>(null)
-  const manageMenuPanelRef = useRef<HTMLDivElement | null>(null)
+  const [showAttentionList, setShowAttentionList] = useState(false)
+  const [attentionItems, setAttentionItems] = useState<readonly PeopleAttentionItemDto[]>([])
+  const [attentionTotalCount, setAttentionTotalCount] = useState(0)
+  const [attentionLoading, setAttentionLoading] = useState(false)
+  const [mergeReviewState, setMergeReviewState] = useState<{
+    source: IdentitySummaryDto
+    targetId: string
+  } | null>(null)
 
   // Guided naming session state
   const [guidedQueue, setGuidedQueue] = useState<readonly IdentitySummaryDto[] | null>(null)
@@ -160,28 +177,26 @@ export function PeoplePetsPanel({
     }
   }, [requestedIdentityId, requestedIdentitySeq, selectIdentity])
 
-  useEffect(() => {
-    if (!showManageMenu) return
-    const firstItem = manageMenuPanelRef.current?.querySelector('button')
-    firstItem?.focus()
-    const handleOutside = (e: MouseEvent): void => {
-      if (manageMenuRef.current && !manageMenuRef.current.contains(e.target as Node)) {
-        setShowManageMenu(false)
-      }
+  const closeManageMenu = useCallback((restoreFocus = false) => {
+    setShowManageMenu(false)
+    if (restoreFocus) {
+      manageBtnRef.current?.focus()
     }
-    const handleKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') {
-        setShowManageMenu(false)
-        manageBtnRef.current?.focus()
-      }
+  }, [])
+
+  const loadAttentionItems = useCallback(async () => {
+    if (typeof window.api?.getPeopleAttentionItems !== 'function') return
+    setAttentionLoading(true)
+    try {
+      const res = await window.api.getPeopleAttentionItems({ limit: 100, offset: 0 })
+      setAttentionItems(res.items)
+      setAttentionTotalCount(res.totalCount)
+    } catch {
+      // Keep UI calm if unavailable
+    } finally {
+      setAttentionLoading(false)
     }
-    document.addEventListener('mousedown', handleOutside)
-    document.addEventListener('keydown', handleKey)
-    return () => {
-      document.removeEventListener('mousedown', handleOutside)
-      document.removeEventListener('keydown', handleKey)
-    }
-  }, [showManageMenu])
+  }, [])
 
   const handleGetStarted = async (): Promise<void> => {
     setEnteredWorkspace(true)
@@ -361,12 +376,10 @@ export function PeoplePetsPanel({
   const handleConfirmMergeSelected = async (): Promise<void> => {
     if (mergeSelectedIds.length < 2) return
     const targetId = mergeSelectedIds[0]
-    if (!targetId) return
-    for (const sourceId of mergeSelectedIds.slice(1)) {
-      await mergeIdentities({ sourceIdentityId: sourceId, targetIdentityId: targetId })
-    }
-    setMergeSelectedIds([])
-    setMergeMode(false)
+    const sourceId = mergeSelectedIds[1]
+    const source = identities.find((i) => i.id === sourceId)
+    if (!targetId || !source) return
+    setMergeReviewState({ source, targetId })
   }
 
   const isIntroMode =
@@ -576,22 +589,99 @@ export function PeoplePetsPanel({
           </div>
         )}
 
-        {isCompleted && prog && (prog.unsupportedPhotos > 0 || prog.failedPhotos > 0) && (
-          <div className="people-banner-row">
-            <div>
-              <strong>Finished checking photos</strong>
-              <p className="sub-text">
-                Analyzed {prog.analyzedPhotos.toLocaleString()} photos.
-                {prog.unsupportedPhotos > 0
-                  ? ` ${prog.unsupportedPhotos} file(s) used a format that cannot be analyzed automatically (you can still tag them by hand).`
-                  : ''}
-                {prog.failedPhotos > 0
-                  ? ` ${prog.failedPhotos} file(s) could not be opened or appear damaged.`
-                  : ''}
-              </p>
-            </div>
-          </div>
-        )}
+        {isCompleted &&
+          prog &&
+          (prog.unsupportedPhotos > 0 || prog.failedPhotos > 0) &&
+          (() => {
+            const phase: ConsumerJobPhase = 'completed_with_exceptions'
+            const totalChecked = prog.coverageTotalEligible || prog.totalPhotos
+            const readyCount = Math.max(0, prog.coverageAnalyzed)
+            const attentionTotal = prog.unsupportedPhotos + prog.failedPhotos
+            return (
+              <div className="people-banner-col" data-testid="people-exceptions-summary">
+                <div className="people-banner-row">
+                  <div>
+                    <div className="pv-status-title-row">
+                      <strong>People &amp; Pets</strong>
+                      <span className={consumerPhaseClass(phase)}>{consumerPhaseLabel(phase)}</span>
+                    </div>
+                    <p className="sub-text">
+                      {readyCount.toLocaleString()} of {totalChecked.toLocaleString()} photos have
+                      been checked for people and pets.
+                    </p>
+                    <p className="sub-text">
+                      {attentionTotal.toLocaleString()} {attentionTotal === 1 ? 'file' : 'files'}{' '}
+                      couldn&apos;t be checked
+                      {prog.failedPhotos > 0
+                        ? ` (${prog.failedPhotos.toLocaleString()} unreadable or damaged`
+                        : ' ('}
+                      {prog.failedPhotos > 0 && prog.unsupportedPhotos > 0 ? ', ' : ''}
+                      {prog.unsupportedPhotos > 0
+                        ? `${prog.unsupportedPhotos.toLocaleString()} unsupported or too small`
+                        : ''}
+                      ). You can still tag photos by hand and keep browsing. Retrying is optional.
+                    </p>
+                  </div>
+                  <div className="people-banner-actions">
+                    {prog.failedPhotos > 0 && (
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        data-testid="people-retry-failed-btn"
+                        onClick={() => void startRecognition('incremental')}
+                      >
+                        Retry failed photos
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      data-testid="people-view-affected-btn"
+                      aria-expanded={showAttentionList}
+                      onClick={() => {
+                        const next = !showAttentionList
+                        setShowAttentionList(next)
+                        if (next) void loadAttentionItems()
+                      }}
+                    >
+                      {showAttentionList ? 'Hide affected photos' : 'View affected photos'}
+                    </button>
+                  </div>
+                </div>
+                {showAttentionList && (
+                  <div className="attention-files-body" data-testid="people-attention-list">
+                    {attentionLoading ? (
+                      <p className="sub-text">Loading affected photos…</p>
+                    ) : attentionItems.length > 0 ? (
+                      <ul className="attention-files-ul">
+                        {attentionItems.map((item) => (
+                          <li key={item.fileLocationId} className="attention-file-row">
+                            <div>
+                              <strong title={item.originalPath}>{item.fileName}</strong>{' '}
+                              <span className="attention-file-status">
+                                ({item.status === 'unsupported' ? 'Unsupported' : 'Could not open'})
+                              </span>
+                            </div>
+                            <div className="metadata-warning-inline">
+                              {describeProcessingFileError(item.errorCode, item.errorMessage)}
+                            </div>
+                          </li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <p className="sub-text">No affected photos remain to inspect.</p>
+                    )}
+                    {attentionTotalCount > attentionItems.length && (
+                      <p className="sub-text">
+                        Showing {attentionItems.length} of {attentionTotalCount.toLocaleString()}{' '}
+                        files.
+                      </p>
+                    )}
+                  </div>
+                )}
+              </div>
+            )
+          })()}
       </div>
     )
   }
@@ -768,6 +858,8 @@ export function PeoplePetsPanel({
           onAssignObservation={assignObservation}
           onBulkConfirmObservations={bulkConfirmObservations}
           onMergeIdentities={mergeIdentities}
+          onReclassifyIdentity={reclassifyIdentity}
+          onOpenIdentity={(id) => void selectIdentity(id)}
           onSplitObservations={splitObservations}
           onDeleteIdentity={deleteIdentity}
           onSetPhotoUserDate={setPhotoUserDate}
@@ -925,60 +1017,66 @@ export function PeoplePetsPanel({
                   <span>Manage</span>
                 </button>
 
-                {showManageMenu && (
-                  <div className="people-manage-dropdown" role="menu" ref={manageMenuPanelRef}>
+                <PortalMenuPopover
+                  open={showManageMenu}
+                  triggerRef={manageBtnRef}
+                  wrapperRef={manageMenuRef}
+                  onClose={closeManageMenu}
+                  className="people-manage-dropdown"
+                  ariaLabel="Manage People and Pets"
+                  gapPx={6}
+                >
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="people-manage-item"
+                    data-testid="people-add-profile-btn"
+                    onClick={() => {
+                      setShowCreateForm((v) => !v)
+                      setShowManageMenu(false)
+                    }}
+                  >
+                    <Plus size={14} aria-hidden="true" />
+                    <span>Create a new profile</span>
+                  </button>
+
+                  {identities.length >= 2 && (
                     <button
                       type="button"
                       role="menuitem"
                       className="people-manage-item"
-                      data-testid="people-add-profile-btn"
+                      data-testid="people-merge-mode-btn"
                       onClick={() => {
-                        setShowCreateForm((v) => !v)
+                        setMergeMode((v) => !v)
+                        setMergeSelectedIds([])
                         setShowManageMenu(false)
                       }}
                     >
-                      <Plus size={14} aria-hidden="true" />
-                      <span>Create a new profile</span>
+                      <Merge size={14} aria-hidden="true" />
+                      <span>{mergeMode ? 'Cancel merge' : 'Merge groups'}</span>
                     </button>
+                  )}
 
-                    {identities.length >= 2 && (
-                      <button
-                        type="button"
-                        role="menuitem"
-                        className="people-manage-item"
-                        data-testid="people-merge-mode-btn"
-                        onClick={() => {
-                          setMergeMode((v) => !v)
-                          setMergeSelectedIds([])
-                          setShowManageMenu(false)
-                        }}
-                      >
-                        <Merge size={14} aria-hidden="true" />
-                        <span>{mergeMode ? 'Cancel merge' : 'Merge groups'}</span>
-                      </button>
-                    )}
-
-                    {showStartNaming && sourceCount > 0 && (
-                      <button
-                        type="button"
-                        role="menuitem"
-                        className="people-manage-item"
-                        data-testid="people-scan-photos-btn"
-                        onClick={() => {
-                          setShowManageMenu(false)
-                          void handleGetStarted()
-                        }}
-                      >
-                        <Sparkles size={14} aria-hidden="true" />
-                        <span>
-                          {modelStatus?.state === 'ready'
-                            ? 'Look for people & pets again'
-                            : 'Set up automatic recognition'}
-                        </span>
-                      </button>
-                    )}
-                  </div>
-                )}
+                  {showStartNaming && sourceCount > 0 && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="people-manage-item"
+                      data-testid="people-scan-photos-btn"
+                      onClick={() => {
+                        setShowManageMenu(false)
+                        void handleGetStarted()
+                      }}
+                    >
+                      <Sparkles size={14} aria-hidden="true" />
+                      <span>
+                        {modelStatus?.state === 'ready'
+                          ? 'Look for people & pets again'
+                          : 'Set up automatic recognition'}
+                      </span>
+                    </button>
+                  )}
+                </PortalMenuPopover>
               </div>
             </div>
           </header>
@@ -1237,6 +1335,28 @@ export function PeoplePetsPanel({
       )}
 
       {renderDuplicateDialog()}
+
+      {mergeReviewState && (
+        <IdentityCorrectionModal
+          sourceIdentity={mergeReviewState.source}
+          allIdentities={identities}
+          initialMergeMode={true}
+          initialTargetId={mergeReviewState.targetId}
+          onReclassify={reclassifyIdentity}
+          onMerge={async (req) => {
+            const res = await mergeIdentities(req)
+            if (res?.success) {
+              setMergeSelectedIds((prev) => prev.filter((id) => id !== req.sourceIdentityId))
+              if (mergeSelectedIds.length <= 2) {
+                setMergeMode(false)
+                setMergeSelectedIds([])
+              }
+            }
+            return res
+          }}
+          onClose={() => setMergeReviewState(null)}
+        />
+      )}
     </section>
   )
 }

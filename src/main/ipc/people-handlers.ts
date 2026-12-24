@@ -8,6 +8,8 @@ import {
   PeopleBulkConfirmRequestSchema,
   PeopleCreateIdentityRequestSchema,
   PeopleCreateManualObservationRequestSchema,
+  PeopleGetAttentionItemsRequestSchema,
+  PeopleGetAttentionItemsResponseSchema,
   PeopleGetIdentityDetailResponseSchema,
   PeopleGetIdentityPhotosRequestSchema,
   PeopleGetIdentityPhotosResponseSchema,
@@ -26,6 +28,9 @@ import {
   PeopleLookupByNameResponseSchema,
   PeopleMergeIdentitiesRequestSchema,
   PeopleModelStatusSchema,
+  PeoplePreviewMergeRequestSchema,
+  PeoplePreviewMergeResponseSchema,
+  PeopleReclassifyIdentityRequestSchema,
   PeopleRecognitionProgressSchema,
   PeopleRemoveRelationshipRequestSchema,
   PeopleSetExecutionPrefRequestSchema,
@@ -62,6 +67,7 @@ export interface PeopleRecognitionCoordinatorLike {
   cancel: () => Promise<unknown>
   recomputeSuggestions: () => number
   embedManualObservationIfReady?: (observationId: string) => Promise<void>
+  reembedObservationsInBackground?: (observationIds: readonly string[]) => void
   onProgress: (cb: (progress: unknown) => void) => () => void
 }
 
@@ -421,8 +427,12 @@ export function registerPeopleIpcHandlers(deps: RegisterPeopleIpcDeps): void {
       })
     }
     const repo = catalog.getPeopleRepository()
-    const identity = repo.mergeIdentities(parsed.data)
+    const mergeRes = repo.mergeIdentities(parsed.data)
+    const { reembedObservationIds, ...identity } = mergeRes
     const coordinator = deps.getRecognitionCoordinator?.()
+    if (coordinator && reembedObservationIds && reembedObservationIds.length > 0) {
+      coordinator.reembedObservationsInBackground?.(reembedObservationIds)
+    }
     const updatedSuggestionsCount = coordinator ? coordinator.recomputeSuggestions() : 0
     return validateOut(PeopleActionResponseSchema, {
       success: true,
@@ -430,6 +440,54 @@ export function registerPeopleIpcHandlers(deps: RegisterPeopleIpcDeps): void {
       updatedSuggestionsCount,
       canUndo: repo.hasUndoableAction()
     })
+  })
+
+  handle(IPC_CHANNELS.PEOPLE_PREVIEW_MERGE, (rawReq?: unknown) => {
+    const parsed = validatePayload(PeoplePreviewMergeRequestSchema, rawReq)
+    if (!parsed.success) throw new Error(parsed.error)
+    const catalog = deps.getCatalog()
+    if (!catalog) {
+      throw new Error('Catalog is unavailable.')
+    }
+    const preview = catalog.getPeopleRepository().previewIdentityMerge(parsed.data)
+    return validateOut(PeoplePreviewMergeResponseSchema, preview)
+  })
+
+  handle(IPC_CHANNELS.PEOPLE_RECLASSIFY_IDENTITY, (rawReq?: unknown) => {
+    const parsed = validatePayload(PeopleReclassifyIdentityRequestSchema, rawReq)
+    if (!parsed.success) throw new Error(parsed.error)
+    const catalog = deps.getCatalog()
+    if (!catalog) {
+      return validateOut(PeopleActionResponseSchema, {
+        success: false,
+        error: 'Catalog is unavailable.'
+      })
+    }
+    const repo = catalog.getPeopleRepository()
+    const { identity, reembedObservationIds } = repo.reclassifyIdentity(parsed.data)
+    const coordinator = deps.getRecognitionCoordinator?.()
+    if (coordinator && reembedObservationIds.length > 0) {
+      coordinator.reembedObservationsInBackground?.(reembedObservationIds)
+    }
+    const updatedSuggestionsCount = coordinator ? coordinator.recomputeSuggestions() : 0
+    return validateOut(PeopleActionResponseSchema, {
+      success: true,
+      identity,
+      updatedSuggestionsCount,
+      summary: `Changed ${identity.displayName || 'profile'} to ${identity.kind === 'person' ? 'Person' : identity.species}`,
+      canUndo: repo.hasUndoableAction()
+    })
+  })
+
+  handle(IPC_CHANNELS.PEOPLE_GET_ATTENTION_ITEMS, (rawReq?: unknown) => {
+    const parsed = validatePayload(PeopleGetAttentionItemsRequestSchema, rawReq ?? {})
+    if (!parsed.success) throw new Error(parsed.error)
+    const catalog = deps.getCatalog()
+    if (!catalog) {
+      return validateOut(PeopleGetAttentionItemsResponseSchema, { items: [], totalCount: 0 })
+    }
+    const res = catalog.getPeopleRepository().getAttentionItems(parsed.data)
+    return validateOut(PeopleGetAttentionItemsResponseSchema, res)
   })
 
   handle(IPC_CHANNELS.PEOPLE_SPLIT_OBSERVATIONS, (rawReq?: unknown) => {

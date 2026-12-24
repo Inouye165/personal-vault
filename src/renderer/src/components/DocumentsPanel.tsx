@@ -785,8 +785,23 @@ export function DocumentsPanel({ scanJobs }: { readonly scanJobs?: ScanJobsPanel
               </div>
             </div>
           ) : isSetupComplete ? (
-            <div className="documents-setup-complete" data-testid="documents-setup-complete">
-              {unpreparedCount === 0 && ocrPendingCount === 0 ? (
+            <div
+              className={`documents-setup-complete ${
+                unpreparedCount === 0 &&
+                ocrPendingCount === 0 &&
+                failedCount === 0 &&
+                unsupportedCount === 0 &&
+                passwordProtectedCount === 0
+                  ? ''
+                  : 'documents-setup-exceptions'
+              }`}
+              data-testid="documents-setup-complete"
+            >
+              {unpreparedCount === 0 &&
+              ocrPendingCount === 0 &&
+              failedCount === 0 &&
+              unsupportedCount === 0 &&
+              passwordProtectedCount === 0 ? (
                 <>
                   <p className="documents-setup-summary-line">
                     {indexedDocs === 1

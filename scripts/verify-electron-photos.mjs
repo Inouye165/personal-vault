@@ -864,6 +864,55 @@ async function main() {
     }
     pass('Selected photo details preview image rendered cleanly in DOM')
 
+    // Verify real-layout visibility of photo card "..." ellipsis menu (not clipped by overflow:hidden card)
+    const menuCheck = await evaluate(
+      cdp,
+      `(() => new Promise((resolve) => {
+        const menuBtn = document.querySelector('.photo-card:not(.photo-skeleton) .photo-card-menu-btn');
+        if (!menuBtn) return resolve({ ok: false, reason: 'No .photo-card-menu-btn found' });
+        menuBtn.click();
+        setTimeout(() => {
+          const menu = document.querySelector('.photo-card-menu-popover[role="menu"]');
+          if (!menu) return resolve({ ok: false, reason: 'Menu popover not rendered' });
+          const rect = menu.getBoundingClientRect();
+          const card = menuBtn.closest('.photo-card');
+          const escapedCard = card ? !card.contains(menu) : true;
+          const withinViewport =
+            rect.width > 80 &&
+            rect.height > 40 &&
+            rect.top >= 0 &&
+            rect.left >= 0 &&
+            rect.bottom <= window.innerHeight &&
+            rect.right <= window.innerWidth;
+          const items = Array.from(menu.querySelectorAll('[role="menuitem"]'));
+          const hitChecks = items.map((item) => {
+            const r = item.getBoundingClientRect();
+            const cx = r.left + r.width / 2;
+            const cy = r.top + r.height / 2;
+            const topEl = document.elementsFromPoint(cx, cy)[0];
+            return {
+              text: (item.textContent || '').trim(),
+              hit: Boolean(topEl && (topEl === item || item.contains(topEl)))
+            };
+          });
+          document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+          resolve({
+            ok: escapedCard && withinViewport && hitChecks.length > 0 && hitChecks.every((h) => h.hit),
+            escapedCard,
+            withinViewport,
+            rect: { top: rect.top, left: rect.left, bottom: rect.bottom, right: rect.right, width: rect.width, height: rect.height },
+            hitChecks
+          });
+        }, 80);
+      }))()`
+    )
+    if (!menuCheck || !menuCheck.ok) {
+      throw new Error(`Ellipsis menu visibility check failed: ${JSON.stringify(menuCheck)}`)
+    }
+    pass(
+      `Photo card ellipsis menu renders fully visible and unclipped (${menuCheck.hitChecks.length} clickable items hit-tested)`
+    )
+
     // Continuous metrics collectors across the workload
     const ipcRoundTripLatencies = []
     let peakActiveWorkers = 0

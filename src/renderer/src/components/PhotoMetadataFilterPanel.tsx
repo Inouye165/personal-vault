@@ -1,7 +1,7 @@
 import { useState, type ReactElement } from 'react'
 import {
   AlertTriangle,
-  Camera,
+  CheckCircle2,
   Play,
   Pause,
   RotateCcw,
@@ -9,6 +9,12 @@ import {
   X,
   SlidersHorizontal
 } from 'lucide-react'
+import {
+  consumerPhaseClass,
+  consumerPhaseLabel,
+  describeProcessingFileError,
+  type ConsumerJobPhase
+} from '../utils/processing-errors'
 import type {
   CollectionItem,
   PhotoFileTypeBasis,
@@ -130,6 +136,24 @@ export function PhotoMetadataFilterPanel({
   const unextractedTotal = coverage.unprocessedCount + coverage.staleCount
   const isRunning = progress.status === 'running'
   const isResumable = progress.status === 'paused' || progress.status === 'interrupted'
+  const attentionMetaTotal =
+    coverage.failedCount + (coverage.unavailableCount ?? 0) + coverage.unsupportedCount
+  const checkedMetaCount = Math.min(
+    coverage.totalPhotos,
+    coverage.extractedCount + coverage.noMetadataCount
+  )
+  const metaPhase: ConsumerJobPhase = isRunning
+    ? 'processing'
+    : isResumable
+      ? 'paused'
+      : progress.status === 'failed'
+        ? 'failed'
+        : attentionMetaTotal > 0
+          ? 'completed_with_exceptions'
+          : unextractedTotal > 0
+            ? 'paused'
+            : 'complete'
+  const [showMetaAffected, setShowMetaAffected] = useState(false)
 
   const [newEventName, setNewEventName] = useState('')
   const [newEventFrom, setNewEventFrom] = useState('')
@@ -161,15 +185,15 @@ export function PhotoMetadataFilterPanel({
       <div className="metadata-panel-header">
         <div className="metadata-panel-title-row">
           <SlidersHorizontal size={16} />
-          <h3>Filters &amp; Metadata</h3>
+          <h3>Filters &amp; Dates</h3>
           <span className="metadata-badge" data-testid="metadata-matching-count-badge">
             Matching: {matchingCount.toLocaleString()} {matchingCount === 1 ? 'photo' : 'photos'}
           </span>
           <span
-            className={`metadata-badge metadata-status-${progress.status}`}
-            data-testid="metadata-job-status-badge"
+            className={consumerPhaseClass(metaPhase)}
+            data-testid="metadata-consumer-status-pill"
           >
-            Extractor: {progress.status.toUpperCase()}
+            {consumerPhaseLabel(metaPhase)}
           </span>
         </div>
 
@@ -265,53 +289,80 @@ export function PhotoMetadataFilterPanel({
         </div>
       )}
 
-      {/* Extraction Coverage & Controls Bar */}
+      {/* Plain-language Dates & Locations Status Card */}
       <div className="metadata-coverage-card" data-testid="metadata-coverage-card">
         <div className="metadata-coverage-summary">
-          <Camera size={15} />
-          <span>
-            <strong>Catalog Coverage ({coverage.totalPhotos.toLocaleString()} photos):</strong>{' '}
-            {coverage.extractedCount.toLocaleString()} with EXIF ·{' '}
-            {coverage.noMetadataCount.toLocaleString()} no embedded EXIF ·{' '}
-            {coverage.unsupportedCount.toLocaleString()} unsupported ·{' '}
-            {coverage.failedCount.toLocaleString()} failed ·{' '}
-            {(coverage.unavailableCount ?? 0).toLocaleString()} unavailable ·{' '}
-            {coverage.unprocessedCount.toLocaleString()} unprocessed
-            {coverage.staleCount > 0 ? ` · ${coverage.staleCount.toLocaleString()} stale` : ''}
-          </span>
-          <span className="metadata-recipe-tag">
-            Format version: <code>{coverage.parserRecipeVersion}</code>
-          </span>
+          <div>
+            <strong>
+              Dates &amp; locations: {checkedMetaCount.toLocaleString()} of{' '}
+              {coverage.totalPhotos.toLocaleString()}{' '}
+              {coverage.totalPhotos === 1 ? 'photo' : 'photos'} checked.
+            </strong>
+            {metaPhase === 'complete' && coverage.totalPhotos > 0 && (
+              <p className="semantic-outcome-ok">
+                <CheckCircle2 size={14} aria-hidden="true" /> Ready to filter by date, camera, and
+                location.
+              </p>
+            )}
+            {coverage.noMetadataCount > 0 && (
+              <p className="sub-text">
+                {coverage.noMetadataCount.toLocaleString()}{' '}
+                {coverage.noMetadataCount === 1 ? 'photo does' : 'photos do'} not include embedded
+                camera date or GPS details (normal for screenshots and edited images).
+              </p>
+            )}
+            {attentionMetaTotal > 0 && (
+              <p className="sub-text">
+                <strong>
+                  {attentionMetaTotal.toLocaleString()}{' '}
+                  {attentionMetaTotal === 1 ? 'file' : 'files'} couldn&apos;t be read
+                </strong>
+                {coverage.failedCount + (coverage.unavailableCount ?? 0) > 0
+                  ? ` (${(coverage.failedCount + (coverage.unavailableCount ?? 0)).toLocaleString()} unreadable or damaged`
+                  : ' ('}
+                {coverage.failedCount + (coverage.unavailableCount ?? 0) > 0 &&
+                coverage.unsupportedCount > 0
+                  ? ', '
+                  : ''}
+                {coverage.unsupportedCount > 0
+                  ? `${coverage.unsupportedCount.toLocaleString()} unsupported`
+                  : ''}
+                ). You can continue browsing and filtering normally. Retrying is optional.
+              </p>
+            )}
+          </div>
         </div>
 
         <div className="metadata-extraction-actions">
           {!isRunning && (
             <>
-              <button
-                type="button"
-                className="btn btn-primary btn-sm"
-                disabled={isBusy}
-                onClick={() => void onStartExtraction(false)}
-                data-testid="metadata-start-btn"
-              >
-                <Play size={13} />
-                <span>Extract Metadata</span>
-              </button>
-
               {isResumable && (
                 <button
                   type="button"
-                  className="btn btn-secondary btn-sm"
+                  className="btn btn-primary btn-sm"
                   disabled={isBusy}
                   onClick={() => void onResumeExtraction()}
                   data-testid="metadata-resume-btn"
                 >
-                  <RotateCcw size={13} />
-                  <span>Resume Scope ({progress.pendingPhotos.toLocaleString()} pending)</span>
+                  <RotateCcw size={13} aria-hidden="true" />
+                  <span>Resume ({progress.pendingPhotos.toLocaleString()} left)</span>
                 </button>
               )}
 
-              {coverage.failedCount > 0 && (
+              {!isResumable && unextractedTotal > 0 && (
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  disabled={isBusy}
+                  onClick={() => void onStartExtraction(false)}
+                  data-testid="metadata-start-btn"
+                >
+                  <Play size={13} aria-hidden="true" />
+                  <span>Read dates &amp; locations</span>
+                </button>
+              )}
+
+              {coverage.failedCount + (coverage.unavailableCount ?? 0) > 0 && (
                 <button
                   type="button"
                   className="btn btn-secondary btn-sm"
@@ -319,8 +370,24 @@ export function PhotoMetadataFilterPanel({
                   onClick={() => void onStartExtraction(true)}
                   data-testid="metadata-retry-failed-btn"
                 >
-                  <RotateCcw size={13} />
-                  <span>Retry Failed ({coverage.failedCount.toLocaleString()})</span>
+                  <RotateCcw size={13} aria-hidden="true" />
+                  <span>Retry failed photos</span>
+                </button>
+              )}
+
+              {attentionMetaTotal > 0 && (
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  aria-expanded={showMetaAffected}
+                  data-testid="metadata-attention-toggle"
+                  onClick={() => {
+                    const next = !showMetaAffected
+                    setShowMetaAffected(next)
+                    if (next) void onLoadAttentionItems?.()
+                  }}
+                >
+                  <span>{showMetaAffected ? 'Hide affected photos' : 'View affected photos'}</span>
                 </button>
               )}
             </>
@@ -329,9 +396,9 @@ export function PhotoMetadataFilterPanel({
           {isRunning && (
             <>
               <span className="metadata-live-progress" data-testid="metadata-live-progress">
-                Processing {progress.processedPhotos.toLocaleString()} /{' '}
-                {progress.totalPhotos.toLocaleString()} ({progress.reusedPhotos.toLocaleString()}{' '}
-                reused · {progress.pendingPhotos.toLocaleString()} pending)
+                Reading {progress.processedPhotos.toLocaleString()} of{' '}
+                {progress.totalPhotos.toLocaleString()} photos… You can continue using Personal
+                Vault.
               </span>
               <button
                 type="button"
@@ -340,7 +407,7 @@ export function PhotoMetadataFilterPanel({
                 onClick={() => void onPauseExtraction()}
                 data-testid="metadata-pause-btn"
               >
-                <Pause size={13} />
+                <Pause size={13} aria-hidden="true" />
                 <span>Pause</span>
               </button>
               <button
@@ -350,104 +417,36 @@ export function PhotoMetadataFilterPanel({
                 onClick={() => void onCancelExtraction()}
                 data-testid="metadata-cancel-btn"
               >
-                <XCircle size={13} />
+                <XCircle size={13} aria-hidden="true" />
                 <span>Cancel</span>
               </button>
             </>
           )}
         </div>
-      </div>
 
-      {unextractedTotal > 0 && (
-        <div
-          className="metadata-incomplete-banner"
-          data-testid="metadata-incomplete-coverage-banner"
-        >
-          <AlertTriangle size={14} />
-          <span>
-            <strong>
-              {unextractedTotal.toLocaleString()}{' '}
-              {unextractedTotal === 1 ? 'photo is' : 'photos are'} not extracted yet
-            </strong>{' '}
-            ({coverage.unprocessedCount.toLocaleString()} unprocessed
-            {coverage.staleCount > 0 ? `, ${coverage.staleCount.toLocaleString()} stale` : ''}).
-            Technical metadata filters ( including Unknown ) only match extracted records and
-            exclude unprocessed photos until extraction runs.
-          </span>
-        </div>
-      )}
-
-      {(actionError || progress.lastError) && (
-        <div className="notice notice-error" role="alert" data-testid="metadata-error-banner">
-          <AlertTriangle size={15} />
-          <div className="notice-content">
-            {actionError && <div>{actionError}</div>}
-            {progress.lastError && <div>Extractor error: {progress.lastError}</div>}
-          </div>
-        </div>
-      )}
-
-      {coverage.failedCount + coverage.unavailableCount + coverage.unsupportedCount > 0 && (
-        <details
-          className="attention-files-details"
-          onToggle={(e) => {
-            if ((e.currentTarget as HTMLDetailsElement).open) {
-              void onLoadAttentionItems?.()
-            }
-          }}
-        >
-          <summary data-testid="metadata-attention-toggle">
-            Files needing attention (
-            {(
-              coverage.failedCount +
-              coverage.unavailableCount +
-              coverage.unsupportedCount
-            ).toLocaleString()}
-            )
-          </summary>
+        {showMetaAffected && attentionMetaTotal > 0 && (
           <div className="attention-files-body" data-testid="metadata-attention-list">
-            <div className="attention-files-actions">
-              <button
-                type="button"
-                className="btn btn-secondary btn-xs"
-                disabled={isBusy || isRunning}
-                onClick={() => void onStartExtraction(true)}
-                data-testid="metadata-attention-retry-btn"
-              >
-                <RotateCcw size={12} />
-                <span>Retry failed &amp; unavailable</span>
-              </button>
-              <button
-                type="button"
-                className="btn btn-secondary btn-xs"
-                disabled={isLoadingAttentionItems}
-                onClick={() => void onLoadAttentionItems?.()}
-              >
-                <span>{isLoadingAttentionItems ? 'Loading…' : 'Refresh list'}</span>
-              </button>
-            </div>
             {attentionItems.length > 0 ? (
               <ul className="attention-files-ul">
                 {attentionItems.map((item) => (
                   <li key={item.fileLocationId} className="attention-file-row">
                     <div>
-                      <strong>{item.fileName}</strong>{' '}
-                      <span className="attention-file-status">({item.extractionStatus})</span>
+                      <strong title={item.originalPath}>{item.fileName}</strong>{' '}
+                      <span className="attention-file-status">
+                        (
+                        {item.extractionStatus === 'unsupported' ? 'Unsupported' : 'Could not read'}
+                        )
+                      </span>
                     </div>
-                    <div className="sub-text path-text" title={item.originalPath}>
-                      {item.originalPath}
+                    <div className="metadata-warning-inline">
+                      {describeProcessingFileError(item.errorCode, item.errorMessage)}
                     </div>
-                    {item.errorMessage && (
-                      <div className="metadata-warning-inline">{item.errorMessage}</div>
-                    )}
                   </li>
                 ))}
               </ul>
             ) : (
               <p className="sub-text">
-                {isLoadingAttentionItems
-                  ? 'Loading affected files…'
-                  : 'Expand or click Refresh list to inspect individual files.'}
+                {isLoadingAttentionItems ? 'Loading affected files…' : 'No affected files found.'}
               </p>
             )}
             {attentionTotalCount > attentionItems.length && (
@@ -456,7 +455,69 @@ export function PhotoMetadataFilterPanel({
               </p>
             )}
           </div>
+        )}
+
+        <details className="pv-advanced-details" data-testid="metadata-advanced-details">
+          <summary>Advanced technical details</summary>
+          <div className="pv-advanced-body">
+            <span
+              className={`metadata-badge metadata-status-${progress.status}`}
+              data-testid="metadata-job-status-badge"
+            >
+              Extractor: {progress.status.toUpperCase()}
+            </span>
+            <p className="sub-text">
+              Catalog Coverage ({coverage.totalPhotos.toLocaleString()} photos):{' '}
+              {coverage.extractedCount.toLocaleString()} with EXIF ·{' '}
+              {coverage.noMetadataCount.toLocaleString()} no embedded EXIF ·{' '}
+              {coverage.unsupportedCount.toLocaleString()} unsupported ·{' '}
+              {coverage.failedCount.toLocaleString()} failed ·{' '}
+              {(coverage.unavailableCount ?? 0).toLocaleString()} unavailable ·{' '}
+              {coverage.unprocessedCount.toLocaleString()} unprocessed
+              {coverage.staleCount > 0 ? ` · ${coverage.staleCount.toLocaleString()} stale` : ''}
+            </p>
+            <p className="sub-text">
+              Format version: <code>{coverage.parserRecipeVersion}</code>
+            </p>
+            {progress.lastError && (
+              <p className="sub-text">Extractor error: {progress.lastError}</p>
+            )}
+            {!isRunning && (
+              <button
+                type="button"
+                className="btn btn-secondary btn-xs"
+                disabled={isBusy}
+                onClick={() => void onStartExtraction(false)}
+              >
+                <Play size={12} aria-hidden="true" />
+                <span>Re-run metadata check</span>
+              </button>
+            )}
+          </div>
         </details>
+      </div>
+
+      {unextractedTotal > 0 && (
+        <div
+          className="metadata-incomplete-banner"
+          data-testid="metadata-incomplete-coverage-banner"
+        >
+          <AlertTriangle size={14} aria-hidden="true" />
+          <span>
+            <strong>
+              {unextractedTotal.toLocaleString()}{' '}
+              {unextractedTotal === 1 ? 'photo hasn’t' : 'photos haven’t'} been checked yet.
+            </strong>{' '}
+            Date and camera filters only include photos that have already been checked.
+          </span>
+        </div>
+      )}
+
+      {actionError && (
+        <div className="notice notice-error" role="alert" data-testid="metadata-error-banner">
+          <AlertTriangle size={15} aria-hidden="true" />
+          <div className="notice-content">{actionError}</div>
+        </div>
       )}
 
       {/* Compact SQL Filter Grid */}

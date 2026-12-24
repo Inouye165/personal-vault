@@ -53,6 +53,22 @@ function defaultSpeciesForKind(kind: IdentityKind): string {
   return kind === 'person' ? 'human' : 'dog'
 }
 
+function expectedSubjectKindForIdentityKind(kind: IdentityKind): 'human_face' | 'pet' {
+  return kind === 'person' ? 'human_face' : 'pet'
+}
+
+function isEmbeddingModelCompatibleWithKind(
+  modelId: string | null | undefined,
+  kind: IdentityKind
+): boolean {
+  if (!modelId) return false
+  const lower = modelId.toLowerCase()
+  if (kind === 'person') {
+    return !lower.includes('dinov2')
+  }
+  return !lower.includes('sface')
+}
+
 interface RawIdentityRow {
   id: string
   kind: string
@@ -293,7 +309,7 @@ export class IdentityRepository {
       .prepare(
         `
         SELECT
-          o.id, o.identity_id, o.assignment_state, o.is_active,
+          o.id, o.identity_id, o.subject_kind, o.assignment_state, o.is_active,
           i.kind, i.birth_precision, i.birth_date_iso, i.birth_year, i.birth_window_days,
           ${EFFECTIVE_DATE_EXPR} AS effective_date
         FROM identity_observations o
@@ -307,6 +323,7 @@ export class IdentityRepository {
       | {
           id: string
           identity_id: string | null
+          subject_kind: string
           assignment_state: string
           is_active: number
           kind: IdentityKind | null
@@ -330,6 +347,23 @@ export class IdentityRepository {
       return
     }
 
+    // Strict modality guard: never store a human_face reference for a pet or vice versa
+    const expectedSubject = expectedSubjectKindForIdentityKind(row.kind)
+    if (row.subject_kind !== expectedSubject) {
+      return
+    }
+
+    // Require at least one embedding matching the target modality's model family
+    const embeddings = this.db
+      .prepare('SELECT model_id FROM identity_embeddings WHERE observation_id = ?;')
+      .all(observationId) as Array<{ model_id: string | null }>
+    const hasCompatibleEmbedding = embeddings.some((e) =>
+      isEmbeddingModelCompatibleWithKind(e.model_id, row.kind!)
+    )
+    if (!hasCompatibleEmbedding) {
+      return
+    }
+
     const birthday: BirthdaySpec = {
       precision: row.birth_precision ?? 'unknown',
       isoDate: row.birth_date_iso,
@@ -343,6 +377,70 @@ export class IdentityRepository {
          VALUES (?, ?, ?, ?, ?);`
       )
       .run(observationId, row.identity_id, bucket, ageYears, now)
+  }
+
+  /**
+   * Idempotent startup hygiene: removes any identity_references rows whose
+   * observation subject_kind or embedding model does not match the identity's kind
+   * (e.g. a legacy SFace human reference merged into a dog profile).
+   * Never deletes photo associations or identity_observations.
+   */
+  public cleanupIncompatibleReferences(): number {
+    const rows = this.db
+      .prepare(
+        `SELECT r.observation_id, o.subject_kind, i.kind, e.model_id
+         FROM identity_references r
+         LEFT JOIN identity_observations o ON o.id = r.observation_id
+         LEFT JOIN identities i ON i.id = r.identity_id
+         LEFT JOIN identity_embeddings e ON e.observation_id = r.observation_id;`
+      )
+      .all() as Array<{
+      observation_id: string
+      subject_kind: string | null
+      kind: IdentityKind | null
+      model_id: string | null
+    }>
+
+    const byObs = new Map<
+      string,
+      { subjectKind: string | null; kind: IdentityKind | null; models: (string | null)[] }
+    >()
+    for (const r of rows) {
+      const existing = byObs.get(r.observation_id)
+      if (existing) {
+        existing.models.push(r.model_id)
+      } else {
+        byObs.set(r.observation_id, {
+          subjectKind: r.subject_kind,
+          kind: r.kind,
+          models: [r.model_id]
+        })
+      }
+    }
+
+    const toDelete: string[] = []
+    for (const [obsId, info] of byObs.entries()) {
+      if (!info.kind || !info.subjectKind) {
+        toDelete.push(obsId)
+        continue
+      }
+      if (info.subjectKind !== expectedSubjectKindForIdentityKind(info.kind)) {
+        toDelete.push(obsId)
+        continue
+      }
+      if (!info.models.some((m) => isEmbeddingModelCompatibleWithKind(m, info.kind!))) {
+        toDelete.push(obsId)
+      }
+    }
+
+    if (toDelete.length === 0) return 0
+    const delStmt = this.db.prepare('DELETE FROM identity_references WHERE observation_id = ?;')
+    this.runInTransaction(() => {
+      for (const obsId of toDelete) {
+        delStmt.run(obsId)
+      }
+    })
+    return toDelete.length
   }
 
   private syncAllReferencesForIdentity(identityId: string, now: number): void {
@@ -383,8 +481,19 @@ export class IdentityRepository {
       relationship_label: string
     }>
 
+    const mismatchedRow = this.db
+      .prepare(
+        `SELECT COUNT(*) AS cnt
+         FROM identity_observations
+         WHERE identity_id = ? AND is_active = 1 AND subject_kind != ?;`
+      )
+      .get(identityId, expectedSubjectKindForIdentityKind(row.kind as IdentityKind)) as {
+      cnt: number
+    }
+
     return {
       ...this.mapIdentitySummary(row),
+      mismatchedObservationCount: Number(mismatchedRow?.cnt ?? 0),
       aliases: aliases.map((a) => ({ id: Number(a.id), alias: a.alias })),
       relationships: relationships.map((r) => ({
         id: Number(r.id),
@@ -1381,10 +1490,109 @@ export class IdentityRepository {
     return snapshots.length
   }
 
+  public previewIdentityMerge(params: {
+    readonly sourceIdentityId: string
+    readonly targetIdentityId: string
+    readonly limit?: number
+  }): {
+    readonly source: IdentityDetailDto
+    readonly target: IdentityDetailDto
+    readonly isCrossKind: boolean
+    readonly totalSourceObservations: number
+    readonly duplicatePhotoCount: number
+    readonly items: readonly {
+      readonly observationId: string
+      readonly fileLocationId: number
+      readonly fileName: string
+      readonly bbox: NormalizedBbox
+      readonly captureDate: string | null
+      readonly assignmentState: IdentityAssignmentState
+      readonly subjectKind: IdentitySubjectKind
+      readonly alreadyInTarget: boolean
+    }[]
+  } {
+    const source = this.getIdentityDetail(params.sourceIdentityId)
+    const target = this.getIdentityDetail(params.targetIdentityId)
+    if (!source || !target) {
+      throw new Error('Source or target identity not found')
+    }
+
+    const targetFiles = new Set(
+      (
+        this.db
+          .prepare(
+            'SELECT DISTINCT file_location_id FROM identity_observations WHERE identity_id = ? AND is_active = 1;'
+          )
+          .all(params.targetIdentityId) as Array<{ file_location_id: number }>
+      ).map((r) => Number(r.file_location_id))
+    )
+
+    const allSourceObs = this.db
+      .prepare(
+        `SELECT
+           o.id, o.file_location_id, o.bbox_x, o.bbox_y, o.bbox_w, o.bbox_h,
+           o.assignment_state, o.subject_kind,
+           fl.file_name,
+           ${EFFECTIVE_DATE_EXPR} AS effective_date
+         FROM identity_observations o
+         JOIN file_locations fl ON fl.id = o.file_location_id
+         LEFT JOIN photo_user_date_annotations uda ON uda.file_location_id = o.file_location_id
+         ${currentTechMetaJoin('o.file_location_id')}
+         WHERE o.identity_id = ? AND o.is_active = 1
+         ORDER BY
+           CASE o.assignment_state WHEN 'confirmed' THEN 0 WHEN 'auto_matched' THEN 1 ELSE 2 END,
+           COALESCE(o.quality_score, 0) DESC,
+           o.created_at_ms ASC;`
+      )
+      .all(params.sourceIdentityId) as Array<{
+      id: string
+      file_location_id: number
+      bbox_x: number
+      bbox_y: number
+      bbox_w: number
+      bbox_h: number
+      assignment_state: string
+      subject_kind: string
+      file_name: string
+      effective_date: string | null
+    }>
+
+    const duplicatePhotoCount = allSourceObs.filter((o) =>
+      targetFiles.has(Number(o.file_location_id))
+    ).length
+    const cap = Math.min(500, Math.max(1, params.limit ?? 200))
+
+    return {
+      source,
+      target,
+      isCrossKind: source.kind !== target.kind,
+      totalSourceObservations: allSourceObs.length,
+      duplicatePhotoCount,
+      items: allSourceObs.slice(0, cap).map((o) => ({
+        observationId: String(o.id),
+        fileLocationId: Number(o.file_location_id),
+        fileName: String(o.file_name),
+        bbox: {
+          x: Number(o.bbox_x),
+          y: Number(o.bbox_y),
+          w: Number(o.bbox_w),
+          h: Number(o.bbox_h)
+        },
+        captureDate: o.effective_date ? String(o.effective_date) : null,
+        assignmentState: o.assignment_state as IdentityAssignmentState,
+        subjectKind: o.subject_kind as IdentitySubjectKind,
+        alreadyInTarget: targetFiles.has(Number(o.file_location_id))
+      }))
+    }
+  }
+
   public mergeIdentities(params: {
     readonly sourceIdentityId: string
     readonly targetIdentityId: string
-  }): IdentityDetailDto {
+    readonly excludeObservationIds?: readonly string[]
+    readonly targetKind?: IdentityKind
+    readonly targetSpecies?: string
+  }): IdentityDetailDto & { readonly reembedObservationIds?: readonly string[] } {
     if (params.sourceIdentityId === params.targetIdentityId) {
       throw new Error('Cannot merge an identity into itself')
     }
@@ -1395,27 +1603,135 @@ export class IdentityRepository {
       throw new Error('Source or target identity not found')
     }
 
+    const excludedSet = new Set(params.excludeObservationIds ?? [])
+    const finalKind: IdentityKind = params.targetKind ?? target.kind
+    const finalSpecies = (
+      params.targetSpecies?.trim() ||
+      (finalKind === target.kind ? target.species : defaultSpeciesForKind(finalKind))
+    ).toLowerCase()
+    const expectedSubject = expectedSubjectKindForIdentityKind(finalKind)
+    const reembedObservationIds: string[] = []
+
     this.runInTransaction(() => {
+      const targetActiveFiles = new Set(
+        (
+          this.db
+            .prepare(
+              'SELECT DISTINCT file_location_id FROM identity_observations WHERE identity_id = ? AND is_active = 1;'
+            )
+            .all(params.targetIdentityId) as Array<{ file_location_id: number }>
+        ).map((r) => Number(r.file_location_id))
+      )
+
+      const priorTargetKind = target.kind
+      const priorTargetSpecies = target.species
+      if (finalKind !== target.kind || finalSpecies !== target.species) {
+        this.db
+          .prepare('UPDATE identities SET kind = ?, species = ?, updated_at_ms = ? WHERE id = ?;')
+          .run(finalKind, finalSpecies, now, params.targetIdentityId)
+      }
+
       const movedObs = this.db
         .prepare(
-          'SELECT id, identity_id, assignment_state FROM identity_observations WHERE identity_id = ?;'
+          `SELECT id, file_location_id, identity_id, subject_kind, species, assignment_state, is_active,
+                  suggested_identity_id, suggestion_score, suggestion_margin, suggestion_reason
+           FROM identity_observations
+           WHERE identity_id = ?;`
         )
         .all(params.sourceIdentityId) as Array<{
         id: string
+        file_location_id: number
         identity_id: string | null
+        subject_kind: string
+        species: string
         assignment_state: string
+        is_active: number
+        suggested_identity_id: string | null
+        suggestion_score: number | null
+        suggestion_margin: number | null
+        suggestion_reason: string | null
       }>
 
       const movedSuggestions = this.db
         .prepare('SELECT id FROM identity_observations WHERE suggested_identity_id = ?;')
         .all(params.sourceIdentityId) as Array<{ id: string }>
 
-      // Reassign observations from source to target
-      this.db
-        .prepare(
-          'UPDATE identity_observations SET identity_id = ?, updated_at_ms = ? WHERE identity_id = ?;'
-        )
-        .run(params.targetIdentityId, now, params.sourceIdentityId)
+      const excludedRejectionObsIds: string[] = []
+      const obsPriorSnapshots: Array<Record<string, unknown>> = []
+
+      for (const obs of movedObs) {
+        obsPriorSnapshots.push({
+          id: obs.id,
+          identityId: obs.identity_id,
+          subjectKind: obs.subject_kind,
+          species: obs.species,
+          assignmentState: obs.assignment_state,
+          isActive: obs.is_active,
+          suggestedIdentityId: obs.suggested_identity_id,
+          suggestionScore: obs.suggestion_score,
+          suggestionMargin: obs.suggestion_margin,
+          suggestionReason: obs.suggestion_reason
+        })
+
+        // Excluded during pre-merge review: unassign & record rejection against target
+        if (excludedSet.has(obs.id)) {
+          this.db
+            .prepare(
+              `UPDATE identity_observations
+               SET identity_id = NULL, assignment_state = 'unknown',
+                   suggested_identity_id = NULL, suggestion_score = NULL,
+                   suggestion_margin = NULL, suggestion_reason = NULL, updated_at_ms = ?
+               WHERE id = ?;`
+            )
+            .run(now, obs.id)
+          const rejRes = this.db
+            .prepare(
+              `INSERT OR IGNORE INTO identity_observation_rejections (observation_id, identity_id, rejected_at_ms)
+               VALUES (?, ?, ?);`
+            )
+            .run(obs.id, params.targetIdentityId, now)
+          if (Number(rejRes.changes) > 0) {
+            excludedRejectionObsIds.push(obs.id)
+          }
+          this.syncReferenceRow(obs.id, now)
+          continue
+        }
+
+        const fileLocId = Number(obs.file_location_id)
+        const isDuplicatePhoto = obs.is_active === 1 && targetActiveFiles.has(fileLocId)
+        if (isDuplicatePhoto) {
+          // Deduplicate: keep target's existing association, deactivate duplicate incoming row
+          this.db
+            .prepare(
+              `UPDATE identity_observations
+               SET is_active = 0, updated_at_ms = ?
+               WHERE id = ?;`
+            )
+            .run(now, obs.id)
+          this.syncReferenceRow(obs.id, now)
+          continue
+        }
+
+        if (obs.is_active === 1) {
+          targetActiveFiles.add(fileLocId)
+        }
+
+        const modalityChanged = obs.subject_kind !== expectedSubject
+        const nextSubjectKind = modalityChanged ? expectedSubject : obs.subject_kind
+        const nextObsSpecies = modalityChanged ? finalSpecies : obs.species
+
+        this.db
+          .prepare(
+            `UPDATE identity_observations
+             SET identity_id = ?, subject_kind = ?, species = ?, updated_at_ms = ?
+             WHERE id = ?;`
+          )
+          .run(params.targetIdentityId, nextSubjectKind, nextObsSpecies, now, obs.id)
+
+        if (obs.is_active === 1 && modalityChanged) {
+          reembedObservationIds.push(obs.id)
+        }
+      }
 
       this.db
         .prepare(
@@ -1450,9 +1766,9 @@ export class IdentityRepository {
         tryInsertAlias(source.displayName)
       }
 
-      // Clear any pre-existing rejections on target for source's confirmed observations moving in
+      // Clear any pre-existing rejections on target for source's non-excluded confirmed observations moving in
       for (const obs of movedObs) {
-        if (obs.assignment_state === 'confirmed') {
+        if (!excludedSet.has(obs.id) && obs.assignment_state === 'confirmed') {
           this.db
             .prepare(
               'DELETE FROM identity_observation_rejections WHERE observation_id = ? AND identity_id = ?;'
@@ -1474,7 +1790,7 @@ export class IdentityRepository {
         observation_id: string
         rejected_at_ms: number
       }>
-      const insertedRejectionObsIds: string[] = []
+      const insertedRejectionObsIds: string[] = [...excludedRejectionObsIds]
       for (const r of sourceRej) {
         const res = this.db
           .prepare(
@@ -1487,10 +1803,10 @@ export class IdentityRepository {
         }
       }
 
-      // Transfer references
+      // Rebuild clean references strictly matching target's modality & compatible model family
       this.db
-        .prepare('UPDATE identity_references SET identity_id = ? WHERE identity_id = ?;')
-        .run(params.targetIdentityId, params.sourceIdentityId)
+        .prepare('DELETE FROM identity_references WHERE identity_id = ? OR identity_id = ?;')
+        .run(params.sourceIdentityId, params.targetIdentityId)
       this.syncAllReferencesForIdentity(params.targetIdentityId, now)
 
       // Mark source as merged tombstone so Undo can restore cleanly
@@ -1510,7 +1826,10 @@ export class IdentityRepository {
         {
           sourceIdentityId: params.sourceIdentityId,
           targetIdentityId: params.targetIdentityId,
+          priorTargetKind,
+          priorTargetSpecies,
           movedObservationIds: movedObs.map((o) => o.id),
+          observationSnapshots: obsPriorSnapshots,
           movedSuggestionIds: movedSuggestions.map((s) => s.id),
           insertedAliases,
           insertedRejectionObsIds
@@ -1521,7 +1840,137 @@ export class IdentityRepository {
 
     const updated = this.getIdentityDetail(params.targetIdentityId)
     if (!updated) throw new Error('Target identity missing after merge')
-    return updated
+    return { ...updated, reembedObservationIds }
+  }
+
+  public reclassifyIdentity(params: {
+    readonly identityId: string
+    readonly kind: IdentityKind
+    readonly species?: string
+  }): { readonly identity: IdentityDetailDto; readonly reembedObservationIds: readonly string[] } {
+    const before = this.getIdentityDetail(params.identityId)
+    if (!before) {
+      throw new Error(`Identity not found: ${params.identityId}`)
+    }
+    const now = Date.now()
+    const nextSpecies = (
+      params.species?.trim() ||
+      (params.kind === before.kind ? before.species : defaultSpeciesForKind(params.kind))
+    ).toLowerCase()
+    const expectedSubject = expectedSubjectKindForIdentityKind(params.kind)
+    const reembedObservationIds: string[] = []
+
+    this.runInTransaction(() => {
+      const obsRows = this.db
+        .prepare(
+          `SELECT id, subject_kind, species, is_active
+           FROM identity_observations
+           WHERE identity_id = ?;`
+        )
+        .all(params.identityId) as Array<{
+        id: string
+        subject_kind: string
+        species: string
+        is_active: number
+      }>
+
+      this.db
+        .prepare('UPDATE identities SET kind = ?, species = ?, updated_at_ms = ? WHERE id = ?;')
+        .run(params.kind, nextSpecies, now, params.identityId)
+
+      for (const obs of obsRows) {
+        if (obs.subject_kind !== expectedSubject || obs.species !== nextSpecies) {
+          this.db
+            .prepare(
+              'UPDATE identity_observations SET subject_kind = ?, species = ?, updated_at_ms = ? WHERE id = ?;'
+            )
+            .run(expectedSubject, nextSpecies, now, obs.id)
+          if (obs.is_active === 1 && obs.subject_kind !== expectedSubject) {
+            reembedObservationIds.push(obs.id)
+          }
+        }
+      }
+
+      // Drop incompatible references and rebuild clean modality-matched references
+      this.db
+        .prepare('DELETE FROM identity_references WHERE identity_id = ?;')
+        .run(params.identityId)
+      this.syncAllReferencesForIdentity(params.identityId, now)
+
+      this.recordUndoAction(
+        'reclassify_identity',
+        `Changed ${before.displayName || 'profile'} to ${params.kind === 'person' ? 'Person' : nextSpecies}`,
+        {
+          identityId: params.identityId,
+          priorKind: before.kind,
+          priorSpecies: before.species,
+          observationSnapshots: obsRows.map((o) => ({
+            id: o.id,
+            subjectKind: o.subject_kind,
+            species: o.species
+          }))
+        },
+        now
+      )
+    })
+
+    const updated = this.getIdentityDetail(params.identityId)
+    if (!updated) throw new Error('Identity disappeared after reclassification')
+    return { identity: updated, reembedObservationIds }
+  }
+
+  public getAttentionItems(params?: { readonly limit?: number; readonly offset?: number }): {
+    readonly items: readonly {
+      readonly fileLocationId: number
+      readonly fileName: string
+      readonly originalPath: string
+      readonly status: 'error' | 'unsupported'
+      readonly errorCode: string | null
+      readonly errorMessage: string | null
+      readonly analyzedAtMs: number
+    }[]
+    readonly totalCount: number
+  } {
+    const limit = Math.min(500, Math.max(1, params?.limit ?? 100))
+    const offset = Math.max(0, params?.offset ?? 0)
+    const countRow = this.db
+      .prepare(
+        `SELECT COUNT(*) AS cnt
+         FROM identity_photo_coverage
+         WHERE status IN ('error', 'unsupported');`
+      )
+      .get() as { cnt: number }
+    const rows = this.db
+      .prepare(
+        `SELECT c.file_location_id, fl.file_name, fl.original_path,
+                c.status, c.error_code, c.error_message, c.analyzed_at_ms
+         FROM identity_photo_coverage c
+         JOIN file_locations fl ON fl.id = c.file_location_id
+         WHERE c.status IN ('error', 'unsupported')
+         ORDER BY c.status ASC, fl.file_name ASC
+         LIMIT ? OFFSET ?;`
+      )
+      .all(limit, offset) as Array<{
+      file_location_id: number
+      file_name: string
+      original_path: string
+      status: 'error' | 'unsupported'
+      error_code: string | null
+      error_message: string | null
+      analyzed_at_ms: number
+    }>
+    return {
+      totalCount: Number(countRow?.cnt ?? 0),
+      items: rows.map((r) => ({
+        fileLocationId: Number(r.file_location_id),
+        fileName: String(r.file_name),
+        originalPath: String(r.original_path),
+        status: r.status,
+        errorCode: r.error_code,
+        errorMessage: r.error_message,
+        analyzedAtMs: Number(r.analyzed_at_ms)
+      }))
+    }
   }
 
   public splitObservationsToNewIdentity(params: {
@@ -1838,10 +2287,28 @@ export class IdentityRepository {
             )
           this.syncReferenceRow(obsId, now)
         }
+      } else if (row.action_kind === 'reclassify_identity') {
+        const identityId = String(snap.identityId)
+        const priorKind = String(snap.priorKind)
+        const priorSpecies = String(snap.priorSpecies)
+        const obsSnapshots = (snap.observationSnapshots as Array<Record<string, unknown>>) ?? []
+        this.db
+          .prepare('UPDATE identities SET kind = ?, species = ?, updated_at_ms = ? WHERE id = ?;')
+          .run(priorKind, priorSpecies, now, identityId)
+        for (const o of obsSnapshots) {
+          this.db
+            .prepare(
+              'UPDATE identity_observations SET subject_kind = ?, species = ?, updated_at_ms = ? WHERE id = ?;'
+            )
+            .run(String(o.subjectKind), String(o.species), now, String(o.id))
+        }
+        this.db.prepare('DELETE FROM identity_references WHERE identity_id = ?;').run(identityId)
+        this.syncAllReferencesForIdentity(identityId, now)
       } else if (row.action_kind === 'merge_identities') {
         const sourceId = String(snap.sourceIdentityId)
         const targetId = String(snap.targetIdentityId ?? '')
         const obsIds = (snap.movedObservationIds as string[]) ?? []
+        const obsSnapshots = (snap.observationSnapshots as Array<Record<string, unknown>>) ?? []
         const sugIds = (snap.movedSuggestionIds as string[]) ?? []
         const insertedAliases = (snap.insertedAliases as string[]) ?? []
         const insertedRejObsIds = (snap.insertedRejectionObsIds as string[]) ?? []
@@ -1850,13 +2317,45 @@ export class IdentityRepository {
             'UPDATE identities SET merged_into_identity_id = NULL, updated_at_ms = ? WHERE id = ?;'
           )
           .run(now, sourceId)
-        for (const obsId of obsIds) {
+        if (targetId && snap.priorTargetKind && snap.priorTargetSpecies) {
           this.db
-            .prepare(
-              'UPDATE identity_observations SET identity_id = ?, updated_at_ms = ? WHERE id = ?;'
-            )
-            .run(sourceId, now, obsId)
-          this.syncReferenceRow(obsId, now)
+            .prepare('UPDATE identities SET kind = ?, species = ?, updated_at_ms = ? WHERE id = ?;')
+            .run(String(snap.priorTargetKind), String(snap.priorTargetSpecies), now, targetId)
+        }
+        if (obsSnapshots.length > 0) {
+          for (const o of obsSnapshots) {
+            this.db
+              .prepare(
+                `UPDATE identity_observations
+                 SET identity_id = ?, subject_kind = ?, species = ?, assignment_state = ?,
+                     is_active = ?, suggested_identity_id = ?, suggestion_score = ?,
+                     suggestion_margin = ?, suggestion_reason = ?, updated_at_ms = ?
+                 WHERE id = ?;`
+              )
+              .run(
+                (o.identityId as string | null) ?? sourceId,
+                String(o.subjectKind),
+                String(o.species),
+                String(o.assignmentState),
+                Number(o.isActive ?? 1),
+                (o.suggestedIdentityId as string | null) ?? null,
+                (o.suggestionScore as number | null) ?? null,
+                (o.suggestionMargin as number | null) ?? null,
+                (o.suggestionReason as string | null) ?? null,
+                now,
+                String(o.id)
+              )
+            this.syncReferenceRow(String(o.id), now)
+          }
+        } else {
+          for (const obsId of obsIds) {
+            this.db
+              .prepare(
+                'UPDATE identity_observations SET identity_id = ?, updated_at_ms = ? WHERE id = ?;'
+              )
+              .run(sourceId, now, obsId)
+            this.syncReferenceRow(obsId, now)
+          }
         }
         for (const obsId of sugIds) {
           this.db
@@ -1880,7 +2379,9 @@ export class IdentityRepository {
               )
               .run(rejObsId, targetId)
           }
+          this.syncAllReferencesForIdentity(targetId, now)
         }
+        this.syncAllReferencesForIdentity(sourceId, now)
       } else if (row.action_kind === 'split_observations') {
         const newId = String(snap.newIdentityId)
         const priors = (snap.priorStates as Array<Record<string, unknown>>) ?? []
@@ -2550,6 +3051,24 @@ export class IdentityRepository {
 
       const existingConfirmed = this.db
         .prepare(
+          `SELECT o.subject_kind, o.bbox_x, o.bbox_y, o.bbox_w, o.bbox_h, i.is_named
+           FROM identity_observations o
+           LEFT JOIN identities i ON i.id = o.identity_id
+           WHERE o.file_location_id = ?
+             AND o.is_active = 1
+             AND (o.assignment_state = 'confirmed' OR i.is_named = 1);`
+        )
+        .all(params.fileLocationId) as Array<{
+        subject_kind: string
+        bbox_x: number
+        bbox_y: number
+        bbox_w: number
+        bbox_h: number
+        is_named: number | null
+      }>
+
+      const confirmedOnlyBoxes = this.db
+        .prepare(
           `SELECT subject_kind, bbox_x, bbox_y, bbox_w, bbox_h
            FROM identity_observations
            WHERE file_location_id = ? AND is_active = 1 AND assignment_state = 'confirmed';`
@@ -2577,7 +3096,10 @@ export class IdentityRepository {
       )
 
       for (const obs of params.observations) {
-        const overlapsConfirmed = existingConfirmed.some(
+        // Suppress re-creating same-modality detections over confirmed boxes, AND suppress
+        // opposite-modality detections (e.g. YuNet human face on a dog) over boxes already
+        // assigned to a named identity so reclassified profiles are never recreated.
+        const overlapsConfirmedSameKind = confirmedOnlyBoxes.some(
           (c) =>
             c.subject_kind === obs.subjectKind &&
             computeBboxIoU(obs.bbox, {
@@ -2587,7 +3109,18 @@ export class IdentityRepository {
               h: Number(c.bbox_h)
             }) >= 0.45
         )
-        if (overlapsConfirmed) {
+        const overlapsNamedOppositeKind = existingConfirmed.some(
+          (c) =>
+            c.is_named === 1 &&
+            c.subject_kind !== obs.subjectKind &&
+            computeBboxIoU(obs.bbox, {
+              x: Number(c.bbox_x),
+              y: Number(c.bbox_y),
+              w: Number(c.bbox_w),
+              h: Number(c.bbox_h)
+            }) >= 0.45
+        )
+        if (overlapsConfirmedSameKind || overlapsNamedOppositeKind) {
           continue
         }
 
@@ -2767,7 +3300,8 @@ export class IdentityRepository {
       'i.merged_into_identity_id IS NULL',
       'i.recognition_enabled = 1',
       'i.is_hidden = 0',
-      'i.is_ignored_unknown = 0'
+      'i.is_ignored_unknown = 0',
+      "((i.kind = 'person' AND o.subject_kind = 'human_face' AND LOWER(e.model_id) NOT LIKE '%dinov2%') OR (i.kind = 'pet' AND o.subject_kind = 'pet' AND LOWER(e.model_id) NOT LIKE '%sface%'))"
     ]
     const args: SQLInputValue[] = []
     if (params?.subjectKind) {
@@ -2989,6 +3523,7 @@ export class IdentityRepository {
         float32ToBuffer(params.vector),
         now
       )
+    this.syncReferenceRow(params.observationId, now)
   }
 
   // =========================================================================

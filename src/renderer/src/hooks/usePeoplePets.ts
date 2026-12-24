@@ -11,6 +11,7 @@ import type {
   PeopleCreateIdentityRequest,
   PeopleMergeIdentitiesRequest,
   PeopleModelStatusDto,
+  PeopleReclassifyIdentityRequest,
   PeopleRecognitionProgressDto,
   PeopleReviewQueueItem,
   PeopleSetExecutionPrefRequest,
@@ -73,6 +74,9 @@ export interface UsePeoplePetsResult {
   ) => Promise<PeopleActionResponse | null>
   readonly mergeIdentities: (
     req: PeopleMergeIdentitiesRequest
+  ) => Promise<PeopleActionResponse | null>
+  readonly reclassifyIdentity: (
+    req: PeopleReclassifyIdentityRequest
   ) => Promise<PeopleActionResponse | null>
   readonly splitObservations: (
     req: PeopleSplitObservationsRequest
@@ -500,6 +504,18 @@ export function usePeoplePets(options: UsePeoplePetsOptions = {}): UsePeoplePets
     [runMutation, selectedIdentityId]
   )
 
+  const reclassifyIdentity = useCallback(
+    (req: PeopleReclassifyIdentityRequest) =>
+      runMutation(
+        async () => {
+          if (!window.api?.reclassifyIdentity) return { success: false, error: 'Unavailable' }
+          return window.api.reclassifyIdentity(req)
+        },
+        { undoable: true }
+      ),
+    [runMutation]
+  )
+
   const splitObservations = useCallback(
     (req: PeopleSplitObservationsRequest) =>
       runMutation(
@@ -690,6 +706,7 @@ export function usePeoplePets(options: UsePeoplePetsOptions = {}): UsePeoplePets
     assignObservation,
     bulkConfirmObservations,
     mergeIdentities,
+    reclassifyIdentity,
     splitObservations,
     deleteIdentity,
     setPhotoUserDate,

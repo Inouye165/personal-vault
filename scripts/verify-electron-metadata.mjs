@@ -810,7 +810,10 @@ async function main() {
       cdp,
       `document.querySelector('[data-testid="metadata-incomplete-coverage-banner"]')?.textContent ?? ''`
     )
-    if (!incompleteBannerBefore.includes('67 photos are not extracted yet')) {
+    if (
+      !incompleteBannerBefore.includes('67 photos haven’t been checked yet') &&
+      !incompleteBannerBefore.includes('67 photos are not extracted yet')
+    ) {
       throw new Error(
         `Expected incomplete coverage banner for 67 unprocessed photos, got: ${incompleteBannerBefore}`
       )
