@@ -2142,6 +2142,7 @@ export class IdentityRepository {
       ${currentTechMetaJoin('f.id')}
       LEFT JOIN identities si ON si.id = o.suggested_identity_id
       WHERE o.is_active = 1
+        AND o.media_kind = 'photo'
         AND (o.identity_id = ? OR o.suggested_identity_id = ?)
         ${confirmedFilter}
     `
@@ -3267,6 +3268,7 @@ export class IdentityRepository {
           AND sub.is_ignored_unknown = 0
           AND sub.merged_into_identity_id IS NULL
         ORDER BY
+          (CASE WHEN sub.photo_count > 0 THEN 1 ELSE 0 END) DESC,
           sub.is_pinned DESC,
           COALESCE(sub.last_viewed_at_ms, 0) DESC,
           sub.photo_count DESC,

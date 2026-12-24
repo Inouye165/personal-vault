@@ -2,6 +2,7 @@
 import { describe, expect, it } from 'vitest'
 import { existsSync } from 'node:fs'
 import { join, resolve } from 'node:path'
+import { resolveVerifiedClipModelDir } from '../helpers/verified-model-paths'
 import {
   tokenizeQuery,
   embedQueryText,
@@ -14,10 +15,7 @@ import {
 } from '../../src/main/services/semantic/manifest'
 import { validateEmbeddingVector } from '../../src/main/services/semantic/vector'
 
-const MODEL_DIR = resolve(
-  __dirname,
-  '../../spikes/semantic-eval/.model-cache/Xenova--clip-vit-base-patch32'
-)
+const MODEL_DIR = resolveVerifiedClipModelDir()
 const HAS_LOCAL_CLIP_MODEL =
   existsSync(join(MODEL_DIR, 'tokenizer.json')) &&
   existsSync(join(MODEL_DIR, 'onnx', 'text_model_quantized.onnx'))

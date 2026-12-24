@@ -51,6 +51,9 @@ jobs:
       - name: Run ESLint
         run: npm run lint -- --max-warnings=0
 
+      - name: Check formatting
+        run: npm run format:check
+
       - name: Run full unit & integration test suite
         run: npm test
 

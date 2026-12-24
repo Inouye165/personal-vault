@@ -1,4 +1,6 @@
 import { app, BrowserWindow, dialog, protocol, safeStorage } from 'electron'
+import { IPC_CHANNELS } from '../shared/contracts/channels'
+import { releaseTextSession } from './services/semantic/text-embedder'
 import { appendFileSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { monitorEventLoopDelay } from 'node:perf_hooks'
@@ -370,7 +372,7 @@ if (testModeFatalError) {
           logStartup('video media reconciler shutdown done')
         }
         if (autoVideoIndexScheduler) {
-          autoVideoIndexScheduler.shutdown()
+          await autoVideoIndexScheduler.shutdown()
         }
         if (videoRecoveryService) {
           videoRecoveryService.shutdown()
@@ -385,6 +387,7 @@ if (testModeFatalError) {
         if (docVisualSearchCoordinator) {
           await docVisualSearchCoordinator.dispose()
         }
+        await releaseTextSession().catch(() => undefined)
         if (videoPlaybackCoordinator) {
           logStartup('shutting down video playback coordinator')
           await videoPlaybackCoordinator.shutdown()
@@ -628,8 +631,10 @@ if (testModeFatalError) {
       await similarityCoordinator.initialize()
       logStartup('similarityCoordinator initialized')
 
+      const allowTestEnvOverrides = !app.isPackaged || testModeConfig.enabled
       const modelsRootDir = join(app.getPath('userData'), 'semantic-models')
-      const allowLoopbackForTests = process.env.PV_ALLOW_LOOPBACK_MODEL_URL === '1'
+      const allowLoopbackForTests =
+        allowTestEnvOverrides && process.env.PV_ALLOW_LOOPBACK_MODEL_URL === '1'
       const customDownloadBaseUrl =
         allowLoopbackForTests && process.env.PV_SEMANTIC_DOWNLOAD_BASE_URL
           ? process.env.PV_SEMANTIC_DOWNLOAD_BASE_URL
@@ -726,8 +731,11 @@ if (testModeFatalError) {
       logStartup('documentExtractionCoordinator initialized')
 
       const ocrModelsRootDir = join(app.getPath('userData'), 'models', 'ocr')
-      const customOcrDownloadBaseUrl = process.env.PV_TEST_OCR_MODEL_BASE_URL
+      const customOcrDownloadBaseUrl = allowTestEnvOverrides
+        ? process.env.PV_TEST_OCR_MODEL_BASE_URL
+        : undefined
       const allowOcrLoopbackForTests =
+        allowTestEnvOverrides &&
         customOcrDownloadBaseUrl &&
         /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)/i.test(customOcrDownloadBaseUrl)
           ? true
@@ -760,15 +768,18 @@ if (testModeFatalError) {
       logStartup('documentOcrCoordinator initialized')
 
       const docSemanticModelsRootDir = join(app.getPath('userData'), 'models', 'doc-semantic')
+      const customDocModelBaseUrl = allowTestEnvOverrides
+        ? process.env.PV_TEST_DOC_MODEL_BASE_URL || undefined
+        : undefined
       docSemanticModelManager = new DocSemanticModelManager({
         modelsRootDir: docSemanticModelsRootDir,
         getApprovedRoots: () => (catalog ? catalog.getAllSourceRoots() : []),
         getVaultRoot: () => (catalog ? (catalog.getActiveVault()?.vaultPath ?? null) : null),
-        baseDownloadUrl: process.env.PV_TEST_DOC_MODEL_BASE_URL || undefined,
-        allowedHosts: process.env.PV_TEST_DOC_MODEL_BASE_URL
+        baseDownloadUrl: customDocModelBaseUrl,
+        allowedHosts: customDocModelBaseUrl
           ? ['127.0.0.1', 'localhost', ...APPROVED_DOC_SEMANTIC_DOWNLOAD_HOSTS]
           : undefined,
-        allowLoopbackHttpForTests: Boolean(process.env.PV_TEST_DOC_MODEL_BASE_URL)
+        allowLoopbackHttpForTests: Boolean(customDocModelBaseUrl)
       })
       await docSemanticModelManager.initialize()
       logStartup('docSemanticModelManager initialized')
@@ -906,7 +917,7 @@ if (testModeFatalError) {
         onLibraryUpdated: (reclassifiedCount) => {
           const win = mainWindow
           if (win && !win.isDestroyed()) {
-            win.webContents.send('media:library-updated-event', { reclassifiedCount })
+            win.webContents.send(IPC_CHANNELS.MEDIA_LIBRARY_UPDATED_EVENT, { reclassifiedCount })
           }
         },
         log: logStartup
@@ -914,7 +925,9 @@ if (testModeFatalError) {
       disposeScanVideoReconcile = coordinator.onProgress((progress) => {
         if (progress.status === 'completed') {
           videoMediaReconciler?.triggerReconciliation()
-          autoVideoIndexScheduler?.schedule(2_000)
+          if (process.env.PV_DISABLE_AUTO_VIDEO_INDEX !== '1') {
+            autoVideoIndexScheduler?.schedule(5_000)
+          }
         }
       })
       videoMediaReconciler.initialize()
@@ -973,9 +986,13 @@ if (testModeFatalError) {
         }
       })
       disposeImportPeopleAuto = vaultCoordinator.onProgress((progress) => {
-        if (progress.status === 'completed' && process.env.PV_DISABLE_AUTO_PEOPLE_INDEX !== '1') {
-          void peopleRecognitionCoordinator?.triggerAutoIncrementalIfOptedIn()
-          autoVideoIndexScheduler?.schedule(2_000)
+        if (progress.status === 'completed') {
+          if (process.env.PV_DISABLE_AUTO_PEOPLE_INDEX !== '1') {
+            void peopleRecognitionCoordinator?.triggerAutoIncrementalIfOptedIn()
+          }
+          if (process.env.PV_DISABLE_AUTO_VIDEO_INDEX !== '1') {
+            autoVideoIndexScheduler?.schedule(5_000)
+          }
         }
       })
       logStartup('peopleRecognitionCoordinator initialized')

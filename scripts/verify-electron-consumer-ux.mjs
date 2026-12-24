@@ -441,11 +441,17 @@ async function main() {
           throw new Error(`Expected singular '1 video' in completion summary, got: ${completeText}`)
         }
 
-        // Enter library via "Explore your library"
+        // Enter library via "Explore your library" — lands on People & Pets by default
         await evaluate(
           cdp,
           `document.querySelector('[data-testid="onboarding-explore-library-btn"]')?.click()`
         )
+        await waitForSelector(
+          cdp,
+          '[data-testid="people-cards-grid"], [data-testid="people-intro-card"], [data-testid="people-empty-state"]',
+          'Default People & Pets landing after onboarding'
+        )
+        await evaluate(cdp, `document.querySelector('[data-testid="nav-home"]')?.click()`)
         const homeT0 = Date.now()
         await waitForSelector(cdp, '[data-testid="home-search-input"]', 'Populated Home Search')
         await waitForSelector(

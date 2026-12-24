@@ -25,6 +25,7 @@ export class AutoVideoIndexScheduler {
 
   private timer: ReturnType<typeof setTimeout> | null = null
   private abortController: AbortController | null = null
+  private activeRunPromise: Promise<unknown> | null = null
   private isRunning = false
   private isShutdown = false
   private pendingKick = false
@@ -71,6 +72,10 @@ export class AutoVideoIndexScheduler {
     this.abortController = ac
     let totalIndexed = 0
     let totalSkipped = 0
+    let releaseRun!: () => void
+    this.activeRunPromise = new Promise<void>((resolve) => {
+      releaseRun = resolve
+    })
 
     try {
       while (!this.isShutdown && !ac.signal.aborted) {
@@ -109,7 +114,19 @@ export class AutoVideoIndexScheduler {
 
         // Yield cooperatively between batches so foreground UI stays responsive
         await new Promise<void>((resolve) => {
-          const t = setTimeout(resolve, this.idleIntervalMs)
+          if (ac.signal.aborted) {
+            resolve()
+            return
+          }
+          const onAbort = (): void => {
+            clearTimeout(t)
+            resolve()
+          }
+          const t = setTimeout(() => {
+            ac.signal.removeEventListener('abort', onAbort)
+            resolve()
+          }, this.idleIntervalMs)
+          ac.signal.addEventListener('abort', onAbort, { once: true })
           t.unref?.()
         })
       }
@@ -130,6 +147,8 @@ export class AutoVideoIndexScheduler {
     } finally {
       this.isRunning = false
       if (this.abortController === ac) this.abortController = null
+      releaseRun()
+      this.activeRunPromise = null
       if (this.pendingKick && !this.isShutdown) {
         this.pendingKick = false
         this.schedule(this.idleIntervalMs)
@@ -137,7 +156,7 @@ export class AutoVideoIndexScheduler {
     }
   }
 
-  public shutdown(): void {
+  public async shutdown(timeoutMs = 5_000): Promise<void> {
     this.isShutdown = true
     this.pendingKick = false
     if (this.timer) {
@@ -147,6 +166,16 @@ export class AutoVideoIndexScheduler {
     if (this.abortController) {
       this.abortController.abort()
       this.abortController = null
+    }
+    const active = this.activeRunPromise
+    if (active) {
+      await Promise.race([
+        active.catch(() => undefined),
+        new Promise<void>((resolve) => {
+          const t = setTimeout(resolve, timeoutMs)
+          t.unref?.()
+        })
+      ])
     }
   }
 }

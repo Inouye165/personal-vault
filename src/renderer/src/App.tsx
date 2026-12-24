@@ -343,7 +343,7 @@ export function App() {
                   void scanJobs.dismissJob(scanJobs.job.jobId)
                 }
                 void refreshStatus()
-                selectTab('home')
+                selectTab(resolveInitialNavigationTab())
               }}
             />
           </div>
@@ -475,7 +475,12 @@ export function App() {
               onBackToOrigin={
                 requestedIdentity
                   ? () => {
-                      const backTab = requestedIdentity.origin === 'photos' ? 'photos' : 'home'
+                      const backTab =
+                        requestedIdentity.origin === 'photos'
+                          ? 'photos'
+                          : requestedIdentity.origin === 'search'
+                            ? 'all'
+                            : 'home'
                       setRequestedIdentity(null)
                       selectTab(backTab)
                     }

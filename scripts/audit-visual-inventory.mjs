@@ -809,6 +809,8 @@ async function main() {
     await waitForSelector(freshApp.cdp, '[data-testid="onboarding-explore-first-btn"]', 4000)
     await click(freshApp.cdp, '[data-testid="onboarding-explore-first-btn"]')
     await sleep(300)
+    await click(freshApp.cdp, '[data-testid="nav-home"]')
+    await sleep(200)
     await capture(
       freshApp.cdp,
       'home-empty',

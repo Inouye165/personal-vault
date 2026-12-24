@@ -437,7 +437,9 @@ export class VideoVisualIndexService {
         if (!this.ortModule) this.ortModule = await import('onnxruntime-node')
         const session = await this.ortModule.InferenceSession.create(visionPath, {
           executionProviders: ['cpu'],
-          graphOptimizationLevel: 'all'
+          graphOptimizationLevel: 'all',
+          intraOpNumThreads: 2,
+          interOpNumThreads: 1
         })
         this.visionSession = session
         this.visionSessionPath = visionPath
@@ -488,10 +490,20 @@ export class VideoVisualIndexService {
       CLIP_IMAGE_SIZE,
       CLIP_IMAGE_SIZE
     ])
-    const outputs = await session.run({ pixel_values: inputTensor })
-    const out = outputs.image_embeds ?? Object.values(outputs)[0]
-    if (!out || !(out.data instanceof Float32Array)) return null
-    return normalizeEmbeddingVector(out.data, SEMANTIC_EMBEDDING_DIMENSIONS)
+    let outputs: Record<string, OrtType.Tensor> | undefined
+    try {
+      outputs = await session.run({ pixel_values: inputTensor })
+      const out = outputs.image_embeds ?? Object.values(outputs)[0]
+      if (!out || !(out.data instanceof Float32Array)) return null
+      return normalizeEmbeddingVector(out.data, SEMANTIC_EMBEDDING_DIMENSIONS)
+    } finally {
+      inputTensor.dispose?.()
+      if (outputs) {
+        for (const t of Object.values(outputs)) {
+          t?.dispose?.()
+        }
+      }
+    }
   }
 
   private async embedQuery(text: string): Promise<Float32Array | null> {
@@ -1152,8 +1164,9 @@ export class VideoVisualIndexService {
     const parsed = parseVideoSearchQuery(rawQuery)
     const limit = Math.max(1, Math.min(100, Math.floor(options.limit ?? 20)))
     // Above real-scene negative/gibberish CLIP ViT-B/32 scores (~0.15-0.19)
-    // while preserving genuine semantic matches (~0.25-0.32+).
-    const minScore = options.minScore ?? 0.23
+    // Reject low-similarity/gibberish queries (e.g. "zzqxjnonexistent9999")
+    // while preserving genuine semantic matches (~0.26-0.35+).
+    const minScore = options.minScore ?? 0.26
 
     const whereClauses: string[] = [VIDEO_MATCH_SQL]
     const params: (string | number)[] = []
@@ -1520,6 +1533,9 @@ export class VideoVisualIndexService {
   }
 
   public async dispose(): Promise<void> {
+    if (this.visionSessionPromise) {
+      await this.visionSessionPromise.catch(() => null)
+    }
     if (this.visionSession) {
       try {
         await this.visionSession.release()

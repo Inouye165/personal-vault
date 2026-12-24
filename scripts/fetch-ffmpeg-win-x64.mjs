@@ -41,7 +41,11 @@ export const PINNED_FFMPEG = {
   source: 'GyanD/codexffmpeg (https://www.gyan.dev/ffmpeg/builds/)',
   url: 'https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.zip',
   archiveSha256: 'b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd',
-  license: 'GPL-3.0-or-later'
+  license: 'GPL-3.0-or-later',
+  binarySha256: {
+    'ffmpeg.exe': 'ed8f66cb877087a96f5bbb40a2944f0e764f2ad8870d5cb647360d912e62bc07',
+    'ffprobe.exe': 'df0199f606faa88e9ad192732a7c3987acfb647663534c297772e17730611a08'
+  }
 }
 
 const TARGET_FILES = new Map([
@@ -121,9 +125,17 @@ function verifyInstalled(targetDir = outDir) {
     const filePath = join(targetDir, name)
     if (!existsSync(filePath)) throw new Error(`Missing ${filePath}`)
     const actual = sha256File(filePath)
-    const expected = manifest.binaries?.[name]?.sha256?.toLowerCase()
-    if (!expected || actual !== expected) {
-      throw new Error(`SHA-256 mismatch for ${name}: expected ${expected}, got ${actual}`)
+    const pinnedExpected = PINNED_FFMPEG.binarySha256[name]?.toLowerCase()
+    const manifestExpected = manifest.binaries?.[name]?.sha256?.toLowerCase()
+    if (!pinnedExpected || actual !== pinnedExpected) {
+      throw new Error(
+        `Pinned SHA-256 mismatch for ${name}: expected ${pinnedExpected}, got ${actual}`
+      )
+    }
+    if (!manifestExpected || actual !== manifestExpected) {
+      throw new Error(
+        `Manifest SHA-256 mismatch for ${name}: expected ${manifestExpected}, got ${actual}`
+      )
     }
   }
   return manifest

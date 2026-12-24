@@ -205,6 +205,7 @@ import type { CatalogDatabase } from '../services/catalog'
 import type { ScanJobCoordinator } from '../services/jobs'
 import {
   initializeVault,
+  loadVaultIdentity,
   validateVaultSeparation,
   type VaultImportCoordinator
 } from '../services/vault'
@@ -847,7 +848,7 @@ export function registerIpcHandlers({
       testModeConfig.assertPathAllowed(parsed.data.vaultPath, 'vault folder')
     }
     if (catalog && !catalog.isClosed()) {
-      const sourceRoots = catalog.listSources().items.map((s) => s.rootPath)
+      const sourceRoots = catalog.getAllSourceRoots()
       const backupTargets = catalog
         .getBackupRepository()
         .listDestinations({ enabledOnly: false })
@@ -903,13 +904,19 @@ export function registerIpcHandlers({
     if (testModeConfig?.enabled) {
       testModeConfig.assertPathAllowed(parsed.data.vaultPath, 'vault folder')
     }
-    const sourceRoots = catalog.listSources().items.map((s) => s.rootPath)
+    if (vaultCoordinator?.hasActiveJob()) {
+      throw new Error(
+        'Wait for the current vault import to finish or cancel it before changing the active vault.'
+      )
+    }
+    const sourceRoots = catalog.getAllSourceRoots()
     const backupTargets = catalog
       .getBackupRepository()
       .listDestinations({ enabledOnly: false })
       .filter((d) => (d.kind === 'local_fs' || d.kind === 'drive_for_desktop') && d.targetPath)
       .map((d) => d.targetPath!)
     validateVaultSeparation(parsed.data.vaultPath, sourceRoots, backupTargets)
+    loadVaultIdentity(parsed.data.vaultPath)
     const record = catalog.setActiveVault(parsed.data.vaultPath)
     const validated = validatePayload(SetActiveVaultResponseSchema, {
       vault: {
@@ -1975,7 +1982,10 @@ export function registerIpcHandlers({
       let chosenDir: string | null = null
       if (selectDirectory) {
         chosenDir = await selectDirectory()
-      } else if (process.env.PV_TEST_MODEL_IMPORT_DIR) {
+      } else if (
+        (!app.isPackaged || testModeConfig?.enabled) &&
+        process.env.PV_TEST_MODEL_IMPORT_DIR
+      ) {
         chosenDir = process.env.PV_TEST_MODEL_IMPORT_DIR
       } else {
         const win = getMainWindow ? getMainWindow() : null
@@ -2131,7 +2141,10 @@ export function registerIpcHandlers({
   )
 
   handle(IPC_CHANNELS.SEMANTIC_PICK_QUERY_PHOTO, async (): Promise<PickQueryPhotoResponse> => {
-    const overridePath = process.env.PV_TEST_QUERY_PHOTO_PATH?.trim() || null
+    const overridePath =
+      !app.isPackaged || testModeConfig?.enabled
+        ? process.env.PV_TEST_QUERY_PHOTO_PATH?.trim() || null
+        : null
     let selectedPath: string | null = null
     if (overridePath && existsSync(overridePath)) {
       selectedPath = overridePath
@@ -2900,6 +2913,13 @@ export function registerIpcHandlers({
         success: false,
         removedSourceId: null,
         error: 'Wait for the current folder scan to finish or cancel it before removing a folder.'
+      })
+    }
+    if (vaultCoordinator?.hasActiveJob()) {
+      return RemoveSourceResponseSchema.parse({
+        success: false,
+        removedSourceId: null,
+        error: 'Wait for the current vault import to finish or cancel it before removing a folder.'
       })
     }
     try {

@@ -277,9 +277,18 @@ function isProtectedSystemFolderPath(targetPath: string): boolean {
 }
 
 function getRecoveryKeyProtectedRoots(catalog?: CatalogDatabase): string[] {
+  const localBackupRoots =
+    catalog && !catalog.isClosed()
+      ? catalog
+          .getBackupRepository()
+          .listDestinations({ enabledOnly: false })
+          .filter((d) => (d.kind === 'local_fs' || d.kind === 'drive_for_desktop') && d.targetPath)
+          .map((d) => d.targetPath!)
+      : []
   return [
     ...(catalog && !catalog.isClosed() ? catalog.getAllSourceRoots() : []),
-    ...getAllRegisteredVaultRoots(catalog)
+    ...getAllRegisteredVaultRoots(catalog),
+    ...localBackupRoots
   ]
 }
 

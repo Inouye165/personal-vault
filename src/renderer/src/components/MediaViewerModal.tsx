@@ -688,9 +688,18 @@ function MediaViewerItemContent({
     if (!cleanName) return
 
     const obsKind = activeObs.subjectKind === 'human_face' ? 'person' : 'pet'
-    const currentIdentity = activeObs.identityId
+    let currentIdentity = activeObs.identityId
       ? knownIdentities.find((k) => k.id === activeObs.identityId)
       : undefined
+    // Avoid splitting an unnamed cluster into 1 photo when the identity lies outside the top 200.
+    if (!currentIdentity && activeObs.identityId && window.api?.getIdentityDetail) {
+      try {
+        currentIdentity =
+          (await window.api.getIdentityDetail(activeObs.identityId))?.identity ?? undefined
+      } catch {
+        currentIdentity = undefined
+      }
+    }
     const isUnnamedCurrent = Boolean(currentIdentity && !currentIdentity.isNamed)
 
     const dup = await lookupDuplicateNamedIdentity(
@@ -1477,7 +1486,9 @@ function MediaViewerItemContent({
                                   e.stopPropagation()
                                   if (!isTaggingMode) {
                                     setActiveObs(obs)
-                                    setActiveObsNameInput(obs.identityName ?? '')
+                                    setActiveObsNameInput(
+                                      obs.identityName ?? obs.suggestedIdentityName ?? ''
+                                    )
                                     setActiveObsReassignId('')
                                     setPendingManualBox(null)
                                   }

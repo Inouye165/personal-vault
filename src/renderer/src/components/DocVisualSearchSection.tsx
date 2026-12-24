@@ -135,7 +135,11 @@ export function DocVisualSearchSection({
             ? `Scanned ${totalProcessed} document${totalProcessed === 1 ? '' : 's'} · ${res.coverage.pendingDocuments} remaining…`
             : `All ${res.coverage.indexedDocuments} document${res.coverage.indexedDocuments === 1 ? '' : 's'} scanned.`
         )
-        if (res.processedDocuments === 0 || res.coverage.pendingDocuments === 0) {
+        if (
+          res.processedDocuments === 0 ||
+          res.indexedDocuments === 0 ||
+          res.coverage.pendingDocuments === 0
+        ) {
           break
         }
       }

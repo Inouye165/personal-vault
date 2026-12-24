@@ -434,7 +434,10 @@ export function registerDocumentIpcHandlers({
     let chosenDir: string | null = null
     if (selectOcrModelDirectory) {
       chosenDir = await selectOcrModelDirectory()
-    } else if (process.env.PV_TEST_OCR_MODEL_IMPORT_DIR) {
+    } else if (
+      (!app.isPackaged || testModeConfig?.enabled) &&
+      process.env.PV_TEST_OCR_MODEL_IMPORT_DIR
+    ) {
       chosenDir = process.env.PV_TEST_OCR_MODEL_IMPORT_DIR
     } else {
       const win = getMainWindow ? getMainWindow() : null
@@ -623,7 +626,10 @@ export function registerDocumentIpcHandlers({
     let selectedDir: string | null = null
     if (selectDocSemanticModelDirectory) {
       selectedDir = await selectDocSemanticModelDirectory()
-    } else if (process.env.PV_TEST_DOC_MODEL_IMPORT_DIR) {
+    } else if (
+      (!app.isPackaged || testModeConfig?.enabled) &&
+      process.env.PV_TEST_DOC_MODEL_IMPORT_DIR
+    ) {
       selectedDir = process.env.PV_TEST_DOC_MODEL_IMPORT_DIR
     } else {
       const win = getMainWindow?.() ?? null

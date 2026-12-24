@@ -108,6 +108,8 @@ export class VideoIdentityService {
          FROM identities i
          LEFT JOIN identity_aliases a ON a.identity_id = i.id
          WHERE i.is_hidden = 0
+           AND i.is_ignored_unknown = 0
+           AND i.merged_into_identity_id IS NULL
            AND (LOWER(COALESCE(i.display_name, '')) = ? OR LOWER(COALESCE(a.normalized_alias, '')) = ?)`
       )
       .all(normalized, normalized) as Array<{ id: string }>

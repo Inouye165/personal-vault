@@ -562,11 +562,9 @@ export function PhotosPanel({
   useEffect(() => {
     if (peopleDataVersion !== lastPeopleDataVersionRef.current) {
       lastPeopleDataVersionRef.current = peopleDataVersion
-      if (interpretedFilters?.subjects?.length || interpretedFilters?.excludedSubjects?.length) {
-        void refresh()
-      }
+      void refresh()
     }
-  }, [peopleDataVersion, interpretedFilters, refresh])
+  }, [peopleDataVersion, refresh])
 
   const {
     collections,

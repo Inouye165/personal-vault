@@ -109,7 +109,7 @@ export function Header({
     state.phase === 'ready' &&
     state.vaultStatus.sourceCount > 0 &&
     !isDuplicateReviewOpen &&
-    (currentTab === 'all' || currentTab === 'home') &&
+    (currentTab === 'all' || currentTab === 'home' || currentTab === 'people') &&
     Boolean(onOpenReviewDuplicates)
   const showReviewBurstsAction =
     state.phase === 'ready' &&

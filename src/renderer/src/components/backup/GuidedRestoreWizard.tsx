@@ -350,6 +350,7 @@ export function GuidedRestoreWizard({
         backupDateMs: selectedPoint?.completedAtMs ?? selectedPoint?.createdAtMs ?? undefined
       })
       if (isMountedRef.current) {
+        setRecoverySecret('')
         setRestoreResult(res)
         setStep('done')
       }
@@ -411,7 +412,17 @@ export function GuidedRestoreWizard({
             files are never overwritten.
           </p>
         </div>
-        <button type="button" className="btn btn-secondary btn-sm" onClick={onClose}>
+        <button
+          type="button"
+          className="btn btn-secondary btn-sm"
+          disabled={step === 'restoring'}
+          title={
+            step === 'restoring'
+              ? 'Please wait for the restore to finish before closing.'
+              : undefined
+          }
+          onClick={onClose}
+        >
           Close
         </button>
       </div>

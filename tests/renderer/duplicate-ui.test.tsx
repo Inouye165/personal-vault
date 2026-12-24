@@ -959,7 +959,9 @@ describe('Stage 3 — Duplicate Review UI Integration', () => {
         groupSignature: 'S1',
         reviewedAtMs: 1700000000000
       })
-      await new Promise((r) => setTimeout(r, 50))
+      await savePromise
+      await Promise.resolve()
+      await Promise.resolve()
     })
 
     // 5. Assert both the group list and selected details retain S2 and the current decision/preference state

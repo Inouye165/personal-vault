@@ -57,7 +57,7 @@ describe('update IPC handlers', () => {
     const coordinator = new UpdateCoordinator({
       adapter: new MockAdapter(),
       currentVersion: '0.1.0',
-      isPackaged: true,
+      isPackaged: false,
       env: { PV_UPDATE_FEED_URL: 'https://updates.private.example/pv' },
       prepareForUpdateQuit: async () => {}
     })

@@ -633,6 +633,7 @@ async function launchApp(profileDir, mediaDir) {
   cleanEnv.PV_DISABLE_AUTO_SEMANTIC_INDEX = '1'
   cleanEnv.PV_DISABLE_AUTO_PEOPLE_INDEX = '1'
   cleanEnv.PV_DISABLE_AUTO_DOCUMENT_PROCESSING = '1'
+  cleanEnv.PV_DISABLE_AUTO_VIDEO_INDEX = '1'
 
   const child = spawn(
     exe,
@@ -816,6 +817,20 @@ async function main() {
         dismissedCard = true
         markEvent('scanCardDismissed')
         await sleep(350)
+      }
+      // People & Pets is now the default landing page; explicitly navigate to Home for the Home probe.
+      const onPeople = Boolean(
+        await evalVal(
+          app.cdp,
+          `Boolean(document.querySelector('[data-testid="people-cards-grid"], [data-testid="people-intro-card"], [data-testid="people-empty-state"]'))`
+        )
+      )
+      if (onPeople) {
+        await evalVal(
+          app.cdp,
+          `(() => { const h = document.querySelector('[data-testid="nav-home"]'); if (h) h.click(); return Boolean(h); })()`
+        )
+        await sleep(250)
       }
       homeReady = Boolean(
         await evalVal(app.cdp, `Boolean(document.querySelector('[data-testid="home-panel"]'))`)

@@ -703,6 +703,7 @@ export function BackupRestorePanel({
   const [repoLoadError, setRepoLoadError] = useState<string | null>(null)
   const [recoveryPoints, setRecoveryPoints] = useState<readonly BackupRecoveryPointSummary[]>([])
   const [verifiedByKey, setVerifiedByKey] = useState<Record<string, VerifiedSnapshotInfo>>({})
+  const [failedVerifyByKey, setFailedVerifyByKey] = useState<Record<string, true>>({})
   const [expandedDetails, setExpandedDetails] = useState<Record<string, boolean>>({})
 
   // Guided Restore state
@@ -898,23 +899,30 @@ export function BackupRestorePanel({
       }
       const version = ++refreshVersion.current
       try {
-        const [destList, jobPage, currentActive, authStatus, summary, appInfo] = await Promise.all([
-          window.api.listBackupDestinations(),
-          window.api.listBackupJobs({ limit: 25, offset: 0 }),
-          typeof window.api?.getActiveBackupJob === 'function'
-            ? window.api.getActiveBackupJob()
-            : Promise.resolve(null),
-          typeof window.api?.getGoogleDriveAuthStatus === 'function'
-            ? window.api.getGoogleDriveAuthStatus()
-            : Promise.resolve(null),
-          typeof window.api?.getBackupSummary === 'function'
-            ? window.api.getBackupSummary()
-            : Promise.resolve(null),
-          typeof window.api?.getAppInfo === 'function'
-            ? window.api.getAppInfo().catch(() => null)
-            : Promise.resolve(null)
-        ])
+        const [destList, statusList, jobPage, currentActive, authStatus, summary, appInfo] =
+          await Promise.all([
+            window.api.listBackupDestinations(),
+            typeof window.api?.getBackupDestinationStatuses === 'function'
+              ? window.api.getBackupDestinationStatuses().catch(() => null)
+              : Promise.resolve(null),
+            window.api.listBackupJobs({ limit: 25, offset: 0 }),
+            typeof window.api?.getActiveBackupJob === 'function'
+              ? window.api.getActiveBackupJob()
+              : Promise.resolve(null),
+            typeof window.api?.getGoogleDriveAuthStatus === 'function'
+              ? window.api.getGoogleDriveAuthStatus()
+              : Promise.resolve(null),
+            typeof window.api?.getBackupSummary === 'function'
+              ? window.api.getBackupSummary()
+              : Promise.resolve(null),
+            typeof window.api?.getAppInfo === 'function'
+              ? window.api.getAppInfo().catch(() => null)
+              : Promise.resolve(null)
+          ])
         if (signal?.aborted || version !== refreshVersion.current) return null
+        if (Array.isArray(statusList)) {
+          setDestinationStatuses(statusList)
+        }
         if (appInfo?.testMode) {
           setTestModeEnabled(Boolean(appInfo.testMode.enabled))
         }
@@ -1267,6 +1275,24 @@ export function BackupRestorePanel({
     const trimmed = newDriveFolderName.trim()
     if (!trimmed) {
       setErrorMessage('Please enter a folder name to create in Google Drive.')
+      return
+    }
+    const existingCollision = gdriveFolders.find(
+      (f) => f.name.trim().toLowerCase() === trimmed.toLowerCase()
+    )
+    if (existingCollision) {
+      let suffix = 2
+      let candidate = `${trimmed} (${suffix})`
+      const lowerNames = new Set(gdriveFolders.map((f) => f.name.trim().toLowerCase()))
+      while (lowerNames.has(candidate.toLowerCase()) && suffix < 50) {
+        suffix += 1
+        candidate = `${trimmed} (${suffix})`
+      }
+      setErrorMessage(
+        `A Google Drive folder named "${existingCollision.name}" already exists. Choose a different name such as "${candidate}" so backups stay separate.`
+      )
+      setErrorDetail(null)
+      setNewDriveFolderName(candidate)
       return
     }
     setErrorMessage(null)
@@ -1841,6 +1867,12 @@ export function BackupRestorePanel({
         ...prev,
         [key]: { verifiedAtMs: Date.now(), result: res }
       }))
+      setFailedVerifyByKey((prev) => {
+        if (!(key in prev)) return prev
+        const next = { ...prev }
+        delete next[key]
+        return next
+      })
     } catch (err) {
       if (!mountedRef.current || contextSeq !== contextSeqRef.current) return
       setVerifiedByKey((prev) => {
@@ -1849,6 +1881,7 @@ export function BackupRestorePanel({
         delete next[key]
         return next
       })
+      setFailedVerifyByKey((prev) => ({ ...prev, [key]: true }))
       applyFormattedError(
         err,
         'Backup verification failed. Check the recovery key and try again.',
@@ -1955,14 +1988,24 @@ export function BackupRestorePanel({
         ? latestRecoveryPoint.snapshotId
         : null
 
-  const latestVerifiedInfo =
-    latestSnapshotId && currentTargetKey
-      ? (verifiedByKey[`${currentTargetKey}::${latestSnapshotId}`] ?? null)
-      : null
+  const latestVerifiedKey =
+    latestSnapshotId && currentTargetKey ? `${currentTargetKey}::${latestSnapshotId}` : null
+  const latestVerifiedInfo = latestVerifiedKey ? (verifiedByKey[latestVerifiedKey] ?? null) : null
+  const failedLatestVerify = latestVerifiedKey
+    ? Boolean(failedVerifyByKey[latestVerifiedKey])
+    : false
 
-  // Keep verification status strictly tied to explicit verification of the current snapshot
-  // (never inherit an older destination timestamp or survive a failed re-verification).
+  // Distinguish newly performed in-session verification ("Verified on ...") from a persisted
+  // historical verification of the exact same snapshot ("Last verified ..."), clearing on failure.
   const effectiveLatestVerifiedAtMs: number | null = latestVerifiedInfo?.verifiedAtMs ?? null
+  const persistedLatestVerifiedAtMs: number | null =
+    !effectiveLatestVerifiedAtMs &&
+    !failedLatestVerify &&
+    latestSnapshotId &&
+    selectedDestination?.lastVerifiedSnapshotId === latestSnapshotId &&
+    selectedDestination.lastVerifiedAtMs
+      ? selectedDestination.lastVerifiedAtMs
+      : null
 
   const isLatestRunning = latestJob?.status === 'capturing' || latestJob?.status === 'running'
   const isLatestResumable =
@@ -2341,6 +2384,21 @@ export function BackupRestorePanel({
                         </span>
                       </div>
                     )}
+                  {!effectiveLatestVerifiedAtMs &&
+                    persistedLatestVerifiedAtMs &&
+                    !verifyProgress &&
+                    isLatestCompleted &&
+                    !isDestinationDisconnected && (
+                      <div
+                        style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}
+                        data-testid="backup-previously-verified-status"
+                      >
+                        <span className="backup-verified-pill">
+                          <ShieldCheck size={14} aria-hidden="true" />
+                          Last verified {formatTimestamp(persistedLatestVerifiedAtMs)}
+                        </span>
+                      </div>
+                    )}
                   {!isLatestRunning &&
                     !isLatestResumable &&
                     !isLatestFailed &&
@@ -2355,7 +2413,8 @@ export function BackupRestorePanel({
                         latestJob,
                         selectedDest: {
                           ...selectedDestination,
-                          lastVerifiedAtMs: effectiveLatestVerifiedAtMs
+                          lastVerifiedAtMs:
+                            effectiveLatestVerifiedAtMs ?? persistedLatestVerifiedAtMs
                         },
                         selectedStatus: destStatus,
                         googleDriveAuth: gdriveAuth,
@@ -2562,12 +2621,18 @@ export function BackupRestorePanel({
                 latestJob?.errorCode === 'recovery_secret_required' ||
                 latestJob?.errorCode === 'wrong_recovery_secret') &&
                 (() => {
+                  const hasExistingJobForDest = jobs.some(
+                    (j) =>
+                      j.destinationId === selectedDestination?.id &&
+                      j.status !== 'failed' &&
+                      j.status !== 'cancelled'
+                  )
                   const isFirstTimeSetup =
                     (selectedDestination?.kind === 'google_drive' ||
                       selectedDestination?.encryptionMode === 'aes-256-gcm-v1') &&
                     selectedDestination?.repositoryId === null &&
                     recoveryPoints.length === 0 &&
-                    !latestJob
+                    !hasExistingJobForDest
                   return isFirstTimeSetup ? (
                     <RecoveryKeySetupCard
                       isFirstTime

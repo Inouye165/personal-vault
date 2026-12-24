@@ -1290,6 +1290,7 @@ export function UnifiedSearchPanel({
           setSelectedDetail({ kind: 'photo', id: photo.id })
         }}
         onFindSimilar={onFindSimilarPhoto}
+        onSelectIdentity={onSelectIdentity}
         onPeopleUpdated={onPeopleUpdated}
         onFavoriteUpdated={onFavoriteUpdated ? () => onFavoriteUpdated() : undefined}
       />

@@ -1,7 +1,8 @@
 // @vitest-environment node
 // @vitest-environment node
 import { existsSync, readFileSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
+import { resolveVerifiedBgeModelDir } from '../helpers/verified-model-paths'
 import { Tokenizer } from '@huggingface/tokenizers'
 import { describe, expect, it } from 'vitest'
 import {
@@ -19,13 +20,7 @@ import {
   type MinimalTokenizer
 } from '../../src/main/services/documents/semantic'
 
-const CACHED_BGE_DIR = resolve(
-  process.cwd(),
-  'spikes',
-  'doc-semantic-eval',
-  '.model-cache',
-  'bge-small-en-v1.5'
-)
+const CACHED_BGE_DIR = resolveVerifiedBgeModelDir()
 const HAS_CACHED_BGE = existsSync(join(CACHED_BGE_DIR, 'tokenizer.json'))
 
 /**

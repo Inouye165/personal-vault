@@ -4,7 +4,8 @@ import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
+import { resolveVerifiedOcrModelDir } from '../helpers/verified-model-paths'
 import { pathToFileURL } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { CatalogDatabase } from '../../src/main/services/catalog'
@@ -17,13 +18,7 @@ import {
 import { DOCUMENT_OCR_LIMITS } from '../../src/main/services/documents/ocr/types'
 import { AppWorkerBudget } from '../../src/main/services/worker-budget'
 
-const CACHED_MODEL_DIR = resolve(
-  process.cwd(),
-  'spikes',
-  'ocr-eval',
-  '.model-cache',
-  'tessdata_fast_eng@65727574'
-)
+const CACHED_MODEL_DIR = resolveVerifiedOcrModelDir()
 const HAS_CACHED_MODEL = existsSync(join(CACHED_MODEL_DIR, 'eng.traineddata'))
 
 interface Canvas2D {

@@ -156,13 +156,23 @@ export class DocumentVisualSearchCoordinator {
       CLIP_IMAGE_SIZE,
       CLIP_IMAGE_SIZE
     ])
-    const outputs = await session.run({ pixel_values: inputTensor })
-    const outputTensor = outputs.image_embeds ?? Object.values(outputs)[0]
-    if (!outputTensor || !(outputTensor.data instanceof Float32Array)) {
-      return null
+    let outputs: Record<string, OrtType.Tensor> | undefined
+    try {
+      outputs = await session.run({ pixel_values: inputTensor })
+      const outputTensor = outputs.image_embeds ?? Object.values(outputs)[0]
+      if (!outputTensor || !(outputTensor.data instanceof Float32Array)) {
+        return null
+      }
+      const targetDims = this.modelMeta.dimensions ?? SEMANTIC_EMBEDDING_DIMENSIONS
+      return normalizeEmbeddingVector(outputTensor.data, targetDims)
+    } finally {
+      inputTensor.dispose?.()
+      if (outputs) {
+        for (const t of Object.values(outputs)) {
+          t?.dispose?.()
+        }
+      }
     }
-    const targetDims = this.modelMeta.dimensions ?? SEMANTIC_EMBEDDING_DIMENSIONS
-    return normalizeEmbeddingVector(outputTensor.data, targetDims)
   }
 
   private async embedQuery(query: string): Promise<Float32Array | null> {

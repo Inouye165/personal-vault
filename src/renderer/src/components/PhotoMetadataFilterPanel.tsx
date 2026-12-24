@@ -245,16 +245,16 @@ export function PhotoMetadataFilterPanel({
 
           <div className="filter-group">
             <label htmlFor="filter-collection" className="filter-label">
-              Collection
+              Album
             </label>
             <select
               id="filter-collection"
-              aria-label="Filter by Collection"
+              aria-label="Filter by Album"
               className="filter-select"
               value={collectionId !== null ? String(collectionId) : ''}
               onChange={(e) => onCollectionIdChange(e.target.value ? Number(e.target.value) : null)}
             >
-              <option value="">All Collections</option>
+              <option value="">All Albums</option>
               {collections.map((col) => (
                 <option key={col.id} value={String(col.id)}>
                   {col.name} ({col.photoCount ?? 0})
@@ -279,7 +279,9 @@ export function PhotoMetadataFilterPanel({
             {coverage.unprocessedCount.toLocaleString()} unprocessed
             {coverage.staleCount > 0 ? ` · ${coverage.staleCount.toLocaleString()} stale` : ''}
           </span>
-          <span className="metadata-recipe-tag">Recipe: `{coverage.parserRecipeVersion}`</span>
+          <span className="metadata-recipe-tag">
+            Format version: <code>{coverage.parserRecipeVersion}</code>
+          </span>
         </div>
 
         <div className="metadata-extraction-actions">

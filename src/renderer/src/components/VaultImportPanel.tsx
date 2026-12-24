@@ -564,7 +564,7 @@ export function VaultImportPanel({
         <div className="vault-scope-card">
           <div className="scope-header">
             <div>
-              <h3>Select Originals for Verified Vault Copying</h3>
+              <h3>Choose items to copy to your vault</h3>
               <p>
                 Destination: <strong title={activeVault.vaultPath}>{activeVault.vaultPath}</strong>
               </p>
@@ -618,13 +618,13 @@ export function VaultImportPanel({
               </button>
             </div>
             <p id="vault-bulk-import-scope">
-              Import all copies scanned files with a verified hash across every page. Files already
-              covered by the vault and files awaiting a verified hash are skipped.
+              Import all copies scanned files across every page. Files already in your vault or
+              still being checked are skipped.
             </p>
           </div>
 
           <div className="candidates-table-wrap">
-            <table className="candidates-table" aria-label="Cataloged Files for Import">
+            <table className="candidates-table" aria-label="Library files available to copy">
               <thead>
                 <tr>
                   <th style={{ width: 40 }}>

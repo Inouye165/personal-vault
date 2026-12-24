@@ -154,10 +154,14 @@ export class VaultImportCoordinator {
       // Validate vault exists and identity is intact
       loadVaultIdentity(activeVault.vaultPath)
 
-      // Validate source separation against all catalog source roots
-      const sources = this.catalog.listSources({ limit: 1000 })
-      const sourceRoots = sources.items.map((s) => s.rootPath)
-      validateVaultSeparation(activeVault.vaultPath, sourceRoots)
+      // Validate source separation against all catalog source roots & local backup destinations
+      const sourceRoots = this.catalog.getAllSourceRoots()
+      const backupTargets = this.catalog
+        .getBackupRepository()
+        .listDestinations({ enabledOnly: false })
+        .filter((d) => (d.kind === 'local_fs' || d.kind === 'drive_for_desktop') && d.targetPath)
+        .map((d) => d.targetPath!)
+      validateVaultSeparation(activeVault.vaultPath, sourceRoots, backupTargets)
 
       const selectedItems =
         'selection' in options
@@ -536,9 +540,13 @@ export class VaultImportCoordinator {
 
       // Vault integrity and path containment checks on resume as well as initial start
       loadVaultIdentity(activeVault.vaultPath)
-      const sources = this.catalog.listSources({ limit: 1000 })
-      const sourceRoots = sources.items.map((s) => s.rootPath)
-      validateVaultSeparation(activeVault.vaultPath, sourceRoots)
+      const sourceRoots = this.catalog.getAllSourceRoots()
+      const backupTargets = this.catalog
+        .getBackupRepository()
+        .listDestinations({ enabledOnly: false })
+        .filter((d) => (d.kind === 'local_fs' || d.kind === 'drive_for_desktop') && d.targetPath)
+        .map((d) => d.targetPath!)
+      validateVaultSeparation(activeVault.vaultPath, sourceRoots, backupTargets)
 
       // Strictly load the original job's authorized items from vault_import_items
       const itemDetails = this.catalog.getVaultImportItems(job.id)
@@ -551,11 +559,15 @@ export class VaultImportCoordinator {
       this.isPaused = false
       this.catalog.updateVaultImportStatus(job.id, 'running')
 
+      // Recompute baseline strictly from already-completed items because non-completed
+      // (including previously failed) items are retried below — prevents double-counting failedFiles.
+      const completedItems = itemDetails.filter((i) => i.status === 'completed')
+      const completedBytes = completedItems.reduce((acc, i) => acc + i.byteSize, 0)
       const pipelinePromise = this.runImportPipeline(job, activeVault.vaultPath, itemDetails, {
-        copiedFiles: job.copiedFiles,
-        copiedBytes: job.copiedBytes,
-        verifiedFiles: job.verifiedFiles,
-        failedFiles: job.failedFiles
+        copiedFiles: completedItems.length,
+        copiedBytes: completedBytes,
+        verifiedFiles: completedItems.length,
+        failedFiles: 0
       })
       this.completionPromise = pipelinePromise
       this.activeCompletionPromise = pipelinePromise

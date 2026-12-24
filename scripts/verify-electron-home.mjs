@@ -503,6 +503,13 @@ async function main() {
           cdp,
           `document.querySelector('[data-testid="scan-continue-to-library-btn"]')?.click()`
         )
+        // People & Pets is the default landing page; verify it and explicitly navigate to Home.
+        await waitForSelector(
+          cdp,
+          '[data-testid="people-cards-grid"], [data-testid="people-intro-card"], [data-testid="people-empty-state"], [data-testid="home-search-input"]',
+          'Default landing view after reload'
+        )
+        await evaluate(cdp, `document.querySelector('[data-testid="nav-home"]')?.click()`)
         await waitForSelector(cdp, '[data-testid="home-search-input"]', 'Populated Home Search')
         await waitForSelector(cdp, '[data-testid="home-people-row"]', 'Home People Row')
         await waitForSelector(
