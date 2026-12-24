@@ -132,13 +132,22 @@ export function DocumentsPanel({ scanJobs }: { readonly scanJobs?: ScanJobsPanel
     fileLocationId: number
     message: string
   } | null>(null)
+  const [openDocumentNotice, setOpenDocumentNotice] = useState<{
+    fileLocationId: number
+    message: string
+  } | null>(null)
 
   const openDocument = async (fileLocationId: number) => {
     setOpeningDocument(true)
     setOpenDocumentError(null)
+    setOpenDocumentNotice(null)
     try {
       const result = await window.api.openDocument({ fileLocationId })
-      if (result.error) setOpenDocumentError({ fileLocationId, message: result.error })
+      if (result.error) {
+        setOpenDocumentError({ fileLocationId, message: result.error })
+      } else if (result.notice) {
+        setOpenDocumentNotice({ fileLocationId, message: result.notice })
+      }
     } catch {
       setOpenDocumentError({
         fileLocationId,
@@ -151,6 +160,7 @@ export function DocumentsPanel({ scanJobs }: { readonly scanJobs?: ScanJobsPanel
 
   const closeDetail = useCallback(() => {
     setOpenDocumentError(null)
+    setOpenDocumentNotice(null)
     void docs.selectDocument(null)
   }, [docs])
 
@@ -1379,6 +1389,11 @@ export function DocumentsPanel({ scanJobs }: { readonly scanJobs?: ScanJobsPanel
                       {openDocumentError?.fileLocationId === docs.detail.fileLocationId && (
                         <p className="notice notice-error" role="alert">
                           {openDocumentError.message}
+                        </p>
+                      )}
+                      {openDocumentNotice?.fileLocationId === docs.detail.fileLocationId && (
+                        <p className="notice" role="status">
+                          {openDocumentNotice.message}
                         </p>
                       )}
                       {docs.detail.extractionStatus === 'not_extracted' &&

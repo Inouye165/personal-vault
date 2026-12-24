@@ -98,7 +98,10 @@ export const GetDocumentDetailResponseSchema = z.object({
 })
 export type GetDocumentDetailResponse = z.infer<typeof GetDocumentDetailResponseSchema>
 
-export const OpenDocumentResponseSchema = z.object({ error: z.string().nullable() })
+export const OpenDocumentResponseSchema = z.object({
+  error: z.string().nullable(),
+  notice: z.string().nullable().optional()
+})
 export type OpenDocumentResponse = z.infer<typeof OpenDocumentResponseSchema>
 
 export const GetDocumentExtensionFacetsRequestSchema = z.object({

@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
 import { constants as fsConstants, createReadStream } from 'node:fs'
 import { chmod, copyFile, link, mkdir, readdir, stat, unlink } from 'node:fs/promises'
@@ -184,13 +184,113 @@ export async function cleanupStagedDocumentCopies(
   return { removed, keptEdited, keptRecent }
 }
 
+const WINDOWS_EXT_RE = /^\.[a-z0-9]{1,16}$/i
+const WINDOWS_PROGID_RE = /^[A-Za-z0-9._-]+$/
+
+const UNASSOCIATED_APP_PICKER_NOTICE =
+  'Windows opened an app picker because no default app is set for this file type. Choose an app (such as Microsoft Word or LibreOffice Writer) to view or edit it.'
+
+export type RegQueryResult = {
+  readonly status: 'found' | 'missing' | 'error'
+  readonly stdout: string
+}
+
+function queryRegValue(keyPath: string, valueName?: string): Promise<RegQueryResult> {
+  const args = valueName ? ['query', keyPath, '/v', valueName] : ['query', keyPath, '/ve']
+  return new Promise((resolve) => {
+    execFile('reg.exe', args, { windowsHide: true, timeout: 3000 }, (err, stdout) => {
+      if (!err) {
+        resolve({
+          status: 'found',
+          stdout: typeof stdout === 'string' ? stdout : String(stdout ?? '')
+        })
+        return
+      }
+      const code = (err as { code?: number | string }).code
+      resolve({ status: code === 1 ? 'missing' : 'error', stdout: '' })
+    })
+  })
+}
+
+function extractRegStringValue(stdout: string, label: string): string | null {
+  const escaped = label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const match = new RegExp(`^\\s*${escaped}\\s+REG_(?:SZ|EXPAND_SZ)\\s+(.+?)\\s*$`, 'im').exec(
+    stdout
+  )
+  const val = match?.[1]?.trim() ?? ''
+  if (!val || val.toLowerCase() === '(value not set)') return null
+  return val
+}
+
+/**
+ * Checks whether Windows has a registered default application with a real open
+ * handler (`shell\open\command` or `DelegateExecute`) for `extension`.
+ * Returns `null` when the check is not applicable or indeterminate so callers
+ * never show a spurious app-picker notice.
+ */
+export async function hasWindowsFileAssociation(
+  extension: string,
+  deps?: {
+    readonly platform?: NodeJS.Platform
+    readonly queryValue?: (keyPath: string, valueName?: string) => Promise<RegQueryResult>
+  }
+): Promise<boolean | null> {
+  const ext = extension.trim().toLowerCase()
+  const platform = deps?.platform ?? process.platform
+  const query = deps?.queryValue ?? queryRegValue
+  if (!WINDOWS_EXT_RE.test(ext) || platform !== 'win32') return null
+  try {
+    const fileExtsBase = `HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\${ext}`
+    const candidates: Array<{ key: string; valueName?: string; label: string }> = [
+      { key: `${fileExtsBase}\\UserChoiceLatest\\ProgId`, valueName: 'ProgId', label: 'ProgId' },
+      { key: `${fileExtsBase}\\UserChoice`, valueName: 'ProgId', label: 'ProgId' },
+      { key: `HKCR\\${ext}`, label: '(Default)' }
+    ]
+
+    let resolvedProgId: string | null = null
+    for (const c of candidates) {
+      const res = await query(c.key, c.valueName)
+      if (res.status === 'error') return null
+      if (res.status === 'found') {
+        const val = extractRegStringValue(res.stdout, c.label)
+        if (val) {
+          resolvedProgId = val
+          break
+        }
+      }
+    }
+
+    if (!resolvedProgId) return false
+    if (!WINDOWS_PROGID_RE.test(resolvedProgId)) return null
+
+    const cmd = await query(`HKCR\\${resolvedProgId}\\shell\\open\\command`)
+    if (cmd.status === 'error') return null
+    if (cmd.status === 'found' && extractRegStringValue(cmd.stdout, '(Default)')) {
+      return true
+    }
+
+    const delegate = await query(`HKCR\\${resolvedProgId}\\shell\\open`, 'DelegateExecute')
+    if (delegate.status === 'error') return null
+    if (delegate.status === 'found' && extractRegStringValue(delegate.stdout, 'DelegateExecute')) {
+      return true
+    }
+
+    return false
+  } catch {
+    return null
+  }
+}
+
 export async function openCatalogedDocument(
   catalog: CatalogDatabase,
   fileLocationId: number,
   openPath: (path: string) => Promise<string>,
   openPdf: (path: string) => Promise<string | null> = openPdfInDraw,
-  options?: { readonly tempOpenDir?: string }
-): Promise<{ error: string | null }> {
+  options?: {
+    readonly tempOpenDir?: string
+    readonly hasAssociatedApp?: (extension: string) => Promise<boolean | null>
+  }
+): Promise<{ error: string | null; notice?: string | null }> {
   const doc = catalog.getDocumentDetail(fileLocationId)
   const source = catalog.getLocationReadResolutionContext(fileLocationId)
   const extension = doc?.extension.toLowerCase()
@@ -273,7 +373,15 @@ export async function openCatalogedDocument(
   }
 
   try {
-    if (!(await openPath(path))) return { error: null }
+    if (!(await openPath(path))) {
+      const checkAssoc =
+        options?.hasAssociatedApp ??
+        (process.platform === 'win32' ? hasWindowsFileAssociation : undefined)
+      if (checkAssoc && (await checkAssoc(extension)) === false) {
+        return { error: null, notice: UNASSOCIATED_APP_PICKER_NOTICE }
+      }
+      return { error: null }
+    }
   } catch {
     // Present the same next step if the OS rejects the launch.
   }
