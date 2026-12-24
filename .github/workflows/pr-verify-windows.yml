@@ -87,6 +87,12 @@ jobs:
       - name: Verify document gallery & processing (unpacked)
         run: npm run verify:documents:unpacked
 
+      - name: Verify Photos gallery, viewer & virtual scroll (unpacked)
+        run: npm run verify:photos:unpacked
+
+      - name: Verify Photo Review, ratings, Albums & 3,000-photo scale (unpacked)
+        run: npm run verify:photo-review:unpacked
+
       - name: Verify Stage 6 intelligent natural-language search (unpacked)
         run: npm run verify:stage6-search:unpacked
 

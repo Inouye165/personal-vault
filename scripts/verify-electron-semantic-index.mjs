@@ -37,7 +37,7 @@ import {
 import { createServer as createHttpServer } from 'node:http'
 import { createServer as createNetServer } from 'node:net'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import electronPath from 'electron'
 import sharp from 'sharp'
@@ -173,8 +173,14 @@ async function waitForApi(cdp, timeoutMs = 20000) {
 const unpackedLaunchCwds = []
 
 async function launchApp(userDataDir, port, extraEnv = {}) {
-  const commonArgs = [`--remote-debugging-port=${port}`, `--user-data-dir=${userDataDir}`]
-  const env = { ...process.env, ...extraEnv }
+  const testRoot = dirname(userDataDir)
+  const commonArgs = [
+    '--test-mode',
+    `--test-root=${testRoot}`,
+    `--remote-debugging-port=${port}`,
+    `--user-data-dir=${userDataDir}`
+  ]
+  const env = { ...process.env, PV_TEST_MODE: '1', PV_TEST_ROOT: testRoot, ...extraEnv }
   let child
   if (mode === 'unpacked') {
     const unpackedRoot = process.env.PV_UNPACKED_DIR || join(rootDir, 'dist', 'win-unpacked')
@@ -357,13 +363,18 @@ async function main() {
   }
 
   // Locate pinned local model artifacts from Stage 6A evaluation cache to create an isolated read-only import fixture
-  const cachedModelSource = join(
-    rootDir,
-    'spikes',
-    'semantic-eval',
-    '.model-cache',
-    'Xenova--clip-vit-base-patch32'
-  )
+  const cachedModelSource =
+    [
+      join(rootDir, 'spikes', 'semantic-eval', '.model-cache', 'Xenova--clip-vit-base-patch32'),
+      join(
+        rootDir,
+        'temp',
+        'fresh-verified-models',
+        'semantic-models',
+        'Xenova--clip-vit-base-patch32@6b7c5237'
+      )
+    ].find((d) => existsSync(join(d, 'onnx', 'vision_model_quantized.onnx'))) ??
+    join(rootDir, 'spikes', 'semantic-eval', '.model-cache', 'Xenova--clip-vit-base-patch32')
   if (!existsSync(join(cachedModelSource, 'onnx', 'vision_model_quantized.onnx'))) {
     throw new Error(
       `Local verified model fixture not found at ${cachedModelSource}. Cannot run offline model import verification.`

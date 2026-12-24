@@ -48,7 +48,7 @@ import {
 } from 'node:fs'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import electronPath from 'electron'
 import sharp from 'sharp'
@@ -181,8 +181,14 @@ async function waitForApi(cdp, timeoutMs = 20000) {
 }
 
 async function launchApp(userDataDir, port, extraEnv = {}) {
-  const commonArgs = [`--remote-debugging-port=${port}`, `--user-data-dir=${userDataDir}`]
-  const env = { ...process.env, ...extraEnv }
+  const testRoot = dirname(userDataDir)
+  const commonArgs = [
+    '--test-mode',
+    `--test-root=${testRoot}`,
+    `--remote-debugging-port=${port}`,
+    `--user-data-dir=${userDataDir}`
+  ]
+  const env = { ...process.env, PV_TEST_MODE: '1', PV_TEST_ROOT: testRoot, ...extraEnv }
   let child
   if (mode === 'unpacked') {
     const unpackedDir = process.env.PV_UNPACKED_DIR || join(rootDir, 'dist', 'win-unpacked')
@@ -713,7 +719,7 @@ async function main() {
     await evaluate(
       cdp,
       `(() => {
-      const renameBtn = document.querySelector('button[aria-label="Rename collection Archive"]');
+      const renameBtn = document.querySelector('button[aria-label="Rename album Archive"]');
       if (renameBtn) renameBtn.click();
     })()`
     )
@@ -722,7 +728,7 @@ async function main() {
     await evaluate(
       cdp,
       `(() => {
-      const renameInput = document.querySelector('input[aria-label="New name for collection Archive"]');
+      const renameInput = document.querySelector('input[aria-label="New name for album Archive"]');
       if (renameInput) {
         const proto = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value');
         proto?.set?.call(renameInput, 'Permanent Archive');
@@ -837,7 +843,7 @@ async function main() {
     const vacationOptionVal = await evaluate(
       cdp,
       `(() => {
-      const colSel = document.querySelector('select[aria-label="Filter by Collection"]');
+      const colSel = document.querySelector('select[aria-label="Filter by Album"]');
       const opt = Array.from(colSel.options).find((o) => o.text.includes('Vacation Picks'));
       return opt ? opt.value : null;
     })()`
@@ -849,7 +855,7 @@ async function main() {
     await evaluate(
       cdp,
       `(() => {
-      const colSel = document.querySelector('select[aria-label="Filter by Collection"]');
+      const colSel = document.querySelector('select[aria-label="Filter by Album"]');
       if (colSel) {
         colSel.value = ${JSON.stringify(vacationOptionVal)};
         colSel.dispatchEvent(new Event('change', { bubbles: true }));
@@ -1237,7 +1243,7 @@ async function main() {
     await evaluate(
       cdp,
       `(() => {
-      const refreshBtn = document.querySelector('button[title="Refresh photograph catalog"]');
+      const refreshBtn = document.querySelector('button[title="Refresh photo library"], button[title="Refresh photograph catalog"]');
       if (refreshBtn) refreshBtn.click();
     })()`
     )

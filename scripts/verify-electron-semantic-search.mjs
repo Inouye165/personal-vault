@@ -40,7 +40,7 @@ import {
 } from 'node:fs'
 import { createServer as createNetServer } from 'node:net'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import electronPath from 'electron'
 import sharp from 'sharp'
@@ -156,8 +156,14 @@ async function waitForApi(cdp, timeoutMs = 20000) {
 const unpackedLaunchCwds = []
 
 async function launchApp(userDataDir, port, extraEnv = {}) {
-  const commonArgs = [`--remote-debugging-port=${port}`, `--user-data-dir=${userDataDir}`]
-  const env = { ...process.env, ...extraEnv }
+  const testRoot = dirname(userDataDir)
+  const commonArgs = [
+    '--test-mode',
+    `--test-root=${testRoot}`,
+    `--remote-debugging-port=${port}`,
+    `--user-data-dir=${userDataDir}`
+  ]
+  const env = { ...process.env, PV_TEST_MODE: '1', PV_TEST_ROOT: testRoot, ...extraEnv }
   let child
   if (mode === 'unpacked') {
     const unpackedRoot = process.env.PV_UNPACKED_DIR || join(rootDir, 'dist', 'win-unpacked')
@@ -422,13 +428,18 @@ async function main() {
   pass('Preload script strictly sandboxed: zero external package runtime requires (only electron)')
 
   // 3. Locate model cache from Stage 6A
-  const cachedModelSource = join(
-    rootDir,
-    'spikes',
-    'semantic-eval',
-    '.model-cache',
-    'Xenova--clip-vit-base-patch32'
-  )
+  const cachedModelSource =
+    [
+      join(rootDir, 'spikes', 'semantic-eval', '.model-cache', 'Xenova--clip-vit-base-patch32'),
+      join(
+        rootDir,
+        'temp',
+        'fresh-verified-models',
+        'semantic-models',
+        'Xenova--clip-vit-base-patch32@6b7c5237'
+      )
+    ].find((d) => existsSync(join(d, 'onnx', 'text_model_quantized.onnx'))) ??
+    join(rootDir, 'spikes', 'semantic-eval', '.model-cache', 'Xenova--clip-vit-base-patch32')
   if (!existsSync(join(cachedModelSource, 'onnx', 'text_model_quantized.onnx'))) {
     throw new Error(`Local verified model fixture not found at ${cachedModelSource}`)
   }
@@ -1520,11 +1531,11 @@ async function main() {
         app.cdp,
         `document.querySelector('[data-testid="search-match-badge"]')?.textContent ?? ''`
       )
-      if (matchBadgeText.includes('semantic match')) break
+      if (matchBadgeText.includes('photo match') || matchBadgeText.includes('semantic match')) break
       await sleep(150)
     }
 
-    if (!matchBadgeText.includes('semantic match')) {
+    if (!matchBadgeText.includes('photo match') && !matchBadgeText.includes('semantic match')) {
       throw new Error(`Expected match badge text, got: '${matchBadgeText}'`)
     }
     pass(`Photos search UI rendered match badge: '${matchBadgeText}'`)
@@ -1534,8 +1545,11 @@ async function main() {
       app.cdp,
       `document.querySelector('.search-disclaimer')?.textContent ?? ''`
     )
-    if (!disclaimerText.includes('semantic suggestions')) {
-      throw new Error(`Expected semantic suggestions disclaimer, got: '${disclaimerText}'`)
+    if (
+      !disclaimerText.includes('visual suggestions') &&
+      !disclaimerText.includes('semantic suggestions')
+    ) {
+      throw new Error(`Expected visual suggestions disclaimer, got: '${disclaimerText}'`)
     }
     pass('Semantic match non-factual disclaimer rendered in DOM')
 
@@ -1855,7 +1869,7 @@ async function main() {
       }
       if (
         largeMatchBadge.includes(String(expectedLargeMatchCount)) &&
-        corruptDomWarning.includes('1 damaged')
+        (corruptDomWarning.includes('1 unreadable') || corruptDomWarning.includes('1 damaged'))
       ) {
         break
       }
@@ -1863,7 +1877,7 @@ async function main() {
     }
     if (
       !largeMatchBadge.includes(String(expectedLargeMatchCount)) ||
-      !corruptDomWarning.includes('1 damaged')
+      (!corruptDomWarning.includes('1 unreadable') && !corruptDomWarning.includes('1 damaged'))
     ) {
       throw new Error(
         `Expected DOM badge '${expectedLargeMatchCount} semantic matches' and '1 damaged' warning, got badge='${largeMatchBadge}', corrupt='${corruptDomWarning}'`
