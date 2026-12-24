@@ -552,8 +552,8 @@ async function main() {
       )
     }
     if (
-      !initialDomCheck.noteText.includes('offline semantic similarity search') &&
-      !initialDomCheck.noteText.includes('offline semantic search') ||
+      (!initialDomCheck.noteText.includes('offline semantic similarity search') &&
+        !initialDomCheck.noteText.includes('offline semantic search')) ||
       !initialDomCheck.noteText.includes('not factual labels')
     ) {
       throw new Error(
