@@ -28,7 +28,7 @@ const pdFixtures = join(root, 'temp', 'independent-identity-fixtures')
 const freshModels = join(root, 'temp', 'fresh-verified-models')
 const sandboxRoot = join(root, 'temp', 'visual-inventory-sandbox')
 const evidenceRoot =
-  process.env.PV_VISUAL_EVIDENCE_DIR || 'D:\\workspace\\pv-final-evidence\\batchA\\visual'
+  process.env.PV_VISUAL_EVIDENCE_DIR || 'D:\\workspace\\pv-final-evidence\\batchB\\visual'
 const screenshotsRoot = join(evidenceRoot, 'screenshots')
 
 const VIEWPORTS = [
@@ -474,13 +474,25 @@ async function inspectDom(cdp, screenId, checkTechTerms) {
       if (offscreenBtns > 0) {
         issues.push({ type: 'clipped_control', severity: 'high', detail: offscreenBtns + ' clipped: ' + offscreenSamples.join(', ') });
       }
-      // Overlap check among sibling/peer visible buttons (sample first 60)
+      // Overlap check: scope to active modal/menu overlay when open (prevents occluded backdrop
+      // false positives) and ignore intentional tile-corner floating action buttons (e.g. favorite
+      // star layered over the photo tile open button inside the same card).
+      const activeOverlay = [...document.querySelectorAll('[role="dialog"], [role="menu"], [data-testid="photos-original-modal"], [data-testid="people-guided-naming-modal"], [data-testid="life-story-slideshow-modal"], [data-testid="app-menu"]')].filter(vis).pop() || null;
+      const scopedRects = activeOverlay ? rects.filter((item) => activeOverlay.contains(item.el)) : rects;
+      const sameTileOverlay = (a, b) => {
+        const cardA = a.closest('.photo-card, .home-media-card, .favorite-card, .collection-photo-card, .unified-photo-card');
+        if (!cardA || cardA !== b.closest('.photo-card, .home-media-card, .favorite-card, .collection-photo-card, .unified-photo-card')) return false;
+        const aId = a.getAttribute('data-testid') || '';
+        const bId = b.getAttribute('data-testid') || '';
+        return /-(fav|toggle|menu|details|checkbox)/.test(aId) || /-(fav|toggle|menu|details|checkbox)/.test(bId);
+      };
       let overlaps = 0;
       const overlapSamples = [];
-      for (let i = 0; i < Math.min(rects.length, 60); i++) {
-        for (let j = i + 1; j < Math.min(rects.length, 60); j++) {
-          const a = rects[i], b = rects[j];
+      for (let i = 0; i < Math.min(scopedRects.length, 60); i++) {
+        for (let j = i + 1; j < Math.min(scopedRects.length, 60); j++) {
+          const a = scopedRects[i], b = scopedRects[j];
           if (a.el.contains(b.el) || b.el.contains(a.el)) continue;
+          if (sameTileOverlay(a.el, b.el)) continue;
           const ix = Math.min(a.r.right, b.r.right) - Math.max(a.r.left, b.r.left);
           const iy = Math.min(a.r.bottom, b.r.bottom) - Math.max(a.r.top, b.r.top);
           if (ix > 4 && iy > 4) {
@@ -1201,17 +1213,31 @@ async function main() {
       '[data-testid="unified-search-panel"]',
       true
     )
-    if (await waitForSelector(popApp.cdp, '[data-testid="unified-filters-disclosure"]', 1500)) {
-      await click(popApp.cdp, '[data-testid="unified-filters-disclosure"]')
+    if (
+      await waitForSelector(
+        popApp.cdp,
+        '[data-testid="unified-filters-disclosure"] > summary',
+        1500
+      )
+    ) {
+      await click(popApp.cdp, '[data-testid="unified-filters-disclosure"] > summary')
+      await sleep(250)
       await capture(
         popApp.cdp,
         'unified-search-filters',
         'Unified Search — Filters',
-        '[data-testid="unified-search-panel"]',
+        '[data-testid="unified-filters-disclosure"][open]',
         false
       )
     }
+    // Clear active search so HomePanel + home-search-input render cleanly for the empty-results query
+    await evalVal(
+      popApp.cdp,
+      `document.querySelector('[data-testid="unified-search-clear-btn"], [data-testid="home-search-clear-btn"]')?.click()`
+    )
+    await sleep(300)
     await click(popApp.cdp, '[data-testid="nav-home"]')
+    await waitForSelector(popApp.cdp, '[data-testid="home-search-input"]', 3000)
     await evalVal(
       popApp.cdp,
       `(async () => {
@@ -1225,12 +1251,12 @@ async function main() {
         submit?.click();
       })()`
     )
-    await sleep(900)
+    await waitForSelector(popApp.cdp, '[data-testid="unified-empty-results"]', 6000)
     await capture(
       popApp.cdp,
       'unified-search-empty',
       'Unified Search — No Results',
-      '[data-testid="unified-empty-results"], [data-testid="unified-search-panel"]',
+      '[data-testid="unified-empty-results"]',
       false
     )
 
@@ -1247,12 +1273,7 @@ async function main() {
     )
 
     // 8. All Files, Duplicate review, Similar review
-    // Clear active search query so All Files is not overridden by UnifiedSearchPanel
-    await evalVal(
-      popApp.cdp,
-      `document.querySelector('[data-testid="home-search-clear-btn"]')?.click()`
-    )
-    await sleep(250)
+    // Navigate directly from an active search to verify App.tsx clears search and shows All Files!
     await click(popApp.cdp, '[data-testid="app-menu-btn"]')
     await waitForSelector(popApp.cdp, '[data-testid="menu-browse-all-files"]', 3000)
     await click(popApp.cdp, '[data-testid="menu-browse-all-files"]')
@@ -1513,6 +1534,11 @@ ${shotRows
   )
   console.log('[visual] Evidence:', evidenceRoot)
   rmSync(sandboxRoot, { recursive: true, force: true })
+  if (results.blocked.length > 0) {
+    throw new Error(
+      `Visual inventory incomplete — ${results.blocked.length} blocked screen(s): ${results.blocked.map((b) => b.id).join(', ')}`
+    )
+  }
 }
 
 main().catch((err) => {

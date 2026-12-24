@@ -415,6 +415,16 @@ async function measureSearchLatency(cdp, query) {
       const homeBtn = document.querySelector('[data-testid="nav-home"]');
       if (homeBtn) homeBtn.click();
       await new Promise(r => setTimeout(r, 150));
+      // Clear any previous search so HomePanel + home-search-input are active
+      const clearBtn = document.querySelector('[data-testid="unified-search-clear-btn"], [data-testid="home-search-clear-btn"]');
+      if (clearBtn) {
+        clearBtn.click();
+        await new Promise(r => setTimeout(r, 120));
+      }
+      const waitInput = performance.now() + 3000;
+      while (!document.querySelector('[data-testid="home-search-input"]') && performance.now() < waitInput) {
+        await new Promise(r => setTimeout(r, 20));
+      }
       const input = document.querySelector('[data-testid="home-search-input"]');
       const submit = document.querySelector('[data-testid="home-search-submit-btn"]');
       if (!input || !submit) return null;
@@ -434,7 +444,10 @@ async function measureSearchLatency(cdp, query) {
         const hasResults = document.querySelector('[data-testid="unified-photos-grid"], [data-testid="unified-docs-grid"], [data-testid="unified-empty-results"]');
         if (panel && hasResults) {
           await new Promise(r => requestAnimationFrame(r));
-          return performance.now() - t0;
+          const ms = performance.now() - t0;
+          const postClear = document.querySelector('[data-testid="unified-search-clear-btn"]');
+          if (postClear) postClear.click();
+          return ms;
         }
         await new Promise(r => setTimeout(r, 15));
       }
@@ -780,15 +793,42 @@ async function main() {
       throw new Error(`Expected photo & video IDs after scan, got ${JSON.stringify(ids)}`)
     }
 
-    // Dismiss ScanCompletionCard if shown so HomePanel + search bar are active
-    await evalVal(
-      app.cdp,
-      `(() => {
-        const b = document.querySelector('[data-testid="scan-continue-to-library-btn"]');
-        if (b) b.click();
-      })()`
-    )
-    await sleep(300)
+    // Reliably wait for ScanCompletionCard OR HomePanel, dismiss ScanCompletionCard through UI,
+    // and assert HomePanel is actually mounted before starting responsiveness probes.
+    const markEvent = (label) => {
+      metrics.events = metrics.events || []
+      metrics.events.push({ label, ts: Date.now() })
+    }
+    markEvent('scanSettled')
+    const homeReadyDeadline = Date.now() + 25_000
+    let dismissedCard = false
+    let homeReady = false
+    while (Date.now() < homeReadyDeadline) {
+      const cardBtn = await evalVal(
+        app.cdp,
+        `(() => {
+          const b = document.querySelector('[data-testid="scan-continue-to-library-btn"]');
+          if (b) { b.click(); return true; }
+          return false;
+        })()`
+      )
+      if (cardBtn) {
+        dismissedCard = true
+        markEvent('scanCardDismissed')
+        await sleep(350)
+      }
+      homeReady = Boolean(
+        await evalVal(app.cdp, `Boolean(document.querySelector('[data-testid="home-panel"]'))`)
+      )
+      if (homeReady) break
+      await sleep(250)
+    }
+    metrics.scanCardDismissed = dismissedCard
+    if (!homeReady) {
+      throw new Error('HomePanel did not become visible after dismissing ScanCompletionCard')
+    }
+    markEvent('homeReady')
+    await sleep(400)
 
     // Idle baseline after scan settled
     console.log('[resp] Phase: idle')
@@ -957,6 +997,7 @@ async function main() {
       .map((l) => JSON.parse(l))
     const peakRow = rows.reduce((best, r) => (r.maxMs > (best?.maxMs ?? -1) ? r : best), null)
     let peakPhase = 'startup/between-phases'
+    let peakNearbyEvents = []
     if (peakRow) {
       for (const [pName, pVal] of Object.entries(metrics.phases)) {
         if (peakRow.ts >= pVal.startTs && peakRow.ts <= pVal.endTs + 1500) {
@@ -964,6 +1005,7 @@ async function main() {
           break
         }
       }
+      peakNearbyEvents = (metrics.events || []).filter((ev) => Math.abs(ev.ts - peakRow.ts) <= 5000)
     }
     metrics.mainEventLoop = {
       sampleCount: rows.length,
@@ -972,6 +1014,16 @@ async function main() {
       maxSingleDelayMs: Number(Math.max(...rows.map((r) => r.maxMs), 0).toFixed(2)),
       maxSingleDelayPhase: peakPhase,
       maxSingleDelayTs: peakRow ? new Date(peakRow.ts).toISOString() : null,
+      peakNearbyEvents,
+      topSpikes: [...rows]
+        .sort((a, b) => b.maxMs - a.maxMs)
+        .slice(0, 5)
+        .map((r) => ({
+          ts: new Date(r.ts).toISOString(),
+          maxMs: r.maxMs,
+          p95Ms: r.p95Ms,
+          rssMB: r.rssMB
+        })),
       windowsOver100ms: rows.filter((r) => r.maxMs >= 100).length,
       mainProcessPeakRssMB: Number(Math.max(...rows.map((r) => r.rssMB), 0).toFixed(1)),
       mainProcessPeakHeapMB: Number(Math.max(...rows.map((r) => r.heapUsedMB), 0).toFixed(1))
@@ -1048,6 +1100,23 @@ async function main() {
 
   if (metrics.rendererErrors.length > 0) {
     throw new Error(`Renderer exceptions observed: ${metrics.rendererErrors.join('; ')}`)
+  }
+  const navHomeCount = Object.values(metrics.phases).filter(
+    (p) => typeof p.navByTarget?.['nav-home'] === 'number'
+  ).length
+  const requiredGaps = []
+  if (metrics.summary.nav.count === 0) requiredGaps.push('nav')
+  if (navHomeCount === 0) requiredGaps.push('nav-home')
+  if (metrics.summary.search.count === 0) requiredGaps.push('search')
+  if (metrics.summary.photoOpen.count === 0) requiredGaps.push('photoOpen')
+  if (metrics.summary.dialogOpen.count === 0) requiredGaps.push('dialogOpen')
+  if (!metrics.videoPlayback || typeof metrics.videoPlayback.readyMs !== 'number') {
+    requiredGaps.push('videoPlayback')
+  }
+  if (requiredGaps.length > 0) {
+    throw new Error(
+      `Incomplete responsiveness audit — missing nonzero samples for: ${requiredGaps.join(', ')}`
+    )
   }
   rmSync(sandboxRoot, { recursive: true, force: true })
 }

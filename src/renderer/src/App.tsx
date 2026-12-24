@@ -136,9 +136,13 @@ export function App() {
   const handleOpenAllFiles = useCallback(
     (origin: NavigationTab) => {
       setAllFilesOrigin(origin)
+      if (unifiedSearch.hasActiveSearch || searchQuery.length > 0) {
+        setSearchQuery('')
+        unifiedSearch.clearSearch()
+      }
       selectTab('all')
     },
-    [selectTab]
+    [searchQuery.length, selectTab, unifiedSearch]
   )
 
   const handleOpenIdentityGallery = useCallback(

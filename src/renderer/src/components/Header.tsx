@@ -95,6 +95,8 @@ export function Header({
   const hideGlobalSearch =
     currentTab === 'photos' ||
     currentTab === 'documents' ||
+    currentTab === 'backup' ||
+    currentTab === 'settings' ||
     isDuplicateReviewOpen ||
     (state.phase === 'ready' && state.vaultStatus.sourceCount === 0) ||
     (currentTab === 'home' &&
