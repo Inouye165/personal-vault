@@ -1528,7 +1528,52 @@ export class CatalogDatabase {
         AND (pf.discovery_observation_id = d.id OR (pf.content_sha256 IS NOT NULL AND h.sha256 IS NOT NULL AND pf.content_sha256 = h.sha256))`
       : ''
 
-    const querySql = `
+    const useDeferredJoin =
+      !needsHashJoin &&
+      !needsAnnotationJoin &&
+      !needsFavoriteJoin &&
+      !techMetaJoinClause &&
+      !captureSortJoin
+
+    const querySql = useDeferredJoin
+      ? `
+      WITH page_rows AS (
+        SELECT f.id AS file_id, d.id AS obs_id
+        FROM file_locations f
+        JOIN discovery_observations d ON d.file_location_id = f.id AND d.is_current = 1
+        ${whereClause}
+        ${orderClause}
+        LIMIT ? OFFSET ?
+      )
+      SELECT
+        f.id, f.source_id, f.original_path, f.normalized_path, f.file_name, f.extension, f.category,
+        f.media_kind,
+        vm.container_format as video_container,
+        vm.video_codec as video_codec,
+        vm.audio_codec as audio_codec,
+        vm.duration_ms as video_duration_ms,
+        vm.width_px as video_width_px,
+        vm.height_px as video_height_px,
+        vm.structure_error as video_structure_error,
+        d.id as discovery_observation_id,
+        d.byte_size, d.filesystem_birthtime_ms, d.filesystem_mtime_ms, d.inferred_capture_time_ms,
+        d.observed_at_ms as first_discovered_at_ms, d.last_seen_at_ms,
+        h.sha256 as active_hash,
+        h.hashed_at_ms as active_hash_verified_at_ms,
+        a.rating as annotation_rating,
+        a.flag as annotation_flag,
+        ${favoriteSelectExpr},
+        a.version as annotation_version
+      FROM page_rows p
+      JOIN file_locations f ON f.id = p.file_id
+      JOIN discovery_observations d ON d.id = p.obs_id
+      LEFT JOIN hash_observations h ON h.discovery_observation_id = d.id AND h.is_active = 1
+      LEFT JOIN video_media_metadata vm ON vm.file_location_id = f.id
+      LEFT JOIN photo_annotations a ON a.file_location_id = f.id AND a.is_current = 1
+        AND (a.discovery_observation_id = d.id OR (a.content_sha256 IS NOT NULL AND h.sha256 IS NOT NULL AND a.content_sha256 = h.sha256))
+      ${orderClause};
+    `
+      : `
       SELECT
         f.id, f.source_id, f.original_path, f.normalized_path, f.file_name, f.extension, f.category,
         f.media_kind,
