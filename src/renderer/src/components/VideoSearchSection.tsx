@@ -30,9 +30,11 @@ export function VideoSearchSection({
   const [indexing, setIndexing] = useState(false)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [libraryRefreshTick, setLibraryRefreshTick] = useState(0)
   const requestSeqRef = useRef(0)
   const latestQueryRef = useRef('')
   const cancelRef = useRef(false)
+  const indexingRef = useRef(false)
   const onStatusRef = useRef(onStatusChange)
 
   useEffect(() => {
@@ -51,6 +53,18 @@ export function VideoSearchSection({
   }, [])
 
   useEffect(() => {
+    const subscribe = (
+      window.api as { onMediaLibraryUpdated?: (cb: () => void) => () => void } | undefined
+    )?.onMediaLibraryUpdated
+    if (typeof subscribe !== 'function') return
+    return subscribe(() => {
+      if (!indexingRef.current) {
+        setLibraryRefreshTick((t) => t + 1)
+      }
+    })
+  }, [])
+
+  useEffect(() => {
     if (!hasApi) return
     let cancelled = false
     void window.api
@@ -64,7 +78,7 @@ export function VideoSearchSection({
     return () => {
       cancelled = true
     }
-  }, [hasApi])
+  }, [hasApi, libraryRefreshTick])
 
   const trimmedQuery = query.trim()
 
@@ -105,11 +119,12 @@ export function VideoSearchSection({
     return () => {
       clearTimeout(timer)
     }
-  }, [hasApi, trimmedQuery])
+  }, [hasApi, trimmedQuery, libraryRefreshTick])
 
   const handleScanAll = useCallback(async () => {
     if (!window.api?.indexVideoPending) return
     cancelRef.current = false
+    indexingRef.current = true
     setIndexing(true)
     setError(null)
     try {
@@ -137,6 +152,7 @@ export function VideoSearchSection({
     } catch {
       setError('Video scanning paused unexpectedly. You can retry safely.')
     } finally {
+      indexingRef.current = false
       setIndexing(false)
     }
   }, [trimmedQuery])
