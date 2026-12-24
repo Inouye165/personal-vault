@@ -135,11 +135,13 @@ export function DocVisualSearchSection({
             ? `Scanned ${totalProcessed} document${totalProcessed === 1 ? '' : 's'} · ${res.coverage.pendingDocuments} remaining…`
             : `All ${res.coverage.indexedDocuments} document${res.coverage.indexedDocuments === 1 ? '' : 's'} scanned.`
         )
-        if (
-          res.processedDocuments === 0 ||
-          res.indexedDocuments === 0 ||
-          res.coverage.pendingDocuments === 0
-        ) {
+        const stoppedWithoutProgress = res.processedDocuments === 0 || res.indexedDocuments === 0
+        if (stoppedWithoutProgress || res.coverage.pendingDocuments === 0) {
+          if (stoppedWithoutProgress && res.coverage.pendingDocuments > 0) {
+            setIndexStatus(
+              `Paused after checking ${totalProcessed} document${totalProcessed === 1 ? '' : 's'}. ${res.coverage.pendingDocuments} remaining could not be scanned automatically (for example, text-only or unreadable files).`
+            )
+          }
           break
         }
       }

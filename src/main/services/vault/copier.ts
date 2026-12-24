@@ -54,7 +54,9 @@ function sanitizeFileName(name: string): string {
   const dotIdx = clean.lastIndexOf('.')
   let base = dotIdx > 0 ? clean.slice(0, dotIdx) : clean
   let ext = dotIdx > 0 ? clean.slice(dotIdx) : ''
-  if (WINDOWS_RESERVED_BASENAMES.test(base)) {
+  const firstDotIdx = clean.indexOf('.')
+  const firstSegment = firstDotIdx > 0 ? clean.slice(0, firstDotIdx) : clean
+  if (WINDOWS_RESERVED_BASENAMES.test(firstSegment)) {
     base = `_${base}`
   }
   // Keep filename bounded so <vault>\files\<2>\<64>\<name> stays safely below legacy MAX_PATH.
@@ -597,7 +599,7 @@ export async function copyAndVerifyFileToVault(
         if (
           marker.vaultId === vaultId &&
           marker.jobId === importJobId &&
-          marker.sha256 === source.expectedSha256
+          marker.sha256.toLowerCase() === source.expectedSha256.toLowerCase()
         ) {
           const publishedName = marker.fileName || safeName
           const publishedPath = join(destDir, publishedName)
@@ -616,7 +618,7 @@ export async function copyAndVerifyFileToVault(
                 await pubHandle.close()
               }
 
-              if (pubHasher.digest('hex') === source.expectedSha256) {
+              if (pubHasher.digest('hex').toLowerCase() === source.expectedSha256.toLowerCase()) {
                 if (stagingFilePath && existsSync(stagingFilePath)) {
                   try {
                     unlinkSync(stagingFilePath)
@@ -734,6 +736,7 @@ export async function copyAndVerifyFileToVault(
     // 7. Independently verify destination staging file before publishing
     const verifyStagingHandle = await open(stagingFilePath, 'r')
     const verifyHasher = createHash('sha256')
+    let abortedDuringVerify = false
     try {
       const verifyBuf = Buffer.alloc(CHUNK_SIZE)
       let verifyRead = 0
@@ -741,17 +744,22 @@ export async function copyAndVerifyFileToVault(
         (verifyRead = (await verifyStagingHandle.read(verifyBuf, 0, CHUNK_SIZE)).bytesRead) > 0
       ) {
         if (signal?.aborted) {
-          try {
-            unlinkSync(stagingFilePath)
-          } catch {
-            // Ignore cleanup errors on abort
-          }
-          return { status: 'cancelled' }
+          abortedDuringVerify = true
+          break
         }
         verifyHasher.update(verifyBuf.subarray(0, verifyRead))
       }
     } finally {
       await verifyStagingHandle.close()
+    }
+
+    if (abortedDuringVerify) {
+      try {
+        unlinkSync(stagingFilePath)
+      } catch {
+        // Ignore cleanup errors on abort
+      }
+      return { status: 'cancelled' }
     }
 
     const stagingSha = verifyHasher.digest('hex').toLowerCase()
