@@ -160,6 +160,14 @@ describe('shell: confirmed empty state', () => {
     expect(screen.queryByRole('button', { name: 'Backup & Restore' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Duplicate files' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Similar photos' })).not.toBeInTheDocument()
+    // Default landing page is People & Pets; Home holds the empty-library onboarding prompt
+    expect(screen.getByRole('button', { name: 'People & Pets' })).toHaveAttribute(
+      'aria-current',
+      'page'
+    )
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Home' }))
+    })
     expect(emptyHeading()).toBeInTheDocument()
     expect(screen.getByText(/original files stay unchanged/i)).toBeInTheDocument()
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()

@@ -198,7 +198,7 @@ describe('Navigation model, Settings, and Startup preferences', () => {
     vi.restoreAllMocks()
   })
 
-  it('renders the 6 primary sidebar destinations plus Settings at the bottom, and starts on Home by default', async () => {
+  it('renders the 6 primary sidebar destinations plus Settings at the bottom, and starts on People & Pets by default', async () => {
     await act(async () => {
       render(<App />)
     })
@@ -222,7 +222,7 @@ describe('Navigation model, Settings, and Startup preferences', () => {
     )
     expect(bottomLabels).toEqual(['Settings'])
 
-    expect(within(primaryNav).getByRole('button', { name: 'Home' })).toHaveAttribute(
+    expect(within(primaryNav).getByRole('button', { name: 'People & Pets' })).toHaveAttribute(
       'aria-current',
       'page'
     )
@@ -240,7 +240,7 @@ describe('Navigation model, Settings, and Startup preferences', () => {
     })
 
     const startupSelect = screen.getByTestId('settings-startup-page-select') as HTMLSelectElement
-    expect(startupSelect.value).toBe('home')
+    expect(startupSelect.value).toBe('people')
 
     // Choose Favorites as startup page
     await act(async () => {
@@ -279,7 +279,7 @@ describe('Navigation model, Settings, and Startup preferences', () => {
     )
   })
 
-  it('safely falls back to Home when stored startup or last-visited preferences are invalid or removed', async () => {
+  it('safely falls back to People & Pets when stored startup or last-visited preferences are invalid or removed', async () => {
     window.localStorage.setItem('pv.preferences.startupPage', 'all')
     window.localStorage.setItem('pv.preferences.lastVisitedTab', 'bogus_removed_tab')
 
@@ -287,7 +287,10 @@ describe('Navigation model, Settings, and Startup preferences', () => {
       render(<App />)
     })
 
-    expect(screen.getByRole('button', { name: 'Home' })).toHaveAttribute('aria-current', 'page')
+    expect(screen.getByRole('button', { name: 'People & Pets' })).toHaveAttribute(
+      'aria-current',
+      'page'
+    )
   })
 
   it('opens Backup & Restore prominently from Settings and returns cleanly to Settings', async () => {
