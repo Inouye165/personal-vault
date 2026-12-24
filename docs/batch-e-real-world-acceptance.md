@@ -2,6 +2,8 @@
 
 This runbook documents the exact **post-engineering, real-world acceptance procedures** that cannot run safely on a developer host or inside `TEST MODE`. All procedures below require explicit authorization from Ron before execution.
 
+> **Batch E Execution Note (Dec 24, 2026, commit `5e95ec1`):** Section 2 (Windows Sandbox clean install of Sandbox-only `0.1.99`, live empty-cache model downloads, genuine `v0.1.2 → 0.1.99` in-place upgrade, DB migration `24 → 32`, downgrade guard, restore, uninstall/reinstall preservation, and source SHA-256 invariance) and Section 3 (real installed LibreOffice Draw PDF & LibreOffice Writer DOCX opening, offline-source restore, edited-copy preservation, and post-restart reopen) are now **PASS** inside isolated environments. Evidence lives under `D:\workspace\pv-final-evidence\batchE\`. Section 4 (Live Google Drive OAuth), Section 5 (Ron's isolated 7,921-photo trial), and Windows code signing remain pending external prerequisites/authorization. Note: uninstall removed `Personal Vault.exe` and Desktop shortcut while leaving Start Menu shortcut present (`startMenuRemoved: false` in Sandbox report), and Windows 11 `shell.openPath()` returns empty string when opening the system app picker for unassociated `.docx`.
+
 > **Important:** Do **not** run production-identity NSIS installers (`appId: com.personalvault.app`) on Ron's daily Windows profile. Do **not** point test runs at live personal photos, original OneDrive libraries, production catalogs, or real backup destinations.
 
 ---
