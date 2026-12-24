@@ -108,6 +108,18 @@ export interface FormattedBackupError {
   readonly retryable: boolean
 }
 
+/**
+ * Removes any accidental occurrence of a recovery secret from user-facing messages
+ * or diagnostics so sensitive keys are never echoed into UI errors or logs.
+ */
+export function redactSecretFromText(text: string, secret?: string | null): string {
+  if (!text) return text
+  const trimmed = secret?.trim()
+  if (!trimmed || trimmed.length < 4) return text
+  const escaped = trimmed.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  return text.replace(new RegExp(escaped, 'gi'), '[redacted recovery key]')
+}
+
 export function stripRawIpcPrefix(raw: string): string {
   let msg = raw.trim()
   for (let i = 0; i < 3; i++) {
@@ -422,7 +434,7 @@ export function getOverviewStatusSummary(params: {
       tone: 'warning',
       headline: 'No photos or documents are copied into this backup yet.',
       detail:
-        'Only your catalog information is currently included. Copy your files into Personal Vault to protect the actual files.'
+        'Only your library details and tags are currently included. Add your files to Personal Vault storage to protect the actual files.'
     }
   }
 
@@ -432,13 +444,20 @@ export function getOverviewStatusSummary(params: {
       (summary.unimportedDocumentCount ?? 0)
     : 0
 
+  const effectiveVerifiedAtMs = selectedDest.lastVerifiedAtMs ?? null
+
   if (selectedStatus?.freshnessStatus === 'up_to_date' && waitingCount === 0) {
+    if (effectiveVerifiedAtMs) {
+      return {
+        tone: 'success',
+        headline: "You're all set — your backup is up to date and verified.",
+        detail: `Last verified ${formatTimestamp(effectiveVerifiedAtMs)}.`
+      }
+    }
     return {
-      tone: 'success',
-      headline: 'Your backup is up to date.',
-      detail: selectedDest.lastVerifiedAtMs
-        ? `Last verified ${formatTimestamp(selectedDest.lastVerifiedAtMs)}.`
-        : 'All copied files and catalog info match your latest verified backup.'
+      tone: 'neutral',
+      headline: 'Your backup is saved, not yet verified.',
+      detail: 'Select Verify backup to check every saved file against its recorded fingerprint.'
     }
   }
 
@@ -467,7 +486,7 @@ export function getOverviewStatusSummary(params: {
   if (!selectedDest.lastVerifiedAtMs) {
     return {
       tone: 'neutral',
-      headline: 'Your backup destination is ready.',
+      headline: 'Your backup destination is ready for its first backup.',
       detail: 'Start your first backup to save and verify a protected copy of your library.'
     }
   }

@@ -926,6 +926,7 @@ export function UnifiedSearchPanel({
             <>
               <DocVisualSearchSection
                 query={search.submittedQuery}
+                hideWhenIdleNoMatches
                 onSelectDocument={(fileLocationId) => {
                   setActionError(null)
                   void window.api?.openDocument({ fileLocationId }).catch(() => {

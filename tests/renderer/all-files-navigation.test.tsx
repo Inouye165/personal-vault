@@ -1,9 +1,9 @@
 import { describe, expect, it, vi } from 'vitest'
 import { render, screen } from '@testing-library/react'
 import { Header } from '../../src/renderer/src/components/Header'
-import type { AppState } from '../../src/renderer/src/hooks/useAppInfo'
+import type { BridgeState } from '../../src/renderer/src/hooks/useVaultApi'
 
-const readyState: AppState = {
+const readyState: BridgeState = {
   phase: 'ready',
   appInfo: {
     name: 'Personal Vault',

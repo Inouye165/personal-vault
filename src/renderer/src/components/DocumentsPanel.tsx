@@ -1381,48 +1381,100 @@ export function DocumentsPanel({ scanJobs }: { readonly scanJobs?: ScanJobsPanel
                           {openDocumentError.message}
                         </p>
                       )}
-                      <div className="documents-detail-actions">
-                        <button
-                          type="button"
-                          className="btn btn-secondary"
-                          data-testid="document-extract-selected-btn"
-                          disabled={isJobRunning}
-                          onClick={() =>
-                            void docs.extractDocument(docs.detail!.fileLocationId, true)
-                          }
+                      {docs.detail.extractionStatus === 'not_extracted' &&
+                      !docs.detail.classification?.isClassified ? (
+                        <div className="documents-detail-actions">
+                          <button
+                            type="button"
+                            className="btn btn-secondary"
+                            data-testid="document-extract-selected-btn"
+                            disabled={isJobRunning}
+                            onClick={() =>
+                              void docs.extractDocument(docs.detail!.fileLocationId, true)
+                            }
+                          >
+                            Extract Text
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-secondary"
+                            data-testid="document-ocr-selected-btn"
+                            disabled={!isOcrModelReady || isOcrRunning}
+                            title={
+                              isOcrModelReady
+                                ? 'Read text from scanned pages in this document'
+                                : 'Install the offline reading model first'
+                            }
+                            onClick={() => void docs.ocrDocument(docs.detail!.fileLocationId, true)}
+                          >
+                            {docs.ocrState && docs.ocrState.ocrStatus !== 'not_processed'
+                              ? 'Re-read scans'
+                              : 'Read scans'}
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-secondary"
+                            data-testid="document-classify-selected-btn"
+                            disabled={isClsRunning}
+                            onClick={() =>
+                              void docs.classifyDocument(docs.detail!.fileLocationId, true)
+                            }
+                          >
+                            Classify
+                          </button>
+                        </div>
+                      ) : (
+                        <details
+                          className="documents-disclosure"
+                          data-testid="document-rerun-actions"
                         >
-                          {docs.detail.extractionStatus === 'not_extracted'
-                            ? 'Extract Text'
-                            : 'Re-extract Text'}
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-secondary"
-                          data-testid="document-ocr-selected-btn"
-                          disabled={!isOcrModelReady || isOcrRunning}
-                          title={
-                            isOcrModelReady
-                              ? 'Run offline OCR on this document'
-                              : 'Install or import the verified English OCR model first'
-                          }
-                          onClick={() => void docs.ocrDocument(docs.detail!.fileLocationId, true)}
-                        >
-                          {docs.ocrState && docs.ocrState.ocrStatus !== 'not_processed'
-                            ? 'Re-run OCR'
-                            : 'Run OCR'}
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-secondary"
-                          data-testid="document-classify-selected-btn"
-                          disabled={isClsRunning}
-                          onClick={() =>
-                            void docs.classifyDocument(docs.detail!.fileLocationId, true)
-                          }
-                        >
-                          {docs.detail.classification?.isClassified ? 'Reclassify' : 'Classify'}
-                        </button>
-                      </div>
+                          <summary>More actions (optional reruns)</summary>
+                          <div className="documents-detail-actions" style={{ marginTop: '8px' }}>
+                            <button
+                              type="button"
+                              className="btn btn-secondary btn-sm"
+                              data-testid="document-extract-selected-btn"
+                              disabled={isJobRunning}
+                              onClick={() =>
+                                void docs.extractDocument(docs.detail!.fileLocationId, true)
+                              }
+                            >
+                              {docs.detail.extractionStatus === 'not_extracted'
+                                ? 'Extract Text'
+                                : 'Re-extract Text'}
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-secondary btn-sm"
+                              data-testid="document-ocr-selected-btn"
+                              disabled={!isOcrModelReady || isOcrRunning}
+                              title={
+                                isOcrModelReady
+                                  ? 'Read text from scanned pages in this document'
+                                  : 'Install the offline reading model first'
+                              }
+                              onClick={() =>
+                                void docs.ocrDocument(docs.detail!.fileLocationId, true)
+                              }
+                            >
+                              {docs.ocrState && docs.ocrState.ocrStatus !== 'not_processed'
+                                ? 'Re-read scans'
+                                : 'Read scans'}
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-secondary btn-sm"
+                              data-testid="document-classify-selected-btn"
+                              disabled={isClsRunning}
+                              onClick={() =>
+                                void docs.classifyDocument(docs.detail!.fileLocationId, true)
+                              }
+                            >
+                              {docs.detail.classification?.isClassified ? 'Reclassify' : 'Classify'}
+                            </button>
+                          </div>
+                        </details>
+                      )}
                     </>
                   )}
                 </div>
@@ -2010,6 +2062,7 @@ export function DocumentsPanel({ scanJobs }: { readonly scanJobs?: ScanJobsPanel
                     type="button"
                     className="btn btn-secondary"
                     data-testid="documents-classify-start-btn"
+                    aria-label="Suggest document categories"
                     onClick={() => void docs.startClassification('unclassified_or_stale', false)}
                   >
                     Suggest categories

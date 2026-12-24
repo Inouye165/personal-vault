@@ -1203,22 +1203,24 @@ export function PeoplePetsPanel({
 
           {identities.length > 0 && (
             <div className="people-cards-grid" data-testid="people-cards-grid">
-              {identities.map((identity) => (
-                <PeopleCard
-                  key={identity.id}
-                  identity={identity}
-                  mergeMode={mergeMode}
-                  isSelectedForMerge={mergeSelectedIds.includes(identity.id)}
-                  onOpenOrToggleMerge={(id) => {
-                    if (mergeMode) {
-                      toggleMergeSelection(id)
-                    } else {
-                      void selectIdentity(id)
-                    }
-                  }}
-                  onSubmitName={handleSubmitName}
-                />
-              ))}
+              {[...identities]
+                .sort((a, b) => Number(b.photoCount > 0) - Number(a.photoCount > 0))
+                .map((identity) => (
+                  <PeopleCard
+                    key={identity.id}
+                    identity={identity}
+                    mergeMode={mergeMode}
+                    isSelectedForMerge={mergeSelectedIds.includes(identity.id)}
+                    onOpenOrToggleMerge={(id) => {
+                      if (mergeMode) {
+                        toggleMergeSelection(id)
+                      } else {
+                        void selectIdentity(id)
+                      }
+                    }}
+                    onSubmitName={handleSubmitName}
+                  />
+                ))}
             </div>
           )}
 

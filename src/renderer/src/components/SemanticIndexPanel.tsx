@@ -112,7 +112,9 @@ export function SemanticIndexPanel({ onClose }: SemanticIndexPanelProps): ReactE
         {/* Model Provisioning Card */}
         <div className="semantic-card" data-testid="semantic-model-card">
           <div className="semantic-card-header">
-            <strong>1. Pinned Local Model (`{modelStatus.modelId}`)</strong>
+            <strong>
+              1. Pinned Local Model (<code>{modelStatus.modelId}</code>)
+            </strong>
             <span className="semantic-meta-tag">
               Requirement: ~149 MiB ({formatMiB(modelStatus.requiredBytes)}) · CPU ONNX
             </span>
@@ -120,7 +122,9 @@ export function SemanticIndexPanel({ onClose }: SemanticIndexPanelProps): ReactE
 
           <div className="semantic-card-body">
             <div className="semantic-detail-line">
-              <span>Recipe: `{modelStatus.preprocessingVersion}`</span>
+              <span>
+                Recipe: <code>{modelStatus.preprocessingVersion}</code>
+              </span>
               <span>Dimensions: {modelStatus.dimensions}</span>
             </div>
 

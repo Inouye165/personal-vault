@@ -441,7 +441,7 @@ describe('Renderer Metadata-Aware Search, Clarifications & Provenance Separation
       expect(screen.getByTestId('interpreted-filters-bar')).toBeInTheDocument()
       expect(screen.getByTestId('filter-chip-place')).toHaveTextContent('Yellowstone National Park')
       expect(screen.getByTestId('filter-chip-date')).toHaveTextContent('2025')
-      expect(screen.getByTestId('search-match-badge')).toHaveTextContent('2 metadata matches')
+      expect(screen.getByTestId('search-match-badge')).toHaveTextContent('2 detail matches')
     })
 
     // Edit date chip inline
@@ -571,7 +571,7 @@ describe('Renderer Metadata-Aware Search, Clarifications & Provenance Separation
     fireEvent.submit(input.closest('form')!)
 
     await waitFor(() =>
-      expect(screen.getByTestId('search-match-badge')).toHaveTextContent('2 metadata matches')
+      expect(screen.getByTestId('search-match-badge')).toHaveTextContent('2 detail matches')
     )
     expect(screen.getByTestId('photo-search-download-progress')).toBeInTheDocument()
 

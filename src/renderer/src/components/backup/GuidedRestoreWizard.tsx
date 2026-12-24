@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ReactElement } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactElement } from 'react'
 import {
   AlertTriangle,
   ArrowLeft,
@@ -32,8 +32,11 @@ import {
   getDestinationFriendlyLabel,
   getRecoveryPointHeadline,
   getSnapshotCountLabel,
-  isSimulatedDriveDestination
+  isSimulatedDriveDestination,
+  redactSecretFromText
 } from './backup-utils'
+
+const KEY_CHECK_TIMEOUT_MS = 30_000
 
 export type GuidedRestoreStep =
   'find' | 'connect' | 'pick_point' | 'key' | 'location' | 'review' | 'restoring' | 'done'
@@ -89,6 +92,30 @@ export function GuidedRestoreWizard({
   const [restoreResult, setRestoreResult] = useState<BackupRestoreResponse | null>(null)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
   const [errorDetail, setErrorDetail] = useState<string | null>(null)
+  const keyCheckRequestIdRef = useRef(0)
+  const isMountedRef = useRef(true)
+
+  useEffect(() => {
+    isMountedRef.current = true
+    return () => {
+      isMountedRef.current = false
+      keyCheckRequestIdRef.current += 1
+    }
+  }, [])
+
+  const invalidatePendingKeyCheck = useCallback(() => {
+    keyCheckRequestIdRef.current += 1
+  }, [])
+
+  const resetSourceVerificationState = useCallback(() => {
+    invalidatePendingKeyCheck()
+    setExpectedRepoId(undefined)
+    setRecoveryPoints([])
+    setSelectedSnapshotId('')
+    setRecoverySecret('')
+    setKeyCheckState('not_checked')
+    setKeyCheckResult(null)
+  }, [invalidatePendingKeyCheck])
 
   const selectedPoint = recoveryPoints.find((rp) => rp.snapshotId === selectedSnapshotId) ?? null
   const isSimDrive = Boolean(
@@ -151,11 +178,16 @@ export function GuidedRestoreWizard({
     }
   }, [driveFolderId, googleDriveAuth?.status, isDriveSimulated, sourceKind])
 
-  const setFormattedError = (err: unknown): void => {
-    const f = formatBackupError(err)
-    setErrorMsg(f.message)
-    setErrorDetail(f.technicalDetail)
-  }
+  const setFormattedError = useCallback(
+    (err: unknown): void => {
+      const f = formatBackupError(err)
+      setErrorMsg(redactSecretFromText(f.message, recoverySecret))
+      setErrorDetail(
+        f.technicalDetail ? redactSecretFromText(f.technicalDetail, recoverySecret) : null
+      )
+    },
+    [recoverySecret]
+  )
 
   const clearError = (): void => {
     setErrorMsg(null)
@@ -194,39 +226,92 @@ export function GuidedRestoreWizard({
 
   const handleCheckKey = async (): Promise<boolean> => {
     if (!selectedSnapshotId) return false
+    if (keyCheckState === 'checking') return false
     clearError()
-    setKeyCheckState('checking')
+    const requestId = keyCheckRequestIdRef.current + 1
+    keyCheckRequestIdRef.current = requestId
     setKeyCheckResult(null)
+
+    const isEncryptedPoint =
+      sourceKind === 'google_drive' ||
+      (selectedPoint?.integrityStatus === 'sealed_unverified' &&
+        selectedPoint?.vaultCopyCount === null)
+    if (isEncryptedPoint && !recoverySecret.trim()) {
+      setKeyCheckState('failed')
+      setErrorMsg('Enter your recovery key to unlock this encrypted backup.')
+      setErrorDetail(null)
+      return false
+    }
+
+    // Fail closed: never allow a restore to proceed if key verification is unavailable.
+    if (typeof window.api?.checkBackupRecoveryKey !== 'function') {
+      setKeyCheckState('failed')
+      setErrorMsg(
+        'Recovery key verification is unavailable right now. Restart Personal Vault and try again.'
+      )
+      setErrorDetail(null)
+      return false
+    }
+
+    setKeyCheckState('checking')
+    let timeoutHandle: ReturnType<typeof setTimeout> | null = null
     try {
-      if (typeof window.api?.checkBackupRecoveryKey !== 'function') {
-        setKeyCheckState('verified')
-        return true
-      }
-      const res = await window.api.checkBackupRecoveryKey({
-        destinationKind: sourceKind,
-        backupRepoDir: sourceKind === 'local_fs' ? repoDir : undefined,
-        driveFolderId: sourceKind === 'google_drive' ? driveFolderId : undefined,
-        snapshotId: selectedSnapshotId,
-        expectedRepositoryId: expectedRepoId,
-        recoverySecret: recoverySecret.trim() || undefined
+      const timeoutPromise = new Promise<never>((_, reject) => {
+        timeoutHandle = setTimeout(() => {
+          reject(new Error('Checking your recovery key took too long. Please try again.'))
+        }, KEY_CHECK_TIMEOUT_MS)
       })
+      const res = await Promise.race([
+        window.api.checkBackupRecoveryKey({
+          destinationKind: sourceKind,
+          backupRepoDir: sourceKind === 'local_fs' ? repoDir : undefined,
+          driveFolderId: sourceKind === 'google_drive' ? driveFolderId : undefined,
+          snapshotId: selectedSnapshotId,
+          expectedRepositoryId: expectedRepoId,
+          recoverySecret: recoverySecret.trim() || undefined
+        }),
+        timeoutPromise
+      ])
+      if (!isMountedRef.current || keyCheckRequestIdRef.current !== requestId) {
+        return false
+      }
       setKeyCheckResult(res)
-      if (res.valid) {
+      if (res && res.valid === true) {
         setKeyCheckState('verified')
         return true
       }
       setKeyCheckState('failed')
-      setErrorMsg(res.message ?? "That recovery key doesn't match this backup.")
-      setErrorDetail(res.diagnosticDetail ?? null)
+      setErrorMsg(
+        redactSecretFromText(
+          res?.message ?? "That recovery key doesn't match this backup.",
+          recoverySecret
+        )
+      )
+      setErrorDetail(
+        res?.diagnosticDetail ? redactSecretFromText(res.diagnosticDetail, recoverySecret) : null
+      )
       return false
     } catch (err) {
+      if (!isMountedRef.current || keyCheckRequestIdRef.current !== requestId) {
+        return false
+      }
       setKeyCheckState('failed')
       setFormattedError(err)
       return false
+    } finally {
+      if (timeoutHandle !== null) {
+        clearTimeout(timeoutHandle)
+      }
     }
   }
 
   const handleRunRestore = async (): Promise<void> => {
+    if (keyCheckState !== 'verified') {
+      setErrorMsg('Verify your recovery key before starting the restore.')
+      setErrorDetail(null)
+      setStep('key')
+      return
+    }
     clearError()
     setStep('restoring')
     try {
@@ -250,11 +335,15 @@ export function GuidedRestoreWizard({
         sourceLabel: sourceLabel || undefined,
         backupDateMs: selectedPoint?.completedAtMs ?? selectedPoint?.createdAtMs ?? undefined
       })
-      setRestoreResult(res)
-      setStep('done')
+      if (isMountedRef.current) {
+        setRestoreResult(res)
+        setStep('done')
+      }
     } catch (err) {
-      setFormattedError(err)
-      setStep('review')
+      if (isMountedRef.current) {
+        setFormattedError(err)
+        setStep('review')
+      }
     }
   }
 
@@ -405,6 +494,10 @@ export function GuidedRestoreWizard({
               data-testid="restore-source-google-drive"
               onClick={() => {
                 clearError()
+                setExpectedRepoId(undefined)
+                setRecoverySecret('')
+                setKeyCheckState('not_checked')
+                setKeyCheckResult(null)
                 setSourceKind('google_drive')
                 setRepoDir('')
                 setSourceLabel(
@@ -418,7 +511,7 @@ export function GuidedRestoreWizard({
                 Google Drive
                 {googleDriveAuth?.isSimulated && (
                   <span
-                    className="badge badge-warn"
+                    className="badge badge-warning"
                     style={{ marginLeft: '6px', fontSize: '11px' }}
                   >
                     Simulated
@@ -440,6 +533,10 @@ export function GuidedRestoreWizard({
               data-testid="restore-source-usb"
               onClick={() => {
                 clearError()
+                setExpectedRepoId(undefined)
+                setRecoverySecret('')
+                setKeyCheckState('not_checked')
+                setKeyCheckResult(null)
                 setSourceKind('local_fs')
                 void refreshUsbDrives()
                 setStep('connect')
@@ -523,6 +620,10 @@ export function GuidedRestoreWizard({
                       value={driveFolderId}
                       onChange={(e) => {
                         const id = e.target.value
+                        if (id !== driveFolderId) {
+                          clearError()
+                          resetSourceVerificationState()
+                        }
                         setDriveFolderId(id)
                         const f = driveFolders.find((item) => item.id === id)
                         if (f) {
@@ -562,6 +663,10 @@ export function GuidedRestoreWizard({
                         type="button"
                         className={`btn btn-sm ${repoDir === drv.suggestedFolderPath ? 'btn-primary' : 'btn-secondary'}`}
                         onClick={() => {
+                          if (drv.suggestedFolderPath !== repoDir) {
+                            clearError()
+                            resetSourceVerificationState()
+                          }
                           setRepoDir(drv.suggestedFolderPath)
                           setSourceLabel(`${drv.friendlyName} · Personal Vault Backup`)
                         }}
@@ -582,7 +687,13 @@ export function GuidedRestoreWizard({
                     type="text"
                     data-testid="restore-local-dir-input"
                     value={repoDir}
-                    onChange={(e) => setRepoDir(e.target.value)}
+                    onChange={(e) => {
+                      if (e.target.value !== repoDir) {
+                        clearError()
+                        resetSourceVerificationState()
+                      }
+                      setRepoDir(e.target.value)
+                    }}
                     placeholder="Choose the folder that holds your backup"
                   />
                 </label>
@@ -739,6 +850,7 @@ export function GuidedRestoreWizard({
               data-testid="guided-restore-key-input"
               value={recoverySecret}
               onChange={(e) => {
+                invalidatePendingKeyCheck()
                 setRecoverySecret(e.target.value)
                 setKeyCheckState('not_checked')
                 setKeyCheckResult(null)
@@ -789,7 +901,12 @@ export function GuidedRestoreWizard({
             <button
               type="button"
               className="btn btn-secondary"
-              onClick={() => setStep('pick_point')}
+              onClick={() => {
+                invalidatePendingKeyCheck()
+                setKeyCheckState('not_checked')
+                setKeyCheckResult(null)
+                setStep('pick_point')
+              }}
             >
               <ArrowLeft size={14} aria-hidden="true" /> Back
             </button>

@@ -374,6 +374,7 @@ export function IdentityDetailView({
         <button
           type="button"
           className="people-photo-open-btn"
+          aria-label={splitMode ? `Select ${photo.fileName}` : `Open ${photo.fileName}`}
           onClick={() => {
             if (splitMode) {
               setSplitObsIds((prev) =>

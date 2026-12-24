@@ -80,13 +80,22 @@ export async function lookupDuplicateNamedIdentity(
   let pool: readonly IdentitySummaryDto[] = fallbackIdentities
   if (typeof window !== 'undefined' && window.api?.listIdentities) {
     try {
-      const allRes = await window.api.listIdentities({
-        filter: 'everyone',
-        query: cleanName,
-        includeHidden: true,
-        limit: 200
-      })
-      pool = allRes.items
+      const collected: IdentitySummaryDto[] = []
+      let offset = 0
+      const pageSize = 200
+      for (let page = 0; page < 10; page += 1) {
+        const res = await window.api.listIdentities({
+          filter: 'everyone',
+          query: cleanName,
+          includeHidden: true,
+          limit: pageSize,
+          offset
+        })
+        collected.push(...res.items)
+        if (res.items.length < pageSize) break
+        offset += pageSize
+      }
+      pool = collected
     } catch {
       pool = fallbackIdentities
     }

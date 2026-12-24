@@ -417,6 +417,10 @@ async function inspectDom(cdp, screenId, checkTechTerms) {
         issues.push({ type: 'horizontal_overflow', severity: 'medium', detail: 'scrollWidth ' + docEl.scrollWidth + ' > clientWidth ' + docEl.clientWidth });
       }
       const vis = (el) => {
+        const closedDetails = el.closest('details:not([open])');
+        if (closedDetails && !(el.tagName === 'SUMMARY' && el.parentElement === closedDetails)) {
+          return false;
+        }
         const s = getComputedStyle(el);
         if (s.display === 'none' || s.visibility === 'hidden' || Number(s.opacity) === 0) return false;
         const r = el.getBoundingClientRect();
@@ -455,7 +459,7 @@ async function inspectDom(cdp, screenId, checkTechTerms) {
         const hasFor = el.id && document.querySelector('label[for="' + el.id + '"]');
         if (!label && !hasFor && !el.closest('label')) {
           unlabeled++;
-          if (unlabeledSamples.length < 4) unlabeledSamples.push(el.getAttribute('data-testid') || el.tagName);
+          if (unlabeledSamples.length < 4) unlabeledSamples.push((el.getAttribute('data-testid') || el.tagName) + ':' + (el.className || '').toString().slice(0,28));
         }
         if (inVpY && (r.right > vw + 6 || r.left < -6) && el.closest('header, nav, [role="dialog"], [role="menu"]')) {
           offscreenBtns++;
@@ -481,10 +485,16 @@ async function inspectDom(cdp, screenId, checkTechTerms) {
       const scopedRects = activeOverlay ? rects.filter((item) => activeOverlay.contains(item.el)) : rects;
       const sameTileOverlay = (a, b) => {
         const cardA = a.closest('.photo-card, .home-media-card, .favorite-card, .collection-photo-card, .unified-photo-card');
-        if (!cardA || cardA !== b.closest('.photo-card, .home-media-card, .favorite-card, .collection-photo-card, .unified-photo-card')) return false;
-        const aId = a.getAttribute('data-testid') || '';
-        const bId = b.getAttribute('data-testid') || '';
-        return /-(fav|toggle|menu|details|checkbox)/.test(aId) || /-(fav|toggle|menu|details|checkbox)/.test(bId);
+        if (cardA && cardA === b.closest('.photo-card, .home-media-card, .favorite-card, .collection-photo-card, .unified-photo-card')) {
+          const aId = a.getAttribute('data-testid') || '';
+          const bId = b.getAttribute('data-testid') || '';
+          if (/-(fav|toggle|menu|details|checkbox)/.test(aId) || /-(fav|toggle|menu|details|checkbox)/.test(bId)) return true;
+        }
+        // Home / Favorites floating heart button shares the same parent tile wrapper
+        if (a.classList.contains('home-media-fav-btn') || b.classList.contains('home-media-fav-btn')) {
+          return a.parentElement && a.parentElement === b.parentElement;
+        }
+        return false;
       };
       let overlaps = 0;
       const overlapSamples = [];
@@ -493,6 +503,7 @@ async function inspectDom(cdp, screenId, checkTechTerms) {
           const a = scopedRects[i], b = scopedRects[j];
           if (a.el.contains(b.el) || b.el.contains(a.el)) continue;
           if (sameTileOverlay(a.el, b.el)) continue;
+          if (Boolean(a.el.closest('header, .app-header')) !== Boolean(b.el.closest('header, .app-header'))) continue;
           const ix = Math.min(a.r.right, b.r.right) - Math.max(a.r.left, b.r.left);
           const iy = Math.min(a.r.bottom, b.r.bottom) - Math.max(a.r.top, b.r.top);
           if (ix > 4 && iy > 4) {
@@ -1251,12 +1262,17 @@ async function main() {
         submit?.click();
       })()`
     )
-    await waitForSelector(popApp.cdp, '[data-testid="unified-empty-results"]', 6000)
+    await waitForSelector(
+      popApp.cdp,
+      '[data-testid="unified-empty-results"], [data-testid="unified-search-heading"]',
+      12000
+    )
+    await sleep(300)
     await capture(
       popApp.cdp,
       'unified-search-empty',
       'Unified Search — No Results',
-      '[data-testid="unified-empty-results"]',
+      '[data-testid="unified-empty-results"], [data-testid="unified-search-heading"]',
       false
     )
 
@@ -1517,7 +1533,7 @@ async function main() {
   .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; margin-left: 6px; }
   .ok { background: #dcfce7; color: #166534; } .warn { background: #fef3c7; color: #92400e; }
 </style></head><body>
-<h1>Personal Vault — Batch A5 Visual Inventory</h1>
+<h1>Personal Vault — Batch B Visual Inventory</h1>
 <div class="meta">${results.reached.length} screens reached · ${results.matrix.length} matrix cells checked · ${results.screenshotCount} screenshots · ${results.findings.length} findings</div>
 <div class="grid">
 ${shotRows

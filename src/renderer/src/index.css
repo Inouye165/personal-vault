@@ -721,6 +721,12 @@ select:focus-visible {
     box-shadow 0.15s ease;
 }
 
+.btn-sm {
+  padding: 4px 10px;
+  font-size: 12px;
+  min-height: 26px;
+}
+
 .btn:disabled {
   opacity: 0.55;
   cursor: not-allowed;
@@ -2512,9 +2518,9 @@ select:focus-visible {
   text-align: center;
   padding: 3px 6px;
   border-radius: var(--radius-sm);
-  background-color: var(--bg-chip-overlay);
-  color: var(--warning-text);
-  border: 1px solid var(--border-subtle);
+  background-color: #1e293b;
+  color: #fde68a;
+  border: 1px solid rgba(251, 191, 36, 0.55);
   pointer-events: none;
   white-space: nowrap;
   overflow: hidden;
@@ -2699,14 +2705,37 @@ select:focus-visible {
   color: #e2e8f0;
 }
 
+.btn-ghost {
+  background: transparent;
+  color: var(--text-secondary);
+  border: 1px solid transparent;
+}
+
+.btn-ghost:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text-main);
+}
+
+.original-photo-modal .btn-ghost,
+[data-testid='video-recovery-section'] .btn-ghost {
+  color: #e2e8f0;
+  border-color: rgba(255, 255, 255, 0.22);
+}
+
+.original-photo-modal .btn-ghost:hover:not(:disabled),
+[data-testid='video-recovery-section'] .btn-ghost:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.12);
+  color: #ffffff;
+}
+
 .video-mismatch-badge {
   font-size: 10px;
-  font-weight: 500;
+  font-weight: 600;
   padding: 2px 6px;
   border-radius: var(--radius-sm);
-  background-color: rgba(217, 119, 6, 0.25);
-  border: 1px solid rgba(251, 191, 36, 0.55);
-  color: #fde68a;
+  background-color: var(--warning-bg);
+  border: 1px solid var(--warning-border);
+  color: var(--warning-text);
   max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -4754,13 +4783,20 @@ select:focus-visible {
   gap: 0.35rem;
 }
 
-.documents-list--gallery .documents-row-title,
+.documents-list--gallery .documents-row-title {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .documents-detail-header h3 {
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
+  word-break: normal;
 }
 
 .documents-row-caption {
@@ -4769,7 +4805,7 @@ select:focus-visible {
 }
 
 .document-thumbnail {
-  --document-ink: var(--accent-primary);
+  --document-ink: var(--accent-light);
   display: grid;
   place-items: center;
   height: 9.5rem;
@@ -4795,7 +4831,7 @@ select:focus-visible {
 }
 
 .document-thumbnail[data-file-kind='pdf'] {
-  --document-ink: var(--danger-solid);
+  --document-ink: var(--danger-text);
 }
 
 .document-thumbnail[data-file-kind='sheet'] {
@@ -4903,6 +4939,7 @@ select:focus-visible {
 .documents-row-title {
   font-weight: 600;
   overflow-wrap: break-word;
+  word-break: normal;
 }
 
 .documents-row-path {
@@ -6454,7 +6491,18 @@ select:focus-visible {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 0.5rem;
+  gap: 0.3rem;
+}
+
+.media-viewer-toolbar .btn-sm {
+  padding: 0.25rem 0.55rem;
+  font-size: 12px;
+  min-height: 28px;
+}
+
+.media-viewer-close-btn {
+  margin-left: auto;
+  flex-shrink: 0;
 }
 
 .media-viewer-zoom-controls,
@@ -9073,8 +9121,8 @@ button.viewer-recognized-chip-name:hover {
 }
 
 .backup-wizard-step-item.is-done .backup-wizard-step-dot {
-  border-color: var(--success-solid);
-  background-color: var(--success-solid);
+  border-color: #15803d;
+  background-color: #15803d;
   color: #ffffff;
 }
 

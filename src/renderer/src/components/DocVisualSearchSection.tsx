@@ -16,12 +16,14 @@ export interface DocVisualSearchSectionProps {
   readonly query: string
   readonly onSelectDocument?: (fileLocationId: number) => void
   readonly onStatusChange?: (status: DocVisualSearchStatus) => void
+  readonly hideWhenIdleNoMatches?: boolean
 }
 
 export function DocVisualSearchSection({
   query,
   onSelectDocument,
-  onStatusChange
+  onStatusChange,
+  hideWhenIdleNoMatches = false
 }: DocVisualSearchSectionProps): React.JSX.Element | null {
   const [coverage, setCoverage] = useState<DocVisualCoverageDto | null>(null)
   const [matches, setMatches] = useState<DocVisualSearchMatchDto[]>([])
@@ -160,6 +162,16 @@ export function DocVisualSearchSection({
 
   if (!hasApi) return null
   if (!trimmedQuery && (!coverage || coverage.pendingDocuments === 0) && !indexStatus && !error) {
+    return null
+  }
+  if (
+    hideWhenIdleNoMatches &&
+    !indexing &&
+    !loading &&
+    !indexStatus &&
+    !error &&
+    visibleMatches.length === 0
+  ) {
     return null
   }
 

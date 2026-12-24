@@ -1058,7 +1058,7 @@ function MediaViewerItemContent({
                 <ZoomOut size={14} aria-hidden="true" />
               </button>
               <span className="media-viewer-zoom-readout" data-testid="media-viewer-zoom-level">
-                {zoomMode === 'fit' ? 'Fit' : `${Math.round(zoomScale * 100)}%`}
+                {zoomMode === 'fit' ? '—' : `${Math.round(zoomScale * 100)}%`}
               </span>
               <button
                 type="button"
@@ -1216,8 +1216,9 @@ function MediaViewerItemContent({
 
           <button
             type="button"
-            className="btn btn-secondary btn-sm"
+            className="btn btn-secondary btn-sm media-viewer-close-btn"
             data-testid="photos-original-close-btn"
+            aria-label="Close viewer"
             onClick={onClose}
           >
             <X size={14} aria-hidden="true" />
