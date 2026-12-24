@@ -2278,20 +2278,47 @@ export class CatalogDatabase {
       mediaKindFilter: 'all'
     })
     const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : ''
+    const needsAnnotationJoin = Boolean(
+      (options.ratingFilter && options.ratingFilter !== 'all') ||
+      (options.flagFilter && options.flagFilter !== 'all')
+    )
+    const needsFavoriteJoin = Boolean(options.onlyFavorites)
+    const needsHashJoin =
+      typeof options.hasActiveHash === 'boolean' ||
+      Boolean(options.sha256) ||
+      typeof options.collectionId === 'number' ||
+      needsAnnotationJoin ||
+      needsFavoriteJoin
+    const hashJoinClause = needsHashJoin
+      ? 'LEFT JOIN hash_observations h ON h.discovery_observation_id = d.id AND h.is_active = 1'
+      : ''
+    const annotationJoinClause = needsAnnotationJoin
+      ? `LEFT JOIN photo_annotations a ON a.file_location_id = f.id AND a.is_current = 1
+          AND (a.discovery_observation_id = d.id OR (a.content_sha256 IS NOT NULL AND h.sha256 IS NOT NULL AND a.content_sha256 = h.sha256))`
+      : ''
+    const favoriteJoinClause = needsFavoriteJoin
+      ? `LEFT JOIN photo_favorites pf ON pf.file_location_id = f.id AND pf.is_current = 1
+          AND (pf.discovery_observation_id = d.id OR (pf.content_sha256 IS NOT NULL AND h.sha256 IS NOT NULL AND pf.content_sha256 = h.sha256))`
+      : ''
+    const useSimpleCounts =
+      !techMetaJoinClause && !needsHashJoin && !needsAnnotationJoin && !needsFavoriteJoin
+    const selectClause = useSimpleCounts
+      ? `COUNT(*) AS total_count,
+          COALESCE(SUM(CASE WHEN f.media_kind = 'photo' THEN 1 ELSE 0 END), 0) AS photo_count,
+          COALESCE(SUM(CASE WHEN f.media_kind = 'video' THEN 1 ELSE 0 END), 0) AS video_count`
+      : `COUNT(DISTINCT f.id) AS total_count,
+          COUNT(DISTINCT CASE WHEN f.media_kind = 'photo' THEN f.id END) AS photo_count,
+          COUNT(DISTINCT CASE WHEN f.media_kind = 'video' THEN f.id END) AS video_count`
     const row = this.db
       .prepare(
         `
         SELECT
-          COUNT(DISTINCT f.id) AS total_count,
-          COUNT(DISTINCT CASE WHEN f.media_kind = 'photo' THEN f.id END) AS photo_count,
-          COUNT(DISTINCT CASE WHEN f.media_kind = 'video' THEN f.id END) AS video_count
+          ${selectClause}
         FROM file_locations f
         JOIN discovery_observations d ON d.file_location_id = f.id AND d.is_current = 1
-        LEFT JOIN hash_observations h ON h.discovery_observation_id = d.id AND h.is_active = 1
-        LEFT JOIN photo_annotations a ON a.file_location_id = f.id AND a.is_current = 1
-          AND (a.discovery_observation_id = d.id OR (a.content_sha256 IS NOT NULL AND h.sha256 IS NOT NULL AND a.content_sha256 = h.sha256))
-        LEFT JOIN photo_favorites pf ON pf.file_location_id = f.id AND pf.is_current = 1
-          AND (pf.discovery_observation_id = d.id OR (pf.content_sha256 IS NOT NULL AND h.sha256 IS NOT NULL AND pf.content_sha256 = h.sha256))
+        ${hashJoinClause}
+        ${annotationJoinClause}
+        ${favoriteJoinClause}
         ${techMetaJoinClause}
         ${whereClause};
       `
