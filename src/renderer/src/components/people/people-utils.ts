@@ -92,7 +92,12 @@ export async function lookupDuplicateNamedIdentity(
           offset
         })
         collected.push(...res.items)
-        if (res.items.length < pageSize) break
+        if (
+          res.items.length < pageSize ||
+          (typeof res.totalCount === 'number' && collected.length >= res.totalCount)
+        ) {
+          break
+        }
         offset += pageSize
       }
       pool = collected

@@ -113,6 +113,45 @@ describe('Backup status truthfulness & secret redaction (B2.2)', () => {
     expect(out.detail).not.toMatch(/\bcatalog\b/i)
   })
 
+  it('never claims a destination is ready for its first backup when a completed job already exists', () => {
+    const out = getOverviewStatusSummary({
+      activeJob: null,
+      latestJob: {
+        id: 'job-1',
+        destinationId: 'dest-1',
+        snapshotId: 'snap-1',
+        repositoryId: 'repo-1',
+        status: 'completed',
+        pauseReason: null,
+        stagingDir: null,
+        verificationScope: null,
+        totalObjectCount: 10,
+        completedObjectCount: 10,
+        writtenChunkCount: 10,
+        reusedChunkCount: 0,
+        totalLogicalBytes: 5_000_000,
+        totalStoredBytes: 5_000_000,
+        transferredBytes: 5_000_000,
+        manifestSha256: null,
+        abandonedFromJobId: null,
+        errorCode: null,
+        errorMessage: null,
+        createdAtMs: 1_700_000_100_000,
+        startedAtMs: 1_700_000_100_000,
+        updatedAtMs: 1_700_000_200_000,
+        completedAtMs: 1_700_000_200_000
+      },
+      selectedDest: { ...baseDest, lastVerifiedAtMs: null },
+      selectedStatus: { ...baseStatus, freshnessStatus: 'unknown' },
+      googleDriveAuth: null,
+      summary: baseSummary,
+      isSimulatedDrive: false
+    })
+    expect(out.tone).toBe('neutral')
+    expect(out.headline).toMatch(/saved, not yet verified/i)
+    expect(out.headline).not.toMatch(/first backup/i)
+  })
+
   it('redacts recovery secrets case-insensitively while preserving ordinary text', () => {
     const secret = 'PVK-ABCD-1234-EFGH-5678'
     expect(redactSecretFromText(`Error with key ${secret}`, secret)).toBe(

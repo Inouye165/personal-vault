@@ -237,7 +237,7 @@ describe('Full-size Photo Viewer, Video Playback, and Grid Interactions', () => 
     // Fit by default
     const img = screen.getByTestId('photos-original-img')
     expect(img).toHaveAttribute('data-zoom-mode', 'fit')
-    expect(screen.getByTestId('media-viewer-zoom-level')).toHaveTextContent('—')
+    expect(screen.getByTestId('media-viewer-zoom-level')).toHaveTextContent('Fit')
 
     // 100% actual size + pan drag
     fireEvent.click(screen.getByTestId('media-viewer-100-btn'))

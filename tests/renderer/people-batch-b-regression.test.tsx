@@ -73,8 +73,8 @@ describe('People & Pets Batch B regression tests (B3.1)', () => {
     ]
     const listIdentities = vi
       .fn()
-      .mockResolvedValueOnce({ items: page1, total: 201 })
-      .mockResolvedValueOnce({ items: page2, total: 201 })
+      .mockResolvedValueOnce({ items: page1, totalCount: 201 })
+      .mockResolvedValueOnce({ items: page2, totalCount: 201 })
     Object.defineProperty(window, 'api', {
       configurable: true,
       writable: true,

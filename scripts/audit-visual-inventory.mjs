@@ -417,9 +417,14 @@ async function inspectDom(cdp, screenId, checkTechTerms) {
         issues.push({ type: 'horizontal_overflow', severity: 'medium', detail: 'scrollWidth ' + docEl.scrollWidth + ' > clientWidth ' + docEl.clientWidth });
       }
       const vis = (el) => {
-        const closedDetails = el.closest('details:not([open])');
-        if (closedDetails && !(el.tagName === 'SUMMARY' && el.parentElement === closedDetails)) {
-          return false;
+        let cur = el.parentElement;
+        let child = el;
+        while (cur) {
+          if (cur.tagName === 'DETAILS' && !cur.hasAttribute('open')) {
+            if (child.tagName !== 'SUMMARY') return false;
+          }
+          child = cur;
+          cur = cur.parentElement;
         }
         const s = getComputedStyle(el);
         if (s.display === 'none' || s.visibility === 'hidden' || Number(s.opacity) === 0) return false;

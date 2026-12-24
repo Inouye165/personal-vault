@@ -93,6 +93,7 @@ export function GuidedRestoreWizard({
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
   const [errorDetail, setErrorDetail] = useState<string | null>(null)
   const keyCheckRequestIdRef = useRef(0)
+  const loadListRequestIdRef = useRef(0)
   const isMountedRef = useRef(true)
 
   useEffect(() => {
@@ -100,6 +101,7 @@ export function GuidedRestoreWizard({
     return () => {
       isMountedRef.current = false
       keyCheckRequestIdRef.current += 1
+      loadListRequestIdRef.current += 1
     }
   }, [])
 
@@ -109,6 +111,8 @@ export function GuidedRestoreWizard({
 
   const resetSourceVerificationState = useCallback(() => {
     invalidatePendingKeyCheck()
+    loadListRequestIdRef.current += 1
+    setLoadingList(false)
     setExpectedRepoId(undefined)
     setRecoveryPoints([])
     setSelectedSnapshotId('')
@@ -196,6 +200,8 @@ export function GuidedRestoreWizard({
 
   const loadRecoveryPoints = async (): Promise<boolean> => {
     clearError()
+    const reqId = loadListRequestIdRef.current + 1
+    loadListRequestIdRef.current = reqId
     setLoadingList(true)
     try {
       const res =
@@ -210,17 +216,25 @@ export function GuidedRestoreWizard({
               backupRepoDir: repoDir,
               expectedRepositoryId: expectedRepoId
             })
+      if (!isMountedRef.current || loadListRequestIdRef.current !== reqId) {
+        return false
+      }
       setRecoveryPoints(res.recoveryPoints)
       const firstComplete = res.recoveryPoints.find((rp) => rp.isComplete)
       setSelectedSnapshotId(firstComplete?.snapshotId ?? res.recoveryPoints[0]?.snapshotId ?? '')
       if (res.repositoryId) setExpectedRepoId(res.repositoryId)
       return true
     } catch (err) {
+      if (!isMountedRef.current || loadListRequestIdRef.current !== reqId) {
+        return false
+      }
       setFormattedError(err)
       setRecoveryPoints([])
       return false
     } finally {
-      setLoadingList(false)
+      if (isMountedRef.current && loadListRequestIdRef.current === reqId) {
+        setLoadingList(false)
+      }
     }
   }
 
@@ -349,13 +363,11 @@ export function GuidedRestoreWizard({
 
   const handleSelectSavedDestination = (dest: BackupDestinationRecordDto): void => {
     clearError()
+    resetSourceVerificationState()
     const st = statusByDestId.get(dest.id)
     const sim = isSimulatedDriveDestination(dest, googleDriveAuth)
     setSourceLabel(getDestinationFriendlyLabel(dest, st, sim))
     setExpectedRepoId(dest.repositoryId ?? undefined)
-    setRecoverySecret('')
-    setKeyCheckState('not_checked')
-    setKeyCheckResult(null)
     if (dest.kind === 'google_drive') {
       setSourceKind('google_drive')
       setDriveFolderId(dest.targetPath ?? '')
@@ -375,13 +387,10 @@ export function GuidedRestoreWizard({
     })
     if (!res.canceled && res.directoryPath) {
       clearError()
+      resetSourceVerificationState()
       setSourceKind('local_fs')
       setRepoDir(res.directoryPath)
       setSourceLabel(res.directoryPath)
-      setExpectedRepoId(undefined)
-      setRecoverySecret('')
-      setKeyCheckState('not_checked')
-      setKeyCheckResult(null)
       setStep('connect')
     }
   }
@@ -494,10 +503,7 @@ export function GuidedRestoreWizard({
               data-testid="restore-source-google-drive"
               onClick={() => {
                 clearError()
-                setExpectedRepoId(undefined)
-                setRecoverySecret('')
-                setKeyCheckState('not_checked')
-                setKeyCheckResult(null)
+                resetSourceVerificationState()
                 setSourceKind('google_drive')
                 setRepoDir('')
                 setSourceLabel(
@@ -533,10 +539,7 @@ export function GuidedRestoreWizard({
               data-testid="restore-source-usb"
               onClick={() => {
                 clearError()
-                setExpectedRepoId(undefined)
-                setRecoverySecret('')
-                setKeyCheckState('not_checked')
-                setKeyCheckResult(null)
+                resetSourceVerificationState()
                 setSourceKind('local_fs')
                 void refreshUsbDrives()
                 setStep('connect')
@@ -724,7 +727,7 @@ export function GuidedRestoreWizard({
               }
               onClick={async () => {
                 const ok = await loadRecoveryPoints()
-                if (ok) setStep('pick_point')
+                if (ok && isMountedRef.current) setStep('pick_point')
               }}
             >
               {loadingList ? (

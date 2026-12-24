@@ -751,11 +751,12 @@ export function BackupRestorePanel({
   }, [destinations])
 
   const applyFormattedError = useCallback(
-    (err: unknown, fallback: string): void => {
+    (err: unknown, fallback: string, secretOverride?: string): void => {
+      const activeSecret = secretOverride ?? backupRecoverySecret
       const formatted = formatBackupError(err, fallback)
-      setErrorMessage(redactSecretFromText(formatted.message, backupRecoverySecret))
+      setErrorMessage(redactSecretFromText(formatted.message, activeSecret))
       setErrorDetail(
-        formatted.rawDetail ? redactSecretFromText(formatted.rawDetail, backupRecoverySecret) : null
+        formatted.rawDetail ? redactSecretFromText(formatted.rawDetail, activeSecret) : null
       )
     },
     [backupRecoverySecret]
@@ -1848,7 +1849,11 @@ export function BackupRestorePanel({
         delete next[key]
         return next
       })
-      applyFormattedError(err, 'Backup verification failed. Check the recovery key and try again.')
+      applyFormattedError(
+        err,
+        'Backup verification failed. Check the recovery key and try again.',
+        secret
+      )
     } finally {
       if (mountedRef.current) {
         setIsBusy(false)
@@ -1917,9 +1922,7 @@ export function BackupRestorePanel({
       })
       setRestoreResult(res)
     } catch (err) {
-      const formatted = formatBackupError(err, 'Restore failed')
-      setErrorMessage(formatted.message)
-      setErrorDetail(formatted.rawDetail)
+      applyFormattedError(err, 'Restore failed', secret)
     } finally {
       setIsBusy(false)
     }

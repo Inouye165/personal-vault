@@ -1058,7 +1058,7 @@ function MediaViewerItemContent({
                 <ZoomOut size={14} aria-hidden="true" />
               </button>
               <span className="media-viewer-zoom-readout" data-testid="media-viewer-zoom-level">
-                {zoomMode === 'fit' ? '—' : `${Math.round(zoomScale * 100)}%`}
+                {zoomMode === 'fit' ? 'Fit' : `${Math.round(zoomScale * 100)}%`}
               </span>
               <button
                 type="button"

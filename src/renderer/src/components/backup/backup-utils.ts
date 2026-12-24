@@ -483,6 +483,14 @@ export function getOverviewStatusSummary(params: {
     }
   }
 
+  if (latestJob?.status === 'completed') {
+    return {
+      tone: 'neutral',
+      headline: 'Your backup is saved, not yet verified.',
+      detail: 'Select Verify backup to check every saved file against its recorded fingerprint.'
+    }
+  }
+
   if (!selectedDest.lastVerifiedAtMs) {
     return {
       tone: 'neutral',
