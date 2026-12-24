@@ -170,7 +170,8 @@ export function DocVisualSearchSection({
     !loading &&
     !indexStatus &&
     !error &&
-    visibleMatches.length === 0
+    visibleMatches.length === 0 &&
+    (!coverage || coverage.pendingDocuments === 0 || !modelReady)
   ) {
     return null
   }
