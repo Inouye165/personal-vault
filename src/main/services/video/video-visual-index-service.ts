@@ -59,7 +59,11 @@ export interface VideoVisualIndexServiceOptions {
   readonly detectFrameIdentitiesDetailed?: (
     imageBytes: Buffer,
     timestampMs: number,
-    options?: { readonly runHuman?: boolean; readonly runPet?: boolean }
+    options?: {
+      readonly runHuman?: boolean
+      readonly runPet?: boolean
+      readonly signal?: AbortSignal
+    }
   ) => Promise<VideoFrameIdentityDetectResult>
   readonly isIdentityDetectorReady?: () => boolean
   readonly getIdentityModalityAvailability?: () => VideoIdentityModalityAvailability
@@ -178,7 +182,11 @@ export class VideoVisualIndexService {
   private readonly detectFrameIdentitiesDetailed?: (
     bytes: Buffer,
     timestampMs: number,
-    options?: { readonly runHuman?: boolean; readonly runPet?: boolean }
+    options?: {
+      readonly runHuman?: boolean
+      readonly runPet?: boolean
+      readonly signal?: AbortSignal
+    }
   ) => Promise<VideoFrameIdentityDetectResult>
   private readonly isIdentityDetectorReady?: () => boolean
   private readonly getIdentityModalityAvailability?: () => VideoIdentityModalityAvailability
@@ -467,14 +475,14 @@ export class VideoVisualIndexService {
     }
   }
 
-  private async embedImageBytes(bytes: Buffer): Promise<Float32Array | null> {
+  private async embedImageBytes(bytes: Buffer, signal?: AbortSignal): Promise<Float32Array | null> {
     if (this.customEmbedImage) return this.customEmbedImage(bytes)
     if (this.onnxClient) {
       const modelDir = this.getModelInstallDir()
       if (!modelDir || !existsSync(join(modelDir, 'onnx', 'vision_model_quantized.onnx'))) {
         return null
       }
-      return this.onnxClient.embedClipImage(modelDir, bytes, SEMANTIC_EMBEDDING_DIMENSIONS)
+      return this.onnxClient.embedClipImage(modelDir, bytes, SEMANTIC_EMBEDDING_DIMENSIONS, signal)
     }
     const session = await this.getVisionSession()
     if (!session || !this.ortModule) return null
@@ -898,8 +906,10 @@ export class VideoVisualIndexService {
                 try {
                   const res = await this.detectFrameIdentitiesDetailed(bytes, frame.timestampMs, {
                     runHuman: cand.runHuman,
-                    runPet: cand.runPet
+                    runPet: cand.runPet,
+                    signal: options.signal
                   })
+                  if (options.signal?.aborted) break
                   if (res.detections.length > 0) {
                     frameIdentities.push(...res.detections)
                     for (const d of res.detections) {
@@ -933,6 +943,7 @@ export class VideoVisualIndexService {
                     }
                   }
                 } catch (err) {
+                  if (options.signal?.aborted) break
                   const msg = err instanceof Error ? err.message : String(err)
                   if (cand.runHuman) humanFailedErr = msg
                   if (cand.runPet) petFailedErr = msg
@@ -950,13 +961,15 @@ export class VideoVisualIndexService {
                   if (cand.runHuman) humanRanOk = true
                   if (cand.runPet) petRanOk = true
                 } catch (err) {
+                  if (options.signal?.aborted) break
                   const msg = err instanceof Error ? err.message : String(err)
                   if (cand.runHuman) humanFailedErr = msg
                   if (cand.runPet) petFailedErr = msg
                 }
               }
               if (cand.identityBackfillOnly) continue
-              const vec = await this.embedImageBytes(bytes)
+              const vec = await this.embedImageBytes(bytes, options.signal)
+              if (options.signal?.aborted) break
               if (!vec) continue
               if (prevVec && dot(prevVec, vec) > NEAR_DUPLICATE_COSINE_THRESHOLD) {
                 duplicatesSuppressed += 1

@@ -85,6 +85,7 @@ let petAdapter: PetRecognitionAdapter | null = null
 let humanInitPromise: Promise<void> | null = null
 let petInitPromise: Promise<void> | null = null
 let releasing = false
+let releasePromise: Promise<void> | null = null
 
 // Serialize native ONNX runs per session group to avoid concurrent session contention and RSS spikes.
 let visionQueue: Promise<unknown> = Promise.resolve()
@@ -164,7 +165,10 @@ async function handleEmbedClipImage(
   const session = await getVisionSession(modelDir)
   if (!session || !ortModule || releasing) return null
 
-  const { data, info } = await sharp(Buffer.from(imageBytes), { failOn: 'none' })
+  const { data, info } = await sharp(
+    Buffer.from(imageBytes.buffer, imageBytes.byteOffset, imageBytes.byteLength),
+    { failOn: 'none' }
+  )
     .rotate()
     .resize(CLIP_IMAGE_SIZE, CLIP_IMAGE_SIZE, { fit: 'cover', position: 'centre' })
     .removeAlpha()
@@ -300,7 +304,10 @@ async function handleDetectVideoFrameIdentities(
   let rgb: Buffer
   let info: { width: number; height: number; channels: number }
   try {
-    const decoded = await sharp(Buffer.from(req.imageBytes), { failOn: 'none' })
+    const decoded = await sharp(
+      Buffer.from(req.imageBytes.buffer, req.imageBytes.byteOffset, req.imageBytes.byteLength),
+      { failOn: 'none' }
+    )
       .rotate()
       .removeAlpha()
       .raw()
@@ -438,49 +445,53 @@ async function handleDetectVideoFrameIdentities(
 }
 
 async function releaseAll(): Promise<void> {
+  if (releasePromise) return releasePromise
   releasing = true
-  // Drain in-flight work before tearing down native ONNX sessions.
-  await Promise.allSettled([visionQueue, textQueue, identityQueue])
-  if (visionSessionPromise) {
-    await visionSessionPromise.catch(() => null)
-  }
-  if (humanInitPromise) {
-    await humanInitPromise.catch(() => undefined)
-  }
-  if (petInitPromise) {
-    await petInitPromise.catch(() => undefined)
-  }
-  if (visionSession) {
+  releasePromise = (async () => {
+    // Drain in-flight work before tearing down native ONNX sessions.
+    // `releasing` stays true permanently because the client terminates this worker after release.
+    await Promise.allSettled([visionQueue, textQueue, identityQueue])
+    if (visionSessionPromise) {
+      await visionSessionPromise.catch(() => null)
+    }
+    if (humanInitPromise) {
+      await humanInitPromise.catch(() => undefined)
+    }
+    if (petInitPromise) {
+      await petInitPromise.catch(() => undefined)
+    }
+    if (visionSession) {
+      try {
+        await visionSession.release()
+      } catch {
+        // ignore
+      }
+      visionSession = null
+      visionSessionPath = null
+    }
+    if (humanAdapter) {
+      try {
+        await humanAdapter.dispose()
+      } catch {
+        // ignore
+      }
+      humanAdapter = null
+    }
+    if (petAdapter) {
+      try {
+        await petAdapter.dispose()
+      } catch {
+        // ignore
+      }
+      petAdapter = null
+    }
     try {
-      await visionSession.release()
+      await releaseTextSession()
     } catch {
       // ignore
     }
-    visionSession = null
-    visionSessionPath = null
-  }
-  if (humanAdapter) {
-    try {
-      await humanAdapter.dispose()
-    } catch {
-      // ignore
-    }
-    humanAdapter = null
-  }
-  if (petAdapter) {
-    try {
-      await petAdapter.dispose()
-    } catch {
-      // ignore
-    }
-    petAdapter = null
-  }
-  try {
-    await releaseTextSession()
-  } catch {
-    // ignore
-  }
-  releasing = false
+  })()
+  return releasePromise
 }
 
 const port = parentPort
@@ -500,6 +511,11 @@ if (port) {
             error: err instanceof Error ? err.message : String(err)
           })
         )
+      return
+    }
+
+    if (releasing) {
+      reply({ id: req.id, ok: false, error: 'ONNX media worker is releasing' })
       return
     }
 

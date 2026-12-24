@@ -14,7 +14,7 @@
  */
 
 import { resolve } from 'node:path'
-import { Worker } from 'node:worker_threads'
+import { type TransferListItem, Worker } from 'node:worker_threads'
 import type { VideoFrameIdentityDetectResult } from '../video/video-frame-identity-detector'
 import { resolveMainWorkerScriptPath } from '../worker-path'
 import type { OnnxMediaWorkerRequest, OnnxMediaWorkerResponse } from './media-inference-worker'
@@ -46,6 +46,13 @@ interface PendingCall {
   readonly signal?: AbortSignal
 }
 
+interface WorkerInstance {
+  readonly worker: Worker
+  readonly pending: Map<number, PendingCall>
+  releaseId: number | null
+  releaseResolve: (() => void) | null
+}
+
 function createAbortError(message = 'ONNX inference aborted'): Error {
   const err = new Error(message)
   err.name = 'AbortError'
@@ -58,10 +65,9 @@ export class OnnxMediaWorkerClient {
   private readonly releaseTimeoutMs: number
   private readonly log?: (message: string) => void
 
-  private worker: Worker | null = null
+  private current: WorkerInstance | null = null
   private resolvedScriptPath: string | null = null
   private nextRequestId = 1
-  private readonly pending = new Map<number, PendingCall>()
   private idleTimer: ReturnType<typeof setTimeout> | null = null
   private shutdownPromise: Promise<void> | null = null
   private disposed = false
@@ -74,11 +80,11 @@ export class OnnxMediaWorkerClient {
   }
 
   public isWorkerActive(): boolean {
-    return this.worker !== null
+    return this.current !== null
   }
 
   public getPendingCount(): number {
-    return this.pending.size
+    return this.current ? this.current.pending.size : 0
   }
 
   private clearIdleTimer(): void {
@@ -90,43 +96,67 @@ export class OnnxMediaWorkerClient {
 
   private scheduleIdleRelease(): void {
     this.clearIdleTimer()
-    if (this.disposed || this.worker === null || this.pending.size > 0 || this.idleReleaseMs <= 0) {
+    if (
+      this.disposed ||
+      this.current === null ||
+      this.current.pending.size > 0 ||
+      this.idleReleaseMs <= 0
+    ) {
       return
     }
     this.idleTimer = setTimeout(() => {
       this.idleTimer = null
-      if (this.disposed || this.pending.size > 0 || !this.worker) return
+      if (this.disposed || !this.current || this.current.pending.size > 0) return
       this.log?.('[OnnxMediaWorkerClient] Idle timeout reached; releasing ONNX worker')
       void this.releaseCurrentWorker()
     }, this.idleReleaseMs)
     this.idleTimer.unref?.()
   }
 
-  private rejectAllPending(err: Error): void {
-    for (const [, entry] of this.pending) {
+  private rejectPendingFor(instance: WorkerInstance, err: Error): void {
+    for (const [, entry] of instance.pending) {
       if (entry.signal && entry.onAbort) {
         entry.signal.removeEventListener('abort', entry.onAbort)
       }
       entry.reject(err)
     }
-    this.pending.clear()
+    instance.pending.clear()
+    if (instance.releaseResolve) {
+      const done = instance.releaseResolve
+      instance.releaseId = null
+      instance.releaseResolve = null
+      done()
+    }
   }
 
-  private ensureWorker(): Worker {
+  private ensureWorker(): WorkerInstance {
     if (this.disposed) {
       throw new Error('OnnxMediaWorkerClient has been shut down')
     }
-    if (this.worker) {
-      return this.worker
+    if (this.current) {
+      return this.current
     }
     if (!this.resolvedScriptPath) {
       this.resolvedScriptPath = resolveOnnxMediaWorkerScriptPath(this.customWorkerScriptPath)
     }
     const worker = new Worker(this.resolvedScriptPath)
+    const instance: WorkerInstance = {
+      worker,
+      pending: new Map<number, PendingCall>(),
+      releaseId: null,
+      releaseResolve: null
+    }
     worker.on('message', (msg: OnnxMediaWorkerResponse) => {
-      const entry = this.pending.get(msg.id)
+      if (instance.releaseId !== null && msg.id === instance.releaseId) {
+        const done = instance.releaseResolve
+        instance.releaseId = null
+        instance.releaseResolve = null
+        done?.()
+        return
+      }
+      const entry = instance.pending.get(msg.id)
       if (!entry) return
-      this.pending.delete(msg.id)
+      instance.pending.delete(msg.id)
       if (entry.signal && entry.onAbort) {
         entry.signal.removeEventListener('abort', entry.onAbort)
       }
@@ -135,32 +165,36 @@ export class OnnxMediaWorkerClient {
       } else {
         entry.reject(new Error(msg.error))
       }
-      this.scheduleIdleRelease()
+      if (this.current === instance) {
+        this.scheduleIdleRelease()
+      }
     })
     worker.on('error', (err) => {
       this.log?.(`[OnnxMediaWorkerClient] Worker error: ${err.message}`)
-      if (this.worker === worker) {
-        this.worker = null
+      if (this.current === instance) {
+        this.current = null
         this.clearIdleTimer()
       }
-      this.rejectAllPending(err instanceof Error ? err : new Error(String(err)))
+      this.rejectPendingFor(instance, err instanceof Error ? err : new Error(String(err)))
     })
     worker.on('exit', (code) => {
-      if (this.worker === worker) {
-        this.worker = null
+      if (this.current === instance) {
+        this.current = null
         this.clearIdleTimer()
       }
-      if (this.pending.size > 0) {
-        this.rejectAllPending(new Error(`ONNX media worker exited unexpectedly (code ${code})`))
-      }
+      this.rejectPendingFor(
+        instance,
+        new Error(`ONNX media worker exited unexpectedly (code ${code})`)
+      )
     })
-    this.worker = worker
-    return worker
+    this.current = instance
+    return instance
   }
 
   private sendRequest<T extends Float32Array | null | VideoFrameIdentityDetectResult>(
     buildReq: (id: number) => OnnxMediaWorkerRequest,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    transferList?: readonly TransferListItem[]
   ): Promise<T> {
     if (this.disposed) {
       return Promise.reject(new Error('OnnxMediaWorkerClient has been shut down'))
@@ -170,9 +204,9 @@ export class OnnxMediaWorkerClient {
     }
 
     this.clearIdleTimer()
-    let worker: Worker
+    let instance: WorkerInstance
     try {
-      worker = this.ensureWorker()
+      instance = this.ensureWorker()
     } catch (err) {
       return Promise.reject(err instanceof Error ? err : new Error(String(err)))
     }
@@ -180,15 +214,17 @@ export class OnnxMediaWorkerClient {
     const id = this.nextRequestId++
     return new Promise<T>((resolvePromise, rejectPromise) => {
       const onAbort = (): void => {
-        const entry = this.pending.get(id)
+        const entry = instance.pending.get(id)
         if (!entry) return
-        this.pending.delete(id)
+        instance.pending.delete(id)
         signal?.removeEventListener('abort', onAbort)
         entry.reject(createAbortError())
-        this.scheduleIdleRelease()
+        if (this.current === instance) {
+          this.scheduleIdleRelease()
+        }
       }
 
-      this.pending.set(id, {
+      instance.pending.set(id, {
         resolve: resolvePromise as (
           v: Float32Array | null | VideoFrameIdentityDetectResult
         ) => void,
@@ -200,14 +236,16 @@ export class OnnxMediaWorkerClient {
         signal.addEventListener('abort', onAbort, { once: true })
       }
       try {
-        worker.postMessage(buildReq(id))
+        instance.worker.postMessage(buildReq(id), transferList)
       } catch (err) {
-        this.pending.delete(id)
+        instance.pending.delete(id)
         if (signal) {
           signal.removeEventListener('abort', onAbort)
         }
         rejectPromise(err instanceof Error ? err : new Error(String(err)))
-        this.scheduleIdleRelease()
+        if (this.current === instance) {
+          this.scheduleIdleRelease()
+        }
       }
     })
   }
@@ -228,7 +266,8 @@ export class OnnxMediaWorkerClient {
         imageBytes: copy,
         dimensions
       }),
-      signal
+      signal,
+      [copy.buffer]
     )
     return raw ? new Float32Array(raw) : null
   }
@@ -278,7 +317,8 @@ export class OnnxMediaWorkerClient {
         runHuman: params.runHuman,
         runPet: params.runPet
       }),
-      params.signal
+      params.signal,
+      [copy.buffer]
     )
     // Re-wrap embeddings as owned Float32Array instances across worker boundary.
     return {
@@ -292,34 +332,38 @@ export class OnnxMediaWorkerClient {
 
   private async releaseCurrentWorker(): Promise<void> {
     this.clearIdleTimer()
-    const worker = this.worker
-    if (!worker) return
-    this.worker = null
+    const instance = this.current
+    if (!instance) return
+    this.current = null
+    let timeoutHandle: ReturnType<typeof setTimeout> | null = null
     try {
       await Promise.race([
         new Promise<void>((resolveRelease) => {
           const id = this.nextRequestId++
-          this.pending.set(id, {
-            resolve: () => resolveRelease(),
-            reject: () => resolveRelease()
-          })
+          instance.releaseId = id
+          instance.releaseResolve = resolveRelease
           try {
-            worker.postMessage({ id, type: 'release' } satisfies OnnxMediaWorkerRequest)
+            instance.worker.postMessage({ id, type: 'release' } satisfies OnnxMediaWorkerRequest)
           } catch {
-            this.pending.delete(id)
+            instance.releaseId = null
+            instance.releaseResolve = null
             resolveRelease()
           }
         }),
         new Promise<void>((resolveTimeout) => {
-          const t = setTimeout(resolveTimeout, this.releaseTimeoutMs)
-          t.unref?.()
+          timeoutHandle = setTimeout(resolveTimeout, this.releaseTimeoutMs)
+          timeoutHandle.unref?.()
         })
       ])
     } catch {
       // ignore release failure prior to terminate
     } finally {
-      await worker.terminate().catch(() => undefined)
-      this.rejectAllPending(createAbortError('ONNX media worker released'))
+      if (timeoutHandle) {
+        clearTimeout(timeoutHandle)
+        timeoutHandle = null
+      }
+      await instance.worker.terminate().catch(() => undefined)
+      this.rejectPendingFor(instance, createAbortError('ONNX media worker released'))
     }
   }
 

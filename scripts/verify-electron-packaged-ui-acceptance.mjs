@@ -385,7 +385,7 @@ async function readVideoState(cdp) {
           paused: v.paused,
           muted: v.muted,
           error: v.error ? { code: v.error.code, message: v.error.message || '' } : null,
-          runtimeFailure: document.querySelector('[data-testid="video-runtime-error"], [data-testid="video-unplayable-card"]')?.textContent?.trim() || null
+          runtimeFailure: document.querySelector('[data-testid="video-fallback-panel"], [data-testid="photos-original-error"]')?.textContent?.trim() || null
         };
       })()`,
       returnByValue: true

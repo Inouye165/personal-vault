@@ -17,6 +17,7 @@ Before building a public or production release installer:
   - For public distribution without Windows SmartScreen warnings, obtain either:
     - An **EV / OV Windows Code Signing Certificate** (or Azure Trusted Signing / SignTool cloud HSM), configured via `WIN_CSC_LINK` + `WIN_CSC_KEY_PASSWORD` (or `CSC_LINK` / `CSC_KEY_PASSWORD`) in release secrets.
   - Sign `Personal Vault.exe`, `ffmpeg.exe`, `ffprobe.exe`, and `Personal Vault Setup <version>.exe` with RFC 3161 timestamping (`http://timestamp.digicert.com` or provider equivalent).
+  - **CRITICAL — Regenerate `ffmpeg-manifest.json` after signing FFmpeg/FFprobe:** Authenticode-signing modifies `ffmpeg.exe` and `ffprobe.exe` bytes and changes their SHA-256 digests. Because `src/main/services/video/ffmpeg-manager.ts` enforces `ffmpeg-manifest.json` SHA-256 verification fail-closed, bundled video tools will report `integrityVerified: false` / `available: false` unless `ffmpeg-manifest.json` is updated with the signed SHA-256 hashes (and re-verified via the packaged app) **before** building/shipping the final signed installer.
   - Verify signatures with `Get-AuthenticodeSignature <path> | Format-List Status, SignerCertificate`.
 - [ ] **Update Feed Credentials / Hosting:**
   - Verify `release-windows.yml` remains `workflow_dispatch`-only until signing & release approval.

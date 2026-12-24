@@ -128,7 +128,10 @@ export class DocumentVisualSearchCoordinator {
     return this.visionSession
   }
 
-  private async embedImageBytes(imageBytes: Buffer): Promise<Float32Array | null> {
+  private async embedImageBytes(
+    imageBytes: Buffer,
+    signal?: AbortSignal
+  ): Promise<Float32Array | null> {
     if (this.customEmbedImage) {
       return this.customEmbedImage(imageBytes)
     }
@@ -138,7 +141,7 @@ export class DocumentVisualSearchCoordinator {
         return null
       }
       const targetDims = this.modelMeta.dimensions ?? SEMANTIC_EMBEDDING_DIMENSIONS
-      return this.onnxClient.embedClipImage(modelDir, imageBytes, targetDims)
+      return this.onnxClient.embedClipImage(modelDir, imageBytes, targetDims, signal)
     }
     const session = await this.getVisionSession()
     if (!session || !this.ortModule) return null
@@ -269,7 +272,7 @@ export class DocumentVisualSearchCoordinator {
       for (const visual of extracted.visuals) {
         if (options.signal?.aborted) break
         try {
-          const vec = await this.embedImageBytes(visual.bytes)
+          const vec = await this.embedImageBytes(visual.bytes, options.signal)
           if (vec) {
             vectors.push({
               sourceKind: visual.sourceKind,

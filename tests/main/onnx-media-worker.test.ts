@@ -107,30 +107,81 @@ parentPort.on('message', (req) => {
     await expect(client.embedClipText('m', 'after-shutdown')).rejects.toThrow(/shut down/i)
   })
 
-  it('runs real CLIP image + text embeddings inside the isolated ONNX worker thread and releases cleanly', async () => {
-    const clipModelDir = resolveVerifiedClipModelDir()
-    if (!existsSync(join(clipModelDir, 'onnx', 'vision_model_quantized.onnx'))) return
+  it('does not reject a newly respawned worker request when a retiring worker exits during release()', async () => {
+    const dir = makeTempDir('pv-onnx-respawn-')
+    const fakeWorker = join(dir, 'slow-release-worker.cjs')
+    writeFileSync(
+      fakeWorker,
+      `
+const { parentPort, threadId } = require('node:worker_threads');
+parentPort.on('message', (req) => {
+  if (req.type === 'release') {
+    setTimeout(() => {
+      parentPort.postMessage({ id: req.id, ok: true, result: null });
+    }, 150);
+    return;
+  }
+  if (req.queryText === 'delayed-on-new') {
+    setTimeout(() => {
+      parentPort.postMessage({ id: req.id, ok: true, result: new Float32Array([threadId, 42, 0]) });
+    }, 220);
+    return;
+  }
+  parentPort.postMessage({ id: req.id, ok: true, result: new Float32Array([threadId, 1, 0]) });
+});
+`,
+      'utf8'
+    )
 
-    const client = new OnnxMediaWorkerClient({ idleReleaseMs: 0 })
+    const client = new OnnxMediaWorkerClient({
+      workerScriptPath: fakeWorker,
+      idleReleaseMs: 0,
+      releaseTimeoutMs: 500
+    })
     clients.push(client)
 
-    const imgBytes = await sharp({
-      create: { width: 64, height: 64, channels: 3, background: { r: 220, g: 80, b: 40 } }
-    })
-      .jpeg({ quality: 90 })
-      .toBuffer()
+    const first = await client.embedClipText('m', 'init')
+    const releaseP = client.release()
+    // Immediately send a new request while the old worker is still finishing its release ack.
+    const nextP = client.embedClipText('m', 'delayed-on-new')
+    expect(client.getPendingCount()).toBe(1)
 
-    const [imgVec, textVec] = await Promise.all([
-      client.embedClipImage(clipModelDir, imgBytes, 512),
-      client.embedClipText(clipModelDir, 'orange sunset')
-    ])
-
-    expect(imgVec).toBeInstanceOf(Float32Array)
-    expect(imgVec?.length).toBe(512)
-    expect(textVec).toBeInstanceOf(Float32Array)
-    expect(textVec?.length).toBe(512)
-
-    await client.release()
-    expect(client.isWorkerActive()).toBe(false)
+    const [, second] = await Promise.all([releaseP, nextP])
+    expect(second).toBeInstanceOf(Float32Array)
+    expect(second?.[1]).toBe(42)
+    expect(second?.[0]).not.toBe(first?.[0])
+    expect(client.getPendingCount()).toBe(0)
   })
+
+  const hasClipModel = existsSync(
+    join(resolveVerifiedClipModelDir(), 'onnx', 'vision_model_quantized.onnx')
+  )
+
+  it.skipIf(!hasClipModel)(
+    'runs real CLIP image + text embeddings inside the isolated ONNX worker thread and releases cleanly',
+    async () => {
+      const clipModelDir = resolveVerifiedClipModelDir()
+      const client = new OnnxMediaWorkerClient({ idleReleaseMs: 0 })
+      clients.push(client)
+
+      const imgBytes = await sharp({
+        create: { width: 64, height: 64, channels: 3, background: { r: 220, g: 80, b: 40 } }
+      })
+        .jpeg({ quality: 90 })
+        .toBuffer()
+
+      const [imgVec, textVec] = await Promise.all([
+        client.embedClipImage(clipModelDir, imgBytes, 512),
+        client.embedClipText(clipModelDir, 'orange sunset')
+      ])
+
+      expect(imgVec).toBeInstanceOf(Float32Array)
+      expect(imgVec?.length).toBe(512)
+      expect(textVec).toBeInstanceOf(Float32Array)
+      expect(textVec?.length).toBe(512)
+
+      await client.release()
+      expect(client.isWorkerActive()).toBe(false)
+    }
+  )
 })

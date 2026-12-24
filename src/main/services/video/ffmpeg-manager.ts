@@ -4,7 +4,7 @@
  * - Verifies `ffmpeg` and `ffprobe` independently via `-version` probe (shell: false).
  * - Never reports `available: true` unless BOTH binaries are verified.
  * - Does NOT silently trust arbitrary PATH executables in production.
- * - When `ffmpeg-manifest.json` exists alongside bundled/managed binaries, validates SHA-256.
+ * - Requires and validates `ffmpeg-manifest.json` SHA-256 alongside bundled/managed/dev-cache binaries (fails closed if missing).
  * - Exposes granular capabilities: mediaInspection, videoDecoding, videoConversion,
  *   videoRepair, and keyframeExtraction.
  */
@@ -197,7 +197,7 @@ export async function resolveLocalFfmpeg(options?: {
     readonly dir: string | null
     readonly ffmpegPath: string | null
     readonly ffprobePath: string | null
-    readonly requireManifestIfPresent: boolean
+    readonly requireManifest: boolean
   }> = [
     ...(!options?.isPackaged
       ? [
@@ -206,7 +206,7 @@ export async function resolveLocalFfmpeg(options?: {
             dir: null,
             ffmpegPath: process.env.PV_FFMPEG_PATH?.trim() || null,
             ffprobePath: process.env.PV_FFPROBE_PATH?.trim() || null,
-            requireManifestIfPresent: false
+            requireManifest: false
           }
         ]
       : []),
@@ -217,7 +217,7 @@ export async function resolveLocalFfmpeg(options?: {
             dir: join(options.resourcesPath, 'bin'),
             ffmpegPath: join(options.resourcesPath, 'bin', ffmpegName),
             ffprobePath: join(options.resourcesPath, 'bin', ffprobeName),
-            requireManifestIfPresent: true
+            requireManifest: true
           }
         ]
       : []),
@@ -228,7 +228,7 @@ export async function resolveLocalFfmpeg(options?: {
             dir: join(options.userDataDir, 'tools', 'ffmpeg'),
             ffmpegPath: join(options.userDataDir, 'tools', 'ffmpeg', ffmpegName),
             ffprobePath: join(options.userDataDir, 'tools', 'ffmpeg', ffprobeName),
-            requireManifestIfPresent: true
+            requireManifest: true
           }
         ]
       : []),
@@ -239,7 +239,7 @@ export async function resolveLocalFfmpeg(options?: {
             dir: join(process.cwd(), 'build', 'ffmpeg-win-x64'),
             ffmpegPath: join(process.cwd(), 'build', 'ffmpeg-win-x64', ffmpegName),
             ffprobePath: join(process.cwd(), 'build', 'ffmpeg-win-x64', ffprobeName),
-            requireManifestIfPresent: true
+            requireManifest: true
           }
         ]
       : []),
@@ -250,7 +250,7 @@ export async function resolveLocalFfmpeg(options?: {
             dir: null,
             ffmpegPath: findInPath(ffmpegName),
             ffprobePath: findInPath(ffprobeName),
-            requireManifestIfPresent: false
+            requireManifest: false
           }
         ]
       : [])
@@ -262,7 +262,7 @@ export async function resolveLocalFfmpeg(options?: {
     let ffmpegShaOk: boolean | null = null
 
     if (isReadableFile(candidate.ffmpegPath)) {
-      if (candidate.requireManifestIfPresent && candidate.dir) {
+      if (candidate.requireManifest && candidate.dir) {
         ffmpegShaOk = await verifyManifestSha256(candidate.dir, ffmpegName, candidate.ffmpegPath)
       }
       if (ffmpegShaOk !== false) {
@@ -279,7 +279,7 @@ export async function resolveLocalFfmpeg(options?: {
     let ffprobeShaOk: boolean | null = null
 
     if (isReadableFile(candidate.ffprobePath)) {
-      if (candidate.requireManifestIfPresent && candidate.dir) {
+      if (candidate.requireManifest && candidate.dir) {
         ffprobeShaOk = await verifyManifestSha256(candidate.dir, ffprobeName, candidate.ffprobePath)
       }
       if (ffprobeShaOk !== false) {

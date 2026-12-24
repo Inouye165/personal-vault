@@ -95,7 +95,11 @@ export class VideoFrameIdentityDetector {
   public async detectDetailed(
     imageBytes: Buffer,
     timestampMs: number,
-    options: { readonly runHuman?: boolean; readonly runPet?: boolean } = {}
+    options: {
+      readonly runHuman?: boolean
+      readonly runPet?: boolean
+      readonly signal?: AbortSignal
+    } = {}
   ): Promise<VideoFrameIdentityDetectResult> {
     if (this.disposed) {
       return {
@@ -138,10 +142,11 @@ export class VideoFrameIdentityDetector {
           rtdetrPath: paths.rtdetrPath ?? null,
           dinov2Path: paths.dinov2Path ?? null,
           runHuman: wantHuman,
-          runPet: wantPet
+          runPet: wantPet,
+          signal: options.signal
         })
       } catch (err) {
-        if (this.disposed) {
+        if (this.disposed || options.signal?.aborted) {
           return {
             detections: [],
             humanOutcome: shouldRunHuman ? 'skipped' : humanOutcome,
