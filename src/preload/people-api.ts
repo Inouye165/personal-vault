@@ -8,6 +8,8 @@ import {
   PeopleBulkConfirmRequestSchema,
   PeopleCreateIdentityRequestSchema,
   PeopleCreateManualObservationRequestSchema,
+  PeopleGetAttentionItemsRequestSchema,
+  PeopleGetAttentionItemsResponseSchema,
   PeopleGetIdentityDetailResponseSchema,
   PeopleGetIdentityPhotosRequestSchema,
   PeopleGetIdentityPhotosResponseSchema,
@@ -26,6 +28,9 @@ import {
   PeopleLookupByNameResponseSchema,
   PeopleMergeIdentitiesRequestSchema,
   PeopleModelStatusSchema,
+  PeoplePreviewMergeRequestSchema,
+  PeoplePreviewMergeResponseSchema,
+  PeopleReclassifyIdentityRequestSchema,
   PeopleRecognitionProgressSchema,
   PeopleRemoveRelationshipRequestSchema,
   PeopleSetExecutionPrefRequestSchema,
@@ -43,6 +48,8 @@ import {
   type PeopleBulkConfirmRequest,
   type PeopleCreateIdentityRequest,
   type PeopleCreateManualObservationRequest,
+  type PeopleGetAttentionItemsRequest,
+  type PeopleGetAttentionItemsResponse,
   type PeopleGetIdentityDetailResponse,
   type PeopleGetIdentityPhotosRequest,
   type PeopleGetIdentityPhotosResponse,
@@ -59,6 +66,9 @@ import {
   type PeopleLookupByNameResponse,
   type PeopleMergeIdentitiesRequest,
   type PeopleModelStatusDto,
+  type PeoplePreviewMergeRequest,
+  type PeoplePreviewMergeResponse,
+  type PeopleReclassifyIdentityRequest,
   type PeopleRecognitionProgressDto,
   type PeopleSetExecutionPrefRequest,
   type PeopleSetMilestoneOverrideRequest,
@@ -89,6 +99,11 @@ export interface PeopleApi {
   assignObservation: (req: PeopleAssignObservationRequest) => Promise<PeopleActionResponse>
   bulkConfirmObservations: (req: PeopleBulkConfirmRequest) => Promise<PeopleActionResponse>
   mergeIdentities: (req: PeopleMergeIdentitiesRequest) => Promise<PeopleActionResponse>
+  previewIdentityMerge: (req: PeoplePreviewMergeRequest) => Promise<PeoplePreviewMergeResponse>
+  reclassifyIdentity: (req: PeopleReclassifyIdentityRequest) => Promise<PeopleActionResponse>
+  getPeopleAttentionItems: (
+    req?: PeopleGetAttentionItemsRequest
+  ) => Promise<PeopleGetAttentionItemsResponse>
   splitObservations: (req: PeopleSplitObservationsRequest) => Promise<PeopleActionResponse>
   deleteIdentity: (identityId: string) => Promise<PeopleActionResponse>
   undoPeopleAction: () => Promise<PeopleUndoResponse>
@@ -223,6 +238,21 @@ export function createPeopleApi(ipcRenderer: IpcRenderer): PeopleApi {
       const valid = parseIn(PeopleMergeIdentitiesRequestSchema, req, 'mergeIdentities')
       const res = await ipcRenderer.invoke(IPC_CHANNELS.PEOPLE_MERGE_IDENTITIES, valid)
       return parseOut(PeopleActionResponseSchema, res, 'mergeIdentities')
+    },
+    previewIdentityMerge: async (req) => {
+      const valid = parseIn(PeoplePreviewMergeRequestSchema, req, 'previewIdentityMerge')
+      const res = await ipcRenderer.invoke(IPC_CHANNELS.PEOPLE_PREVIEW_MERGE, valid)
+      return parseOut(PeoplePreviewMergeResponseSchema, res, 'previewIdentityMerge')
+    },
+    reclassifyIdentity: async (req) => {
+      const valid = parseIn(PeopleReclassifyIdentityRequestSchema, req, 'reclassifyIdentity')
+      const res = await ipcRenderer.invoke(IPC_CHANNELS.PEOPLE_RECLASSIFY_IDENTITY, valid)
+      return parseOut(PeopleActionResponseSchema, res, 'reclassifyIdentity')
+    },
+    getPeopleAttentionItems: async (req = {}) => {
+      const valid = parseIn(PeopleGetAttentionItemsRequestSchema, req, 'getPeopleAttentionItems')
+      const res = await ipcRenderer.invoke(IPC_CHANNELS.PEOPLE_GET_ATTENTION_ITEMS, valid)
+      return parseOut(PeopleGetAttentionItemsResponseSchema, res, 'getPeopleAttentionItems')
     },
     splitObservations: async (req) => {
       const valid = parseIn(PeopleSplitObservationsRequestSchema, req, 'splitObservations')

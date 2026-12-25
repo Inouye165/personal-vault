@@ -24,6 +24,13 @@
     'node_modules/onnxruntime-node/bin/napi-v6/win32/x64/**/*'
   ],
   extraFiles: ['THIRD_PARTY_NOTICES.md'],
+  extraResources: [
+    {
+      from: 'build/ffmpeg-win-x64',
+      to: 'bin',
+      filter: ['ffmpeg.exe', 'ffprobe.exe', 'ffmpeg-manifest.json', 'LICENSE']
+    }
+  ],
   win: {
     icon: 'build/icon.ico',
     target: [

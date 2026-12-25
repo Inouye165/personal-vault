@@ -474,6 +474,9 @@ export function useUnifiedSearch({
           const isSubjectOrStructured = Boolean(
             filterOverridesRef.current !== null ||
             res.clarification?.kind === 'disambiguate_subjects' ||
+            res.interpretedFilters.place ||
+            res.interpretedFilters.date ||
+            res.interpretedFilters.camera ||
             (res.interpretedFilters.subjects && res.interpretedFilters.subjects.length > 0) ||
             (res.interpretedFilters.excludedSubjects &&
               res.interpretedFilters.excludedSubjects.length > 0) ||
@@ -754,6 +757,7 @@ export function useUnifiedSearch({
                         ? res.hasMore
                         : nextNameItems.length < res.totalCount
                     if (res.matchedSubjects) {
+                      if (prev.matchedSubjects) return prev
                       return {
                         ...prev,
                         matchedSubjects: true,

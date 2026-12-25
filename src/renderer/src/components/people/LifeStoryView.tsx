@@ -373,6 +373,7 @@ export function LifeStoryView({
                     <button
                       type="button"
                       className="life-story-thumb-btn"
+                      aria-label={`Open ${displayName} — ${slot.slotLabel}`}
                       onClick={() => onOpenPhoto(p.fileLocationId)}
                     >
                       <PhotoThumbnailImg
@@ -492,6 +493,7 @@ export function LifeStoryView({
                       <button
                         type="button"
                         className="life-story-thumb-btn"
+                        aria-label={`Open ${displayName} on ${p.captureDateDisplay ?? p.captureDate}`}
                         onClick={() => onOpenPhoto(p.fileLocationId)}
                       >
                         <PhotoThumbnailImg
@@ -545,6 +547,7 @@ export function LifeStoryView({
                 <button
                   type="button"
                   className="life-story-thumb-btn"
+                  aria-label={`Open ${p.fileName}`}
                   onClick={() => onOpenPhoto(p.fileLocationId)}
                 >
                   <PhotoThumbnailImg

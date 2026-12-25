@@ -36,6 +36,9 @@ function buildHistoricalDb(dbPath: string, targetVersion: number): void {
       );
     `)
     const now = Date.now()
+    // One transaction for the whole fixture: without it every DDL statement is its own
+    // durable commit (an fsync each), which dominated runtime on slow Windows CI disks.
+    db.exec('BEGIN IMMEDIATE;')
     for (const mig of MIGRATIONS) {
       if (mig.version > targetVersion) break
       mig.up(db)
@@ -43,6 +46,7 @@ function buildHistoricalDb(dbPath: string, targetVersion: number): void {
         'INSERT INTO schema_migrations (version, name, applied_at_ms) VALUES (?, ?, ?);'
       ).run(mig.version, mig.name, now)
     }
+    db.exec('COMMIT;')
   } finally {
     db.close()
   }
@@ -50,7 +54,7 @@ function buildHistoricalDb(dbPath: string, targetVersion: number): void {
 
 describe('Stage 8 C2: Database Migrations & Recovery', () => {
   it.each([1, 19, 24, 26, 27, 28])(
-    'upgrades historical schema v%i cleanly to current v%i and is idempotent on restart',
+    `upgrades historical schema v%i cleanly to current v${CURRENT_SCHEMA_VERSION} and is idempotent on restart`,
     (startVersion) => {
       const dbPath = makeDbPath(`v${startVersion}`)
       buildHistoricalDb(dbPath, startVersion)

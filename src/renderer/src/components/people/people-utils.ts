@@ -58,15 +58,19 @@ export function findDuplicateNamedIdentity(
   const matches = identities.filter(
     (item) =>
       item.id !== excludeIdentityId &&
-      (candidateKind === undefined || item.kind === candidateKind) &&
       item.isNamed &&
       item.displayName !== null &&
       normalizeProfileName(item.displayName) === normalized
   )
   if (matches.length === 0) return null
-  return [...matches].sort(
-    (a, b) => b.photoCount - a.photoCount || a.createdAtMs - b.createdAtMs
-  )[0]!
+  // Prefer same-kind match when multiple exist, otherwise surface cross-kind match so
+  // e.g. Dobby (Dog) and Dobby (Person) are clearly flagged without auto-merging.
+  return [...matches].sort((a, b) => {
+    const aSame = candidateKind === undefined || a.kind === candidateKind ? 1 : 0
+    const bSame = candidateKind === undefined || b.kind === candidateKind ? 1 : 0
+    if (aSame !== bSame) return bSame - aSame
+    return b.photoCount - a.photoCount || a.createdAtMs - b.createdAtMs
+  })[0]!
 }
 
 export async function lookupDuplicateNamedIdentity(
@@ -80,13 +84,27 @@ export async function lookupDuplicateNamedIdentity(
   let pool: readonly IdentitySummaryDto[] = fallbackIdentities
   if (typeof window !== 'undefined' && window.api?.listIdentities) {
     try {
-      const allRes = await window.api.listIdentities({
-        filter: 'everyone',
-        query: cleanName,
-        includeHidden: true,
-        limit: 200
-      })
-      pool = allRes.items
+      const collected: IdentitySummaryDto[] = []
+      let offset = 0
+      const pageSize = 200
+      for (let page = 0; page < 10; page += 1) {
+        const res = await window.api.listIdentities({
+          filter: 'everyone',
+          query: cleanName,
+          includeHidden: true,
+          limit: pageSize,
+          offset
+        })
+        collected.push(...res.items)
+        if (
+          res.items.length < pageSize ||
+          (typeof res.totalCount === 'number' && collected.length >= res.totalCount)
+        ) {
+          break
+        }
+        offset += pageSize
+      }
+      pool = collected
     } catch {
       pool = fallbackIdentities
     }

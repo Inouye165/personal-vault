@@ -3,7 +3,8 @@ import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { copyFile, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
+import { resolveVerifiedOcrModelDir } from '../helpers/verified-model-paths'
 import { Worker } from 'node:worker_threads'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { DOCUMENT_EXTRACTION_LIMITS } from '../../src/main/services/documents/types'
@@ -14,13 +15,7 @@ import { DocumentOcrWorkerRunner } from '../../src/main/services/documents/ocr/w
 import { AppWorkerBudget } from '../../src/main/services/worker-budget'
 import { createOcrFoundationTestFixtures } from '../helpers/ocr-synthetic-fixtures'
 
-const CACHED_SPIKE_MODEL_DIR = resolve(
-  process.cwd(),
-  'spikes',
-  'ocr-eval',
-  '.model-cache',
-  'tessdata_fast_eng@65727574'
-)
+const CACHED_SPIKE_MODEL_DIR = resolveVerifiedOcrModelDir()
 const CACHED_TRAINED_DATA_FILE = join(CACHED_SPIKE_MODEL_DIR, 'eng.traineddata')
 
 describe('Production OCR Worker Primitives, Explicit Limits, and Shared AppWorkerBudget', () => {

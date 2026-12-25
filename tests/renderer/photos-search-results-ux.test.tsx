@@ -212,9 +212,9 @@ describe('Photos search results hierarchy and Copy text UX', () => {
     expect(document.querySelector('.photo-featured-card')).toBeNull()
 
     // Result count and partial-results notice remain visible
-    expect(screen.getByTestId('search-match-badge')).toHaveTextContent('5 semantic matches')
+    expect(screen.getByTestId('search-match-badge')).toHaveTextContent('5 photo matches')
     expect(screen.getByTestId('search-partial-results-notice')).toHaveTextContent(
-      /Partial results — 12 unindexed \(14 searched\)/i
+      /Searched 14 photos — 12 more not ready yet/i
     )
 
     // Results #1..#5 appear immediately in order as ordinary photo-cell tiles without clicking anything
@@ -363,9 +363,9 @@ describe('Photos search results hierarchy and Copy text UX', () => {
 
     expect(screen.queryByTestId('photos-top-results')).toBeNull()
     expect(screen.queryByTestId('photos-toggle-other-results-btn')).toBeNull()
-    expect(screen.getByTestId('search-match-badge')).toHaveTextContent('179 semantic matches')
+    expect(screen.getByTestId('search-match-badge')).toHaveTextContent('179 photo matches')
     expect(screen.getByTestId('search-partial-results-notice')).toHaveTextContent(
-      /Partial results — 50 unindexed \(250 searched\)/i
+      /Searched 250 photos — 50 more not ready yet/i
     )
 
     const virtualHeight = Number.parseInt(

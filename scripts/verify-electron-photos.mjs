@@ -37,7 +37,7 @@ import {
 } from 'node:fs'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import electronPath from 'electron'
 import sharp from 'sharp'
@@ -172,8 +172,14 @@ async function waitForApi(cdp, timeoutMs = 15000) {
 const unpackedLaunchCwds = []
 
 async function launchApp(userDataDir, port, extraEnv = {}) {
-  const commonArgs = [`--remote-debugging-port=${port}`, `--user-data-dir=${userDataDir}`]
-  const env = { ...process.env, ...extraEnv }
+  const testRoot = dirname(userDataDir)
+  const commonArgs = [
+    '--test-mode',
+    `--test-root=${testRoot}`,
+    `--remote-debugging-port=${port}`,
+    `--user-data-dir=${userDataDir}`
+  ]
+  const env = { ...process.env, PV_TEST_MODE: '1', PV_TEST_ROOT: testRoot, ...extraEnv }
   let child
   if (mode === 'unpacked') {
     const unpackedRoot = process.env.PV_UNPACKED_DIR || join(rootDir, 'dist', 'win-unpacked')
@@ -858,6 +864,103 @@ async function main() {
     }
     pass('Selected photo details preview image rendered cleanly in DOM')
 
+    // Verify real-layout visibility of photo card "..." ellipsis menu (not clipped by overflow:hidden card)
+    const menuCheck = await evaluate(
+      cdp,
+      `(() => new Promise((resolve) => {
+        const menuBtn =
+          document.querySelector('.photo-card.selected .photo-card-menu-btn') ||
+          document.querySelector('.photo-card:not(.photo-skeleton) .photo-card-menu-btn');
+        if (!menuBtn) return resolve({ ok: false, reason: 'No .photo-card-menu-btn found' });
+        menuBtn.scrollIntoView({ block: 'center', inline: 'nearest' });
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => {
+            const triggerRectRaw = menuBtn.getBoundingClientRect();
+            const triggerRect = {
+              top: triggerRectRaw.top,
+              left: triggerRectRaw.left,
+              bottom: triggerRectRaw.bottom,
+              right: triggerRectRaw.right
+            };
+            const viewport = { w: window.innerWidth, h: window.innerHeight };
+            menuBtn.click();
+            const deadline = Date.now() + 600;
+            const poll = () => {
+              const menu = document.querySelector('.photo-card-menu-popover[role="menu"]');
+              if (menu) {
+                const rect = menu.getBoundingClientRect();
+                const isVisible =
+                  getComputedStyle(menu).visibility === 'visible' &&
+                  rect.width > 80 &&
+                  rect.height > 40;
+                if (isVisible || Date.now() >= deadline) {
+                  const card = menuBtn.closest('.photo-card');
+                  const escapedCard = card ? !card.contains(menu) : true;
+                  const withinViewport =
+                    rect.width > 80 &&
+                    rect.height > 40 &&
+                    rect.top >= 0 &&
+                    rect.left >= 0 &&
+                    rect.bottom <= window.innerHeight &&
+                    rect.right <= window.innerWidth;
+                  const items = Array.from(menu.querySelectorAll('[role="menuitem"]'));
+                  const hitChecks = items.map((item) => {
+                    const r = item.getBoundingClientRect();
+                    const cx = r.left + r.width / 2;
+                    const cy = r.top + r.height / 2;
+                    const topEl = document.elementsFromPoint(cx, cy)[0];
+                    return {
+                      text: (item.textContent || '').trim(),
+                      hit: Boolean(topEl && (topEl === item || item.contains(topEl)))
+                    };
+                  });
+                  document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+                  return resolve({
+                    ok:
+                      isVisible &&
+                      escapedCard &&
+                      withinViewport &&
+                      hitChecks.length > 0 &&
+                      hitChecks.every((h) => h.hit),
+                    isVisible,
+                    escapedCard,
+                    withinViewport,
+                    viewport,
+                    triggerRect,
+                    rect: {
+                      top: rect.top,
+                      left: rect.left,
+                      bottom: rect.bottom,
+                      right: rect.right,
+                      width: rect.width,
+                      height: rect.height
+                    },
+                    hitChecks
+                  });
+                }
+              }
+              if (Date.now() >= deadline) {
+                return resolve({
+                  ok: false,
+                  reason: 'Menu popover not rendered',
+                  viewport,
+                  triggerRect
+                });
+              }
+              setTimeout(poll, 25);
+            };
+            poll();
+          });
+        });
+      }))()`
+    )
+    if (!menuCheck || !menuCheck.ok) {
+      throw new Error(`Ellipsis menu visibility check failed: ${JSON.stringify(menuCheck)}`)
+    }
+    pass(
+      `Photo card ellipsis menu renders fully visible and unclipped (${menuCheck.hitChecks.length} clickable items hit-tested)`
+    )
+
     // Continuous metrics collectors across the workload
     const ipcRoundTripLatencies = []
     let peakActiveWorkers = 0
@@ -873,9 +976,13 @@ async function main() {
     let lastMainEventLoopMean = 0
 
     async function sampleWorkloadMetrics() {
-      const t0 = performance.now()
-      await evaluate(cdp, `window.api.getAppInfo()`)
-      ipcRoundTripLatencies.push(performance.now() - t0)
+      const ipcMs = await evaluate(
+        cdp,
+        `(async () => { const t0 = performance.now(); await window.api.getAppInfo(); return performance.now() - t0; })()`
+      )
+      if (typeof ipcMs === 'number' && Number.isFinite(ipcMs)) {
+        ipcRoundTripLatencies.push(ipcMs)
+      }
 
       const diag = await evaluate(cdp, `window.api.getPhotosDiagnostics()`)
       if (diag) {
@@ -1031,7 +1138,19 @@ async function main() {
         )
       }
 
+      // On narrower/shorter CI displays with the TEST MODE banner visible, scrolling UP to Page 0
+      // may mount only the initial Phase 1 fixture rows (indices 0..5) before photo_000001.jpg.
+      const page0FixtureNames = new Set([
+        'camera_raw.cr2',
+        'iphone_shot.heic',
+        'photo1_copy.jpg',
+        'photo1_landscape.jpg',
+        'photo2_portrait_exif.jpg'
+      ])
       const hasExpected = stats.filenames.some((f) => {
+        if (minExpectedIdx === 1 && page0FixtureNames.has(f)) {
+          return true
+        }
         const m = f.match(/photo_(\d+)\.jpg/)
         if (m) {
           const num = parseInt(m[1], 10)

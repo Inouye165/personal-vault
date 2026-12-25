@@ -267,6 +267,9 @@ describe('preload bridge', () => {
         'assignObservation',
         'bulkConfirmObservations',
         'mergeIdentities',
+        'previewIdentityMerge',
+        'reclassifyIdentity',
+        'getPeopleAttentionItems',
         'splitObservations',
         'deleteIdentity',
         'undoPeopleAction',
@@ -284,7 +287,19 @@ describe('preload bridge', () => {
         'pausePeopleIndexing',
         'resumePeopleIndexing',
         'cancelPeopleIndexing',
-        'onPeopleIndexProgress'
+        'onPeopleIndexProgress',
+        'getVideoToolStatus',
+        'checkVideoIntegrity',
+        'recoverVideo',
+        'getVideoRecoveryHistory',
+        'cancelVideoOperation',
+        'getVideoVisualCoverage',
+        'indexVideoPending',
+        'searchVideos',
+        'prepareDerivedVideoPlayback',
+        'getDocVisualCoverage',
+        'indexDocVisualPending',
+        'searchDocumentsVisual'
       ].sort()
     )
   })

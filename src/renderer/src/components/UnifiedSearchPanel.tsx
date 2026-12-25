@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
+import { DocVisualSearchSection } from './DocVisualSearchSection'
+import { VideoSearchSection } from './VideoSearchSection'
 import {
   AlertCircle,
   ExternalLink,
@@ -201,6 +203,21 @@ export function UnifiedSearchPanel({
     readonly fileLocationId: number
     readonly text: string | null
   } | null>(null)
+  const [docVisualStatus, setDocVisualStatus] = useState<{
+    readonly count: number
+    readonly searching: boolean
+    readonly error: string | null
+  }>({ count: 0, searching: false, error: null })
+  const [videoSearchStatus, setVideoSearchStatus] = useState<{
+    readonly count: number
+    readonly searching: boolean
+    readonly error: string | null
+  }>({ count: 0, searching: false, error: null })
+  const [standaloneVideo, setStandaloneVideo] = useState<{
+    readonly item: PhotoItem
+    readonly seekMs: number | null
+  } | null>(null)
+  const [actionError, setActionError] = useState<string | null>(null)
   const [lookupResult, setLookupResult] = useState<{
     readonly query: string
     readonly items: readonly PeopleLookupMatchDto[]
@@ -357,11 +374,18 @@ export function UnifiedSearchPanel({
     search.showMoreDocuments()
   }
 
+  const extraVisualCount = docVisualStatus.count + videoSearchStatus.count
+  const headingIsLoading =
+    search.combined.isLoadingInitial || docVisualStatus.searching || videoSearchStatus.searching
+  const headingDisplayedCount = search.combined.displayedCount + extraVisualCount
+  const headingExactTotal =
+    search.combined.exactTotal !== null ? search.combined.exactTotal + extraVisualCount : null
+
   const headingText = formatResultsHeading({
     query: search.submittedQuery,
-    isLoading: search.combined.isLoadingInitial,
-    exactTotal: search.combined.exactTotal,
-    displayedCount: search.combined.displayedCount
+    isLoading: headingIsLoading,
+    exactTotal: headingExactTotal,
+    displayedCount: headingDisplayedCount
   })
 
   const photoResult = search.photos.semanticResponse?.result ?? null
@@ -384,7 +408,17 @@ export function UnifiedSearchPanel({
   )
 
   const showEmptyResults =
-    !search.isSearchingAny && displayedPhotos.length === 0 && displayedDocs.length === 0
+    !search.isSearchingAny &&
+    !docVisualStatus.searching &&
+    !videoSearchStatus.searching &&
+    !docVisualStatus.error &&
+    !videoSearchStatus.error &&
+    !search.photos.semanticErrorMessage &&
+    !search.documents.semanticErrorMessage &&
+    displayedPhotos.length === 0 &&
+    displayedDocs.length === 0 &&
+    docVisualStatus.count === 0 &&
+    videoSearchStatus.count === 0
 
   const detailDocText = selectedDocItem
     ? (selectedDocItem.excerpt ??
@@ -883,6 +917,44 @@ export function UnifiedSearchPanel({
               })}
             </div>
           )}
+          {actionError && (
+            <div className="empty-state-card" role="alert" data-testid="unified-action-error">
+              <p>{actionError}</p>
+            </div>
+          )}
+          {search.hasActiveSearch && (
+            <>
+              <DocVisualSearchSection
+                query={search.submittedQuery}
+                hideWhenIdleNoMatches
+                onSelectDocument={(fileLocationId) => {
+                  setActionError(null)
+                  void window.api?.openDocument({ fileLocationId }).catch(() => {
+                    setActionError(
+                      'Could not open that document. It may have been moved or removed.'
+                    )
+                  })
+                }}
+                onStatusChange={setDocVisualStatus}
+              />
+              <VideoSearchSection
+                query={search.submittedQuery}
+                onStatusChange={setVideoSearchStatus}
+                onPlayVideoAt={(match) => {
+                  setActionError(null)
+                  const existing = displayedPhotos.find((p) => p.id === match.fileLocationId)
+                  const realItem = match.mediaItem ?? existing?.photo
+                  if (!realItem) {
+                    setActionError(
+                      'Could not load video details from your catalog. Please refresh search.'
+                    )
+                    return
+                  }
+                  setStandaloneVideo({ item: realItem, seekMs: match.bestTimestampMs })
+                }}
+              />
+            </>
+          )}
           {showEmptyResults && matchedPeople.length === 0 ? (
             <>
               <div className="empty-state-card" data-testid="unified-empty-results">
@@ -1193,21 +1265,32 @@ export function UnifiedSearchPanel({
       </div>
 
       <MediaViewerModal
-        open={resolvedViewerIndex !== null && photoItemsForViewer.length > 0}
-        items={photoItemsForViewer}
-        getItemAtIndex={(idx) => photoItemsForViewer[idx]}
-        totalCount={photoItemsForViewer.length}
-        currentIndex={resolvedViewerIndex}
+        open={
+          standaloneVideo !== null ||
+          (resolvedViewerIndex !== null && photoItemsForViewer.length > 0)
+        }
+        items={standaloneVideo ? [standaloneVideo.item] : photoItemsForViewer}
+        getItemAtIndex={(idx) =>
+          standaloneVideo ? standaloneVideo.item : photoItemsForViewer[idx]
+        }
+        totalCount={standaloneVideo ? 1 : photoItemsForViewer.length}
+        currentIndex={standaloneVideo ? 0 : resolvedViewerIndex}
+        initialSeekMs={standaloneVideo ? standaloneVideo.seekMs : null}
         onNavigate={(nextIdx) => {
+          if (standaloneVideo) return
           const next = displayedPhotos[nextIdx]
           if (next) setViewerPhotoId(next.id)
         }}
-        onClose={() => setViewerPhotoId(null)}
+        onClose={() => {
+          setStandaloneVideo(null)
+          setViewerPhotoId(null)
+        }}
         onOpenDetails={(photo) => {
           setViewerPhotoId(null)
           setSelectedDetail({ kind: 'photo', id: photo.id })
         }}
         onFindSimilar={onFindSimilarPhoto}
+        onSelectIdentity={onSelectIdentity}
         onPeopleUpdated={onPeopleUpdated}
         onFavoriteUpdated={onFavoriteUpdated ? () => onFavoriteUpdated() : undefined}
       />

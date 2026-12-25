@@ -50,10 +50,36 @@ export type VerifiedSourceBytesResult =
       readonly observedMtimeMs: number
     }
   | {
+      readonly status: 'unsupported'
+      readonly code: string
+      readonly message: string
+    }
+  | {
       readonly status: 'error'
       readonly code: string
       readonly message: string
     }
+
+async function sniffOversizedNonPhotoForMetadata(sourcePath: string): Promise<string | null> {
+  let headerHandle
+  try {
+    headerHandle = await open(sourcePath, 'r')
+    const headerBuf = Buffer.alloc(64)
+    const { bytesRead } = await headerHandle.read(headerBuf, 0, headerBuf.length, 0)
+    if (bytesRead <= 0) return null
+    return identifyNonPhotoImage(headerBuf.subarray(0, bytesRead))
+  } catch {
+    return null
+  } finally {
+    if (headerHandle) {
+      try {
+        await headerHandle.close()
+      } catch {
+        // ignore
+      }
+    }
+  }
+}
 
 const TIFF_BASED_RAW_EXTENSIONS = new Set(['.nef', '.nrw', '.arw', '.srf', '.sr2', '.pef', '.rwl'])
 
@@ -120,6 +146,14 @@ export async function readAndVerifySourceBytesForMetadata(
     canonicalPath = realpathSync.native(sourcePath)
 
     if (preLstat.size > maxSourceSizeBytes) {
+      const nonPhoto = await sniffOversizedNonPhotoForMetadata(sourcePath)
+      if (nonPhoto) {
+        return {
+          status: 'unsupported',
+          code: 'UNSUPPORTED_FILE_CONTENT',
+          message: unsupportedPhotoReason(nonPhoto)
+        }
+      }
       return {
         status: 'error',
         code: 'OVERSIZED_SOURCE',
@@ -140,6 +174,18 @@ export async function readAndVerifySourceBytesForMetadata(
     }
 
     if (preStat.size > maxSourceSizeBytes) {
+      const headerBuf = Buffer.alloc(64)
+      const { bytesRead } = await handle.read(headerBuf, 0, headerBuf.length, 0)
+      if (bytesRead > 0) {
+        const nonPhoto = identifyNonPhotoImage(headerBuf.subarray(0, bytesRead))
+        if (nonPhoto) {
+          return {
+            status: 'unsupported',
+            code: 'UNSUPPORTED_FILE_CONTENT',
+            message: unsupportedPhotoReason(nonPhoto)
+          }
+        }
+      }
       return {
         status: 'error',
         code: 'OVERSIZED_SOURCE',
@@ -541,6 +587,11 @@ function inspectEmbeddedMetadataSegments(
       const chunkLen = buf.readUInt32BE(offset)
       const chunkType = buf.toString('ascii', offset + 4, offset + 8)
       if (offset + 12 + chunkLen > buf.length) {
+        // IDAT holds image pixel payload, not metadata. If trailing pixel data is truncated,
+        // stop scanning chunks so valid IHDR and preceding metadata chunks are still preserved.
+        if (chunkType === 'IDAT') {
+          break
+        }
         return {
           ok: false,
           code: 'MALFORMED_METADATA',
@@ -1156,7 +1207,7 @@ export async function extractPhotoMetadataFromFile(
   const verified = await readAndVerifySourceBytesForMetadata(input)
   if (verified.status !== 'success') {
     return buildEmptyFailureResult({
-      extractionStatus: 'failed',
+      extractionStatus: verified.status === 'unsupported' ? 'unsupported' : 'failed',
       recordedExtension: recordedExt,
       detectedFormat: null,
       contentSha256: null,

@@ -292,7 +292,7 @@ export function SimilarityReviewPanel({
             <button
               type="button"
               id="retry-similarity-persistence"
-              className="btn-small"
+              className="btn btn-secondary btn-sm"
               onClick={retryReconciliation}
             >
               <RefreshCw size={14} aria-hidden="true" /> Retry Persistence
@@ -309,7 +309,7 @@ export function SimilarityReviewPanel({
               <button
                 type="button"
                 id="start-similarity-analysis"
-                className="btn-primary"
+                className="btn btn-primary"
                 onClick={startAnalysis}
               >
                 <Play size={16} aria-hidden="true" /> Find similar photo groups
@@ -329,7 +329,7 @@ export function SimilarityReviewPanel({
                 <button
                   type="button"
                   id="cancel-similarity-analysis"
-                  className="btn-secondary btn-cancel"
+                  className="btn btn-secondary btn-cancel"
                   onClick={cancelAnalysis}
                 >
                   <XCircle size={16} aria-hidden="true" /> Cancel
@@ -351,7 +351,7 @@ export function SimilarityReviewPanel({
                 <button
                   type="button"
                   id="resume-similarity-analysis"
-                  className="btn-primary"
+                  className="btn btn-primary"
                   onClick={resumeAnalysis}
                 >
                   <RotateCcw size={16} aria-hidden="true" /> Resume
@@ -359,7 +359,7 @@ export function SimilarityReviewPanel({
                 <button
                   type="button"
                   id="start-similarity-analysis"
-                  className="btn-secondary"
+                  className="btn btn-secondary"
                   onClick={startAnalysis}
                 >
                   <Play size={16} aria-hidden="true" /> Check from start
@@ -377,7 +377,7 @@ export function SimilarityReviewPanel({
               <button
                 type="button"
                 id="start-similarity-analysis"
-                className="btn-primary"
+                className="btn btn-primary"
                 onClick={startAnalysis}
               >
                 <RotateCcw size={16} aria-hidden="true" /> Check again
@@ -396,7 +396,7 @@ export function SimilarityReviewPanel({
               <button
                 type="button"
                 id="start-similarity-analysis"
-                className="btn-secondary"
+                className="btn btn-secondary"
                 onClick={startAnalysis}
               >
                 <RotateCcw size={16} aria-hidden="true" /> Check again
@@ -411,6 +411,7 @@ export function SimilarityReviewPanel({
           <label htmlFor="similarity-filter-select">Show groups:</label>
           <select
             id="similarity-filter-select"
+            className="filter-select"
             value={filter}
             onChange={(e) => changeFilter(e.target.value as SimilarityGetPairsFilter)}
           >

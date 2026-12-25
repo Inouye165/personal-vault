@@ -1,11 +1,12 @@
 // @vitest-environment node
 import { createHash } from 'node:crypto'
 import { createServer, type Server } from 'node:http'
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
+  PEOPLE_APPROVED_DOWNLOAD_HOSTS,
   PEOPLE_MODEL_ARTIFACTS,
   type PeopleModelArtifactSpec
 } from '../../src/main/services/people/manifest'
@@ -163,5 +164,170 @@ describe('PeopleModelManager (Stage 3)', () => {
       }
     })
     await expect(restrictedManager.initialize()).rejects.toThrow(TestModeRestrictionError)
+  })
+
+  it('pins the verified HuggingFace DINOv2 commit and allows official HuggingFace CDN redirect hosts', () => {
+    const dino = PEOPLE_MODEL_ARTIFACTS.find((a) => a.key === 'dinov2_small')
+    expect(dino).toBeDefined()
+    expect(dino!.modelCommit).toBe('08c606e3123472a388efa59181b677d428f69bbd')
+    expect(dino!.downloadUrlPath).toBe(
+      'onnx-community/dinov2-small-ONNX/resolve/08c606e3123472a388efa59181b677d428f69bbd/onnx/model.onnx'
+    )
+    expect(PEOPLE_APPROVED_DOWNLOAD_HOSTS).toContain('huggingface.co')
+    expect(PEOPLE_APPROVED_DOWNLOAD_HOSTS).toContain('us.aws.cdn.hf.co')
+    expect(PEOPLE_APPROVED_DOWNLOAD_HOSTS).toContain('cdn-lfs.hf.co')
+    expect(PEOPLE_APPROVED_DOWNLOAD_HOSTS).toContain('cdn-lfs-us-1.hf.co')
+    expect(PEOPLE_APPROVED_DOWNLOAD_HOSTS).toContain('cdn-lfs-eu-1.hf.co')
+  })
+
+  it('handles HTTP download failures, cleans staging dirs, supports mid-download cancellation and retry', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'pv-people-mm-retry-'))
+    tempDirs.push(root)
+    const { specs, blobs } = makeTestArtifacts()
+
+    let mode: 'fail404' | 'fail500' | 'slow' | 'ok' = 'fail404'
+    let startedSlowResolve: (() => void) | null = null
+    const startedSlow = new Promise<void>((res) => {
+      startedSlowResolve = res
+    })
+
+    const server = createServer((req, res) => {
+      const urlPath = (req.url ?? '').replace(/^\//, '')
+      const match = specs.find((s) => urlPath.endsWith(s.downloadUrlPath))
+      if (mode === 'fail404' || !match) {
+        res.statusCode = 404
+        res.end('Not Found')
+        return
+      }
+      if (mode === 'fail500') {
+        res.statusCode = 500
+        res.end('Server Error')
+        return
+      }
+      const data = blobs.get(match.relativePath)!
+      if (mode === 'slow') {
+        res.writeHead(200, { 'Content-Length': String(data.length) })
+        res.write(data.subarray(0, 8))
+        startedSlowResolve?.()
+        // Keep response open until client aborts
+        req.on('close', () => {
+          try {
+            res.end()
+          } catch {
+            // ignore
+          }
+        })
+        return
+      }
+      res.setHeader('Content-Length', String(data.length))
+      res.end(data)
+    })
+    servers.push(server)
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()))
+    const addr = server.address() as { port: number }
+    const modelsRootDir = join(root, 'models')
+
+    const manager = new PeopleModelManager({
+      modelsRootDir,
+      settingsPath: join(root, 'people-settings.json'),
+      artifacts: specs,
+      baseDownloadUrl: `http://127.0.0.1:${addr.port}`,
+      allowedHosts: ['127.0.0.1', 'localhost'],
+      allowLoopbackHttpForTests: true
+    })
+
+    await manager.initialize()
+    const fail404 = await manager.downloadAllModels()
+    expect(fail404.state).toBe('error')
+    expect(fail404.error).toMatch(/404/)
+    expect(readdirSync(modelsRootDir).filter((e) => e.startsWith('.staging-'))).toEqual([])
+
+    mode = 'fail500'
+    const fail500 = await manager.downloadAllModels()
+    expect(fail500.state).toBe('error')
+    expect(fail500.error).toMatch(/500/)
+    expect(readdirSync(modelsRootDir).filter((e) => e.startsWith('.staging-'))).toEqual([])
+
+    mode = 'slow'
+    const dlPromise = manager.downloadAllModels()
+    await startedSlow
+    manager.cancelDownload()
+    const cancelled = await dlPromise
+    expect(cancelled.state).toBe('unprovisioned')
+    expect(cancelled.error).toBeNull()
+    expect(readdirSync(modelsRootDir).filter((e) => e.startsWith('.staging-'))).toEqual([])
+
+    // Retry succeeds cleanly after failure + cancel
+    mode = 'ok'
+    const recovered = await manager.downloadAllModels()
+    expect(recovered.state).toBe('ready')
+    expect(recovered.humanReady).toBe(true)
+    expect(recovered.petReady).toBe(true)
+    expect(existsSync(join(modelsRootDir, 'active'))).toBe(true)
+  })
+
+  it('detects corrupted cached model artifacts on restart and heals via re-download', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'pv-people-mm-corrupt-'))
+    tempDirs.push(root)
+    const { specs, blobs } = makeTestArtifacts()
+
+    const server = createServer((req, res) => {
+      const urlPath = (req.url ?? '').replace(/^\//, '')
+      const match = specs.find((s) => urlPath.endsWith(s.downloadUrlPath))
+      if (!match) {
+        res.statusCode = 404
+        res.end('Not Found')
+        return
+      }
+      const data = blobs.get(match.relativePath)!
+      res.setHeader('Content-Length', String(data.length))
+      res.end(data)
+    })
+    servers.push(server)
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()))
+    const addr = server.address() as { port: number }
+    const modelsRootDir = join(root, 'models')
+    const settingsPath = join(root, 'people-settings.json')
+
+    const m1 = new PeopleModelManager({
+      modelsRootDir,
+      settingsPath,
+      artifacts: specs,
+      baseDownloadUrl: `http://127.0.0.1:${addr.port}`,
+      allowedHosts: ['127.0.0.1', 'localhost'],
+      allowLoopbackHttpForTests: true
+    })
+    await m1.initialize()
+    expect((await m1.downloadAllModels()).state).toBe('ready')
+
+    // Corrupt a single byte in the installed DINOv2 model (same byte size, bad SHA-256)
+    const dinoSpec = specs.find((s) => s.key === 'dinov2_small')!
+    const dinoPath = join(modelsRootDir, 'active', dinoSpec.relativePath)
+    const mutated = Buffer.from(blobs.get(dinoSpec.relativePath)!)
+    mutated[mutated.length - 1] = mutated[mutated.length - 1]! ^ 0xff
+    writeFileSync(dinoPath, mutated)
+
+    const m2 = new PeopleModelManager({
+      modelsRootDir,
+      settingsPath,
+      artifacts: specs,
+      baseDownloadUrl: `http://127.0.0.1:${addr.port}`,
+      allowedHosts: ['127.0.0.1', 'localhost'],
+      allowLoopbackHttpForTests: true
+    })
+    const statusAfterCorrupt = await m2.initialize()
+    expect(statusAfterCorrupt.state).toBe('error')
+    expect(statusAfterCorrupt.humanReady).toBe(true)
+    expect(statusAfterCorrupt.petReady).toBe(false)
+    expect(statusAfterCorrupt.error).toMatch(
+      /corrupt|integrity|checksum|sha-256|repair|re-download/i
+    )
+
+    // Retry re-downloads the corrupted artifact and restores ready state
+    const healed = await m2.downloadAllModels()
+    expect(healed.state).toBe('ready')
+    expect(healed.humanReady).toBe(true)
+    expect(healed.petReady).toBe(true)
+    expect(healed.error).toBeNull()
   })
 })

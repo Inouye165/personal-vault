@@ -27,6 +27,7 @@ import type {
   PeopleAddRelationshipRequest,
   PeopleAssignObservationRequest,
   PeopleMergeIdentitiesRequest,
+  PeopleReclassifyIdentityRequest,
   PeopleReviewQueueItem,
   PeopleSetPhotoDateRequest,
   PeopleSplitObservationsRequest,
@@ -34,6 +35,7 @@ import type {
 } from '../../../../shared/validation/people-ipc-schemas'
 import { MediaViewerModal } from '../MediaViewerModal'
 import { DuplicateNameDialog } from './DuplicateNameDialog'
+import { IdentityCorrectionModal } from './IdentityCorrectionModal'
 import { LifeStoryView } from './LifeStoryView'
 import { PhotoThumbnailImg, PortraitCropImage } from './PeopleMedia'
 import {
@@ -83,6 +85,10 @@ export interface IdentityDetailViewProps {
   readonly onMergeIdentities: (
     req: PeopleMergeIdentitiesRequest
   ) => Promise<PeopleActionResponse | null>
+  readonly onReclassifyIdentity?: (
+    req: PeopleReclassifyIdentityRequest
+  ) => Promise<PeopleActionResponse | null>
+  readonly onOpenIdentity?: (identityId: string) => void
   readonly onSplitObservations: (
     req: PeopleSplitObservationsRequest
   ) => Promise<PeopleActionResponse | null>
@@ -123,6 +129,8 @@ export function IdentityDetailView({
   onAssignObservation,
   onBulkConfirmObservations,
   onMergeIdentities,
+  onReclassifyIdentity,
+  onOpenIdentity,
   onSplitObservations,
   onDeleteIdentity,
   onSetPhotoUserDate,
@@ -159,6 +167,8 @@ export function IdentityDetailView({
   const [splitNewName, setSplitNewName] = useState('')
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [mergeIntoId, setMergeIntoId] = useState('')
+  const [showCorrectionModal, setShowCorrectionModal] = useState(false)
+  const [correctionInitialMerge, setCorrectionInitialMerge] = useState(false)
   const [pendingDup, setPendingDup] = useState<{
     readonly proposedName: string
     readonly sourceIdentity: IdentitySummaryDto
@@ -374,6 +384,7 @@ export function IdentityDetailView({
         <button
           type="button"
           className="people-photo-open-btn"
+          aria-label={splitMode ? `Select ${photo.fileName}` : `Open ${photo.fileName}`}
           onClick={() => {
             if (splitMode) {
               setSplitObsIds((prev) =>
@@ -676,6 +687,18 @@ export function IdentityDetailView({
           <button
             type="button"
             className="btn btn-secondary btn-sm"
+            data-testid="people-fix-type-or-merge-btn"
+            onClick={() => {
+              setCorrectionInitialMerge(false)
+              setShowCorrectionModal(true)
+            }}
+          >
+            <Merge size={14} aria-hidden="true" />
+            <span>Fix type or merge</span>
+          </button>
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
             data-testid="people-edit-profile-btn"
             onClick={() => {
               if (!showProfileEditor) {
@@ -835,6 +858,29 @@ export function IdentityDetailView({
                   : `${detail.confirmedCount} ${detail.confirmedCount === 1 ? 'photo is' : 'photos are'} confirmed to guide matching. Confirming a few more photos below helps Personal Vault recognize ${shortTargetName} accurately without accidentally including lookalikes.`}
               </p>
             )}
+
+          {(detail.mismatchedObservationCount ?? 0) > 0 && onReclassifyIdentity && (
+            <div className="notice" role="status" data-testid="identity-mixed-modality-notice">
+              <span>
+                {detail.mismatchedObservationCount}{' '}
+                {detail.mismatchedObservationCount === 1 ? 'photo detection' : 'photo detections'}{' '}
+                under {nameLabel} came from a different type (person vs. pet). You can align them
+                cleanly with {formatSpeciesLabel(detail.kind, detail.species)} without losing any
+                photos.
+              </span>
+              <button
+                type="button"
+                className="btn btn-secondary btn-xs"
+                data-testid="identity-align-mixed-btn"
+                onClick={() => {
+                  setCorrectionInitialMerge(false)
+                  setShowCorrectionModal(true)
+                }}
+              >
+                Review &amp; fix
+              </button>
+            </div>
+          )}
 
           {detail.aliases.length > 0 && (
             <p className="sub-text">Also called: {detail.aliases.map((a) => a.alias).join(', ')}</p>
@@ -1521,6 +1567,26 @@ export function IdentityDetailView({
           onCombine={pendingDup.onCombine}
           onKeepSeparate={pendingDup.onKeepSeparate}
           onCancel={() => setPendingDup(null)}
+        />
+      )}
+
+      {showCorrectionModal && (
+        <IdentityCorrectionModal
+          sourceIdentity={detail}
+          allIdentities={allIdentities}
+          initialMergeMode={correctionInitialMerge}
+          onReclassify={
+            onReclassifyIdentity ??
+            (async (req) =>
+              onUpdateIdentity({
+                identityId: req.identityId,
+                kind: req.kind,
+                species: req.species
+              }))
+          }
+          onMerge={onMergeIdentities}
+          onOpenTarget={(targetId) => onOpenIdentity?.(targetId)}
+          onClose={() => setShowCorrectionModal(false)}
         />
       )}
     </div>

@@ -137,6 +137,12 @@ describe('UpdateCoordinator & feed resolution', () => {
     })
     expect(httpsAllowed.configured).toBe(true)
     expect(httpsAllowed.provider).toBe('generic')
+
+    const packagedEnvIgnored = resolveFeedConfiguration({
+      isPackaged: true,
+      env: { PV_UPDATE_FEED_URL: 'https://updates.private.example/pv' }
+    })
+    expect(packagedEnvIgnored.configured).toBe(false)
   })
 
   it('prompts only on available updates and keeps the old version when Later is chosen', async () => {
@@ -152,7 +158,7 @@ describe('UpdateCoordinator & feed resolution', () => {
     const coordinator = new UpdateCoordinator({
       adapter,
       currentVersion: '0.1.0',
-      isPackaged: true,
+      isPackaged: false,
       env: { PV_UPDATE_FEED_URL: 'https://updates.private.example/pv' },
       prepareForUpdateQuit: async () => {}
     })
@@ -202,7 +208,7 @@ describe('UpdateCoordinator & feed resolution', () => {
     const coordinator = new UpdateCoordinator({
       adapter,
       currentVersion: '0.1.0',
-      isPackaged: true,
+      isPackaged: false,
       env: {
         PV_UPDATE_FEED_URL: 'https://updates.private.example/pv',
         PV_UPDATE_FEED_TOKEN: 'super-secret-token-123'
@@ -287,7 +293,7 @@ describe('UpdateCoordinator & feed resolution', () => {
     const coordinator = new UpdateCoordinator({
       adapter,
       currentVersion: '0.1.0',
-      isPackaged: true,
+      isPackaged: false,
       env: { PV_UPDATE_FEED_URL: 'https://updates.private.example/pv' },
       vaultDrain,
       backupDrain,
@@ -349,7 +355,7 @@ describe('UpdateCoordinator & feed resolution', () => {
     const coordinator = new UpdateCoordinator({
       adapter,
       currentVersion: '0.1.0',
-      isPackaged: true,
+      isPackaged: false,
       env: { PV_UPDATE_FEED_URL: 'https://updates.private.example/pv' },
       prepareForUpdateQuit: async () => {}
     })
@@ -388,7 +394,7 @@ describe('UpdateCoordinator & feed resolution', () => {
     const coordinator = new UpdateCoordinator({
       adapter,
       currentVersion: '0.1.0',
-      isPackaged: true,
+      isPackaged: false,
       env: { PV_UPDATE_FEED_URL: 'https://updates.private.example/pv' },
       prepareForUpdateQuit: async () => {
         // In production main/index.ts, prepareForUpdateQuit skips coordinator.shutdown()

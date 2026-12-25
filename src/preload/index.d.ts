@@ -1,4 +1,16 @@
 import type {
+  DocVisualCoverageDto,
+  DocVisualIndexPendingResponse,
+  DocVisualSearchResponse,
+  VideoIndexPendingResponse,
+  VideoIntegrityReportDto,
+  VideoRecoveryHistoryResponse,
+  VideoRecoveryRecordDto,
+  VideoSearchResponse,
+  VideoToolStatusResponse,
+  VideoVisualCoverageDto
+} from '../shared/validation/video-doc-visual-schemas'
+import type {
   UpdateActionResponseDto,
   UpdateStateDto
 } from '../shared/validation/update-ipc-schemas.js'
@@ -550,6 +562,34 @@ export interface VaultApi extends PeopleApi {
     request: TestModeCopyImportRequest
   ) => Promise<TestModeCopyImportResponse>
   openTestModeSourcesFolder: () => Promise<TestModeOpenSourcesResponse>
+  getVideoToolStatus: () => Promise<VideoToolStatusResponse>
+  checkVideoIntegrity: (locationId: number) => Promise<VideoIntegrityReportDto>
+  recoverVideo: (
+    locationId: number,
+    mode: 'remux' | 'playable_copy' | 'partial_recovery',
+    jobId?: string
+  ) => Promise<VideoRecoveryRecordDto>
+  getVideoRecoveryHistory: (locationId: number) => Promise<VideoRecoveryHistoryResponse>
+  cancelVideoOperation: (jobId: string) => Promise<boolean>
+  getVideoVisualCoverage: () => Promise<VideoVisualCoverageDto>
+  indexVideoPending: (options?: {
+    limit?: number
+    maxFramesPerVideo?: number
+  }) => Promise<VideoIndexPendingResponse>
+  searchVideos: (
+    query: string,
+    options?: { limit?: number; minScore?: number }
+  ) => Promise<VideoSearchResponse>
+  prepareDerivedVideoPlayback: (
+    locationId: number,
+    recoveryId: number
+  ) => Promise<VideoPlaybackResult>
+  getDocVisualCoverage: () => Promise<DocVisualCoverageDto>
+  indexDocVisualPending: (limit?: number) => Promise<DocVisualIndexPendingResponse>
+  searchDocumentsVisual: (
+    query: string,
+    options?: { limit?: number; minScore?: number }
+  ) => Promise<DocVisualSearchResponse>
 }
 
 declare global {

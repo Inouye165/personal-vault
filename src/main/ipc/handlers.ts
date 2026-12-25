@@ -205,6 +205,7 @@ import type { CatalogDatabase } from '../services/catalog'
 import type { ScanJobCoordinator } from '../services/jobs'
 import {
   initializeVault,
+  loadVaultIdentity,
   validateVaultSeparation,
   type VaultImportCoordinator
 } from '../services/vault'
@@ -252,7 +253,8 @@ import { validateSourceRootNotAppInternal } from '../services/discovery/app-excl
 import {
   copyExternalTestFolder,
   getTestModeSampleFolderInfo,
-  previewExternalTestFolder
+  previewExternalTestFolder,
+  resolveTestModeSampleFolderPath
 } from '../services/test-mode-import'
 
 export interface IpcHandlerOptions {
@@ -446,7 +448,7 @@ export function registerIpcHandlers({
 
   handle(IPC_CHANNELS.APP_GET_INFO, (): AppInfo => {
     const sampleFolderPath = testModeConfig?.enabled
-      ? getTestModeSampleFolderInfo(testModeConfig).sampleDir
+      ? resolveTestModeSampleFolderPath(testModeConfig)
       : null
     const result = validatePayload(AppInfoSchema, {
       name: testModeConfig?.enabled ? testModeConfig.appName : 'Personal Vault',
@@ -847,7 +849,7 @@ export function registerIpcHandlers({
       testModeConfig.assertPathAllowed(parsed.data.vaultPath, 'vault folder')
     }
     if (catalog && !catalog.isClosed()) {
-      const sourceRoots = catalog.listSources().items.map((s) => s.rootPath)
+      const sourceRoots = catalog.getAllSourceRoots()
       const backupTargets = catalog
         .getBackupRepository()
         .listDestinations({ enabledOnly: false })
@@ -903,13 +905,19 @@ export function registerIpcHandlers({
     if (testModeConfig?.enabled) {
       testModeConfig.assertPathAllowed(parsed.data.vaultPath, 'vault folder')
     }
-    const sourceRoots = catalog.listSources().items.map((s) => s.rootPath)
+    if (vaultCoordinator?.hasActiveJob()) {
+      throw new Error(
+        'Wait for the current vault import to finish or cancel it before changing the active vault.'
+      )
+    }
+    const sourceRoots = catalog.getAllSourceRoots()
     const backupTargets = catalog
       .getBackupRepository()
       .listDestinations({ enabledOnly: false })
       .filter((d) => (d.kind === 'local_fs' || d.kind === 'drive_for_desktop') && d.targetPath)
       .map((d) => d.targetPath!)
     validateVaultSeparation(parsed.data.vaultPath, sourceRoots, backupTargets)
+    loadVaultIdentity(parsed.data.vaultPath)
     const record = catalog.setActiveVault(parsed.data.vaultPath)
     const validated = validatePayload(SetActiveVaultResponseSchema, {
       vault: {
@@ -1397,13 +1405,21 @@ export function registerIpcHandlers({
     }
     const { locationId } = parsed.data
     if (testModeConfig?.enabled && catalog && !catalog.isClosed()) {
-      const loc = catalog.getFileLocationById(locationId)
-      if (loc) {
-        testModeConfig.assertPathAllowed(loc.originalPath, 'video playback')
-      }
-      const resolved = resolveReadableFileLocation(catalog, locationId)
-      if (resolved.ok) {
+      const resolved =
+        typeof catalog.getLocationReadResolutionContext === 'function'
+          ? resolveReadableFileLocation(catalog, locationId, {
+              verifyPayloadHash: false,
+              preferVaultCopy: true,
+              allowVaultCopyFallbackForUnavailableSource: true
+            })
+          : null
+      if (resolved?.ok) {
         testModeConfig.assertPathAllowed(resolved.filePath, 'video playback')
+      } else {
+        const rec = catalog.getFileLocationById(locationId)
+        if (rec) {
+          testModeConfig.assertPathAllowed(rec.originalPath, 'video playback')
+        }
       }
     }
     const validateVideoResult = (res: VideoPlaybackResult): VideoPlaybackResult => {
@@ -1443,13 +1459,21 @@ export function registerIpcHandlers({
         throw new Error(`Invalid incoming OpenInDefaultPlayerRequest in main: ${parsed.error}`)
       }
       if (testModeConfig?.enabled && catalog && !catalog.isClosed()) {
-        const loc = catalog.getFileLocationById(parsed.data.locationId)
-        if (loc) {
-          testModeConfig.assertPathAllowed(loc.originalPath, 'video playback')
-        }
-        const resolved = resolveReadableFileLocation(catalog, parsed.data.locationId)
-        if (resolved.ok) {
+        const resolved =
+          typeof catalog.getLocationReadResolutionContext === 'function'
+            ? resolveReadableFileLocation(catalog, parsed.data.locationId, {
+                verifyPayloadHash: false,
+                preferVaultCopy: true,
+                allowVaultCopyFallbackForUnavailableSource: true
+              })
+            : null
+        if (resolved?.ok) {
           testModeConfig.assertPathAllowed(resolved.filePath, 'video playback')
+        } else {
+          const rec = catalog.getFileLocationById(parsed.data.locationId)
+          if (rec) {
+            testModeConfig.assertPathAllowed(rec.originalPath, 'video playback')
+          }
         }
       }
       const res: OpenInDefaultPlayerResponse = videoPlaybackCoordinator
@@ -1959,7 +1983,10 @@ export function registerIpcHandlers({
       let chosenDir: string | null = null
       if (selectDirectory) {
         chosenDir = await selectDirectory()
-      } else if (process.env.PV_TEST_MODEL_IMPORT_DIR) {
+      } else if (
+        (!app.isPackaged || testModeConfig?.enabled) &&
+        process.env.PV_TEST_MODEL_IMPORT_DIR
+      ) {
         chosenDir = process.env.PV_TEST_MODEL_IMPORT_DIR
       } else {
         const win = getMainWindow ? getMainWindow() : null
@@ -2115,7 +2142,10 @@ export function registerIpcHandlers({
   )
 
   handle(IPC_CHANNELS.SEMANTIC_PICK_QUERY_PHOTO, async (): Promise<PickQueryPhotoResponse> => {
-    const overridePath = process.env.PV_TEST_QUERY_PHOTO_PATH?.trim() || null
+    const overridePath =
+      !app.isPackaged || testModeConfig?.enabled
+        ? process.env.PV_TEST_QUERY_PHOTO_PATH?.trim() || null
+        : null
     let selectedPath: string | null = null
     if (overridePath && existsSync(overridePath)) {
       selectedPath = overridePath
@@ -2884,6 +2914,13 @@ export function registerIpcHandlers({
         success: false,
         removedSourceId: null,
         error: 'Wait for the current folder scan to finish or cancel it before removing a folder.'
+      })
+    }
+    if (vaultCoordinator?.hasActiveJob()) {
+      return RemoveSourceResponseSchema.parse({
+        success: false,
+        removedSourceId: null,
+        error: 'Wait for the current vault import to finish or cancel it before removing a folder.'
       })
     }
     try {

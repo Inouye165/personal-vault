@@ -53,7 +53,7 @@ import {
 } from 'node:fs'
 import { createServer as createNetServer } from 'node:net'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import electronPath from 'electron'
 import sharp from 'sharp'
@@ -290,8 +290,14 @@ async function waitForApi(cdp, timeoutMs = 20000) {
 const unpackedLaunchCwds = []
 
 async function launchApp(userDataDir, port, extraEnv = {}) {
-  const commonArgs = [`--remote-debugging-port=${port}`, `--user-data-dir=${userDataDir}`]
-  const env = { ...process.env, ...extraEnv }
+  const testRoot = dirname(userDataDir)
+  const commonArgs = [
+    '--test-mode',
+    `--test-root=${testRoot}`,
+    `--remote-debugging-port=${port}`,
+    `--user-data-dir=${userDataDir}`
+  ]
+  const env = { ...process.env, PV_TEST_MODE: '1', PV_TEST_ROOT: testRoot, ...extraEnv }
   let child
   if (mode === 'unpacked') {
     const unpackedRoot = process.env.PV_UNPACKED_DIR || join(rootDir, 'dist', 'win-unpacked')
@@ -413,7 +419,20 @@ async function setReactInput(cdp, selector, value) {
   )
 }
 
-async function setReactSelect(cdp, selector, value) {
+async function setReactSelect(cdp, selector, value, timeoutMs = 5000) {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    const hasOpt = await evaluate(
+      cdp,
+      `(() => {
+        const el = document.querySelector(${JSON.stringify(selector)})
+        if (!el) return false
+        return Array.from(el.options || []).some((o) => o.value === ${JSON.stringify(String(value))})
+      })()`
+    )
+    if (hasOpt) break
+    await sleep(100)
+  }
   await evaluate(
     cdp,
     `(() => {
@@ -555,13 +574,18 @@ async function main() {
     pass('Packaged unpacked desktop binary and app.asar verified present')
   }
 
-  const cachedModelSource = join(
-    rootDir,
-    'spikes',
-    'semantic-eval',
-    '.model-cache',
-    'Xenova--clip-vit-base-patch32'
-  )
+  const cachedModelSource =
+    [
+      join(rootDir, 'spikes', 'semantic-eval', '.model-cache', 'Xenova--clip-vit-base-patch32'),
+      join(
+        rootDir,
+        'temp',
+        'fresh-verified-models',
+        'semantic-models',
+        'Xenova--clip-vit-base-patch32@6b7c5237'
+      )
+    ].find((d) => existsSync(join(d, 'onnx', 'vision_model_quantized.onnx'))) ??
+    join(rootDir, 'spikes', 'semantic-eval', '.model-cache', 'Xenova--clip-vit-base-patch32')
   const hasCachedClipModel = existsSync(
     join(cachedModelSource, 'onnx', 'vision_model_quantized.onnx')
   )
@@ -786,7 +810,10 @@ async function main() {
       cdp,
       `document.querySelector('[data-testid="metadata-incomplete-coverage-banner"]')?.textContent ?? ''`
     )
-    if (!incompleteBannerBefore.includes('67 photos are not extracted yet')) {
+    if (
+      !incompleteBannerBefore.includes('67 photos haven’t been checked yet') &&
+      !incompleteBannerBefore.includes('67 photos are not extracted yet')
+    ) {
       throw new Error(
         `Expected incomplete coverage banner for 67 unprocessed photos, got: ${incompleteBannerBefore}`
       )

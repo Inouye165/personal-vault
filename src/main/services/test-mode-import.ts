@@ -403,6 +403,18 @@ export async function copyExternalTestFolder(
   }
 }
 
+export function resolveTestModeSampleFolderPath(
+  testModeConfig: EnabledTestModeConfig
+): string | null {
+  const sampleDir = join(testModeConfig.rootDir, 'sources')
+  if (!existsSync(sampleDir)) return null
+  try {
+    return realpathSync.native(sampleDir)
+  } catch {
+    return null
+  }
+}
+
 export function getTestModeSampleFolderInfo(testModeConfig: EnabledTestModeConfig): {
   readonly available: boolean
   readonly sampleDir: string | null

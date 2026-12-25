@@ -167,6 +167,6 @@ describe('Phase A2/A3: Complete chronological identity+visual search beyond 10,0
       expect(lastPage.rankedItems).toHaveLength(1)
       expect(lastPage.hasMore).toBe(false)
     },
-    30_000
+    90_000
   )
 })

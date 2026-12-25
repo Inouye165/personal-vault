@@ -29,7 +29,8 @@ import {
   formatMediaBreakdown,
   formatStorageSize,
   getOverviewStatusSummary,
-  isSimulatedDriveDestination
+  isSimulatedDriveDestination,
+  redactSecretFromText
 } from './backup/backup-utils'
 import { HelpPill } from './HelpPill'
 import type {
@@ -702,6 +703,7 @@ export function BackupRestorePanel({
   const [repoLoadError, setRepoLoadError] = useState<string | null>(null)
   const [recoveryPoints, setRecoveryPoints] = useState<readonly BackupRecoveryPointSummary[]>([])
   const [verifiedByKey, setVerifiedByKey] = useState<Record<string, VerifiedSnapshotInfo>>({})
+  const [failedVerifyByKey, setFailedVerifyByKey] = useState<Record<string, true>>({})
   const [expandedDetails, setExpandedDetails] = useState<Record<string, boolean>>({})
 
   // Guided Restore state
@@ -749,11 +751,17 @@ export function BackupRestorePanel({
     destinationsRef.current = destinations
   }, [destinations])
 
-  const applyFormattedError = useCallback((err: unknown, fallback: string): void => {
-    const formatted = formatBackupError(err, fallback)
-    setErrorMessage(formatted.message)
-    setErrorDetail(formatted.rawDetail)
-  }, [])
+  const applyFormattedError = useCallback(
+    (err: unknown, fallback: string, secretOverride?: string): void => {
+      const activeSecret = secretOverride ?? backupRecoverySecret
+      const formatted = formatBackupError(err, fallback)
+      setErrorMessage(redactSecretFromText(formatted.message, activeSecret))
+      setErrorDetail(
+        formatted.rawDetail ? redactSecretFromText(formatted.rawDetail, activeSecret) : null
+      )
+    },
+    [backupRecoverySecret]
+  )
 
   const loadRecoveryPointsForTarget = useCallback(
     async (
@@ -891,23 +899,30 @@ export function BackupRestorePanel({
       }
       const version = ++refreshVersion.current
       try {
-        const [destList, jobPage, currentActive, authStatus, summary, appInfo] = await Promise.all([
-          window.api.listBackupDestinations(),
-          window.api.listBackupJobs({ limit: 25, offset: 0 }),
-          typeof window.api?.getActiveBackupJob === 'function'
-            ? window.api.getActiveBackupJob()
-            : Promise.resolve(null),
-          typeof window.api?.getGoogleDriveAuthStatus === 'function'
-            ? window.api.getGoogleDriveAuthStatus()
-            : Promise.resolve(null),
-          typeof window.api?.getBackupSummary === 'function'
-            ? window.api.getBackupSummary()
-            : Promise.resolve(null),
-          typeof window.api?.getAppInfo === 'function'
-            ? window.api.getAppInfo().catch(() => null)
-            : Promise.resolve(null)
-        ])
+        const [destList, statusList, jobPage, currentActive, authStatus, summary, appInfo] =
+          await Promise.all([
+            window.api.listBackupDestinations(),
+            typeof window.api?.getBackupDestinationStatuses === 'function'
+              ? window.api.getBackupDestinationStatuses().catch(() => null)
+              : Promise.resolve(null),
+            window.api.listBackupJobs({ limit: 25, offset: 0 }),
+            typeof window.api?.getActiveBackupJob === 'function'
+              ? window.api.getActiveBackupJob()
+              : Promise.resolve(null),
+            typeof window.api?.getGoogleDriveAuthStatus === 'function'
+              ? window.api.getGoogleDriveAuthStatus()
+              : Promise.resolve(null),
+            typeof window.api?.getBackupSummary === 'function'
+              ? window.api.getBackupSummary()
+              : Promise.resolve(null),
+            typeof window.api?.getAppInfo === 'function'
+              ? window.api.getAppInfo().catch(() => null)
+              : Promise.resolve(null)
+          ])
         if (signal?.aborted || version !== refreshVersion.current) return null
+        if (Array.isArray(statusList)) {
+          setDestinationStatuses(statusList)
+        }
         if (appInfo?.testMode) {
           setTestModeEnabled(Boolean(appInfo.testMode.enabled))
         }
@@ -1260,6 +1275,24 @@ export function BackupRestorePanel({
     const trimmed = newDriveFolderName.trim()
     if (!trimmed) {
       setErrorMessage('Please enter a folder name to create in Google Drive.')
+      return
+    }
+    const existingCollision = gdriveFolders.find(
+      (f) => f.name.trim().toLowerCase() === trimmed.toLowerCase()
+    )
+    if (existingCollision) {
+      let suffix = 2
+      let candidate = `${trimmed} (${suffix})`
+      const lowerNames = new Set(gdriveFolders.map((f) => f.name.trim().toLowerCase()))
+      while (lowerNames.has(candidate.toLowerCase()) && suffix < 50) {
+        suffix += 1
+        candidate = `${trimmed} (${suffix})`
+      }
+      setErrorMessage(
+        `A Google Drive folder named "${existingCollision.name}" already exists. Choose a different name such as "${candidate}" so backups stay separate.`
+      )
+      setErrorDetail(null)
+      setNewDriveFolderName(candidate)
       return
     }
     setErrorMessage(null)
@@ -1834,6 +1867,12 @@ export function BackupRestorePanel({
         ...prev,
         [key]: { verifiedAtMs: Date.now(), result: res }
       }))
+      setFailedVerifyByKey((prev) => {
+        if (!(key in prev)) return prev
+        const next = { ...prev }
+        delete next[key]
+        return next
+      })
     } catch (err) {
       if (!mountedRef.current || contextSeq !== contextSeqRef.current) return
       setVerifiedByKey((prev) => {
@@ -1842,7 +1881,12 @@ export function BackupRestorePanel({
         delete next[key]
         return next
       })
-      applyFormattedError(err, 'Backup verification failed. Check the recovery key and try again.')
+      setFailedVerifyByKey((prev) => ({ ...prev, [key]: true }))
+      applyFormattedError(
+        err,
+        'Backup verification failed. Check the recovery key and try again.',
+        secret
+      )
     } finally {
       if (mountedRef.current) {
         setIsBusy(false)
@@ -1911,9 +1955,7 @@ export function BackupRestorePanel({
       })
       setRestoreResult(res)
     } catch (err) {
-      const formatted = formatBackupError(err, 'Restore failed')
-      setErrorMessage(formatted.message)
-      setErrorDetail(formatted.rawDetail)
+      applyFormattedError(err, 'Restore failed', secret)
     } finally {
       setIsBusy(false)
     }
@@ -1946,9 +1988,23 @@ export function BackupRestorePanel({
         ? latestRecoveryPoint.snapshotId
         : null
 
-  const latestVerifiedInfo =
-    latestSnapshotId && currentTargetKey
-      ? (verifiedByKey[`${currentTargetKey}::${latestSnapshotId}`] ?? null)
+  const latestVerifiedKey =
+    latestSnapshotId && currentTargetKey ? `${currentTargetKey}::${latestSnapshotId}` : null
+  const latestVerifiedInfo = latestVerifiedKey ? (verifiedByKey[latestVerifiedKey] ?? null) : null
+  const failedLatestVerify = latestVerifiedKey
+    ? Boolean(failedVerifyByKey[latestVerifiedKey])
+    : false
+
+  // Distinguish newly performed in-session verification ("Verified on ...") from a persisted
+  // historical verification of the exact same snapshot ("Last verified ..."), clearing on failure.
+  const effectiveLatestVerifiedAtMs: number | null = latestVerifiedInfo?.verifiedAtMs ?? null
+  const persistedLatestVerifiedAtMs: number | null =
+    !effectiveLatestVerifiedAtMs &&
+    !failedLatestVerify &&
+    latestSnapshotId &&
+    selectedDestination?.lastVerifiedSnapshotId === latestSnapshotId &&
+    selectedDestination.lastVerifiedAtMs
+      ? selectedDestination.lastVerifiedAtMs
       : null
 
   const isLatestRunning = latestJob?.status === 'capturing' || latestJob?.status === 'running'
@@ -2103,14 +2159,14 @@ export function BackupRestorePanel({
               <HardDrive size={22} aria-hidden="true" />
               <h2 id="backup-restore-heading">Backup &amp; Restore</h2>
               {testModeEnabled && (
-                <span className="badge badge-warn" data-testid="backup-test-mode-badge">
+                <span className="badge badge-warning" data-testid="backup-test-mode-badge">
                   TEST MODE
                 </span>
               )}
             </div>
             <p className="backup-page-subtitle">
-              Keep a safe, encrypted copy of your vault photos, documents, and catalog on Google
-              Drive, a USB drive, or another folder.
+              Keep a safe, encrypted copy of your saved photos, documents, and library details on
+              Google Drive, a USB drive, or another folder.
             </p>
           </div>
           {!showGuidedRestore && (
@@ -2305,16 +2361,18 @@ export function BackupRestorePanel({
                     </div>
                   )}
 
-                  {latestVerifiedInfo && !verifyProgress && (
-                    <div
-                      style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}
-                      data-testid="backup-complete-verified-status"
-                    >
-                      <span className="backup-verified-pill">
-                        <ShieldCheck size={14} aria-hidden="true" />
-                        Verified on {formatTimestamp(latestVerifiedInfo.verifiedAtMs)}
-                      </span>
-                      {isLatestCompleted && (
+                  {effectiveLatestVerifiedAtMs &&
+                    !verifyProgress &&
+                    isLatestCompleted &&
+                    !isDestinationDisconnected && (
+                      <div
+                        style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}
+                        data-testid="backup-complete-verified-status"
+                      >
+                        <span className="backup-verified-pill">
+                          <ShieldCheck size={14} aria-hidden="true" />
+                          Verified on {formatTimestamp(effectiveLatestVerifiedAtMs)}
+                        </span>
                         <span
                           style={{
                             fontSize: '13px',
@@ -2322,11 +2380,25 @@ export function BackupRestorePanel({
                             fontWeight: 500
                           }}
                         >
-                          Your backup is complete and verified.
+                          You&apos;re all set — your backup is complete and verified.
                         </span>
-                      )}
-                    </div>
-                  )}
+                      </div>
+                    )}
+                  {!effectiveLatestVerifiedAtMs &&
+                    persistedLatestVerifiedAtMs &&
+                    !verifyProgress &&
+                    isLatestCompleted &&
+                    !isDestinationDisconnected && (
+                      <div
+                        style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}
+                        data-testid="backup-previously-verified-status"
+                      >
+                        <span className="backup-verified-pill">
+                          <ShieldCheck size={14} aria-hidden="true" />
+                          Last verified {formatTimestamp(persistedLatestVerifiedAtMs)}
+                        </span>
+                      </div>
+                    )}
                   {!isLatestRunning &&
                     !isLatestResumable &&
                     !isLatestFailed &&
@@ -2339,7 +2411,11 @@ export function BackupRestorePanel({
                       const overview = getOverviewStatusSummary({
                         activeJob: isLatestRunning ? latestJob : null,
                         latestJob,
-                        selectedDest: selectedDestination,
+                        selectedDest: {
+                          ...selectedDestination,
+                          lastVerifiedAtMs:
+                            effectiveLatestVerifiedAtMs ?? persistedLatestVerifiedAtMs
+                        },
                         selectedStatus: destStatus,
                         googleDriveAuth: gdriveAuth,
                         summary: backupSummary,
@@ -2348,9 +2424,11 @@ export function BackupRestorePanel({
                           gdriveAuth
                         )
                       })
+                      // Never show a conflicting "Last verified" overview note when the current
+                      // snapshot itself has not been verified (or when the verified pill already covers it).
                       if (
                         !overview.headline ||
-                        (isLatestCompleted && latestVerifiedInfo && overview.tone === 'success')
+                        (isLatestCompleted && overview.tone === 'success')
                       ) {
                         return null
                       }
@@ -2532,8 +2610,8 @@ export function BackupRestorePanel({
                   </div>
                   <div className="backup-metric-sub">
                     {latestJob.totalObjectCount > 0
-                      ? `${latestJob.completedObjectCount} of ${latestJob.totalObjectCount} items backed up (${formatBytes(latestJob.transferredBytes)})`
-                      : 'Preparing catalog and vault files…'}
+                      ? `${latestJob.completedObjectCount} of ${latestJob.totalObjectCount} items backed up (${formatBytes(latestJob.transferredBytes)}) — you can leave this page while saving runs. Keep Personal Vault open.`
+                      : 'Preparing your library details and saved files — you can leave this page while saving runs. Keep Personal Vault open.'}
                   </div>
                 </div>
               )}
@@ -2543,12 +2621,18 @@ export function BackupRestorePanel({
                 latestJob?.errorCode === 'recovery_secret_required' ||
                 latestJob?.errorCode === 'wrong_recovery_secret') &&
                 (() => {
+                  const hasExistingJobForDest = jobs.some(
+                    (j) =>
+                      j.destinationId === selectedDestination?.id &&
+                      j.status !== 'failed' &&
+                      j.status !== 'cancelled'
+                  )
                   const isFirstTimeSetup =
                     (selectedDestination?.kind === 'google_drive' ||
                       selectedDestination?.encryptionMode === 'aes-256-gcm-v1') &&
                     selectedDestination?.repositoryId === null &&
                     recoveryPoints.length === 0 &&
-                    !latestJob
+                    !hasExistingJobForDest
                   return isFirstTimeSetup ? (
                     <RecoveryKeySetupCard
                       isFirstTime
@@ -2629,9 +2713,24 @@ export function BackupRestorePanel({
                     <span className="backup-metric-value">
                       {formatTimestamp(latestTimestampMs)}
                     </span>
-                    {isLatestCompleted && !latestVerifiedInfo && (
+                    {isLatestCompleted &&
+                      !effectiveLatestVerifiedAtMs &&
+                      !persistedLatestVerifiedAtMs && (
+                        <span className="backup-metric-sub">
+                          Not yet verified — select Verify backup to check every file.
+                        </span>
+                      )}
+                    {isLatestCompleted &&
+                      !effectiveLatestVerifiedAtMs &&
+                      persistedLatestVerifiedAtMs && (
+                        <span className="backup-metric-sub">
+                          Last verified {formatTimestamp(persistedLatestVerifiedAtMs)} — select
+                          Verify backup to check again.
+                        </span>
+                      )}
+                    {isLatestCompleted && effectiveLatestVerifiedAtMs && (
                       <span className="backup-metric-sub">
-                        Not yet verified — run Verify backup to check every file
+                        Verified on {formatTimestamp(effectiveLatestVerifiedAtMs)}
                       </span>
                     )}
                   </div>
@@ -2666,7 +2765,7 @@ export function BackupRestorePanel({
                             ? 'Checking backup destination…'
                             : !isDestinationDisconnected &&
                                 isLockedEncryptedSnapshot(matchedLatestRecoveryPoint)
-                              ? 'Encrypted backup is locked — enter the recovery key to verify or restore.'
+                              ? 'Encrypted backup is locked — enter your recovery key above and select Verify backup to inspect its saved files.'
                               : isDestinationDisconnected
                                 ? 'Destination is disconnected or cannot be read.'
                                 : 'File count is not available for this backup.'}
@@ -2797,7 +2896,8 @@ export function BackupRestorePanel({
                           backupSummary.videoCount ?? 0,
                           backupSummary.documentCount ?? 0
                         )}{' '}
-                        • Vault: {formatStorageSize(backupSummary.vaultLogicalBytes)} • Catalog:{' '}
+                        • Saved files: {formatStorageSize(backupSummary.vaultLogicalBytes)} •
+                        Details:{' '}
                         {formatStorageSize(
                           backupSummary.catalogApproxBytes + backupSummary.annotationsApproxBytes
                         )}
@@ -2857,7 +2957,7 @@ export function BackupRestorePanel({
                   </div>
                   <div className="backup-metric">
                     <span className="backup-metric-label">Status</span>
-                    <span className="backup-metric-value">Ready</span>
+                    <span className="backup-metric-value">Ready for first backup</span>
                     <span className="backup-metric-sub">
                       Click Back up now to create your first backup.
                     </span>
@@ -2889,7 +2989,7 @@ export function BackupRestorePanel({
                                   (gdriveAuth?.isSimulated ||
                                     d.targetPath?.startsWith('pv-sim-drive-')) && (
                                     <span
-                                      className="badge badge-warn"
+                                      className="badge badge-warning"
                                       data-testid={`backup-dest-simulated-badge-${d.id}`}
                                       style={{ marginLeft: '6px', fontSize: '11px' }}
                                     >
@@ -2954,7 +3054,7 @@ export function BackupRestorePanel({
                           Google Drive
                           {gdriveAuth?.isSimulated && (
                             <span
-                              className="badge badge-warn"
+                              className="badge badge-warning"
                               data-testid="backup-simulated-badge"
                               style={{ marginLeft: '6px', fontSize: '11px' }}
                             >

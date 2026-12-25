@@ -332,7 +332,7 @@ describe('PhotosPanel clear separate status, honest GPS text, attention list & p
     await waitFor(() => {
       expect(screen.getByTestId('metadata-attention-list')).toHaveTextContent(/corrupt_gps\.jpg/i)
       expect(screen.getByTestId('metadata-attention-list')).toHaveTextContent(
-        /Corrupt EXIF header/i
+        /embedded camera information appears damaged/i
       )
     })
   })

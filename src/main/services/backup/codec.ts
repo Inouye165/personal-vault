@@ -236,6 +236,13 @@ export class Aes256GcmObjectCodec implements BackupObjectCodec {
   private readonly dedupSubkey: Buffer
   private readonly manifestKey: Buffer
 
+  public dispose(): void {
+    this.keyCheckTag.fill(0)
+    this.chunkKey.fill(0)
+    this.dedupSubkey.fill(0)
+    this.manifestKey.fill(0)
+  }
+
   private constructor(
     repositoryId: string,
     keyId: string,

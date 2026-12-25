@@ -1,9 +1,6 @@
 name: Release Windows
 
 on:
-  push:
-    branches:
-      - main
   workflow_dispatch:
     inputs:
       version:
@@ -44,6 +41,9 @@ jobs:
       - name: Fetch and verify VC++ redistributable
         shell: powershell
         run: npm run fetch:vcredist
+
+      - name: Fetch and verify FFmpeg & FFprobe 9.1
+        run: npm run fetch:ffmpeg
 
       - name: Build application bundles
         run: npm run build

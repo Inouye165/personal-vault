@@ -2,9 +2,9 @@
 
 Personal Vault checks its configured update feed at startup. **Check for updates** is also available next to the version in the sidebar. If a newer build is available, **Update now** downloads it and restarts Personal Vault after active vault writes and backups finish. **Later** leaves the running version in use. A failed check or download can be retried.
 
-## Automated GitHub Releases on merge to `main`
+## Manual GitHub Releases (`workflow_dispatch`)
 
-Every merge (push) to `main` triggers [`.github/workflows/release-windows.yml`](../.github/workflows/release-windows.yml) on `windows-latest`:
+[`.github/workflows/release-windows.yml`](../.github/workflows/release-windows.yml) runs manually via `workflow_dispatch` on `windows-latest` (so stacked PR merges into `main` never auto-publish unsigned releases):
 
 1. Installs dependencies (`npm ci`), verifies the pinned Microsoft-signed `vc_redist.x64.exe` (`npm run fetch:vcredist`), and runs `npm run build`, `npm run typecheck`, zero-warning `npm run lint -- --max-warnings=0`, and `npm test` (where tests needing optional gitignored local CLIP/OCR weights automatically report skipped when those weights are not present locally, while all offline deterministic tests run on clean CI). To run optional local-model suites locally as well, provision the pinned model caches into `spikes/` before running `npm test`.
 2. Computes the next strictly increasing SemVer tag (`v0.1.1`, `v0.1.2`, ...) via `scripts/compute-release-version.mjs` from existing tags/releases and `package.json`. Manual `workflow_dispatch` also accepts an optional explicit `version` override.
@@ -40,3 +40,23 @@ A build with `--feed-provider=none` (including default local `npm run build:inst
 - **Unpacked and staging run isolation**: Always pass `--user-data-dir=<isolated-dir>` when launching unpacked, staging, or PR verification builds on a machine with an active catalog so they cannot touch or upgrade the live user catalog.
 - **Same-machine NSIS installers (`mode=test-updater` vs `mode=rc`)**: `mode=test-updater` uses the separate `com.personalvault.updatertest` test identity intended for automated `verify:updater` runs, whereas `mode=rc` uses `com.personalvault.app`. Do not mix interactive installs on the same machine without verifying the target install directory, and verify `/D=` paths point to an isolated directory before running silent NSIS checks.
 - **Windows SChannel feed checks and artifact pruning**: Verify private HTTPS feed reachability with a Windows SChannel client (for example `Invoke-WebRequest`) rather than relying solely on `curl`, so TLS trust issues that affect `electron-updater` are caught before release. Publish the installer, blockmap, and `SHA256SUMS.txt` before `latest.yml`, and archive or clean up stale local `dist\win-unpacked` staging builds once a release is promoted.
+
+## Windows code-signing options
+
+Currently, local and CI release builds skip Authenticode signing (`NotSigned`). Choose one of the following before publishing `v0.1.3`:
+
+1. **Azure Trusted Signing** (cloud HSM, low annual cost, good SmartScreen reputation ramp): sign via Microsoft Trusted Signing action/SignTool in release CI without storing raw `.pfx` files on disk.
+2. **OV or EV Code Signing Certificate**: provide `WIN_CSC_LINK` + `WIN_CSC_KEY_PASSWORD` (or cloud HSM equivalent) as GitHub release secrets and sign with RFC 3161 timestamping (`http://timestamp.digicert.com` or provider equivalent).
+3. **Personal-use unsigned release** (zero purchase cost): Ron keeps the release unsigned for personal Windows use and clicks through the Windows SmartScreen prompt (`More info → Run anyway`) if shown, deferring public code signing until broader distribution.
+
+> **CRITICAL — FFmpeg integrity after signing:** Authenticode-signing modifies `ffmpeg.exe` and `ffprobe.exe` bytes and changes their SHA-256 digests. Because `src/main/services/video/ffmpeg-manager.ts` verifies `ffmpeg-manifest.json` fail-closed, regenerate `ffmpeg-manifest.json` with the **signed** SHA-256 digests (and re-verify in the packaged app) before building/shipping the final signed installer. Do **not** weaken integrity checks or updater security.
+
+## Rollback and forward schema compatibility
+
+- **Manual release promotion**: `.github/workflows/release-windows.yml` is triggered manually via `workflow_dispatch` (not on every push to `main`) so stacked PR merges never auto-publish unsigned `--latest` releases.
+- **Safe downgrade rejection (guardrail — NOT recovery)**:
+  - `electron-updater` runs with `allowDowngrade: false`, so installed clients will never automatically downgrade to an older release.
+  - `checkSchemaCompatibility` refuses to open a newer catalog (e.g., schema `v32`) with an older binary (e.g., `v0.1.2` / schema `v24`), raising `UnsupportedSchemaVersionError` so the database is never silently corrupted. This guardrail only protects your data — it does **not** restore an older working app state.
+- **Actual recovery / rollback options**:
+  1. **Preferred — Yank & roll forward**: Mark the affected GitHub Release as draft or non-latest immediately so clients stop receiving it, then publish a fixed higher SemVer patch release (e.g., `v0.1.4`).
+  2. **True downgrade to an older binary**: Do **not** point the older binary at the migrated `v32` profile. Instead, install the older release and restore a **pre-migration encrypted backup** (taken while on `v0.1.2` / schema `v24`, or matching the target binary's schema) into a clean profile folder. Keep the migrated profile untouched until you confirm the restored library is complete.

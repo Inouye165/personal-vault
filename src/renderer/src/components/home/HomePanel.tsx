@@ -358,6 +358,7 @@ export function HomePanel({
           onBrowseAllFiles()
         }}
         onFindSimilar={onFindSimilarPhoto}
+        onSelectIdentity={(identityId) => onOpenIdentityGallery(identityId)}
         onPeopleUpdated={() => {
           onPeopleUpdated?.()
           refreshAll()

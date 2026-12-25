@@ -234,10 +234,8 @@ describe('Renderer Photo Search Timeout Recovery, Retry & Partial-Index Clarity'
       expect(screen.getByTestId('search-partial-results-notice')).toBeInTheDocument()
     })
     expect(screen.queryByTestId('photos-load-error')).toBeNull()
-    expect(
-      screen.getByText(/Partial results — 6,850 unindexed \(133 searched\)/i)
-    ).toBeInTheDocument()
-    expect(screen.getByTestId('search-match-badge')).toHaveTextContent('1 semantic match')
+    expect(screen.getByText(/Searched 133 photos — 6,850 more not ready yet/i)).toBeInTheDocument()
+    expect(screen.getByTestId('search-match-badge')).toHaveTextContent('1 photo match')
   })
 
   it('paginates restored browsing grid with ordinary getPhotosPage calls when scrolled after timeout, ignores late superseded browsing responses, and retries cleanly on Retry', async () => {

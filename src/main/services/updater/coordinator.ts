@@ -157,8 +157,9 @@ export function resolveFeedConfiguration(options: {
   const env = options.env ?? process.env
   const fsExists = options.fsExists ?? existsSync
   const fsReadFile = options.fsReadFile ?? ((p, enc) => readFileSync(p, enc))
-  const allowLoopback = env.PV_ALLOW_LOOPBACK_UPDATE_URL === '1'
-  const authToken = env.PV_UPDATE_FEED_TOKEN?.trim() || null
+  const allowEnvOverrides = !options.isPackaged
+  const allowLoopback = allowEnvOverrides && env.PV_ALLOW_LOOPBACK_UPDATE_URL === '1'
+  const authToken = allowEnvOverrides ? env.PV_UPDATE_FEED_TOKEN?.trim() || null : null
   const secrets = [env.PV_UPDATE_FEED_TOKEN, env.GH_TOKEN]
     .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
     .map((v) => v.trim())
@@ -176,7 +177,7 @@ export function resolveFeedConfiguration(options: {
     }
   }
 
-  const envUrl = env.PV_UPDATE_FEED_URL?.trim()
+  const envUrl = allowEnvOverrides ? env.PV_UPDATE_FEED_URL?.trim() : undefined
   if (envUrl) {
     const checked = validateFeedUrl(envUrl, allowLoopback)
     if (!checked.valid) {
