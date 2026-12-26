@@ -314,12 +314,32 @@ function formatBackupError(
   }
   if (
     lower.includes('oauth client id is not configured') ||
+    lower.includes('google drive sign-in is not configured') ||
     lower.includes('google drive auth service is not initialized') ||
     lower.includes('google drive backup is disabled')
   ) {
     return {
       message:
         'Google Drive is unavailable in this copy of Personal Vault. You can still back up to a USB drive or another folder.',
+      rawDetail: raw,
+      retryable: false
+    }
+  }
+  if (
+    lower.includes('google drive permission was not granted') ||
+    lower.includes('google drive permission is missing')
+  ) {
+    return {
+      message:
+        'Google Drive permission was not granted during sign-in. Click Connect or Reconnect Google Drive and check the box allowing Personal Vault to manage its own backup files.',
+      rawDetail: raw,
+      retryable: true
+    }
+  }
+  if (lower.includes('google drive api is not enabled')) {
+    return {
+      message:
+        'Google Drive backup is not enabled for this Google Cloud OAuth client. Enable the Google Drive API in Google Cloud Console and try again.',
       rawDetail: raw,
       retryable: false
     }
@@ -3155,6 +3175,25 @@ export function BackupRestorePanel({
                               <p style={{ margin: '4px 0 0', fontSize: '13px' }}>
                                 {gdriveAuth?.realDriveBlockedReason ??
                                   'Your personal cloud storage is protected during testing. Choose USB drive or Another folder inside the test sandbox instead.'}
+                              </p>
+                            </div>
+                          </div>
+                        ) : !testModeEnabled &&
+                          !gdriveAuth?.isSimulated &&
+                          gdriveAuth?.isConfigured === false ? (
+                          <div
+                            className="notice backup-callout"
+                            role="note"
+                            data-testid="backup-gdrive-unconfigured-notice"
+                          >
+                            <ShieldAlert size={18} aria-hidden="true" />
+                            <div style={{ flex: 1 }}>
+                              <strong>
+                                Google Drive sign-in is not set up in this copy of Personal Vault.
+                              </strong>
+                              <p style={{ margin: '4px 0 0', fontSize: '13px' }}>
+                                You can still back up to a USB drive or another folder on this
+                                computer.
                               </p>
                             </div>
                           </div>

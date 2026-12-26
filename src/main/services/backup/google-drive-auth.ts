@@ -27,6 +27,55 @@ const GOOGLE_USERINFO_URL = 'https://www.googleapis.com/oauth2/v2/userinfo'
 const GOOGLE_DRIVE_FILE_SCOPE = 'https://www.googleapis.com/auth/drive.file'
 const DRIVE_FOLDER_MIME_TYPE = 'application/vnd.google-apps.folder'
 
+export function hasRequiredDriveFileScope(scopeRaw: string | undefined): boolean {
+  if (typeof scopeRaw !== 'string') return false
+  return scopeRaw.trim().split(/\s+/).includes(GOOGLE_DRIVE_FILE_SCOPE)
+}
+
+export function classifyDriveForbiddenReason(
+  bodyText: string
+): 'insufficient_scope' | 'api_disabled' | 'other' {
+  const candidates: string[] = []
+  try {
+    const parsed = JSON.parse(bodyText) as {
+      error?: {
+        status?: string
+        message?: string
+        errors?: Array<{ reason?: string; message?: string }>
+        details?: Array<{ reason?: string }>
+      }
+    }
+    if (parsed.error?.status) candidates.push(parsed.error.status)
+    if (parsed.error?.message) candidates.push(parsed.error.message)
+    for (const item of parsed.error?.errors ?? []) {
+      if (item.reason) candidates.push(item.reason)
+      if (item.message) candidates.push(item.message)
+    }
+    for (const detail of parsed.error?.details ?? []) {
+      if (detail.reason) candidates.push(detail.reason)
+    }
+  } catch {
+    // non-JSON error body; fall through to raw substring check
+  }
+  candidates.push(bodyText)
+  const hay = candidates.join(' ').toLowerCase()
+  if (
+    hay.includes('insufficientpermissions') ||
+    hay.includes('access_token_scope_insufficient') ||
+    hay.includes('insufficient authentication scopes')
+  ) {
+    return 'insufficient_scope'
+  }
+  if (
+    hay.includes('accessnotconfigured') ||
+    hay.includes('service_disabled') ||
+    hay.includes('has not been used in project')
+  ) {
+    return 'api_disabled'
+  }
+  return 'other'
+}
+
 export type GoogleDriveAuthStatusState = 'disconnected' | 'connected' | 'expired'
 
 export interface GoogleDriveAccountStatus {
@@ -472,6 +521,24 @@ export class GoogleDriveAuthService {
         retryAfterSeconds
       )
     }
+    if (res.status === 403) {
+      const reason = classifyDriveForbiddenReason(bodyText)
+      if (reason === 'insufficient_scope') {
+        this.markAuthorizationExpired(
+          'Google Drive permission is missing. Reconnect Google Drive and check the box allowing Personal Vault to manage its own backup files.'
+        )
+        throw new BackupSnapshotError(
+          'destination_access_denied',
+          'Google Drive permission was not granted during sign-in. Click Reconnect Google Drive and check the box allowing Personal Vault to manage its own backup files in Google Drive.'
+        )
+      }
+      if (reason === 'api_disabled') {
+        throw new BackupSnapshotError(
+          'destination_access_denied',
+          'The Google Drive API is not enabled for this Google Cloud OAuth project. Enable the Google Drive API in Google Cloud Console and try again.'
+        )
+      }
+    }
     if (res.status === 401 || res.status === 403) {
       throw new BackupSnapshotError(
         'destination_access_denied',
@@ -652,6 +719,14 @@ export class GoogleDriveAuthService {
       access_token: string
       refresh_token?: string
       expires_in?: number
+      scope?: string
+    }
+
+    if (typeof tokenJson.scope === 'string' && !hasRequiredDriveFileScope(tokenJson.scope)) {
+      throw new BackupSnapshotError(
+        'destination_access_denied',
+        'Google Drive permission was not granted during sign-in. Click Connect Google Drive again and check the box allowing Personal Vault to manage its own backup files in Google Drive.'
+      )
     }
 
     let accountEmail: string | null = null
