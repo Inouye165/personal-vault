@@ -1,3 +1,4 @@
+import { VideoRecoverySection } from './VideoRecoverySection'
 import {
   useCallback,
   useEffect,
@@ -128,6 +129,7 @@ export interface MediaViewerModalProps {
   readonly onOpenDetails: (item: PhotoItem) => void
   readonly onFindSimilar?: (item: PhotoItem) => void
   readonly onSelectIdentity?: (identityId: string) => void
+  readonly initialSeekMs?: number | null
   readonly onPeopleUpdated?: () => void
   readonly onFavoriteUpdated?: (itemId: number, isFavorite: boolean) => void
   readonly ensureRangeLoaded?: (startIndex: number, endIndex: number) => void
@@ -146,6 +148,7 @@ interface MediaViewerItemContentProps {
   readonly onOpenDetails: (item: PhotoItem) => void
   readonly onFindSimilar?: (item: PhotoItem) => void
   readonly onSelectIdentity?: (identityId: string) => void
+  readonly initialSeekMs?: number | null
   readonly onPeopleUpdated?: () => void
   readonly onFavoriteUpdated?: (itemId: number, isFavorite: boolean) => void
   readonly onNestedDialogChange?: (isOpen: boolean) => void
@@ -163,11 +166,13 @@ function MediaViewerItemContent({
   onOpenDetails,
   onFindSimilar,
   onSelectIdentity,
+  initialSeekMs,
   onPeopleUpdated,
   onFavoriteUpdated,
   onNestedDialogChange
 }: MediaViewerItemContentProps): ReactElement {
   const isVideo = item.mediaKind === 'video'
+  const appliedInitialSeekRef = useRef(false)
   const stageRef = useRef<HTMLDivElement>(null)
   const frameRef = useRef<HTMLDivElement>(null)
   const videoContainerRef = useRef<HTMLDivElement>(null)
@@ -245,6 +250,8 @@ function MediaViewerItemContent({
   // Video state (initialized cleanly per keyed item)
   const [videoLoading, setVideoLoading] = useState(isVideo && hasVideoPlaybackApi)
   const [videoResult, setVideoResult] = useState<VideoPlaybackResult | null>(null)
+  const [originalVideoResult, setOriginalVideoResult] = useState<VideoPlaybackResult | null>(null)
+  const [playingDerived, setPlayingDerived] = useState(false)
   const [videoError, setVideoError] = useState<string | null>(
     isVideo && !hasVideoPlaybackApi ? 'Video playback API is unavailable.' : null
   )
@@ -681,9 +688,18 @@ function MediaViewerItemContent({
     if (!cleanName) return
 
     const obsKind = activeObs.subjectKind === 'human_face' ? 'person' : 'pet'
-    const currentIdentity = activeObs.identityId
+    let currentIdentity = activeObs.identityId
       ? knownIdentities.find((k) => k.id === activeObs.identityId)
       : undefined
+    // Avoid splitting an unnamed cluster into 1 photo when the identity lies outside the top 200.
+    if (!currentIdentity && activeObs.identityId && window.api?.getIdentityDetail) {
+      try {
+        currentIdentity =
+          (await window.api.getIdentityDetail(activeObs.identityId))?.identity ?? undefined
+      } catch {
+        currentIdentity = undefined
+      }
+    }
     const isUnnamedCurrent = Boolean(currentIdentity && !currentIdentity.isNamed)
 
     const dup = await lookupDuplicateNamedIdentity(
@@ -803,6 +819,14 @@ function MediaViewerItemContent({
       const playPromise = videoEl.play?.()
       if (playPromise && typeof playPromise.catch === 'function') {
         void playPromise.catch((err: unknown) => {
+          if (
+            typeof err === 'object' &&
+            err !== null &&
+            'name' in err &&
+            (err as { name?: unknown }).name === 'AbortError'
+          ) {
+            return
+          }
           setRuntimeVideoFailure(
             err instanceof Error ? err.message : 'Unable to start video playback inside the app.'
           )
@@ -851,6 +875,40 @@ function MediaViewerItemContent({
       void container.requestFullscreen().catch(() => {})
     }
   }, [])
+
+  const handlePlayDerivedVideo = useCallback(
+    async (recoveryId: number) => {
+      if (!window.api?.prepareDerivedVideoPlayback) return
+      setVideoLoading(true)
+      setVideoError(null)
+      setRuntimeVideoFailure(null)
+      try {
+        const derivedRes = await window.api.prepareDerivedVideoPlayback(item.id, recoveryId)
+        if (derivedRes.status !== 'ready') {
+          setVideoError(derivedRes.reason || 'Could not play recovered copy.')
+          return
+        }
+        if (!playingDerived && videoResult) {
+          setOriginalVideoResult(videoResult)
+        }
+        setVideoResult(derivedRes)
+        setPlayingDerived(true)
+      } catch {
+        setVideoError('Could not load the recovered video copy.')
+      } finally {
+        setVideoLoading(false)
+      }
+    },
+    [item.id, playingDerived, videoResult]
+  )
+
+  const handleSwitchBackToOriginal = useCallback(() => {
+    setPlayingDerived(false)
+    setRuntimeVideoFailure(null)
+    if (originalVideoResult) {
+      setVideoResult(originalVideoResult)
+    }
+  }, [originalVideoResult])
 
   const handleOpenInDefaultPlayer = useCallback(async () => {
     if (!window.api?.openMediaInDefaultPlayer) return
@@ -1175,8 +1233,9 @@ function MediaViewerItemContent({
 
           <button
             type="button"
-            className="btn btn-secondary btn-sm"
+            className="btn btn-secondary btn-sm media-viewer-close-btn"
             data-testid="photos-original-close-btn"
+            aria-label="Close viewer"
             onClick={onClose}
           >
             <X size={14} aria-hidden="true" />
@@ -1435,7 +1494,9 @@ function MediaViewerItemContent({
                                   e.stopPropagation()
                                   if (!isTaggingMode) {
                                     setActiveObs(obs)
-                                    setActiveObsNameInput(obs.identityName ?? '')
+                                    setActiveObsNameInput(
+                                      obs.identityName ?? obs.suggestedIdentityName ?? ''
+                                    )
                                     setActiveObsReassignId('')
                                     setPendingManualBox(null)
                                   }
@@ -1527,6 +1588,12 @@ function MediaViewerItemContent({
                       </button>
                     </div>
                   )}
+                  <VideoRecoverySection
+                    locationId={item.id}
+                    playingDerived={playingDerived}
+                    onPlayDerived={(recoveryId) => void handlePlayDerivedVideo(recoveryId)}
+                    onPlayOriginal={handleSwitchBackToOriginal}
+                  />
                   {defaultPlayerFeedback && (
                     <p
                       className={defaultPlayerFeedback.ok ? 'sub-text' : 'error-text'}
@@ -1574,6 +1641,20 @@ function MediaViewerItemContent({
                       const el = e.currentTarget
                       if (Number.isFinite(el.duration) && el.duration > 0) {
                         setDurationSec(el.duration)
+                      }
+                      if (
+                        !appliedInitialSeekRef.current &&
+                        typeof initialSeekMs === 'number' &&
+                        Number.isFinite(initialSeekMs) &&
+                        initialSeekMs >= 0
+                      ) {
+                        const targetSec = initialSeekMs / 1000
+                        const clamped =
+                          Number.isFinite(el.duration) && el.duration > 0
+                            ? Math.min(targetSec, Math.max(0, el.duration - 0.1))
+                            : targetSec
+                        el.currentTime = clamped
+                        appliedInitialSeekRef.current = true
                       }
                       if (
                         readyVideo.hasVideoTrack &&
@@ -1699,6 +1780,13 @@ function MediaViewerItemContent({
                     </button>
                   )}
                 </div>
+                <VideoRecoverySection
+                  className="video-recovery-dark-surface"
+                  locationId={item.id}
+                  playingDerived={playingDerived}
+                  onPlayDerived={(recoveryId) => void handlePlayDerivedVideo(recoveryId)}
+                  onPlayOriginal={handleSwitchBackToOriginal}
+                />
 
                 {defaultPlayerFeedback && (
                   <div
@@ -1949,6 +2037,7 @@ export function MediaViewerModal({
   onOpenDetails,
   onFindSimilar,
   onSelectIdentity,
+  initialSeekMs,
   onPeopleUpdated,
   onFavoriteUpdated,
   ensureRangeLoaded,
@@ -2031,6 +2120,7 @@ export function MediaViewerModal({
           onOpenDetails={onOpenDetails}
           onFindSimilar={onFindSimilar}
           onSelectIdentity={onSelectIdentity}
+          initialSeekMs={initialSeekMs}
           onPeopleUpdated={onPeopleUpdated}
           onFavoriteUpdated={onFavoriteUpdated}
           onNestedDialogChange={setHasNestedDialog}

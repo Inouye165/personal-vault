@@ -143,6 +143,8 @@ describe('Stage 2D — Scan Job UI Integration', () => {
 
   beforeEach(() => {
     window.localStorage.clear()
+    window.localStorage.setItem('pv.preferences.startupPage', 'home')
+    window.localStorage.setItem('pv.preferences.startupPageExplicit', 'true')
     window.localStorage.setItem(
       'pv.consumer.features.v1',
       JSON.stringify({

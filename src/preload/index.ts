@@ -1,3 +1,34 @@
+import {
+  DocVisualCoverageDtoSchema,
+  DocVisualIndexPendingRequestSchema,
+  DocVisualIndexPendingResponseSchema,
+  DocVisualSearchRequestSchema,
+  DocVisualSearchResponseSchema,
+  VideoCancelOperationRequestSchema,
+  VideoCheckIntegrityRequestSchema,
+  VideoIndexPendingRequestSchema,
+  VideoIndexPendingResponseSchema,
+  VideoIntegrityReportDtoSchema,
+  VideoPrepareDerivedPlaybackRequestSchema,
+  VideoRecoverRequestSchema,
+  VideoRecoveryHistoryRequestSchema,
+  VideoRecoveryHistoryResponseSchema,
+  VideoRecoveryRecordDtoSchema,
+  VideoSearchRequestSchema,
+  VideoSearchResponseSchema,
+  VideoToolStatusResponseSchema,
+  VideoVisualCoverageDtoSchema,
+  type DocVisualCoverageDto,
+  type DocVisualIndexPendingResponse,
+  type DocVisualSearchResponse,
+  type VideoIndexPendingResponse,
+  type VideoIntegrityReportDto,
+  type VideoRecoveryHistoryResponse,
+  type VideoRecoveryRecordDto,
+  type VideoSearchResponse,
+  type VideoToolStatusResponse,
+  type VideoVisualCoverageDto
+} from '../shared/validation/video-doc-visual-schemas.js'
 import { contextBridge, ipcRenderer } from 'electron'
 import { IPC_CHANNELS } from '../shared/contracts/channels.js'
 import {
@@ -3059,6 +3090,156 @@ const api: VaultApi = {
     const result = validatePayload(TestModeOpenSourcesResponseSchema, raw)
     if (!result.success) {
       throw new Error(`Invalid openTestModeSourcesFolder response from main: ${result.error}`)
+    }
+    return result.data
+  },
+
+  async getVideoToolStatus(): Promise<VideoToolStatusResponse> {
+    const raw = await ipcRenderer.invoke(IPC_CHANNELS.VIDEO_GET_TOOL_STATUS)
+    const result = validatePayload(VideoToolStatusResponseSchema, raw)
+    if (!result.success) {
+      throw new Error(`Invalid getVideoToolStatus response from main: ${result.error}`)
+    }
+    return result.data
+  },
+
+  async checkVideoIntegrity(locationId: number): Promise<VideoIntegrityReportDto> {
+    const parsed = validatePayload(VideoCheckIntegrityRequestSchema, { locationId })
+    if (!parsed.success) throw new Error(`Invalid checkVideoIntegrity request: ${parsed.error}`)
+    const raw = await ipcRenderer.invoke(IPC_CHANNELS.VIDEO_CHECK_INTEGRITY, parsed.data)
+    const result = validatePayload(VideoIntegrityReportDtoSchema, raw)
+    if (!result.success) {
+      throw new Error(`Invalid checkVideoIntegrity response from main: ${result.error}`)
+    }
+    return result.data
+  },
+
+  async recoverVideo(
+    locationId: number,
+    mode: 'remux' | 'playable_copy' | 'partial_recovery',
+    jobId?: string
+  ): Promise<VideoRecoveryRecordDto> {
+    const parsed = validatePayload(VideoRecoverRequestSchema, { locationId, mode, jobId })
+    if (!parsed.success) throw new Error(`Invalid recoverVideo request: ${parsed.error}`)
+    const raw = await ipcRenderer.invoke(IPC_CHANNELS.VIDEO_RECOVER, parsed.data)
+    const result = validatePayload(VideoRecoveryRecordDtoSchema, raw)
+    if (!result.success) {
+      throw new Error(`Invalid recoverVideo response from main: ${result.error}`)
+    }
+    return result.data
+  },
+
+  async getVideoRecoveryHistory(locationId: number): Promise<VideoRecoveryHistoryResponse> {
+    const parsed = validatePayload(VideoRecoveryHistoryRequestSchema, { locationId })
+    if (!parsed.success) throw new Error(`Invalid getVideoRecoveryHistory request: ${parsed.error}`)
+    const raw = await ipcRenderer.invoke(IPC_CHANNELS.VIDEO_GET_RECOVERY_HISTORY, parsed.data)
+    const result = validatePayload(VideoRecoveryHistoryResponseSchema, raw)
+    if (!result.success) {
+      throw new Error(`Invalid getVideoRecoveryHistory response from main: ${result.error}`)
+    }
+    return result.data
+  },
+
+  async cancelVideoOperation(jobId: string): Promise<boolean> {
+    const parsed = validatePayload(VideoCancelOperationRequestSchema, { jobId })
+    if (!parsed.success) throw new Error(`Invalid cancelVideoOperation request: ${parsed.error}`)
+    const raw = await ipcRenderer.invoke(IPC_CHANNELS.VIDEO_CANCEL_OPERATION, parsed.data)
+    return Boolean(raw)
+  },
+
+  async getVideoVisualCoverage(): Promise<VideoVisualCoverageDto> {
+    const raw = await ipcRenderer.invoke(IPC_CHANNELS.VIDEO_GET_VISUAL_COVERAGE)
+    const result = validatePayload(VideoVisualCoverageDtoSchema, raw)
+    if (!result.success) {
+      throw new Error(`Invalid getVideoVisualCoverage response from main: ${result.error}`)
+    }
+    return result.data
+  },
+
+  async indexVideoPending(options?: {
+    limit?: number
+    maxFramesPerVideo?: number
+  }): Promise<VideoIndexPendingResponse> {
+    const parsed = validatePayload(VideoIndexPendingRequestSchema, options ?? {})
+    if (!parsed.success) throw new Error(`Invalid indexVideoPending request: ${parsed.error}`)
+    const raw = await ipcRenderer.invoke(IPC_CHANNELS.VIDEO_INDEX_PENDING, parsed.data)
+    const result = validatePayload(VideoIndexPendingResponseSchema, raw)
+    if (!result.success) {
+      throw new Error(`Invalid indexVideoPending response from main: ${result.error}`)
+    }
+    return result.data
+  },
+
+  async searchVideos(
+    query: string,
+    options?: { limit?: number; minScore?: number }
+  ): Promise<VideoSearchResponse> {
+    const parsed = validatePayload(VideoSearchRequestSchema, {
+      query,
+      limit: options?.limit,
+      minScore: options?.minScore
+    })
+    if (!parsed.success) throw new Error(`Invalid searchVideos request: ${parsed.error}`)
+    const raw = await ipcRenderer.invoke(IPC_CHANNELS.VIDEO_SEARCH, parsed.data)
+    const result = validatePayload(VideoSearchResponseSchema, raw)
+    if (!result.success) {
+      throw new Error(`Invalid searchVideos response from main: ${result.error}`)
+    }
+    return result.data
+  },
+
+  async prepareDerivedVideoPlayback(
+    locationId: number,
+    recoveryId: number
+  ): Promise<VideoPlaybackResult> {
+    const parsed = validatePayload(VideoPrepareDerivedPlaybackRequestSchema, {
+      locationId,
+      recoveryId
+    })
+    if (!parsed.success)
+      throw new Error(`Invalid prepareDerivedVideoPlayback request: ${parsed.error}`)
+    const raw = await ipcRenderer.invoke(IPC_CHANNELS.VIDEO_PREPARE_DERIVED_PLAYBACK, parsed.data)
+    const result = validatePayload(VideoPlaybackResultSchema, raw)
+    if (!result.success) {
+      throw new Error(`Invalid prepareDerivedVideoPlayback response from main: ${result.error}`)
+    }
+    return result.data
+  },
+
+  async getDocVisualCoverage(): Promise<DocVisualCoverageDto> {
+    const raw = await ipcRenderer.invoke(IPC_CHANNELS.DOC_VISUAL_GET_COVERAGE)
+    const result = validatePayload(DocVisualCoverageDtoSchema, raw)
+    if (!result.success) {
+      throw new Error(`Invalid getDocVisualCoverage response from main: ${result.error}`)
+    }
+    return result.data
+  },
+
+  async indexDocVisualPending(limit = 25): Promise<DocVisualIndexPendingResponse> {
+    const parsed = validatePayload(DocVisualIndexPendingRequestSchema, { limit })
+    if (!parsed.success) throw new Error(`Invalid indexDocVisualPending request: ${parsed.error}`)
+    const raw = await ipcRenderer.invoke(IPC_CHANNELS.DOC_VISUAL_INDEX_PENDING, parsed.data)
+    const result = validatePayload(DocVisualIndexPendingResponseSchema, raw)
+    if (!result.success) {
+      throw new Error(`Invalid indexDocVisualPending response from main: ${result.error}`)
+    }
+    return result.data
+  },
+
+  async searchDocumentsVisual(
+    query: string,
+    options?: { limit?: number; minScore?: number }
+  ): Promise<DocVisualSearchResponse> {
+    const parsed = validatePayload(DocVisualSearchRequestSchema, {
+      query,
+      limit: options?.limit,
+      minScore: options?.minScore
+    })
+    if (!parsed.success) throw new Error(`Invalid searchDocumentsVisual request: ${parsed.error}`)
+    const raw = await ipcRenderer.invoke(IPC_CHANNELS.DOC_VISUAL_SEARCH, parsed.data)
+    const result = validatePayload(DocVisualSearchResponseSchema, raw)
+    if (!result.success) {
+      throw new Error(`Invalid searchDocumentsVisual response from main: ${result.error}`)
     }
     return result.data
   }

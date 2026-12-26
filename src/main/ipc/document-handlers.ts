@@ -1,4 +1,4 @@
-import { dialog, shell, type BrowserWindow } from 'electron'
+import { app, dialog, shell, type BrowserWindow } from 'electron'
 import { IPC_CHANNELS } from '../../shared/contracts/channels'
 import {
   CancelDocumentTileRequestSchema,
@@ -49,6 +49,10 @@ import type { CatalogDatabase } from '../services/catalog'
 import type { DocumentExtractionCoordinator } from '../services/documents'
 import type { DocumentClassificationCoordinator } from '../services/documents/classification/coordinator'
 import { DocumentGalleryPreviewCoordinator } from '../services/documents/gallery-preview-coordinator'
+import { createHash } from 'node:crypto'
+import { appendFileSync, readFileSync, statSync } from 'node:fs'
+import { join } from 'node:path'
+import { resolveReadableFileLocation } from '../services/backup/recovered-file-resolver'
 import { openCatalogedDocument } from '../services/documents/open-document'
 import type { DocumentOcrCoordinator, OcrModelManager } from '../services/documents/ocr'
 import type {
@@ -144,18 +148,65 @@ export function registerDocumentIpcHandlers({
     const req = validatePayload(GetDocumentDetailRequestSchema, rawRequest)
     if (!req.success) throw new Error(`Invalid documents:open request: ${req.error}`)
     if (testModeConfig?.enabled && catalog && !catalog.isClosed()) {
-      const loc = catalog.getFileLocationById(req.data.fileLocationId)
-      if (loc) {
-        testModeConfig.assertPathAllowed(loc.originalPath, 'document')
+      const resolved =
+        typeof catalog.getLocationReadResolutionContext === 'function'
+          ? resolveReadableFileLocation(catalog, req.data.fileLocationId, {
+              verifyPayloadHash: false,
+              preferVaultCopy: true,
+              allowVaultCopyFallbackForUnavailableSource: true
+            })
+          : null
+      if (resolved?.ok) {
+        testModeConfig.assertPathAllowed(resolved.filePath, 'document')
+      } else {
+        const rec = catalog.getFileLocationById(req.data.fileLocationId)
+        if (rec) {
+          testModeConfig.assertPathAllowed(rec.originalPath, 'document')
+        }
       }
     }
+    // TEST MODE only: PV_TEST_DOC_OPENER=record replaces the external application launch with a
+    // recorder so acceptance runs never start the user's real PDF/Word applications. Without it,
+    // the real OS opener is used (also in TEST MODE).
+    const recordOpens =
+      testModeConfig?.enabled === true && process.env.PV_TEST_DOC_OPENER === 'record'
+    const recordOpen = async (path: string): Promise<null> => {
+      if (!testModeConfig?.enabled) return null
+      const stat = statSync(path)
+      appendFileSync(
+        join(testModeConfig.userDataDir, 'test-doc-opener.log'),
+        `${JSON.stringify({
+          path,
+          size: stat.size,
+          readOnly: (stat.mode & 0o222) === 0,
+          sha256: createHash('sha256').update(readFileSync(path)).digest('hex')
+        })}\n`
+      )
+      return null
+    }
     const result = catalog
-      ? await openCatalogedDocument(catalog, req.data.fileLocationId, (path) => {
-          if (testModeConfig?.enabled) {
-            testModeConfig.assertPathAllowed(path, 'document')
+      ? await openCatalogedDocument(
+          catalog,
+          req.data.fileLocationId,
+          (path) => {
+            if (testModeConfig?.enabled) {
+              testModeConfig.assertPathAllowed(path, 'document')
+            }
+            return recordOpens ? recordOpen(path).then(() => '') : shell.openPath(path)
+          },
+          recordOpens
+            ? (path) => {
+                if (testModeConfig?.enabled) testModeConfig.assertPathAllowed(path, 'document')
+                return recordOpen(path)
+              }
+            : undefined,
+          {
+            tempOpenDir: join(
+              testModeConfig?.enabled ? testModeConfig.userDataDir : app.getPath('userData'),
+              'temp-doc-open'
+            )
           }
-          return shell.openPath(path)
-        })
+        )
       : { error: 'The document library is unavailable.' }
     return OpenDocumentResponseSchema.parse(result)
   })
@@ -383,7 +434,10 @@ export function registerDocumentIpcHandlers({
     let chosenDir: string | null = null
     if (selectOcrModelDirectory) {
       chosenDir = await selectOcrModelDirectory()
-    } else if (process.env.PV_TEST_OCR_MODEL_IMPORT_DIR) {
+    } else if (
+      (!app.isPackaged || testModeConfig?.enabled) &&
+      process.env.PV_TEST_OCR_MODEL_IMPORT_DIR
+    ) {
       chosenDir = process.env.PV_TEST_OCR_MODEL_IMPORT_DIR
     } else {
       const win = getMainWindow ? getMainWindow() : null
@@ -572,7 +626,10 @@ export function registerDocumentIpcHandlers({
     let selectedDir: string | null = null
     if (selectDocSemanticModelDirectory) {
       selectedDir = await selectDocSemanticModelDirectory()
-    } else if (process.env.PV_TEST_DOC_MODEL_IMPORT_DIR) {
+    } else if (
+      (!app.isPackaged || testModeConfig?.enabled) &&
+      process.env.PV_TEST_DOC_MODEL_IMPORT_DIR
+    ) {
       selectedDir = process.env.PV_TEST_DOC_MODEL_IMPORT_DIR
     } else {
       const win = getMainWindow?.() ?? null

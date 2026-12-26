@@ -11,7 +11,8 @@ import {
   writeFileSync
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
+import { resolveVerifiedOcrModelDir } from '../helpers/verified-model-paths'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { CatalogDatabase } from '../../src/main/services/catalog'
@@ -32,13 +33,7 @@ import {
   createOcrFoundationTestFixtures
 } from '../helpers/ocr-synthetic-fixtures'
 
-const CACHED_SPIKE_MODEL_DIR = resolve(
-  process.cwd(),
-  'spikes',
-  'ocr-eval',
-  '.model-cache',
-  'tessdata_fast_eng@65727574'
-)
+const CACHED_SPIKE_MODEL_DIR = resolveVerifiedOcrModelDir()
 const CACHED_TRAINED_DATA_FILE = join(CACHED_SPIKE_MODEL_DIR, 'eng.traineddata')
 
 function sha256Of(buf: Buffer): string {

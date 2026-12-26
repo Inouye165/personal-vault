@@ -159,8 +159,11 @@ describe('Stage 6B — SemanticIndexPanel & Stale Response Guards', () => {
     // Displays ~149 MiB requirement
     expect(screen.getAllByText(/148\.6\s*MiB|149\s*MiB/i).length).toBeGreaterThanOrEqual(1)
 
-    // Plainly explains that indexing prepares offline semantic search for a later substage and is not factual labeling
-    expect(screen.getByText(/offline semantic search/i)).toBeInTheDocument()
+    // Technical scope & model controls live inside Advanced technical details (collapsed by default)
+    const advDetails = screen.getByTestId('semantic-advanced-details') as HTMLDetailsElement
+    expect(advDetails.open).toBe(false)
+    fireEvent.click(advDetails.querySelector('summary')!)
+    expect(screen.getByText(/offline semantic similarity search/i)).toBeInTheDocument()
     expect(screen.getByText(/not factual labels/i)).toBeInTheDocument()
 
     // Triggers explicit offline folder import

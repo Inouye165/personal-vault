@@ -149,4 +149,123 @@ describe('BackupRestorePanel consumer UX & TEST MODE guards', () => {
     expect(errorEl.textContent).not.toMatch(/try again/i)
     expect(errorEl.textContent).toMatch(/disabled in TEST MODE/i)
   })
+
+  it('shows calm unconfigured notice instead of a broken Connect button when isConfigured is false outside TEST MODE', async () => {
+    ;(window as unknown as { api: unknown }).api = buildApiMock({
+      getAppInfo: vi.fn(async () => ({
+        name: 'Personal Vault',
+        version: '0.1.3',
+        platform: 'win32',
+        isPackaged: true,
+        testMode: { enabled: false }
+      })),
+      getGoogleDriveAuthStatus: vi.fn(async () => ({
+        status: 'disconnected',
+        accountEmail: null,
+        accountDisplayName: null,
+        lastError: null,
+        isConfigured: false,
+        isFeatureEnabled: false,
+        isSimulated: false
+      }))
+    })
+    render(<BackupRestorePanel />)
+
+    fireEvent.click(await screen.findByTestId('backup-choice-google-drive'))
+    const notice = await screen.findByTestId('backup-gdrive-unconfigured-notice')
+    expect(notice).toHaveTextContent(
+      /Google Drive sign-in is not set up in this copy of Personal Vault/i
+    )
+    expect(screen.queryByTestId('backup-gdrive-connect-btn')).not.toBeInTheDocument()
+  })
+
+  it('shows plain-language permission guidance when Drive sign-in lacks drive.file scope', async () => {
+    ;(window as unknown as { api: unknown }).api = buildApiMock({
+      getAppInfo: vi.fn(async () => ({
+        name: 'Personal Vault',
+        version: '0.1.3',
+        platform: 'win32',
+        isPackaged: true,
+        testMode: { enabled: false }
+      })),
+      getGoogleDriveAuthStatus: vi.fn(async () => ({
+        status: 'disconnected',
+        accountEmail: null,
+        accountDisplayName: null,
+        lastError: null,
+        isConfigured: true,
+        isFeatureEnabled: true,
+        isSimulated: false
+      })),
+      connectGoogleDrive: vi.fn(async () => {
+        throw new Error(
+          'Google Drive permission was not granted during sign-in. Click Connect Google Drive again and check the box allowing Personal Vault to manage its own backup files in Google Drive.'
+        )
+      })
+    })
+    render(<BackupRestorePanel />)
+
+    fireEvent.click(await screen.findByTestId('backup-choice-google-drive'))
+    fireEvent.click(await screen.findByTestId('backup-gdrive-connect-btn'))
+
+    const errorEl = await screen.findByTestId('backup-error-primary')
+    expect(errorEl).toHaveTextContent(/Google Drive permission was not granted during sign-in/i)
+    expect(errorEl).toHaveTextContent(/check the box/i)
+  })
+
+  it('hides technical Google Drive folder IDs from the normal view and keeps them in collapsed Advanced details', async () => {
+    const folderId = '13XEn57Hqm7TCLdh3xZQpg2SEM5c7cX4D'
+    ;(window as unknown as { api: unknown }).api = buildApiMock({
+      getAppInfo: vi.fn(async () => ({
+        name: 'Personal Vault',
+        version: '0.1.3',
+        platform: 'win32',
+        isPackaged: true,
+        testMode: { enabled: false }
+      })),
+      listBackupDestinations: vi.fn(async () => [
+        {
+          id: 'dest-gd-1',
+          name: 'Family Google Drive Backup',
+          kind: 'google_drive',
+          targetPath: folderId,
+          maxBytesPerSecond: null,
+          dailyBudgetBytes: null,
+          encryptionMode: 'aes-256-gcm-v1',
+          repositoryId: 'repo-gd-1',
+          isEnabled: true,
+          lastVerifiedSnapshotId: null,
+          lastVerifiedAtMs: null,
+          createdAtMs: 1_700_000_000_000,
+          updatedAtMs: 1_700_000_000_000
+        }
+      ]),
+      getGoogleDriveAuthStatus: vi.fn(async () => ({
+        status: 'connected',
+        accountEmail: 'user@example.com',
+        accountDisplayName: 'Test User',
+        lastError: null,
+        isConfigured: true,
+        isFeatureEnabled: true,
+        isSimulated: false
+      })),
+      listGoogleDriveFolders: vi.fn(async () => [{ id: folderId, name: 'Personal Vault Backup' }])
+    })
+    render(<BackupRestorePanel />)
+
+    const details = (await screen.findByTestId(
+      'backup-destination-technical-details'
+    )) as HTMLDetailsElement
+    expect(details.open).toBe(false)
+    expect(details.textContent).toContain(folderId)
+
+    // Verify the folder ID is only inside the collapsed <details> element, not in normal visible summary
+    const metricCard = details.parentElement!
+    const visibleTextWithoutDetails = Array.from(metricCard.children)
+      .filter((el) => el !== details)
+      .map((el) => el.textContent ?? '')
+      .join(' ')
+    expect(visibleTextWithoutDetails).toContain('Google Drive')
+    expect(visibleTextWithoutDetails).not.toContain(folderId)
+  })
 })

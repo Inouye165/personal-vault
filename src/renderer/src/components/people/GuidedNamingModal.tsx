@@ -34,6 +34,7 @@ export function GuidedNamingModal({
   } | null>(null)
   const inputRef = useRef<HTMLInputElement | null>(null)
   const cardRef = useRef<HTMLDivElement | null>(null)
+  const submitInFlightRef = useRef(false)
 
   const current = queue[index] ?? null
   useFocusTrap({
@@ -104,13 +105,14 @@ export function GuidedNamingModal({
 
   const handleSaveAndNext = async (e: React.FormEvent): Promise<void> => {
     e.preventDefault()
-    if (saving) return
+    if (saving || submitInFlightRef.current) return
     const trimmed = draftName.trim().replace(/\s+/g, ' ')
     if (!trimmed) {
       setValidationMsg('Enter a name or click Skip to move to the next one.')
       inputRef.current?.focus()
       return
     }
+    submitInFlightRef.current = true
     setSaving(true)
     setValidationMsg(null)
     try {
@@ -119,6 +121,7 @@ export function GuidedNamingModal({
         advanceOrFinish()
       }
     } finally {
+      submitInFlightRef.current = false
       setSaving(false)
     }
   }

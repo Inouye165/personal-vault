@@ -81,6 +81,14 @@ export class VaultImportCoordinator {
     return dbActive !== null && (dbActive.status === 'running' || dbActive.status === 'paused')
   }
 
+  private hasRunningOrStartingJob(): boolean {
+    if (this.isStarting || this.activeJob !== null) {
+      return true
+    }
+    const dbActive = this.catalog.getActiveVaultImportJob()
+    return dbActive !== null && dbActive.status === 'running'
+  }
+
   public isWriting(): boolean {
     return this.isStarting || this.activeJob !== null || this.activeCompletionPromise !== null
   }
@@ -101,14 +109,14 @@ export class VaultImportCoordinator {
 
   public getActiveImportJob(): CatalogVaultImportJobRecord | null {
     if (this.activeJob) {
-      return this.activeJob
+      return this.catalog.getVaultImportJob(this.activeJob.id) ?? this.activeJob
     }
     return this.catalog.getActiveVaultImportJob()
   }
 
   public getLatestImportJob(): CatalogVaultImportJobRecord | null {
     if (this.activeJob) {
-      return this.activeJob
+      return this.catalog.getVaultImportJob(this.activeJob.id) ?? this.activeJob
     }
     return this.catalog.getLatestVaultImportJob()
   }
@@ -154,10 +162,14 @@ export class VaultImportCoordinator {
       // Validate vault exists and identity is intact
       loadVaultIdentity(activeVault.vaultPath)
 
-      // Validate source separation against all catalog source roots
-      const sources = this.catalog.listSources({ limit: 1000 })
-      const sourceRoots = sources.items.map((s) => s.rootPath)
-      validateVaultSeparation(activeVault.vaultPath, sourceRoots)
+      // Validate source separation against all catalog source roots & local backup destinations
+      const sourceRoots = this.catalog.getAllSourceRoots()
+      const backupTargets = this.catalog
+        .getBackupRepository()
+        .listDestinations({ enabledOnly: false })
+        .filter((d) => (d.kind === 'local_fs' || d.kind === 'drive_for_desktop') && d.targetPath)
+        .map((d) => d.targetPath!)
+      validateVaultSeparation(activeVault.vaultPath, sourceRoots, backupTargets)
 
       const selectedItems =
         'selection' in options
@@ -389,6 +401,7 @@ export class VaultImportCoordinator {
           verifiedFiles,
           failedFiles
         })
+        this.activeJob = this.catalog.getVaultImportJob(job.id) ?? this.activeJob
       }
 
       const currentDbJob = this.catalog.getVaultImportJob(job.id)!
@@ -510,7 +523,7 @@ export class VaultImportCoordinator {
     if (this.updateInstallPending) {
       throw new Error('Cannot resume vault import while an application update is installing')
     }
-    if (this.hasActiveJob()) {
+    if (this.hasRunningOrStartingJob()) {
       throw new Error('An import job is already actively running or starting')
     }
 
@@ -536,9 +549,13 @@ export class VaultImportCoordinator {
 
       // Vault integrity and path containment checks on resume as well as initial start
       loadVaultIdentity(activeVault.vaultPath)
-      const sources = this.catalog.listSources({ limit: 1000 })
-      const sourceRoots = sources.items.map((s) => s.rootPath)
-      validateVaultSeparation(activeVault.vaultPath, sourceRoots)
+      const sourceRoots = this.catalog.getAllSourceRoots()
+      const backupTargets = this.catalog
+        .getBackupRepository()
+        .listDestinations({ enabledOnly: false })
+        .filter((d) => (d.kind === 'local_fs' || d.kind === 'drive_for_desktop') && d.targetPath)
+        .map((d) => d.targetPath!)
+      validateVaultSeparation(activeVault.vaultPath, sourceRoots, backupTargets)
 
       // Strictly load the original job's authorized items from vault_import_items
       const itemDetails = this.catalog.getVaultImportItems(job.id)
@@ -546,17 +563,49 @@ export class VaultImportCoordinator {
         throw new Error(`No items found for import job "${job.id}"`)
       }
 
-      this.activeJob = job
+      // Recompute baseline strictly from already-completed items because non-completed
+      // (including previously failed) items are retried below — prevents double-counting failedFiles.
+      const completedItems = itemDetails.filter((i) => i.status === 'completed')
+      const completedBytes = completedItems.reduce((acc, i) => acc + i.byteSize, 0)
+      const baseline = {
+        copiedFiles: completedItems.length,
+        copiedBytes: completedBytes,
+        verifiedFiles: completedItems.length,
+        failedFiles: 0
+      }
+
       this.abortController = new AbortController()
       this.isPaused = false
       this.catalog.updateVaultImportStatus(job.id, 'running')
-
-      const pipelinePromise = this.runImportPipeline(job, activeVault.vaultPath, itemDetails, {
-        copiedFiles: job.copiedFiles,
-        copiedBytes: job.copiedBytes,
-        verifiedFiles: job.verifiedFiles,
-        failedFiles: job.failedFiles
+      this.catalog.updateVaultImportProgress({
+        jobId: job.id,
+        copiedFiles: baseline.copiedFiles,
+        copiedBytes: baseline.copiedBytes,
+        verifiedFiles: baseline.verifiedFiles,
+        failedFiles: baseline.failedFiles
       })
+      const runningJob = this.catalog.getVaultImportJob(job.id)!
+      this.activeJob = runningJob
+
+      this.emitProgress({
+        jobId: runningJob.id,
+        vaultId: runningJob.vaultId,
+        status: 'running',
+        phase: 'copying',
+        totalFiles: runningJob.totalFiles,
+        totalBytes: runningJob.totalBytes,
+        copiedFiles: baseline.copiedFiles,
+        copiedBytes: baseline.copiedBytes,
+        verifiedFiles: baseline.verifiedFiles,
+        failedFiles: baseline.failedFiles
+      })
+
+      const pipelinePromise = this.runImportPipeline(
+        runningJob,
+        activeVault.vaultPath,
+        itemDetails,
+        baseline
+      )
       this.completionPromise = pipelinePromise
       this.activeCompletionPromise = pipelinePromise
       const clearActiveCompletion = () => {
@@ -566,7 +615,7 @@ export class VaultImportCoordinator {
       }
       void pipelinePromise.then(clearActiveCompletion, clearActiveCompletion)
 
-      return this.catalog.getVaultImportJob(job.id)!
+      return runningJob
     } finally {
       this.isStarting = false
     }

@@ -39,6 +39,9 @@ jobs:
         shell: powershell
         run: npm run fetch:vcredist
 
+      - name: Fetch and verify FFmpeg & FFprobe 9.1
+        run: npm run fetch:ffmpeg
+
       - name: Build application bundles
         run: npm run build
 
@@ -47,6 +50,9 @@ jobs:
 
       - name: Run ESLint
         run: npm run lint -- --max-warnings=0
+
+      - name: Check formatting
+        run: npm run format:check
 
       - name: Run full unit & integration test suite
         run: npm test
@@ -59,6 +65,9 @@ jobs:
 
       - name: Smoke test unpacked Electron app
         run: npm run smoke:unpacked
+
+      - name: Verify bundled FFmpeg/FFprobe 9.1 & document visual bridge (unpacked)
+        run: npm run verify:video-doc-visual:unpacked
 
       - name: Verify consumer UX & onboarding (unpacked)
         run: npm run verify:consumer-ux:unpacked
@@ -78,6 +87,12 @@ jobs:
       - name: Verify document gallery & processing (unpacked)
         run: npm run verify:documents:unpacked
 
+      - name: Verify Photos gallery, viewer & virtual scroll (unpacked)
+        run: npm run verify:photos:unpacked
+
+      - name: Verify Photo Review, ratings, Albums & 3,000-photo scale (unpacked)
+        run: npm run verify:photo-review:unpacked
+
       - name: Verify Stage 6 intelligent natural-language search (unpacked)
         run: npm run verify:stage6-search:unpacked
 
@@ -92,6 +107,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node spikes/ocr-eval/fetch-ocr-model.mjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Verify real-model ONNX media inference worker
+        run: npx vitest run tests/main/onnx-media-worker.test.ts
 
       - name: Verify unified photo & document search (unpacked)
         env:

@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it, beforeEach, afterEach } from 'vitest'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
+import { resolveVerifiedClipModelDir } from '../helpers/verified-model-paths'
 import { existsSync, mkdtempSync, rmSync, mkdirSync, writeFileSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import sharp from 'sharp'
@@ -18,10 +19,7 @@ import {
 } from '../../src/main/services/semantic/manifest'
 import { normalizeEmbeddingVector } from '../../src/main/services/semantic/vector'
 
-const REAL_MODEL_DIR = resolve(
-  __dirname,
-  '../../spikes/semantic-eval/.model-cache/Xenova--clip-vit-base-patch32'
-)
+const REAL_MODEL_DIR = resolveVerifiedClipModelDir()
 const itIfRealClipModel = existsSync(REAL_MODEL_DIR) ? it : it.skip
 
 describe('Find similar & Search with a photo (SemanticSearchCoordinator.searchByPhoto)', () => {

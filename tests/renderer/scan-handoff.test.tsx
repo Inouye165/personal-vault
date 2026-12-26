@@ -490,6 +490,9 @@ describe('Post-scan handoff redesign', () => {
 
   beforeEach(() => {
     window.localStorage.clear()
+    // These tests exercise the Home scan-handoff surface explicitly.
+    window.localStorage.setItem('pv.preferences.startupPage', 'home')
+    window.localStorage.setItem('pv.preferences.startupPageExplicit', 'true')
     window.localStorage.setItem(
       'pv.consumer.features.v1',
       JSON.stringify({

@@ -34,7 +34,7 @@ import {
 import { createServer as createHttpServer } from 'node:http'
 import { createServer as createNetServer } from 'node:net'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createCanvas } from '@napi-rs/canvas'
 import electronPath from 'electron'
@@ -53,6 +53,14 @@ const explicitExecutable = executableArg
 
 const candidateModelDirs = [
   resolve(rootDir, 'spikes', 'doc-semantic-eval', '.model-cache', 'bge-small-en-v1.5'),
+  resolve(
+    rootDir,
+    'temp',
+    'fresh-verified-models',
+    'models',
+    'doc-semantic',
+    'Xenova--bge-small-en-v1.5@ea104dac'
+  ),
   resolve(
     'D:\\workspace\\personal-vault\\spikes\\doc-semantic-eval\\.model-cache\\bge-small-en-v1.5'
   )
@@ -267,13 +275,18 @@ async function connectCdp(port, timeoutMs = 25000) {
 
 function launchElectron(userDataDir, port, modelBaseUrl) {
   const neutralCwd = tmpdir()
+  const testRoot = dirname(userDataDir)
   const commonArgs = [
+    '--test-mode',
+    `--test-root=${testRoot}`,
     `--remote-debugging-port=${port}`,
     `--user-data-dir=${userDataDir}`,
     '--no-sandbox'
   ]
   const env = {
     ...process.env,
+    PV_TEST_MODE: '1',
+    PV_TEST_ROOT: testRoot,
     ...(modelBaseUrl ? { PV_TEST_DOC_MODEL_BASE_URL: modelBaseUrl } : {})
   }
 

@@ -122,11 +122,11 @@ describe('Stage 6D: PhotosSearchBar UI Component', () => {
     )
 
     // Match count badge
-    expect(screen.getByText(/3 semantic matches/i)).toBeInTheDocument()
+    expect(screen.getByText(/3 photo matches/i)).toBeInTheDocument()
     // Partial coverage note
-    expect(screen.getByText(/15 unindexed/i)).toBeInTheDocument()
+    expect(screen.getByText(/15 more not ready yet/i)).toBeInTheDocument()
     // Truncation notice
-    expect(screen.getByText(/query truncated to 77 tokens/i)).toBeInTheDocument()
+    expect(screen.getByText(/search shortened to fit the first part/i)).toBeInTheDocument()
   })
 
   it('distinguishes a damaged download from a setup failure and offers Try again while keeping offline metadata search active', () => {
@@ -190,7 +190,7 @@ describe('Stage 6D: PhotosSearchBar UI Component', () => {
     )
 
     const warning = screen.getByTestId('search-corrupt-warning')
-    expect(warning).toHaveTextContent(/2 damaged \(reindex recommended\)/i)
+    expect(warning).toHaveTextContent(/2 unreadable \(re-check recommended\)/i)
   })
 
   it('formats search timing compactly without raw token diagnostics in primary UI', () => {

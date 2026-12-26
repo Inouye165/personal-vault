@@ -7,6 +7,7 @@ export type UserPrimaryTab =
 export type StartupPagePreference = UserPrimaryTab | 'last_visited'
 
 export const STARTUP_PAGE_STORAGE_KEY = 'pv.preferences.startupPage'
+export const STARTUP_PAGE_EXPLICIT_KEY = 'pv.preferences.startupPageExplicit'
 export const LAST_VISITED_TAB_STORAGE_KEY = 'pv.preferences.lastVisitedTab'
 export const HOME_SHOW_MEMORIES_KEY = 'pv.preferences.home.showMemories'
 export const HOME_SHOW_RECENT_DOCS_KEY = 'pv.preferences.home.showRecentDocuments'
@@ -26,9 +27,9 @@ export const STARTUP_PAGE_OPTIONS: readonly {
   readonly value: StartupPagePreference
   readonly label: string
 }[] = [
+  { value: 'people', label: 'People & Pets' },
   { value: 'home', label: 'Home' },
   { value: 'photos', label: 'Photos' },
-  { value: 'people', label: 'People & Pets' },
   { value: 'documents', label: 'Documents' },
   { value: 'favorites', label: 'Favorites' },
   { value: 'collections', label: 'Albums' },
@@ -59,15 +60,20 @@ function writeStorageItem(key: string, value: string): void {
 
 export function readStoredStartupPage(): StartupPagePreference {
   const raw = readStorageItem(STARTUP_PAGE_STORAGE_KEY)
+  const isExplicit = readStorageItem(STARTUP_PAGE_EXPLICIT_KEY) === 'true'
   if (raw === 'last_visited' || isValidPrimaryTab(raw)) {
+    // Migrate legacy implicit 'home' default to People & Pets unless explicitly selected.
+    if (raw === 'home' && !isExplicit) {
+      return 'people'
+    }
     return raw
   }
-  return 'home'
+  return 'people'
 }
 
 export function readStoredLastVisitedTab(): UserPrimaryTab {
   const raw = readStorageItem(LAST_VISITED_TAB_STORAGE_KEY)
-  return isValidPrimaryTab(raw) ? raw : 'home'
+  return isValidPrimaryTab(raw) ? raw : 'people'
 }
 
 export function writeStoredLastVisitedTab(tab: NavigationTab): void {
@@ -80,7 +86,7 @@ export function resolveInitialNavigationTab(): NavigationTab {
   if (pref === 'last_visited') {
     return readStoredLastVisitedTab()
   }
-  return isValidPrimaryTab(pref) ? pref : 'home'
+  return isValidPrimaryTab(pref) ? pref : 'people'
 }
 
 function readStoredBool(key: string, defaultValue: boolean): boolean {
@@ -137,6 +143,7 @@ export function useAppPreferences(): AppPreferencesState {
   const setStartupPage = useCallback((next: StartupPagePreference) => {
     setStartupPageState(next)
     writeStorageItem(STARTUP_PAGE_STORAGE_KEY, next)
+    writeStorageItem(STARTUP_PAGE_EXPLICIT_KEY, 'true')
   }, [])
 
   const setShowMemoriesOnHome = useCallback((next: boolean) => {

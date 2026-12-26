@@ -191,38 +191,47 @@ export async function embedQueryText(params: {
 
     const inputIds = new BigInt64Array(tokenized.ids)
     const inputTensor = new ort.Tensor('int64', inputIds, [1, inputIds.length])
+    let outputs: Record<string, { data: unknown; dispose?: () => void }> | undefined
+    try {
+      outputs = await session.run({ input_ids: inputTensor })
+      const outputTensor = outputs.text_embeds ?? Object.values(outputs)[0]
 
-    const outputs = await session.run({ input_ids: inputTensor })
-    const outputTensor = outputs.text_embeds ?? Object.values(outputs)[0]
-
-    if (!outputTensor || !(outputTensor.data instanceof Float32Array)) {
-      return {
-        status: 'error',
-        code: 'INFERENCE_FAILED',
-        message: 'ONNX text session did not return Float32Array text_embeds'
+      if (!outputTensor || !(outputTensor.data instanceof Float32Array)) {
+        return {
+          status: 'error',
+          code: 'INFERENCE_FAILED',
+          message: 'ONNX text session did not return Float32Array text_embeds'
+        }
       }
-    }
 
-    const rawData = outputTensor.data
-    if (rawData.length !== SEMANTIC_EMBEDDING_DIMENSIONS) {
-      return {
-        status: 'error',
-        code: 'INFERENCE_FAILED',
-        message: `Unexpected text embedding dimensions: ${rawData.length}`
+      const rawData = outputTensor.data
+      if (rawData.length !== SEMANTIC_EMBEDDING_DIMENSIONS) {
+        return {
+          status: 'error',
+          code: 'INFERENCE_FAILED',
+          message: `Unexpected text embedding dimensions: ${rawData.length}`
+        }
       }
-    }
 
-    const vector = normalizeEmbeddingVector(rawData, SEMANTIC_EMBEDDING_DIMENSIONS)
-    const inferMs = performance.now() - t0
+      const vector = normalizeEmbeddingVector(rawData, SEMANTIC_EMBEDDING_DIMENSIONS)
+      const inferMs = performance.now() - t0
 
-    return {
-      status: 'ready',
-      vector,
-      dimensions: SEMANTIC_EMBEDDING_DIMENSIONS,
-      modelId: SEMANTIC_MODEL_ID,
-      truncated: tokenized.truncated,
-      tokenCount: tokenized.tokenCount,
-      inferMs
+      return {
+        status: 'ready',
+        vector,
+        dimensions: SEMANTIC_EMBEDDING_DIMENSIONS,
+        modelId: SEMANTIC_MODEL_ID,
+        truncated: tokenized.truncated,
+        tokenCount: tokenized.tokenCount,
+        inferMs
+      }
+    } finally {
+      inputTensor.dispose?.()
+      if (outputs) {
+        for (const t of Object.values(outputs)) {
+          t?.dispose?.()
+        }
+      }
     }
   } catch (err: unknown) {
     return {

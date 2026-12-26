@@ -31,6 +31,7 @@ export function DuplicateNameDialog({
   const cardRef = useRef<HTMLDivElement | null>(null)
   const combineBtnRef = useRef<HTMLButtonElement | null>(null)
   const noun = getSubjectNoun(existingIdentity.kind, existingIdentity.species)
+  const isCrossKind = existingIdentity.kind !== sourceIdentity.kind
 
   useFocusTrap({
     isOpen: true,
@@ -70,8 +71,9 @@ export function DuplicateNameDialog({
           You already have a profile named &ldquo;{proposedName}&rdquo;.
         </h3>
         <p className="sub-text">
-          Is this the same {noun}? Combining merges their photos into one profile (you can undo this
-          right away if needed).
+          {isCrossKind
+            ? `One is listed as ${formatSpeciesLabel(existingIdentity.kind, existingIdentity.species)} and the other as ${formatSpeciesLabel(sourceIdentity.kind, sourceIdentity.species)}. Are these the same person or pet? Combining merges their photos into ${existingIdentity.displayName ?? proposedName} (${formatSpeciesLabel(existingIdentity.kind, existingIdentity.species)}) and you can undo this right away.`
+            : `Is this the same ${noun}? Combining merges their photos into one profile (you can undo this right away if needed).`}
         </p>
 
         <div className="people-dup-comparison">

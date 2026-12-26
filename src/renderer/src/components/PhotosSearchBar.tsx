@@ -719,36 +719,40 @@ export function PhotosSearchBar({
           <div className="search-meta-row">
             <span className="search-match-badge" data-testid="search-match-badge">
               {searchMode === 'metadata_only'
-                ? `${searchResult.totalMatched} metadata match${searchResult.totalMatched === 1 ? '' : 'es'}`
-                : `${searchResult.totalMatched} semantic match${searchResult.totalMatched === 1 ? '' : 'es'}`}
+                ? `${searchResult.totalMatched} detail match${searchResult.totalMatched === 1 ? '' : 'es'}`
+                : `${searchResult.totalMatched} photo match${searchResult.totalMatched === 1 ? '' : 'es'}`}
             </span>
             <span className="search-latency-badge">
               · {formatCompactSearchTime(searchResult.queryLatencyMs)}
             </span>
             {searchMode !== 'metadata_only' && searchResult.unindexedCount > 0 && (
               <span className="search-coverage-warning" data-testid="search-partial-results-notice">
-                • Partial results — {searchResult.unindexedCount.toLocaleString()} unindexed (
-                {searchResult.eligibleCount.toLocaleString()} searched)
+                • Searched {searchResult.eligibleCount.toLocaleString()} photos —{' '}
+                {searchResult.unindexedCount.toLocaleString()} more not ready yet
               </span>
             )}
             {searchMode !== 'metadata_only' && searchResult.staleCount > 0 && (
-              <span className="search-coverage-warning">• {searchResult.staleCount} stale</span>
+              <span className="search-coverage-warning">
+                • {searchResult.staleCount} out of date
+              </span>
             )}
             {searchMode !== 'metadata_only' && (searchResult.corruptCount ?? 0) > 0 && (
               <span className="search-coverage-warning" data-testid="search-corrupt-warning">
-                • {searchResult.corruptCount} damaged (reindex recommended)
+                • {searchResult.corruptCount} unreadable (re-check recommended)
               </span>
             )}
             {searchResult.truncated && (
-              <span className="search-truncation-notice">• Query truncated to 77 tokens</span>
+              <span className="search-truncation-notice">
+                • Search shortened to fit the first part
+              </span>
             )}
           </div>
           <div className="search-disclaimer" role="note">
             <Info size={12} className="disclaimer-icon" aria-hidden="true" />
             <span>
               {searchMode === 'metadata_only'
-                ? 'Matched offline from recorded embedded EXIF/GPS facts and saved user metadata.'
-                : 'Matches are semantic suggestions based on AI multimodal embedding, not verified factual labels.'}
+                ? 'Matched offline from recorded camera details, dates, locations, and your saved notes.'
+                : 'Matches are visual suggestions based on what appears in each photo, not verified labels.'}
             </span>
           </div>
         </div>

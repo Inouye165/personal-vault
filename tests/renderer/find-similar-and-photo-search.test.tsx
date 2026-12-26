@@ -203,6 +203,11 @@ describe('Find similar & Search with a photo UX flows', () => {
       render(<App />)
     })
 
+    // Navigate to Home (People & Pets is the default landing page)
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Home' }))
+    })
+
     // Pick a photo from this computer (via Home search bar)
     await act(async () => {
       fireEvent.click(screen.getByTestId('home-search-with-photo-btn'))
@@ -271,6 +276,9 @@ describe('Find similar & Search with a photo UX flows', () => {
       render(<App />)
     })
     await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Home' }))
+    })
+    await act(async () => {
       fireEvent.click(screen.getByTestId('home-search-with-photo-btn'))
     })
     await act(async () => {
@@ -312,6 +320,9 @@ describe('Find similar & Search with a photo UX flows', () => {
 
     await act(async () => {
       render(<App />)
+    })
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Home' }))
     })
     await act(async () => {
       fireEvent.click(screen.getByTestId('home-search-with-photo-btn'))

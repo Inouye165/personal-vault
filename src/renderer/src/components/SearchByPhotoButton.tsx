@@ -1,5 +1,6 @@
 import { FolderOpen, Image, Images } from 'lucide-react'
-import { useEffect, useRef, useState, type ReactElement } from 'react'
+import { useCallback, useRef, useState, type ReactElement } from 'react'
+import { PortalMenuPopover } from './PortalMenuPopover'
 
 export interface SearchByPhotoButtonProps {
   readonly disabled?: boolean
@@ -22,27 +23,12 @@ export function SearchByPhotoButton({
   const wrapperRef = useRef<HTMLDivElement>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
 
-  useEffect(() => {
-    if (!open) return
-    const handlePointerDown = (event: MouseEvent) => {
-      if (wrapperRef.current && !wrapperRef.current.contains(event.target as Node)) {
-        setOpen(false)
-      }
+  const handleClose = useCallback((restoreFocus = false) => {
+    setOpen(false)
+    if (restoreFocus) {
+      triggerRef.current?.focus()
     }
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault()
-        setOpen(false)
-        triggerRef.current?.focus()
-      }
-    }
-    document.addEventListener('mousedown', handlePointerDown)
-    document.addEventListener('keydown', handleKeyDown)
-    return () => {
-      document.removeEventListener('mousedown', handlePointerDown)
-      document.removeEventListener('keydown', handleKeyDown)
-    }
-  }, [open])
+  }, [])
 
   return (
     <div ref={wrapperRef} className="search-by-photo-wrapper">
@@ -61,41 +47,42 @@ export function SearchByPhotoButton({
         <Image size={16} aria-hidden="true" />
       </button>
 
-      {open && (
-        <div
-          className="search-by-photo-popover"
-          role="menu"
-          aria-label="Search with a photo options"
-          data-testid="search-with-photo-menu"
+      <PortalMenuPopover
+        open={open}
+        triggerRef={triggerRef}
+        wrapperRef={wrapperRef}
+        onClose={handleClose}
+        className="search-by-photo-popover"
+        ariaLabel="Search with a photo options"
+        dataTestId="search-with-photo-menu"
+      >
+        <button
+          type="button"
+          role="menuitem"
+          className="search-by-photo-menu-item"
+          data-testid="search-with-photo-computer-btn"
+          onClick={() => {
+            setOpen(false)
+            onPickFromComputer()
+          }}
         >
-          <button
-            type="button"
-            role="menuitem"
-            className="search-by-photo-menu-item"
-            data-testid="search-with-photo-computer-btn"
-            onClick={() => {
-              setOpen(false)
-              onPickFromComputer()
-            }}
-          >
-            <FolderOpen size={15} aria-hidden="true" />
-            <span>Choose a photo from this computer</span>
-          </button>
-          <button
-            type="button"
-            role="menuitem"
-            className="search-by-photo-menu-item"
-            data-testid="search-with-photo-library-btn"
-            onClick={() => {
-              setOpen(false)
-              onPickFromLibrary()
-            }}
-          >
-            <Images size={15} aria-hidden="true" />
-            <span>Pick a photo from your library</span>
-          </button>
-        </div>
-      )}
+          <FolderOpen size={15} aria-hidden="true" />
+          <span>Choose a photo from this computer</span>
+        </button>
+        <button
+          type="button"
+          role="menuitem"
+          className="search-by-photo-menu-item"
+          data-testid="search-with-photo-library-btn"
+          onClick={() => {
+            setOpen(false)
+            onPickFromLibrary()
+          }}
+        >
+          <Images size={15} aria-hidden="true" />
+          <span>Pick a photo from your library</span>
+        </button>
+      </PortalMenuPopover>
     </div>
   )
 }

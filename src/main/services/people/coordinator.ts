@@ -101,6 +101,10 @@ export class PeopleRecognitionCoordinator {
     if (interrupted > 0) {
       this.log?.(`Marked ${interrupted} interrupted People & Pets recognition job(s)`)
     }
+    const cleanedRefs = repo.cleanupIncompatibleReferences()
+    if (cleanedRefs > 0) {
+      this.log?.(`Removed ${cleanedRefs} incompatible reference vector link(s) on startup`)
+    }
     this.emitProgress()
   }
 
@@ -190,6 +194,34 @@ export class PeopleRecognitionCoordinator {
       errorMessage: latest.errorMessage,
       updatedAtMs: latest.updatedAtMs
     }
+  }
+
+  public reembedObservationsInBackground(observationIds: readonly string[]): void {
+    if (observationIds.length === 0 || this.isShutdown || this.catalog.isClosed()) return
+    const cappedIds = observationIds.slice(0, 60)
+    const task = (async () => {
+      for (const obsId of cappedIds) {
+        if (this.isShutdown || this.catalog.isClosed()) break
+        try {
+          await this.embedManualObservationIfReady(obsId)
+        } catch (err) {
+          this.log?.(
+            `Re-embedding skipped for ${obsId}: ${err instanceof Error ? err.message : String(err)}`
+          )
+        }
+      }
+      if (!this.isShutdown && !this.catalog.isClosed()) {
+        try {
+          this.recomputeSuggestions()
+        } catch {
+          // ignore
+        }
+      }
+    })()
+    this.inFlightManualOps.add(task)
+    void task.finally(() => {
+      this.inFlightManualOps.delete(task)
+    })
   }
 
   public async waitForIdle(): Promise<void> {

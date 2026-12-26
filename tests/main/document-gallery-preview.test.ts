@@ -132,7 +132,11 @@ describe('document gallery covers', () => {
       const id = addDocumentFixture(db, dir, path, file, extension, bytes)
       const openPath = vi.fn().mockResolvedValue('')
       const openPdf = vi.fn().mockResolvedValue(null)
-      expect(await openCatalogedDocument(db, id, openPath, openPdf)).toEqual({ error: null })
+      expect(
+        await openCatalogedDocument(db, id, openPath, openPdf, {
+          hasAssociatedApp: async () => true
+        })
+      ).toEqual({ error: null })
       const usesDraw = extension === '.pdf' && process.platform === 'win32'
       const launch = usesDraw ? openPdf : openPath
       expect(usesDraw ? openPath : openPdf).not.toHaveBeenCalled()

@@ -390,7 +390,7 @@ export async function inspectFileEntry(params: {
       if (inspected.mediaKind === 'video') {
         mediaKind = 'video'
         videoMetadata = inspected.video
-      } else {
+      } else if (fileDecision.initialMediaKind !== 'video') {
         mediaKind = 'photo'
       }
     } catch {

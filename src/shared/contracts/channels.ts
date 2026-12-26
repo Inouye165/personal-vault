@@ -207,6 +207,9 @@ export const IPC_CHANNELS = {
   PEOPLE_ASSIGN_OBSERVATION: 'people:assign-observation',
   PEOPLE_BULK_CONFIRM: 'people:bulk-confirm',
   PEOPLE_MERGE_IDENTITIES: 'people:merge-identities',
+  PEOPLE_PREVIEW_MERGE: 'people:preview-merge',
+  PEOPLE_RECLASSIFY_IDENTITY: 'people:reclassify-identity',
+  PEOPLE_GET_ATTENTION_ITEMS: 'people:get-attention-items',
   PEOPLE_SPLIT_OBSERVATIONS: 'people:split-observations',
   PEOPLE_DELETE_IDENTITY: 'people:delete-identity',
   PEOPLE_UNDO_ACTION: 'people:undo-action',
@@ -243,7 +246,19 @@ export const IPC_CHANNELS = {
   TEST_MODE_OPEN_SOURCES_FOLDER: 'test-mode:open-sources-folder',
   PEOPLE_GET_LIFE_STORY: 'people:get-life-story',
   PEOPLE_UPDATE_LIFE_STORY_PREFS: 'people:update-life-story-prefs',
-  PEOPLE_SET_MILESTONE_OVERRIDE: 'people:set-milestone-override'
+  PEOPLE_SET_MILESTONE_OVERRIDE: 'people:set-milestone-override',
+  VIDEO_GET_TOOL_STATUS: 'video:get-tool-status',
+  VIDEO_CHECK_INTEGRITY: 'video:check-integrity',
+  VIDEO_RECOVER: 'video:recover',
+  VIDEO_GET_RECOVERY_HISTORY: 'video:get-recovery-history',
+  VIDEO_CANCEL_OPERATION: 'video:cancel-operation',
+  VIDEO_GET_VISUAL_COVERAGE: 'video:get-visual-coverage',
+  VIDEO_INDEX_PENDING: 'video:index-pending',
+  VIDEO_SEARCH: 'video:search',
+  VIDEO_PREPARE_DERIVED_PLAYBACK: 'video:prepare-derived-playback',
+  DOC_VISUAL_GET_COVERAGE: 'doc-visual:get-coverage',
+  DOC_VISUAL_INDEX_PENDING: 'doc-visual:index-pending',
+  DOC_VISUAL_SEARCH: 'doc-visual:search'
 } as const
 
 export type IpcChannel = (typeof IPC_CHANNELS)[keyof typeof IPC_CHANNELS]

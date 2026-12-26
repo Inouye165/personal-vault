@@ -13,7 +13,7 @@ import {
   statSync
 } from 'node:fs'
 import { open } from 'node:fs/promises'
-import { basename, extname, join } from 'node:path'
+import { basename, extname, join, resolve, sep } from 'node:path'
 import { Readable } from 'node:stream'
 import type { CatalogDatabase } from '../catalog/database'
 import { resolveReadableFileLocation } from '../backup/recovered-file-resolver'
@@ -178,6 +178,85 @@ export class VideoPlaybackCoordinator {
 
   public revokeToken(token: string): boolean {
     return this.sessions.delete(token)
+  }
+
+  public async prepareDerivedPlayback(options: {
+    readonly locationId: number
+    readonly derivedPath: string
+    readonly derivedMediaDir: string
+    readonly expectedSha256: string
+    readonly expectedByteSize: number
+  }): Promise<VideoPlaybackResult> {
+    if (this.isShutdown || this.catalog.isClosed()) {
+      return {
+        status: 'error',
+        locationId: options.locationId,
+        reason: 'Video playback service is shutting down',
+        canOpenInDefaultPlayer: false
+      }
+    }
+    const derivedRoot = resolve(options.derivedMediaDir)
+    const targetPath = resolve(options.derivedPath)
+    if (!targetPath.toLowerCase().startsWith((derivedRoot + sep).toLowerCase())) {
+      return {
+        status: 'error',
+        locationId: options.locationId,
+        reason: 'Recovered video path is outside approved storage.',
+        canOpenInDefaultPlayer: false
+      }
+    }
+    if (!existsSync(targetPath)) {
+      return {
+        status: 'error',
+        locationId: options.locationId,
+        reason: 'Recovered video copy could not be found on disk.',
+        canOpenInDefaultPlayer: false
+      }
+    }
+    const verify = await verifyReadOnlyFileSha256(
+      targetPath,
+      options.expectedByteSize,
+      options.expectedSha256
+    )
+    if (!verify.ok) {
+      return {
+        status: 'error',
+        locationId: options.locationId,
+        reason: 'Recovered video copy failed integrity verification.',
+        canOpenInDefaultPlayer: false
+      }
+    }
+    const st = statSync(targetPath)
+    this.pruneExpiredSessions()
+    const token = randomBytes(24).toString('hex')
+    const now = Date.now()
+    this.sessions.set(token, {
+      token,
+      locationId: options.locationId,
+      filePath: targetPath,
+      approvedRoots: [derivedRoot],
+      byteSize: st.size,
+      mimeType: 'video/mp4',
+      createdAtMs: now,
+      expiresAtMs: now + TOKEN_TTL_MS
+    })
+    return {
+      status: 'ready',
+      locationId: options.locationId,
+      token,
+      streamUrl: `pv-media://video/${token}`,
+      mimeType: 'video/mp4',
+      container: 'mp4',
+      videoCodec: 'h264',
+      audioCodec: 'aac',
+      hasVideoTrack: true,
+      durationMs: null,
+      widthPx: null,
+      heightPx: null,
+      sourceKind: 'vault_copy',
+      notice: 'Playing your verified recovered video copy.',
+      canOpenInDefaultPlayer: true
+    }
   }
 
   public async preparePlayback(locationId: number): Promise<VideoPlaybackResult> {

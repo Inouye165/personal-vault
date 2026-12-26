@@ -151,6 +151,21 @@ export function VaultImportPanel({
     if (typeof window.api?.onImportProgress !== 'function') return
     const unsubscribe = window.api.onImportProgress((evt) => {
       setProgress(evt)
+      setActiveJob((prev) =>
+        prev && prev.id === evt.jobId
+          ? {
+              ...prev,
+              status: evt.status,
+              totalFiles: evt.totalFiles,
+              totalBytes: evt.totalBytes,
+              copiedFiles: evt.copiedFiles,
+              copiedBytes: evt.copiedBytes,
+              verifiedFiles: evt.verifiedFiles,
+              failedFiles: evt.failedFiles,
+              errorMessage: evt.errorMessage ?? prev.errorMessage
+            }
+          : prev
+      )
       if (
         evt.status === 'completed' ||
         evt.status === 'cancelled' ||
@@ -288,9 +303,25 @@ export function VaultImportPanel({
   }
 
   const handleResumeImport = async () => {
+    setActionError(null)
     try {
       const res = await window.api.resumeImport(activeJob?.id)
-      if (res.job) setActiveJob(res.job)
+      if (res.job) {
+        setActiveJob(res.job)
+        setProgress({
+          jobId: res.job.id,
+          vaultId: res.job.vaultId,
+          status: res.job.status,
+          phase: res.job.status === 'running' ? 'copying' : 'idle',
+          totalFiles: res.job.totalFiles,
+          totalBytes: res.job.totalBytes,
+          copiedFiles: res.job.copiedFiles,
+          copiedBytes: res.job.copiedBytes,
+          verifiedFiles: res.job.verifiedFiles,
+          failedFiles: res.job.failedFiles,
+          errorMessage: res.job.errorMessage ?? undefined
+        })
+      }
     } catch (err) {
       setActionError((err as Error).message)
     }
@@ -564,7 +595,7 @@ export function VaultImportPanel({
         <div className="vault-scope-card">
           <div className="scope-header">
             <div>
-              <h3>Select Originals for Verified Vault Copying</h3>
+              <h3>Choose items to copy to your vault</h3>
               <p>
                 Destination: <strong title={activeVault.vaultPath}>{activeVault.vaultPath}</strong>
               </p>
@@ -618,13 +649,13 @@ export function VaultImportPanel({
               </button>
             </div>
             <p id="vault-bulk-import-scope">
-              Import all copies scanned files with a verified hash across every page. Files already
-              covered by the vault and files awaiting a verified hash are skipped.
+              Import all copies scanned files across every page. Files already in your vault or
+              still being checked are skipped.
             </p>
           </div>
 
           <div className="candidates-table-wrap">
-            <table className="candidates-table" aria-label="Cataloged Files for Import">
+            <table className="candidates-table" aria-label="Library files available to copy">
               <thead>
                 <tr>
                   <th style={{ width: 40 }}>

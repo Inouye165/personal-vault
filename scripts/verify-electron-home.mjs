@@ -385,6 +385,33 @@ async function main() {
           cdp,
           `document.querySelector('[data-testid="onboarding-explore-first-btn"]')?.click()`
         )
+        await waitForSelector(
+          cdp,
+          '[data-testid="nav-people"][aria-current="page"]',
+          'People & Pets default landing after Explore first'
+        )
+        const initialNavState = await evaluate(
+          cdp,
+          `(() => {
+            const top = Array.from(document.querySelectorAll('#main-sidebar nav.nav-section button')).map((b) => (b.textContent || '').trim());
+            const bottom = Array.from(document.querySelectorAll('[data-testid="sidebar-bottom-nav"] button')).map((b) => (b.textContent || '').trim());
+            const active = document.querySelector('#main-sidebar button.active')?.textContent?.trim() || '';
+            return { top, bottom, active };
+          })()`
+        )
+        const expectedTop = ['Home', 'Photos', 'People & Pets', 'Documents', 'Favorites', 'Albums']
+        if (JSON.stringify(initialNavState.top) !== JSON.stringify(expectedTop)) {
+          throw new Error(`Unexpected top sidebar nav: ${JSON.stringify(initialNavState)}`)
+        }
+        if (JSON.stringify(initialNavState.bottom) !== JSON.stringify(['Settings'])) {
+          throw new Error(`Unexpected bottom sidebar nav: ${JSON.stringify(initialNavState)}`)
+        }
+        if (initialNavState.active !== 'People & Pets') {
+          throw new Error(
+            `Expected initial active tab 'People & Pets', got '${initialNavState.active}'`
+          )
+        }
+        await evaluate(cdp, `document.querySelector('[data-testid="nav-home"]')?.click()`)
         await waitForSelector(cdp, '[data-testid="home-empty-restore-btn"]', 'Empty Home state')
         const emptyText = await evaluate(cdp, 'document.body.innerText')
         if (
@@ -403,7 +430,6 @@ async function main() {
             return { top, bottom, active };
           })()`
         )
-        const expectedTop = ['Home', 'Photos', 'People & Pets', 'Documents', 'Favorites', 'Albums']
         if (JSON.stringify(navState.top) !== JSON.stringify(expectedTop)) {
           throw new Error(`Unexpected top sidebar nav: ${JSON.stringify(navState)}`)
         }
@@ -411,7 +437,9 @@ async function main() {
           throw new Error(`Unexpected bottom sidebar nav: ${JSON.stringify(navState)}`)
         }
         if (navState.active !== 'Home') {
-          throw new Error(`Expected initial active tab 'Home', got '${navState.active}'`)
+          throw new Error(
+            `Expected active tab 'Home' after clicking nav-home, got '${navState.active}'`
+          )
         }
 
         // 2. Scan sources & extract photo metadata (populates EXIF dates + video duration + thumbnails)
@@ -495,9 +523,17 @@ async function main() {
           })()`
         )
 
-        // Reload renderer so clean populated startup renders cleanly, then dismiss scan completion handoff into Home
+        // Reload renderer so clean populated startup renders cleanly, verify People & Pets default landing, then open Home and dismiss scan completion handoff
         await cdp.send('Page.reload', { ignoreCache: false })
         await waitForSelector(cdp, 'nav', 'Navigation mounted after reload')
+        await sleep(300)
+        // People & Pets is the default landing page; verify it and explicitly navigate to Home.
+        await waitForSelector(
+          cdp,
+          '[data-testid="people-cards-grid"], [data-testid="people-intro-card"], [data-testid="people-empty-state"], [data-testid="home-search-input"]',
+          'Default landing view after reload'
+        )
+        await evaluate(cdp, `document.querySelector('[data-testid="nav-home"]')?.click()`)
         await sleep(300)
         await evaluate(
           cdp,

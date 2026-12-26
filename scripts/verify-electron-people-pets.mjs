@@ -59,7 +59,7 @@ const MODEL_ROUTE_FILES = [
   },
   {
     urlSuffix:
-      '/onnx-community/dinov2-small-ONNX/resolve/08c606e3123472a388efa59181b727d428f69bbd/onnx/model.onnx',
+      '/onnx-community/dinov2-small-ONNX/resolve/08c606e3123472a388efa59181b677d428f69bbd/onnx/model.onnx',
     cacheRelPath: 'onnx-community--dinov2-small-ONNX@08c606e3/onnx/model.onnx'
   }
 ]

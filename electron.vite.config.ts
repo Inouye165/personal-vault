@@ -35,7 +35,18 @@ function devInlineScriptHashes(): Plugin {
 export default defineConfig({
   main: {
     define: {
-      __PV_BUILD_IS_TEST__: JSON.stringify(process.env.PV_BUILD_TEST_MODE === '1')
+      __PV_BUILD_IS_TEST__: JSON.stringify(process.env.PV_BUILD_TEST_MODE === '1'),
+      // Publisher-configured Google Desktop OAuth app identifiers (non-confidential
+      // installed-app identifiers paired with PKCE S256 + loopback + drive.file + safeStorage).
+      // Never embedded in TEST MODE builds and never committed to source control.
+      __PV_BUILD_GOOGLE_CLIENT_ID__: JSON.stringify(
+        process.env.PV_BUILD_TEST_MODE === '1' ? '' : (process.env.PV_GOOGLE_CLIENT_ID ?? '').trim()
+      ),
+      __PV_BUILD_GOOGLE_CLIENT_SECRET__: JSON.stringify(
+        process.env.PV_BUILD_TEST_MODE === '1'
+          ? ''
+          : (process.env.PV_GOOGLE_CLIENT_SECRET ?? '').trim()
+      )
     },
     plugins: [externalizeDepsPlugin({ exclude: ['exifreader'] })],
     resolve: {
@@ -67,7 +78,8 @@ export default defineConfig({
           ),
           document_classify_worker: resolve('src/main/services/documents/classification/worker.ts'),
           backup_snapshot_worker: resolve('src/main/services/backup/snapshot-worker.ts'),
-          people_recognition_worker: resolve('src/main/services/people/recognition-worker.ts')
+          people_recognition_worker: resolve('src/main/services/people/recognition-worker.ts'),
+          onnx_media_worker: resolve('src/main/services/onnx/media-inference-worker.ts')
         }
       }
     }

@@ -169,6 +169,7 @@ export function useDuplicateReview(
           if (!isMountedRef.current || token !== groupsTokenRef.current) return
         }
 
+        groupsRef.current = response.items
         setGroups(response.items)
         setTotalGroups(response.totalCount)
         if (typeof response.totalLibraryCount === 'number') {
@@ -184,6 +185,7 @@ export function useDuplicateReview(
         if (Array.isArray(response.connectedRoots)) {
           setConnectedRoots(response.connectedRoots)
         }
+        groupsOffsetRef.current = response.offset
         setGroupsOffset(response.offset)
 
         // Purely compute next selection outside state updater callbacks
@@ -203,6 +205,7 @@ export function useDuplicateReview(
           nextSelected = response.items[0]!
         }
 
+        selectedGroupRef.current = nextSelected
         setSelectedGroup(nextSelected)
 
         if (nextSelected) {

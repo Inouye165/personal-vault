@@ -93,6 +93,7 @@ export const IdentitySummaryDtoSchema = z.object({
 export type IdentitySummaryDto = z.infer<typeof IdentitySummaryDtoSchema>
 
 export const IdentityDetailDtoSchema = IdentitySummaryDtoSchema.extend({
+  mismatchedObservationCount: z.number().int().nonnegative().optional(),
   aliases: z.array(IdentityAliasDtoSchema),
   relationships: z.array(IdentityRelationshipDtoSchema)
 })
@@ -301,9 +302,71 @@ export type PeopleBulkConfirmRequest = z.infer<typeof PeopleBulkConfirmRequestSc
 
 export const PeopleMergeIdentitiesRequestSchema = z.object({
   sourceIdentityId: z.string().min(1).max(128),
-  targetIdentityId: z.string().min(1).max(128)
+  targetIdentityId: z.string().min(1).max(128),
+  excludeObservationIds: z.array(z.string().min(1).max(128)).max(500).optional(),
+  targetKind: IdentityKindSchema.optional(),
+  targetSpecies: IdentitySpeciesSchema.optional()
 })
 export type PeopleMergeIdentitiesRequest = z.infer<typeof PeopleMergeIdentitiesRequestSchema>
+
+export const PeoplePreviewMergeRequestSchema = z.object({
+  sourceIdentityId: z.string().min(1).max(128),
+  targetIdentityId: z.string().min(1).max(128),
+  limit: z.number().int().min(1).max(500).optional()
+})
+export type PeoplePreviewMergeRequest = z.infer<typeof PeoplePreviewMergeRequestSchema>
+
+export const PeoplePreviewMergeItemDtoSchema = z.object({
+  observationId: z.string().min(1),
+  fileLocationId: z.number().int().positive(),
+  fileName: z.string().min(1),
+  bbox: NormalizedBboxSchema,
+  captureDate: z.string().nullable(),
+  assignmentState: IdentityAssignmentStateSchema,
+  subjectKind: IdentitySubjectKindSchema,
+  alreadyInTarget: z.boolean()
+})
+export type PeoplePreviewMergeItemDto = z.infer<typeof PeoplePreviewMergeItemDtoSchema>
+
+export const PeoplePreviewMergeResponseSchema = z.object({
+  source: IdentityDetailDtoSchema,
+  target: IdentityDetailDtoSchema,
+  isCrossKind: z.boolean(),
+  totalSourceObservations: z.number().int().nonnegative(),
+  duplicatePhotoCount: z.number().int().nonnegative(),
+  items: z.array(PeoplePreviewMergeItemDtoSchema)
+})
+export type PeoplePreviewMergeResponse = z.infer<typeof PeoplePreviewMergeResponseSchema>
+
+export const PeopleReclassifyIdentityRequestSchema = z.object({
+  identityId: z.string().min(1).max(128),
+  kind: IdentityKindSchema,
+  species: IdentitySpeciesSchema.optional()
+})
+export type PeopleReclassifyIdentityRequest = z.infer<typeof PeopleReclassifyIdentityRequestSchema>
+
+export const PeopleGetAttentionItemsRequestSchema = z.object({
+  limit: z.number().int().min(1).max(500).optional(),
+  offset: z.number().int().nonnegative().optional()
+})
+export type PeopleGetAttentionItemsRequest = z.infer<typeof PeopleGetAttentionItemsRequestSchema>
+
+export const PeopleAttentionItemDtoSchema = z.object({
+  fileLocationId: z.number().int().positive(),
+  fileName: z.string().min(1),
+  originalPath: z.string().min(1),
+  status: z.enum(['error', 'unsupported']),
+  errorCode: z.string().nullable(),
+  errorMessage: z.string().nullable(),
+  analyzedAtMs: z.number().int().nonnegative()
+})
+export type PeopleAttentionItemDto = z.infer<typeof PeopleAttentionItemDtoSchema>
+
+export const PeopleGetAttentionItemsResponseSchema = z.object({
+  items: z.array(PeopleAttentionItemDtoSchema),
+  totalCount: z.number().int().nonnegative()
+})
+export type PeopleGetAttentionItemsResponse = z.infer<typeof PeopleGetAttentionItemsResponseSchema>
 
 export const PeopleSplitObservationsRequestSchema = z.object({
   observationIds: z.array(z.string().min(1).max(128)).min(1).max(500),

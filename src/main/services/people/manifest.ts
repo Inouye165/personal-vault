@@ -18,7 +18,11 @@ export const PEOPLE_APPROVED_DOWNLOAD_HOSTS: readonly string[] = [
   'cdn-lfs.huggingface.co',
   'cdn-lfs-us-1.huggingface.co',
   'cdn-lfs-eu-1.huggingface.co',
-  'cas-bridge.xethub.hf.co'
+  'cdn-lfs.hf.co',
+  'cdn-lfs-us-1.hf.co',
+  'cdn-lfs-eu-1.hf.co',
+  'cas-bridge.xethub.hf.co',
+  'us.aws.cdn.hf.co'
 ]
 
 export const HUMAN_DETECTOR_MODEL_ID = 'opencv/face_detection_yunet'
@@ -81,12 +85,12 @@ export const PEOPLE_MODEL_ARTIFACTS: readonly PeopleModelArtifactSpec[] = [
     key: 'dinov2_small',
     group: 'pet',
     modelId: PET_EMBEDDER_MODEL_ID,
-    modelCommit: '08c606e3123472a388efa59181b727d428f69bbd',
+    modelCommit: '08c606e3123472a388efa59181b677d428f69bbd',
     relativePath: 'dinov2_small/model.onnx',
     fileName: 'model.onnx',
     hfCacheSubpath: 'onnx-community--dinov2-small-ONNX@08c606e3/onnx/model.onnx',
     downloadUrlPath:
-      'onnx-community/dinov2-small-ONNX/resolve/08c606e3123472a388efa59181b727d428f69bbd/onnx/model.onnx',
+      'onnx-community/dinov2-small-ONNX/resolve/08c606e3123472a388efa59181b677d428f69bbd/onnx/model.onnx',
     byteSize: 88513997,
     sha256: '6266c3cd72db6953cecdcbfeab9422a9f783d96f1a4e296ba70ffbac43b54a18',
     license: 'Apache-2.0',

@@ -19,6 +19,7 @@
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import {
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -29,7 +30,7 @@ import {
 } from 'node:fs'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import electronPath from 'electron'
 import { createCanvas } from '@napi-rs/canvas'
@@ -39,13 +40,19 @@ const rootDir = resolve(__dirname, '..')
 const mode = process.argv.includes('--mode=unpacked') ? 'unpacked' : 'built'
 const executableArg = process.argv.find((arg) => arg.startsWith('--executable='))
 const explicitExecutable = executableArg ? executableArg.slice('--executable='.length) : null
-const cachedModelDir = resolve(
-  rootDir,
-  'spikes',
-  'ocr-eval',
-  '.model-cache',
-  'tessdata_fast_eng@65727574'
-)
+const cachedModelDir =
+  [
+    resolve(rootDir, 'spikes', 'ocr-eval', '.model-cache', 'tessdata_fast_eng@65727574'),
+    resolve(
+      rootDir,
+      'temp',
+      'fresh-verified-models',
+      'models',
+      'ocr',
+      'tesseract-ocr--tessdata_fast--eng@65727574'
+    )
+  ].find((d) => existsSync(join(d, 'eng.traineddata'))) ??
+  resolve(rootDir, 'spikes', 'ocr-eval', '.model-cache', 'tessdata_fast_eng@65727574')
 
 function buildMinimalPdf(contentStream) {
   const objects = [
@@ -294,14 +301,24 @@ async function connectCdp(port, timeoutMs = 25000) {
 
 function launchElectron(userDataDir, port) {
   const neutralCwd = tmpdir()
+  const testRoot = dirname(userDataDir)
+  const stagedOcrDir = join(testRoot, 'model-import', 'ocr')
+  if (existsSync(cachedModelDir) && !existsSync(stagedOcrDir)) {
+    mkdirSync(dirname(stagedOcrDir), { recursive: true })
+    cpSync(cachedModelDir, stagedOcrDir, { recursive: true })
+  }
   const commonArgs = [
+    '--test-mode',
+    `--test-root=${testRoot}`,
     `--remote-debugging-port=${port}`,
     `--user-data-dir=${userDataDir}`,
     '--no-sandbox'
   ]
   const env = {
     ...process.env,
-    PV_TEST_OCR_MODEL_IMPORT_DIR: cachedModelDir
+    PV_TEST_MODE: '1',
+    PV_TEST_ROOT: testRoot,
+    PV_TEST_OCR_MODEL_IMPORT_DIR: stagedOcrDir
   }
 
   if (mode === 'unpacked') {

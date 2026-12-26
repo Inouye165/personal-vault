@@ -146,13 +146,13 @@ describe('People & Pets Name Lookup, Home Row Ordering, and Authoritative Undo',
       identityId: alice.id
     })
 
-    // Pin Bob -> Bob comes first, then Carol (2 photos), then Alice (1 photo)
+    // Pin Bob (0 photos) -> Carol (2 photos), then Alice (1 photo), then Bob (0 photos) because populated identities come first
     repo.updateIdentity({ identityId: bob.id, isPinned: true })
-    expect(repo.listHomePeopleRow(10).map((i) => i.id)).toEqual([bob.id, carol.id, alice.id])
+    expect(repo.listHomePeopleRow(10).map((i) => i.id)).toEqual([carol.id, alice.id, bob.id])
 
-    // Mark Alice viewed -> Bob (pinned) still first, Alice (recently viewed) moves ahead of Carol
+    // Mark Alice viewed -> Alice (recently viewed, populated) moves ahead of Carol, Bob (0 photos) remains after populated
     repo.markIdentityViewed(alice.id)
-    expect(repo.listHomePeopleRow(10).map((i) => i.id)).toEqual([bob.id, alice.id, carol.id])
+    expect(repo.listHomePeopleRow(10).map((i) => i.id)).toEqual([alice.id, carol.id, bob.id])
   })
 
   it('reports authoritative hasUndoableAction accurately across actions, final undo, and restart', () => {

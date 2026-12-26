@@ -29,6 +29,7 @@
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import {
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -41,7 +42,7 @@ import {
 } from 'node:fs'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createCanvas } from '@napi-rs/canvas'
 import electronPath from 'electron'
@@ -351,18 +352,35 @@ async function connectCdp(wsUrl) {
   return { ws, call, evaluate, runtimeErrors }
 }
 
+function stageModelDirIfNeeded(srcDir, destDir) {
+  if (!existsSync(destDir)) {
+    mkdirSync(dirname(destDir), { recursive: true })
+    cpSync(srcDir, destDir, { recursive: true })
+  }
+  return destDir
+}
+
 function launchElectron(userDataDir, port, extraEnv = {}) {
   const neutralCwd = tmpdir()
+  const testRoot = dirname(userDataDir)
+  const stagedModelsRoot = join(testRoot, 'model-import')
+  const stagedClipDir = stageModelDirIfNeeded(cachedClipModelDir, join(stagedModelsRoot, 'clip'))
+  const stagedBgeDir = stageModelDirIfNeeded(cachedBgeModelDir, join(stagedModelsRoot, 'bge'))
+  const stagedOcrDir = stageModelDirIfNeeded(cachedOcrModelDir, join(stagedModelsRoot, 'ocr'))
   const commonArgs = [
+    '--test-mode',
+    `--test-root=${testRoot}`,
     `--remote-debugging-port=${port}`,
     `--user-data-dir=${userDataDir}`,
     '--no-sandbox'
   ]
   const env = {
     ...process.env,
-    PV_TEST_MODEL_IMPORT_DIR: cachedClipModelDir,
-    PV_TEST_DOC_MODEL_IMPORT_DIR: cachedBgeModelDir,
-    PV_TEST_OCR_MODEL_IMPORT_DIR: cachedOcrModelDir,
+    PV_TEST_MODE: '1',
+    PV_TEST_ROOT: testRoot,
+    PV_TEST_MODEL_IMPORT_DIR: stagedClipDir,
+    PV_TEST_DOC_MODEL_IMPORT_DIR: stagedBgeDir,
+    PV_TEST_OCR_MODEL_IMPORT_DIR: stagedOcrDir,
     PV_DISABLE_AUTO_SEMANTIC_INDEX: '1',
     PV_DISABLE_AUTO_DOCUMENT_PROCESSING: '1',
     ...extraEnv

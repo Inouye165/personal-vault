@@ -1,8 +1,12 @@
 import { app, BrowserWindow, dialog, protocol, safeStorage } from 'electron'
+import { IPC_CHANNELS } from '../shared/contracts/channels'
+import { releaseTextSession } from './services/semantic/text-embedder'
 import { appendFileSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
+import { monitorEventLoopDelay } from 'node:perf_hooks'
 import { resolveTestModeConfig, type TestModeConfig } from './test-mode'
 import { registerIpcHandlers } from './ipc/handlers'
+import { registerVideoDocVisualHandlers } from './ipc/video-doc-visual-handlers'
 import { createSenderValidator } from './ipc/sender'
 import { resolveAppLocation, secureWebContents } from './navigation'
 import {
@@ -30,6 +34,7 @@ import {
   PhotoMetadataCoordinator
 } from './services/metadata'
 import { DocumentExtractionCoordinator } from './services/documents'
+import { cleanupStagedDocumentCopies } from './services/documents/open-document'
 import { attachAutoDocumentProcessingScheduler } from './services/documents/auto-document-scheduler'
 import { DocumentClassificationCoordinator } from './services/documents/classification/coordinator'
 import { DocumentGalleryPreviewCoordinator } from './services/documents/gallery-preview-coordinator'
@@ -60,7 +65,16 @@ import { inspectRestoredProfileStatus } from './services/backup/restore'
 import { withProfileStartupCoordination } from './services/backup/catalog-recovery'
 import { createElectronUpdaterAdapter, UpdateCoordinator } from './services/updater'
 import { AppWorkerBudget } from './services/worker-budget'
-import { VideoMediaReconciler, VideoPlaybackCoordinator } from './services/video'
+import {
+  AutoVideoIndexScheduler,
+  VideoFrameIdentityDetector,
+  VideoMediaReconciler,
+  VideoPlaybackCoordinator,
+  VideoRecoveryService,
+  VideoVisualIndexService
+} from './services/video'
+import { OnnxMediaWorkerClient } from './services/onnx'
+import { DocumentVisualSearchCoordinator } from './services/documents/visual-search-coordinator'
 import {
   PEOPLE_APPROVED_DOWNLOAD_HOSTS,
   PeopleModelManager,
@@ -182,6 +196,12 @@ let exportCoordinator: ExportCoordinator | null = null
 let backupCoordinator: BackupCoordinator | null = null
 let updateCoordinator: UpdateCoordinator | null = null
 let videoPlaybackCoordinator: VideoPlaybackCoordinator | null = null
+let onnxMediaWorkerClient: OnnxMediaWorkerClient | null = null
+let videoRecoveryService: VideoRecoveryService | null = null
+let videoVisualIndexService: VideoVisualIndexService | null = null
+let videoFrameIdentityDetector: VideoFrameIdentityDetector | null = null
+let autoVideoIndexScheduler: AutoVideoIndexScheduler | null = null
+let docVisualSearchCoordinator: DocumentVisualSearchCoordinator | null = null
 let videoMediaReconciler: VideoMediaReconciler | null = null
 let disposeScanVideoReconcile: (() => void) | null = null
 let portraitCropService: PortraitCropService | null = null
@@ -189,6 +209,8 @@ let peopleModelManager: PeopleModelManager | null = null
 let peopleRecognitionCoordinator: PeopleRecognitionCoordinator | null = null
 let disposeScanPeopleAuto: (() => void) | null = null
 let disposeImportPeopleAuto: (() => void) | null = null
+let disposeSemanticVideoAuto: (() => void) | null = null
+let disposePeopleVideoAuto: (() => void) | null = null
 
 function createWindow(): BrowserWindow {
   logStartup('createWindow: initializing BrowserWindow')
@@ -328,6 +350,14 @@ if (testModeFatalError) {
           disposeImportPeopleAuto()
           disposeImportPeopleAuto = null
         }
+        if (disposeSemanticVideoAuto) {
+          disposeSemanticVideoAuto()
+          disposeSemanticVideoAuto = null
+        }
+        if (disposePeopleVideoAuto) {
+          disposePeopleVideoAuto()
+          disposePeopleVideoAuto = null
+        }
         if (peopleRecognitionCoordinator) {
           logStartup('shutting down people recognition coordinator')
           await peopleRecognitionCoordinator.shutdown()
@@ -343,6 +373,27 @@ if (testModeFatalError) {
           await videoMediaReconciler.shutdown()
           logStartup('video media reconciler shutdown done')
         }
+        if (autoVideoIndexScheduler) {
+          await autoVideoIndexScheduler.shutdown()
+        }
+        if (videoRecoveryService) {
+          videoRecoveryService.shutdown()
+        }
+        if (videoVisualIndexService) {
+          await videoVisualIndexService.dispose()
+        }
+        if (videoFrameIdentityDetector) {
+          await videoFrameIdentityDetector.dispose()
+          videoFrameIdentityDetector = null
+        }
+        if (docVisualSearchCoordinator) {
+          await docVisualSearchCoordinator.dispose()
+        }
+        if (onnxMediaWorkerClient) {
+          await onnxMediaWorkerClient.shutdown()
+          onnxMediaWorkerClient = null
+        }
+        await releaseTextSession().catch(() => undefined)
         if (videoPlaybackCoordinator) {
           logStartup('shutting down video playback coordinator')
           await videoPlaybackCoordinator.shutdown()
@@ -586,8 +637,10 @@ if (testModeFatalError) {
       await similarityCoordinator.initialize()
       logStartup('similarityCoordinator initialized')
 
+      const allowTestEnvOverrides = !app.isPackaged || testModeConfig.enabled
       const modelsRootDir = join(app.getPath('userData'), 'semantic-models')
-      const allowLoopbackForTests = process.env.PV_ALLOW_LOOPBACK_MODEL_URL === '1'
+      const allowLoopbackForTests =
+        allowTestEnvOverrides && process.env.PV_ALLOW_LOOPBACK_MODEL_URL === '1'
       const customDownloadBaseUrl =
         allowLoopbackForTests && process.env.PV_SEMANTIC_DOWNLOAD_BASE_URL
           ? process.env.PV_SEMANTIC_DOWNLOAD_BASE_URL
@@ -684,8 +737,11 @@ if (testModeFatalError) {
       logStartup('documentExtractionCoordinator initialized')
 
       const ocrModelsRootDir = join(app.getPath('userData'), 'models', 'ocr')
-      const customOcrDownloadBaseUrl = process.env.PV_TEST_OCR_MODEL_BASE_URL
+      const customOcrDownloadBaseUrl = allowTestEnvOverrides
+        ? process.env.PV_TEST_OCR_MODEL_BASE_URL
+        : undefined
       const allowOcrLoopbackForTests =
+        allowTestEnvOverrides &&
         customOcrDownloadBaseUrl &&
         /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)/i.test(customOcrDownloadBaseUrl)
           ? true
@@ -718,15 +774,18 @@ if (testModeFatalError) {
       logStartup('documentOcrCoordinator initialized')
 
       const docSemanticModelsRootDir = join(app.getPath('userData'), 'models', 'doc-semantic')
+      const customDocModelBaseUrl = allowTestEnvOverrides
+        ? process.env.PV_TEST_DOC_MODEL_BASE_URL || undefined
+        : undefined
       docSemanticModelManager = new DocSemanticModelManager({
         modelsRootDir: docSemanticModelsRootDir,
         getApprovedRoots: () => (catalog ? catalog.getAllSourceRoots() : []),
         getVaultRoot: () => (catalog ? (catalog.getActiveVault()?.vaultPath ?? null) : null),
-        baseDownloadUrl: process.env.PV_TEST_DOC_MODEL_BASE_URL || undefined,
-        allowedHosts: process.env.PV_TEST_DOC_MODEL_BASE_URL
+        baseDownloadUrl: customDocModelBaseUrl,
+        allowedHosts: customDocModelBaseUrl
           ? ['127.0.0.1', 'localhost', ...APPROVED_DOC_SEMANTIC_DOWNLOAD_HOSTS]
           : undefined,
-        allowLoopbackHttpForTests: Boolean(process.env.PV_TEST_DOC_MODEL_BASE_URL)
+        allowLoopbackHttpForTests: Boolean(customDocModelBaseUrl)
       })
       await docSemanticModelManager.initialize()
       logStartup('docSemanticModelManager initialized')
@@ -864,7 +923,7 @@ if (testModeFatalError) {
         onLibraryUpdated: (reclassifiedCount) => {
           const win = mainWindow
           if (win && !win.isDestroyed()) {
-            win.webContents.send('media:library-updated-event', { reclassifiedCount })
+            win.webContents.send(IPC_CHANNELS.MEDIA_LIBRARY_UPDATED_EVENT, { reclassifiedCount })
           }
         },
         log: logStartup
@@ -872,6 +931,9 @@ if (testModeFatalError) {
       disposeScanVideoReconcile = coordinator.onProgress((progress) => {
         if (progress.status === 'completed') {
           videoMediaReconciler?.triggerReconciliation()
+          if (process.env.PV_DISABLE_AUTO_VIDEO_INDEX !== '1') {
+            autoVideoIndexScheduler?.schedule(5_000)
+          }
         }
       })
       videoMediaReconciler.initialize()
@@ -930,8 +992,13 @@ if (testModeFatalError) {
         }
       })
       disposeImportPeopleAuto = vaultCoordinator.onProgress((progress) => {
-        if (progress.status === 'completed' && process.env.PV_DISABLE_AUTO_PEOPLE_INDEX !== '1') {
-          void peopleRecognitionCoordinator?.triggerAutoIncrementalIfOptedIn()
+        if (progress.status === 'completed') {
+          if (process.env.PV_DISABLE_AUTO_PEOPLE_INDEX !== '1') {
+            void peopleRecognitionCoordinator?.triggerAutoIncrementalIfOptedIn()
+          }
+          if (process.env.PV_DISABLE_AUTO_VIDEO_INDEX !== '1') {
+            autoVideoIndexScheduler?.schedule(5_000)
+          }
         }
       })
       logStartup('peopleRecognitionCoordinator initialized')
@@ -948,11 +1015,103 @@ if (testModeFatalError) {
         log: logStartup
       })
 
+      const senderValidator = createSenderValidator({
+        getTrustedWebContentsId: () => mainWindow?.webContents.id,
+        location
+      })
+
+      onnxMediaWorkerClient = new OnnxMediaWorkerClient({ log: logStartup })
+
+      videoRecoveryService = new VideoRecoveryService({
+        catalog,
+        userDataDir,
+        resourcesPath: process.resourcesPath,
+        isPackaged: app.isPackaged
+      })
+
+      videoFrameIdentityDetector = new VideoFrameIdentityDetector({
+        modelManager: peopleModelManager,
+        onnxClient: onnxMediaWorkerClient,
+        log: logStartup
+      })
+
+      videoVisualIndexService = new VideoVisualIndexService({
+        catalog,
+        userDataDir,
+        resourcesPath: process.resourcesPath,
+        isPackaged: app.isPackaged,
+        getModelInstallDir: () => semanticModelManager?.getActiveModelInstallDir() ?? null,
+        onnxClient: onnxMediaWorkerClient,
+        detectFrameIdentities: (bytes, timestampMs) =>
+          videoFrameIdentityDetector
+            ? videoFrameIdentityDetector.detect(bytes, timestampMs)
+            : Promise.resolve([]),
+        detectFrameIdentitiesDetailed: (bytes, timestampMs, opts) =>
+          videoFrameIdentityDetector
+            ? videoFrameIdentityDetector.detectDetailed(bytes, timestampMs, opts)
+            : Promise.resolve({
+                detections: [],
+                humanOutcome: 'unavailable' as const,
+                petOutcome: 'unavailable' as const,
+                humanError: null,
+                petError: null
+              }),
+        isIdentityDetectorReady: () => Boolean(videoFrameIdentityDetector?.isAnyModelAvailable()),
+        getIdentityModalityAvailability: () =>
+          videoFrameIdentityDetector
+            ? videoFrameIdentityDetector.getModalityAvailability()
+            : { humanAvailable: false, petAvailable: false }
+      })
+
+      autoVideoIndexScheduler = new AutoVideoIndexScheduler({
+        videoVisualIndexService,
+        batchSize: 3,
+        idleIntervalMs: 2_000,
+        log: logStartup
+      })
+      if (process.env.PV_DISABLE_AUTO_VIDEO_INDEX !== '1') {
+        autoVideoIndexScheduler.schedule(8_000)
+      }
+
+      disposeSemanticVideoAuto = semanticModelManager.onStatusChange((status) => {
+        if (status.state === 'ready' && process.env.PV_DISABLE_AUTO_VIDEO_INDEX !== '1') {
+          autoVideoIndexScheduler?.schedule(2_000)
+        }
+      })
+      disposePeopleVideoAuto = peopleModelManager.onStatus((status) => {
+        if (status.state === 'ready') {
+          videoVisualIndexService?.resetIdentityBackfillTracking()
+          if (process.env.PV_DISABLE_AUTO_VIDEO_INDEX !== '1') {
+            autoVideoIndexScheduler?.schedule(2_000)
+          }
+        }
+      })
+
+      docVisualSearchCoordinator = new DocumentVisualSearchCoordinator({
+        catalog,
+        getModelInstallDir: () => semanticModelManager?.getActiveModelInstallDir() ?? null,
+        onnxClient: onnxMediaWorkerClient
+      })
+
+      registerVideoDocVisualHandlers({
+        validateSender: senderValidator,
+        videoRecoveryService,
+        videoVisualIndexService,
+        videoPlaybackCoordinator,
+        documentVisualSearchCoordinator: docVisualSearchCoordinator,
+        catalog,
+        userDataDir
+      })
+
+      const testSelectRootsRaw =
+        testModeConfig.enabled && process.env.PV_TEST_SELECT_ROOTS
+          ? process.env.PV_TEST_SELECT_ROOTS.split(';')
+              .map((p) => p.trim())
+              .filter(Boolean)
+          : null
+
       registerIpcHandlers({
-        validateSender: createSenderValidator({
-          getTrustedWebContentsId: () => mainWindow?.webContents.id,
-          location
-        }),
+        validateSender: senderValidator,
         catalog,
         portraitCropService,
         peopleModelManager,
@@ -984,10 +1143,56 @@ if (testModeFatalError) {
         updateCoordinator,
         userDataDir,
         testModeConfig,
-        getMainWindow: () => mainWindow
+        getMainWindow: () => mainWindow,
+        ...(testSelectRootsRaw && testSelectRootsRaw.length > 0 && testModeConfig.enabled
+          ? {
+              selectDirectories: async () => {
+                const validated = testSelectRootsRaw.map((p) =>
+                  testModeConfig.assertPathAllowed(p, 'test source folder selection')
+                )
+                return { cancelled: false, filePaths: validated }
+              }
+            }
+          : {})
       })
       logStartup('registerIpcHandlers completed')
 
+      // Remove stale, untouched read-only document copies; externally edited copies are kept.
+      void cleanupStagedDocumentCopies(join(app.getPath('userData'), 'temp-doc-open')).catch(
+        () => {}
+      )
+      // Strictly gated TEST MODE main-process responsiveness logger (no overhead unless enabled).
+      if (testModeConfig.enabled && process.env.PV_TEST_PERF_LOG === '1') {
+        const perfLogPath = join(testModeConfig.userDataDir, 'main-perf.jsonl')
+        const loopHist = monitorEventLoopDelay({ resolution: 20 })
+        loopHist.enable()
+        const flushPerfSample = (): void => {
+          try {
+            const mem = process.memoryUsage()
+            const line = JSON.stringify({
+              ts: Date.now(),
+              p50Ms: Number((loopHist.percentile(50) / 1e6).toFixed(2)),
+              p95Ms: Number((loopHist.percentile(95) / 1e6).toFixed(2)),
+              p99Ms: Number((loopHist.percentile(99) / 1e6).toFixed(2)),
+              maxMs: Number((loopHist.max / 1e6).toFixed(2)),
+              meanMs: Number((loopHist.mean / 1e6).toFixed(2)),
+              rssMB: Number((mem.rss / (1024 * 1024)).toFixed(1)),
+              heapUsedMB: Number((mem.heapUsed / (1024 * 1024)).toFixed(1))
+            })
+            appendFileSync(perfLogPath, `${line}\n`, 'utf8')
+            loopHist.reset()
+          } catch {
+            /* ignore telemetry write failure in TEST MODE */
+          }
+        }
+        const perfTimer = setInterval(flushPerfSample, 1000)
+        perfTimer.unref?.()
+        app.once('before-quit', () => {
+          clearInterval(perfTimer)
+          flushPerfSample()
+          loopHist.disable()
+        })
+      }
       createWindow()
       updateCoordinator.scheduleStartupCheck()
 

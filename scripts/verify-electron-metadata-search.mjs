@@ -33,7 +33,7 @@ import {
 } from 'node:fs'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import electronPath from 'electron'
 import sharp from 'sharp'
@@ -80,7 +80,13 @@ function freePort() {
 }
 
 function launchCommand(port, userDataDir) {
-  const common = [`--remote-debugging-port=${port}`, `--user-data-dir=${userDataDir}`]
+  const testRoot = dirname(userDataDir)
+  const common = [
+    '--test-mode',
+    `--test-root=${testRoot}`,
+    `--remote-debugging-port=${port}`,
+    `--user-data-dir=${userDataDir}`
+  ]
   if (mode === 'built') {
     const mainJs = join(root, 'out', 'main', 'index.js')
     if (!existsSync(mainJs)) {
@@ -344,11 +350,12 @@ async function makeRestaurantJpeg(tiffOpts) {
 
 async function launchElectronSession(userDataDir, extraEnv = {}) {
   const port = await freePort()
+  const testRoot = dirname(userDataDir)
   const { command, argv } = launchCommand(port, userDataDir)
   const child = spawn(command, argv, {
     cwd: root,
     stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...process.env, ...extraEnv }
+    env: { ...process.env, PV_TEST_MODE: '1', PV_TEST_ROOT: testRoot, ...extraEnv }
   })
   const runtimeErrors = []
   child.stderr.on('data', (chunk) => {
@@ -509,13 +516,23 @@ async function main() {
     // Check optional local verified CLIP model dir (read-only copy if available)
     const hostModelDir =
       process.env.PV_TEST_MODEL_IMPORT_DIR ||
-      join(
-        resolve(root, '..', 'personal-vault'),
-        'spikes',
-        'semantic-eval',
-        '.model-cache',
-        'Xenova--clip-vit-base-patch32'
-      )
+      [
+        join(
+          root,
+          'temp',
+          'fresh-verified-models',
+          'semantic-models',
+          'Xenova--clip-vit-base-patch32@6b7c5237'
+        ),
+        join(
+          resolve(root, '..', 'personal-vault'),
+          'spikes',
+          'semantic-eval',
+          '.model-cache',
+          'Xenova--clip-vit-base-patch32'
+        )
+      ].find((d) => existsSync(join(d, 'config.json'))) ||
+      ''
     let copiedModelDir = null
     if (existsSync(join(hostModelDir, 'config.json'))) {
       copiedModelDir = join(workDir, 'offline-clip-model')
@@ -528,12 +545,19 @@ async function main() {
     )
     const { cdp, cdpEvents, runtimeErrors } = session
 
-    // Navigate UI to Photographs tab
+    // Navigate UI to Photographs tab (wait for shell nav / dismiss onboarding first if shown)
     await evaluate(
       cdp,
-      `(() => {
-        const btn = Array.from(document.querySelectorAll('button')).find(b => /^\\s*photos\\s*$/i.test(b.textContent || ''));
-        if (btn) btn.click();
+      `(async () => {
+        for (let i = 0; i < 60; i++) {
+          const skipBtn = document.querySelector('[data-testid="onboarding-explore-first-btn"]');
+          if (skipBtn) skipBtn.click();
+          const btn = document.querySelector('[data-testid="nav-photos"]') ||
+            Array.from(document.querySelectorAll('button')).find(b => /^\\s*photos\\s*$/i.test(b.textContent || ''));
+          if (btn) { btn.click(); return; }
+          await new Promise(r => setTimeout(r, 150));
+        }
+        throw new Error('Could not find Photos nav button');
       })()`
     )
 
@@ -690,7 +714,7 @@ async function main() {
     if (
       !uiCheck.hasPlaceChip ||
       !uiCheck.hasDateChip ||
-      !/2 metadata matches/i.test(uiCheck.badgeText)
+      !/2 (?:detail|metadata) matches/i.test(uiCheck.badgeText)
     ) {
       throw new Error(`UI chip/badge check failed: ${JSON.stringify(uiCheck)}`)
     }

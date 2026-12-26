@@ -284,7 +284,7 @@ describe('PhotosPanel responsive layout, virtualization, filters & accessibility
 
     const ratingSelect = screen.getByLabelText(/filter by rating/i)
     const flagSelect = screen.getByLabelText(/filter by flag/i)
-    const collectionSelect = screen.getByLabelText(/filter by collection/i)
+    const collectionSelect = screen.getByLabelText(/filter by album/i)
     expect(ratingSelect).toBeInTheDocument()
     expect(flagSelect).toBeInTheDocument()
     expect(collectionSelect).toBeInTheDocument()

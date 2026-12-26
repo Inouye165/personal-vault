@@ -1,5 +1,6 @@
 import { Info, MoreHorizontal, Search } from 'lucide-react'
-import { useEffect, useRef, useState, type ReactElement } from 'react'
+import { useCallback, useRef, useState, type ReactElement } from 'react'
+import { PortalMenuPopover } from './PortalMenuPopover'
 
 export interface PhotoCardActionsMenuProps {
   readonly fileName: string
@@ -30,27 +31,12 @@ export function PhotoCardActionsMenu({
   const wrapperRef = useRef<HTMLDivElement>(null)
   const menuBtnRef = useRef<HTMLButtonElement>(null)
 
-  useEffect(() => {
-    if (!open) return
-    const handlePointerDown = (event: MouseEvent) => {
-      if (wrapperRef.current && !wrapperRef.current.contains(event.target as Node)) {
-        setOpen(false)
-      }
+  const handleClose = useCallback((restoreFocus = false) => {
+    setOpen(false)
+    if (restoreFocus) {
+      menuBtnRef.current?.focus()
     }
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault()
-        setOpen(false)
-        menuBtnRef.current?.focus()
-      }
-    }
-    document.addEventListener('mousedown', handlePointerDown)
-    document.addEventListener('keydown', handleKeyDown)
-    return () => {
-      document.removeEventListener('mousedown', handlePointerDown)
-      document.removeEventListener('keydown', handleKeyDown)
-    }
-  }, [open])
+  }, [])
 
   return (
     <div ref={wrapperRef} className="photo-card-actions-group">
@@ -68,41 +54,42 @@ export function PhotoCardActionsMenu({
           <MoreHorizontal size={14} aria-hidden="true" />
         </button>
 
-        {open && (
-          <div
-            className="photo-card-menu-popover"
-            role="menu"
-            aria-label={`Actions for ${fileName}`}
-          >
-            {!isVideo && onFindSimilar && (
-              <button
-                type="button"
-                role="menuitem"
-                className="photo-card-menu-item"
-                data-testid={findSimilarTestId}
-                onClick={() => {
-                  setOpen(false)
-                  onFindSimilar()
-                }}
-              >
-                <Search size={14} aria-hidden="true" />
-                <span>Find similar</span>
-              </button>
-            )}
+        <PortalMenuPopover
+          open={open}
+          triggerRef={menuBtnRef}
+          wrapperRef={wrapperRef}
+          onClose={handleClose}
+          className="photo-card-menu-popover"
+          ariaLabel={`Actions for ${fileName}`}
+        >
+          {!isVideo && onFindSimilar && (
             <button
               type="button"
               role="menuitem"
               className="photo-card-menu-item"
+              data-testid={findSimilarTestId}
               onClick={() => {
                 setOpen(false)
-                onOpenDetails(menuBtnRef.current)
+                onFindSimilar()
               }}
             >
-              <Info size={14} aria-hidden="true" />
-              <span>Details</span>
+              <Search size={14} aria-hidden="true" />
+              <span>Find similar</span>
             </button>
-          </div>
-        )}
+          )}
+          <button
+            type="button"
+            role="menuitem"
+            className="photo-card-menu-item"
+            onClick={() => {
+              setOpen(false)
+              onOpenDetails(menuBtnRef.current)
+            }}
+          >
+            <Info size={14} aria-hidden="true" />
+            <span>Details</span>
+          </button>
+        </PortalMenuPopover>
       </div>
 
       <button

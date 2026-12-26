@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it, beforeEach, afterEach } from 'vitest'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
+import { resolveVerifiedClipModelDir } from '../helpers/verified-model-paths'
 import { existsSync, mkdtempSync, rmSync, mkdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { CatalogDatabase } from '../../src/main/services/catalog/database'
@@ -24,10 +25,7 @@ import {
 } from '../../src/main/services/semantic/manifest'
 import { normalizeEmbeddingVector } from '../../src/main/services/semantic/vector'
 
-const REAL_MODEL_DIR = resolve(
-  __dirname,
-  '../../spikes/semantic-eval/.model-cache/Xenova--clip-vit-base-patch32'
-)
+const REAL_MODEL_DIR = resolveVerifiedClipModelDir()
 const HAS_LOCAL_CLIP_MODEL =
   existsSync(join(REAL_MODEL_DIR, 'tokenizer.json')) &&
   existsSync(join(REAL_MODEL_DIR, 'onnx', 'text_model_quantized.onnx'))

@@ -17,6 +17,7 @@
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import {
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -27,7 +28,7 @@ import {
 } from 'node:fs'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createCanvas } from '@napi-rs/canvas'
 import electronPath from 'electron'
@@ -44,20 +45,32 @@ const explicitExecutable = executableArg
     : executableArg.slice('--executable='.length)
   : null
 
-const cachedModelDir = resolve(
-  rootDir,
-  'spikes',
-  'doc-semantic-eval',
-  '.model-cache',
-  'bge-small-en-v1.5'
-)
-const cachedOcrModelDir = resolve(
-  rootDir,
-  'spikes',
-  'ocr-eval',
-  '.model-cache',
-  'tessdata_fast_eng@65727574'
-)
+const cachedModelDir =
+  [
+    resolve(rootDir, 'spikes', 'doc-semantic-eval', '.model-cache', 'bge-small-en-v1.5'),
+    resolve(
+      rootDir,
+      'temp',
+      'fresh-verified-models',
+      'models',
+      'doc-semantic',
+      'Xenova--bge-small-en-v1.5@ea104dac'
+    )
+  ].find((d) => existsSync(join(d, 'config.json'))) ??
+  resolve(rootDir, 'spikes', 'doc-semantic-eval', '.model-cache', 'bge-small-en-v1.5')
+const cachedOcrModelDir =
+  [
+    resolve(rootDir, 'spikes', 'ocr-eval', '.model-cache', 'tessdata_fast_eng@65727574'),
+    resolve(
+      rootDir,
+      'temp',
+      'fresh-verified-models',
+      'models',
+      'ocr',
+      'tesseract-ocr--tessdata_fast--eng@65727574'
+    )
+  ].find((d) => existsSync(join(d, 'eng.traineddata'))) ??
+  resolve(rootDir, 'spikes', 'ocr-eval', '.model-cache', 'tessdata_fast_eng@65727574')
 
 function buildSyntheticScannedPdf(textLines) {
   const canvas = createCanvas(900, 320)
@@ -191,15 +204,30 @@ async function connectCdp(port, timeoutMs = 25000) {
 
 function launchElectron(userDataDir, port) {
   const neutralCwd = tmpdir()
+  const testRoot = dirname(userDataDir)
+  const stagedBgeDir = join(testRoot, 'model-import', 'bge')
+  const stagedOcrDir = join(testRoot, 'model-import', 'ocr')
+  if (existsSync(cachedModelDir) && !existsSync(stagedBgeDir)) {
+    mkdirSync(dirname(stagedBgeDir), { recursive: true })
+    cpSync(cachedModelDir, stagedBgeDir, { recursive: true })
+  }
+  if (existsSync(cachedOcrModelDir) && !existsSync(stagedOcrDir)) {
+    mkdirSync(dirname(stagedOcrDir), { recursive: true })
+    cpSync(cachedOcrModelDir, stagedOcrDir, { recursive: true })
+  }
   const commonArgs = [
+    '--test-mode',
+    `--test-root=${testRoot}`,
     `--remote-debugging-port=${port}`,
     `--user-data-dir=${userDataDir}`,
     '--no-sandbox'
   ]
   const env = {
     ...process.env,
-    PV_TEST_DOC_MODEL_IMPORT_DIR: cachedModelDir,
-    PV_TEST_OCR_MODEL_IMPORT_DIR: cachedOcrModelDir
+    PV_TEST_MODE: '1',
+    PV_TEST_ROOT: testRoot,
+    PV_TEST_DOC_MODEL_IMPORT_DIR: stagedBgeDir,
+    PV_TEST_OCR_MODEL_IMPORT_DIR: stagedOcrDir
   }
 
   if (mode === 'unpacked') {

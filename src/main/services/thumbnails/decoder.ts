@@ -9,7 +9,7 @@ import { open } from 'node:fs/promises'
 import { realpathSync, lstatSync, existsSync } from 'node:fs'
 import { extname, join, relative, isAbsolute } from 'node:path'
 import { createHash } from 'node:crypto'
-import sharp from 'sharp'
+import sharp, { type Metadata as SharpMetadata } from 'sharp'
 import { isPathContainedInRoot } from '../hashing/path-security'
 import { THUMBNAIL_LIMITS } from './types'
 import {
@@ -134,6 +134,27 @@ export type FingerprintDecodeResult =
       readonly message: string
     }
 
+async function sniffOversizedNonPhotoFormat(sourcePath: string): Promise<string | null> {
+  let headerHandle
+  try {
+    headerHandle = await open(sourcePath, 'r')
+    const headerBuf = Buffer.alloc(64)
+    const { bytesRead } = await headerHandle.read(headerBuf, 0, headerBuf.length, 0)
+    if (bytesRead <= 0) return null
+    return identifyNonPhotoImage(headerBuf.subarray(0, bytesRead))
+  } catch {
+    return null
+  } finally {
+    if (headerHandle) {
+      try {
+        await headerHandle.close()
+      } catch {
+        // ignore
+      }
+    }
+  }
+}
+
 export async function readAndVerifySourceFile(
   params: DecodeInputParams
 ): Promise<ReadSourceFileResult> {
@@ -214,6 +235,13 @@ export async function readAndVerifySourceFile(
     canonicalPath = realpathSync.native(sourcePath)
 
     if (preLstat.size > maxSourceSizeBytes) {
+      const nonPhoto = await sniffOversizedNonPhotoFormat(sourcePath)
+      if (nonPhoto) {
+        return {
+          status: 'unsupported',
+          reason: unsupportedPhotoReason(nonPhoto)
+        }
+      }
       return {
         status: 'error',
         code: 'OVERSIZED_SOURCE',
@@ -234,6 +262,17 @@ export async function readAndVerifySourceFile(
     }
 
     if (preStat.size > maxSourceSizeBytes) {
+      const headerBuf = Buffer.alloc(64)
+      const { bytesRead } = await handle.read(headerBuf, 0, headerBuf.length, 0)
+      if (bytesRead > 0) {
+        const nonPhoto = identifyNonPhotoImage(headerBuf.subarray(0, bytesRead))
+        if (nonPhoto) {
+          return {
+            status: 'unsupported',
+            reason: unsupportedPhotoReason(nonPhoto)
+          }
+        }
+      }
       return {
         status: 'error',
         code: 'OVERSIZED_SOURCE',
@@ -464,29 +503,49 @@ export async function decodeOriginalPhoto(params: DecodeInputParams): Promise<De
   if (format) return { status: 'unsupported', reason: unsupportedPhotoReason(format) }
 
   try {
-    const { image } = await openSharpFromImageBuffer(verified.fileBuffer, maxInputPixels)
-    let encoded = await image.webp({ quality: 92 }).toBuffer({ resolveWithObject: true })
-    let mimeType = 'image/webp'
-    // Keep encoded payload well under the 24 MB data URL IPC schema cap
-    if (encoded.data.length > 15 * 1024 * 1024) {
-      const { image: lowerQualImg } = await openSharpFromImageBuffer(
-        verified.fileBuffer,
-        maxInputPixels
-      )
-      encoded = await lowerQualImg.webp({ quality: 80 }).toBuffer({ resolveWithObject: true })
+    const attemptDecodeOriginal = async (lenient: boolean) => {
+      const { image } = await openSharpFromImageBuffer(verified.fileBuffer, maxInputPixels, {
+        lenient
+      })
+      let encoded = await image.webp({ quality: 92 }).toBuffer({ resolveWithObject: true })
+      let mimeType = 'image/webp'
+      // Keep encoded payload well under the 24 MB data URL IPC schema cap
+      if (encoded.data.length > 15 * 1024 * 1024) {
+        const { image: lowerQualImg } = await openSharpFromImageBuffer(
+          verified.fileBuffer,
+          maxInputPixels,
+          { lenient }
+        )
+        encoded = await lowerQualImg.webp({ quality: 80 }).toBuffer({ resolveWithObject: true })
+      }
+      if (encoded.data.length > 16 * 1024 * 1024) {
+        const { image: jpegImg } = await openSharpFromImageBuffer(
+          verified.fileBuffer,
+          maxInputPixels,
+          { lenient }
+        )
+        encoded = await jpegImg.jpeg({ quality: 86 }).toBuffer({ resolveWithObject: true })
+        mimeType = 'image/jpeg'
+      }
+      return { encoded, mimeType }
     }
-    if (encoded.data.length > 16 * 1024 * 1024) {
-      const { image: jpegImg } = await openSharpFromImageBuffer(verified.fileBuffer, maxInputPixels)
-      encoded = await jpegImg.jpeg({ quality: 86 }).toBuffer({ resolveWithObject: true })
-      mimeType = 'image/jpeg'
+
+    let result: Awaited<ReturnType<typeof attemptDecodeOriginal>>
+    try {
+      result = await attemptDecodeOriginal(false)
+    } catch (strictErr) {
+      if (strictErr instanceof HeicDecodeError) {
+        throw strictErr
+      }
+      result = await attemptDecodeOriginal(true)
     }
 
     return {
       status: 'ready',
-      buffer: encoded.data,
-      mimeType,
-      width: encoded.info.width,
-      height: encoded.info.height
+      buffer: result.encoded.data,
+      mimeType: result.mimeType,
+      width: result.encoded.info.width,
+      height: result.encoded.info.height
     }
   } catch (err: unknown) {
     return {
@@ -689,7 +748,12 @@ export async function preprocessImageForClip(
   | { readonly status: 'error'; readonly code: string; readonly message: string }
 > {
   try {
-    const meta = await sharp(fileBuffer, { limitInputPixels: false }).metadata()
+    let meta: SharpMetadata
+    try {
+      meta = await sharp(fileBuffer, { limitInputPixels: false }).metadata()
+    } catch {
+      meta = await sharp(fileBuffer, { limitInputPixels: false, failOn: 'none' }).metadata()
+    }
     if (!meta.width || !meta.height) {
       return {
         status: 'error',
@@ -705,17 +769,30 @@ export async function preprocessImageForClip(
       }
     }
 
-    const { image } = await openSharpFromImageBuffer(fileBuffer, maxInputPixels)
-    const { data, info } = await image
-      .toColorspace('srgb')
-      .removeAlpha()
-      .resize(CLIP_IMAGE_SIZE, CLIP_IMAGE_SIZE, {
-        fit: 'cover',
-        position: 'centre',
-        kernel: sharp.kernel.cubic
-      })
-      .raw()
-      .toBuffer({ resolveWithObject: true })
+    const attemptPreprocess = async (lenient: boolean) => {
+      const { image } = await openSharpFromImageBuffer(fileBuffer, maxInputPixels, { lenient })
+      return await image
+        .toColorspace('srgb')
+        .removeAlpha()
+        .resize(CLIP_IMAGE_SIZE, CLIP_IMAGE_SIZE, {
+          fit: 'cover',
+          position: 'centre',
+          kernel: sharp.kernel.cubic
+        })
+        .raw()
+        .toBuffer({ resolveWithObject: true })
+    }
+
+    let output: Awaited<ReturnType<typeof attemptPreprocess>>
+    try {
+      output = await attemptPreprocess(false)
+    } catch (strictErr) {
+      if (strictErr instanceof HeicDecodeError) {
+        throw strictErr
+      }
+      output = await attemptPreprocess(true)
+    }
+    const { data, info } = output
 
     if (info.width !== CLIP_IMAGE_SIZE || info.height !== CLIP_IMAGE_SIZE || info.channels !== 3) {
       return {

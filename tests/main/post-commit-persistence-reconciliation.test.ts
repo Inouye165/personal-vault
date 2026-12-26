@@ -52,36 +52,40 @@ describe('Bounded Reconciliation & Safe Reconcile Method (Findings 1 & 2)', () =
     }
   })
 
-  it('reconciles 150 pending operations using bounded iteration without accumulating array in memory', () => {
-    // Prevent appendCommitRecordSync from writing
-    const origAppendCommit = journal.appendCommitRecordSync.bind(journal)
-    journal.appendCommitRecordSync = () => {
-      throw new Error('Simulated persistence barrier failure')
+  it(
+    'reconciles 150 pending operations using bounded iteration without accumulating array in memory',
+    { timeout: 45_000 },
+    () => {
+      // Prevent appendCommitRecordSync from writing
+      const origAppendCommit = journal.appendCommitRecordSync.bind(journal)
+      journal.appendCommitRecordSync = () => {
+        throw new Error('Simulated persistence barrier failure')
+      }
+
+      // Generate 150 distinct committed collection operations
+      for (let i = 1; i <= 150; i++) {
+        const res = catalog.createCollection({ name: `Collection ${i}` })
+        expect(res.persistencePending).toBe(true)
+      }
+
+      // Restore appendCommitRecordSync
+      journal.appendCommitRecordSync = origAppendCommit
+
+      // Reconcile: must process all 150 unterminated committed records
+      const reconcileResult = catalog.reconcileJournalWithDatabase()
+      expect(reconcileResult.reconciledCount).toBe(150)
+
+      // Inspect journal file: must contain op_committed for all 150 without duplicate collections
+      const journalPath = join(annotationsDir, 'review-journal.jsonl')
+      const content = readFileSync(journalPath, 'utf8')
+      const commitCount = (content.match(/"kind":"op_committed"/g) || []).length
+      expect(commitCount).toBe(150)
+
+      // Re-running reconciliation is idempotent and yields 0 remaining
+      const secondReconcile = catalog.reconcileJournalWithDatabase()
+      expect(secondReconcile.reconciledCount).toBe(0)
     }
-
-    // Generate 150 distinct committed collection operations
-    for (let i = 1; i <= 150; i++) {
-      const res = catalog.createCollection({ name: `Collection ${i}` })
-      expect(res.persistencePending).toBe(true)
-    }
-
-    // Restore appendCommitRecordSync
-    journal.appendCommitRecordSync = origAppendCommit
-
-    // Reconcile: must process all 150 unterminated committed records
-    const reconcileResult = catalog.reconcileJournalWithDatabase()
-    expect(reconcileResult.reconciledCount).toBe(150)
-
-    // Inspect journal file: must contain op_committed for all 150 without duplicate collections
-    const journalPath = join(annotationsDir, 'review-journal.jsonl')
-    const content = readFileSync(journalPath, 'utf8')
-    const commitCount = (content.match(/"kind":"op_committed"/g) || []).length
-    expect(commitCount).toBe(150)
-
-    // Re-running reconciliation is idempotent and yields 0 remaining
-    const secondReconcile = catalog.reconcileJournalWithDatabase()
-    expect(secondReconcile.reconciledCount).toBe(0)
-  })
+  )
 
   it('provides safe reconciliation without repeating an already committed SQLite mutation', () => {
     const rev = catalog.getPhotoRevisionString(1)

@@ -18,10 +18,18 @@
 
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync
+} from 'node:fs'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import electronPath from 'electron'
 
@@ -38,13 +46,19 @@ const explicitExecutable = executableArg
     : executableArg.slice('--executable='.length)
   : null
 
-const cachedModelDir = resolve(
-  rootDir,
-  'spikes',
-  'doc-semantic-eval',
-  '.model-cache',
-  'bge-small-en-v1.5'
-)
+const cachedModelDir =
+  [
+    resolve(rootDir, 'spikes', 'doc-semantic-eval', '.model-cache', 'bge-small-en-v1.5'),
+    resolve(
+      rootDir,
+      'temp',
+      'fresh-verified-models',
+      'models',
+      'doc-semantic',
+      'Xenova--bge-small-en-v1.5@ea104dac'
+    )
+  ].find((d) => existsSync(join(d, 'config.json'))) ??
+  resolve(rootDir, 'spikes', 'doc-semantic-eval', '.model-cache', 'bge-small-en-v1.5')
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
@@ -152,14 +166,27 @@ async function connectCdp(wsUrl) {
 
 function launchElectron(userDataDir, port) {
   const neutralCwd = tmpdir()
+  const testRoot = dirname(userDataDir)
+  let stagedModelDir = null
+  if (existsSync(cachedModelDir)) {
+    stagedModelDir = join(testRoot, 'model-import', 'bge')
+    if (!existsSync(stagedModelDir)) {
+      mkdirSync(dirname(stagedModelDir), { recursive: true })
+      cpSync(cachedModelDir, stagedModelDir, { recursive: true })
+    }
+  }
   const commonArgs = [
+    '--test-mode',
+    `--test-root=${testRoot}`,
     `--remote-debugging-port=${port}`,
     `--user-data-dir=${userDataDir}`,
     '--no-sandbox'
   ]
   const env = {
     ...process.env,
-    ...(existsSync(cachedModelDir) ? { PV_TEST_DOC_MODEL_IMPORT_DIR: cachedModelDir } : {})
+    PV_TEST_MODE: '1',
+    PV_TEST_ROOT: testRoot,
+    ...(stagedModelDir ? { PV_TEST_DOC_MODEL_IMPORT_DIR: stagedModelDir } : {})
   }
 
   if (mode === 'unpacked') {
@@ -304,15 +331,31 @@ async function main() {
       return true;
     })()`)
 
+    // Navigate to Settings -> Advanced -> Document Maintenance to run batch extraction
+    await cdp1.evaluate(`(async () => {
+      for (let i = 0; i < 40; i++) {
+        const openBtn = document.querySelector('[data-testid="settings-open-doc-maintenance-btn"]');
+        if (openBtn) { openBtn.click(); return; }
+        const advBtn = document.querySelector('[data-testid="settings-cat-advanced"]');
+        if (advBtn) { advBtn.click(); }
+        else {
+          const settingsBtn = document.querySelector('[data-testid="nav-settings"]');
+          if (settingsBtn) settingsBtn.click();
+        }
+        await new Promise((r) => setTimeout(r, 150));
+      }
+      throw new Error('Could not open Document Maintenance panel');
+    })()`)
+
     await waitForCondition(
       cdp1.evaluate,
-      `Boolean(document.querySelector('[data-testid="documents-extract-scope-btn"]'))`,
-      'Documents panel & extract button'
+      `Boolean(document.querySelector('[data-testid="advanced-doc-extract-all-btn"]'))`,
+      'Document Maintenance extract button'
     )
 
     // Extract text
     await cdp1.evaluate(`(() => {
-      document.querySelector('[data-testid="documents-extract-scope-btn"]')?.click();
+      document.querySelector('[data-testid="advanced-doc-extract-all-btn"]')?.click();
     })()`)
     await waitForCondition(
       cdp1.evaluate,
@@ -322,6 +365,16 @@ async function main() {
       })()`,
       'extraction completion'
     )
+    // Return to Documents view for classification & filtering assertions
+    await cdp1.evaluate(`(() => {
+      const docsBtn = Array.from(document.querySelectorAll('button')).find((b) => b.textContent?.includes('Documents'));
+      docsBtn?.click();
+    })()`)
+    await waitForCondition(
+      cdp1.evaluate,
+      `Boolean(document.querySelector('[data-testid="documents-classify-start-btn"]'))`,
+      'Documents classify button'
+    )
     console.log('[PASS] 2. Scan & native extraction completed in Electron UI')
 
     // Classify Documents offline
@@ -330,7 +383,10 @@ async function main() {
     })()`)
     await waitForCondition(
       cdp1.evaluate,
-      `document.querySelector('[data-testid="doc-classify-status-badge"]')?.textContent === 'completed'`,
+      `(async () => {
+        const p = await window.api.getDocumentClassificationProgress();
+        return Boolean(p && p.status === 'completed');
+      })()`,
       'classification completion'
     )
     console.log('[PASS] 3. Offline classification completed in Electron UI')

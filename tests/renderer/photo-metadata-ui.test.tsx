@@ -286,7 +286,7 @@ describe('Stage 6C — PhotosPanel Metadata Provenance, Extraction Controls & SQ
 
     const panel = await screen.findByTestId('photo-metadata-filter-panel')
     expect(within(panel).getByTestId('metadata-incomplete-coverage-banner')).toHaveTextContent(
-      /1 photo.*not extracted yet/i
+      /1 photo.*(not extracted|hasn’t been checked) yet/i
     )
 
     // Start extraction and cancel it

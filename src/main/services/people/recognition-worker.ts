@@ -1,5 +1,6 @@
 import { parentPort } from 'node:worker_threads'
 import { readAndVerifySourceFile } from '../thumbnails/decoder'
+import { identifyNonPhotoImage, unsupportedPhotoReason } from '../thumbnails/file-content'
 import { openSharpFromImageBuffer } from '../thumbnails/heic-decoder'
 import { HumanFaceAdapter } from './human-adapter'
 import { PetRecognitionAdapter } from './pet-adapter'
@@ -76,6 +77,18 @@ export async function analyzeImageInWorker(
       }
     }
 
+    const nonPhotoFormat = identifyNonPhotoImage(readRes.fileBuffer)
+    if (nonPhotoFormat) {
+      return {
+        status: 'unsupported',
+        executionProviderUsed: null,
+        computedSha256: readRes.computedSha256,
+        subjects: [],
+        errorCode: 'UNSUPPORTED_FORMAT',
+        errorMessage: unsupportedPhotoReason(nonPhotoFormat)
+      }
+    }
+
     let origRgb: Buffer
     let origW: number
     let origH: number
@@ -98,7 +111,10 @@ export async function analyzeImageInWorker(
           computedSha256: readRes.computedSha256,
           subjects: [],
           errorCode: 'UNSUPPORTED_DIMENSIONS',
-          errorMessage: 'Image dimensions or channels cannot be analyzed.'
+          errorMessage:
+            origW < 4 || origH < 4
+              ? `Image is too small (${origW}×${origH} pixels) for face or pet recognition.`
+              : 'Image color format cannot be analyzed for face or pet recognition.'
         }
       }
     } catch (err) {

@@ -951,6 +951,17 @@ function rebindRestoredCatalogSqlite(
         }
       }
 
+      // Derived media cache (`derived-media/`) is regenerable and intentionally excluded
+      // from backup snapshots. Clear stale original-environment paths so restored records
+      // never silently point to inaccessible profile directories.
+      if (existingTables.has('video_recovery_records')) {
+        db.prepare(
+          `UPDATE video_recovery_records
+           SET derived_path = NULL
+           WHERE derived_path IS NOT NULL`
+        ).run()
+      }
+
       db.exec('COMMIT;')
     } catch (err) {
       db.exec('ROLLBACK;')
