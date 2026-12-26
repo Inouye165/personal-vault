@@ -2696,17 +2696,18 @@ export function BackupRestorePanel({
                           style={{ width: '100%' }}
                         />
                       </label>
-                      {(gdriveAuth?.status === 'expired' ||
-                        latestJob?.errorCode === 'destination_access_denied') && (
-                        <button
-                          type="button"
-                          className="btn btn-secondary"
-                          disabled={isBusy}
-                          onClick={() => void handleConnectGoogleDrive()}
-                        >
-                          <LogIn size={14} aria-hidden="true" /> Reconnect Google Drive
-                        </button>
-                      )}
+                      {gdriveAuth?.isConfigured !== false &&
+                        (gdriveAuth?.status === 'expired' ||
+                          latestJob?.errorCode === 'destination_access_denied') && (
+                          <button
+                            type="button"
+                            className="btn btn-secondary"
+                            disabled={isBusy}
+                            onClick={() => void handleConnectGoogleDrive()}
+                          >
+                            <LogIn size={14} aria-hidden="true" /> Reconnect Google Drive
+                          </button>
+                        )}
                     </div>
                   )
                 })()}

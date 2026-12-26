@@ -25,6 +25,11 @@ import { join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import JSON5 from 'json5'
 import { verifyReleaseBundle } from './verify-release-bundle.mjs'
+import {
+  assertNoOAuthSecretsInReleaseFiles,
+  assertReleaseOAuthEnvConfigured,
+  verifyPackagedZeroEnvOAuth
+} from './verify-release-oauth.mjs'
 
 const __dirname = resolve(fileURLToPath(import.meta.url), '..')
 const rootDir = resolve(__dirname, '..')
@@ -206,6 +211,12 @@ export async function buildReleaseBundle(args) {
   const pkg = JSON.parse(readFileSync(join(rootDir, 'package.json'), 'utf8'))
   const cfg = resolveModeConfig(args, pkg.version)
   const skipViteBuild = args['skip-vite-build'] === 'true'
+  const requireGoogleOAuth = args['require-google-oauth'] === 'true'
+
+  // 0. Fail closed before building if release requires embedded publisher Google OAuth.
+  if (requireGoogleOAuth) {
+    assertReleaseOAuthEnvConfigured(process.env)
+  }
 
   // 1. Verify pinned VC++ x64 redistributable before packaging NSIS installer.
   runStep(
@@ -289,6 +300,12 @@ export async function buildReleaseBundle(args) {
       if (/^token:/im.test(appUpdateYml) || /ghp_|github_pat_/i.test(appUpdateYml)) {
         throw new Error('Refusing release bundle: embedded token detected in app-update.yml')
       }
+      const oauthSecret = (process.env.PV_GOOGLE_CLIENT_SECRET ?? '').trim()
+      if (oauthSecret && appUpdateYml.includes(oauthSecret)) {
+        throw new Error(
+          'Refusing release bundle: PV_GOOGLE_CLIENT_SECRET detected in app-update.yml'
+        )
+      }
       if (cfg.feedSummary.provider === 'github') {
         const expectedOwner = cfg.feedSummary.owner ?? 'Inouye165'
         const expectedRepo = cfg.feedSummary.repo ?? 'personal-vault'
@@ -307,6 +324,15 @@ export async function buildReleaseBundle(args) {
           )
         }
       }
+    }
+
+    // 3. Verify the actual packaged executable reports Google Drive configured with ZERO runtime env vars.
+    if (requireGoogleOAuth) {
+      const unpackedExe = join(ebOutDir, 'win-unpacked', 'Personal Vault.exe')
+      const oauthSummary = await verifyPackagedZeroEnvOAuth(unpackedExe, {
+        expectedVersion: cfg.version
+      })
+      console.log(`[PASS] Packaged zero-env Google OAuth verified: ${JSON.stringify(oauthSummary)}`)
     }
 
     rmSync(cfg.outputDir, { recursive: true, force: true })
@@ -347,6 +373,10 @@ export async function buildReleaseBundle(args) {
       `${JSON.stringify(manifest, null, 2)}\n`,
       'utf8'
     )
+
+    if (requireGoogleOAuth) {
+      assertNoOAuthSecretsInReleaseFiles(cfg.outputDir, process.env)
+    }
 
     const verified = await verifyReleaseBundle(cfg.outputDir)
     return verified

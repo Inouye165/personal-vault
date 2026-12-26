@@ -50,6 +50,9 @@ Personal Vault releases can embed the publisher's **Google OAuth 2.0 Desktop cli
 - **TEST MODE builds** (`PV_BUILD_TEST_MODE=1`) always leave build-time OAuth defaults empty so test builds never carry or touch real Google credentials.
 - Desktop OAuth client identifiers are non-confidential installed-app identifiers; actual user security comes from **PKCE S256**, local loopback redirect (`127.0.0.1`), minimal **`drive.file`** scope, per-user browser consent, OS `safeStorage` token encryption, and client-side `aes-256-gcm-v1` encryption. Never commit client credentials, tokens, or recovery keys into Git or logs.
 - In Google Cloud Console (**OAuth consent screen / Google Auth Platform**), confirm the **Google Drive API** is enabled and switch publishing status from **Testing** to **In production** (removes the 100-test-user limit and 7-day token expiry; `drive.file` qualifies for Google's free verification without a paid CASA audit).
+- **Fail-closed release gate (`scripts/verify-release-oauth.mjs`):** Production releases pass `--require-google-oauth` to `scripts/build-release.mjs`, which verifies OAuth env vars before building, launches the actual packaged `Personal Vault.exe` with **zero** runtime OAuth env vars to confirm `isConfigured: true` & `isFeatureEnabled: true`, and rejects any release metadata or `startup.log` containing credential strings. Use `workflow_dispatch` input `draft_only: true` to build and verify a draft release installer before publishing as `Latest`.
+
+> **Historical note (`v0.1.3` provenance):** Published `v0.1.3` (`Personal-Vault-Setup-0.1.3.exe`) was accidentally auto-published by run `51974580264` from PR `#34` commit `35eed21` (before PR `#35` merged and before GitHub OAuth secrets were saved). It was superseded by `v0.1.4` built cleanly from `main` after PR `#35`.
 
 ## Windows code-signing options
 

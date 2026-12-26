@@ -593,6 +593,20 @@ export function GuidedRestoreWizard({
                     local backup folder inside the test sandbox.
                   </span>
                 </div>
+              ) : !testModeEnabled &&
+                !googleDriveAuth?.isSimulated &&
+                googleDriveAuth?.isConfigured === false ? (
+                <div
+                  className="notice backup-callout"
+                  role="note"
+                  data-testid="restore-gdrive-unconfigured-notice"
+                >
+                  <AlertTriangle size={18} aria-hidden="true" />
+                  <span>
+                    Google Drive sign-in is not set up in this copy of Personal Vault. Choose a USB
+                    drive or another folder instead.
+                  </span>
+                </div>
               ) : googleDriveAuth?.status !== 'connected' ? (
                 <div className="backup-callout" style={{ justifyContent: 'space-between' }}>
                   <span>
