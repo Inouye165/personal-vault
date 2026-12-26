@@ -4,6 +4,8 @@ import {
   classifyDriveForbiddenReason,
   GoogleDriveAuthService,
   hasRequiredDriveFileScope,
+  resolveConfiguredGoogleClientId,
+  resolveConfiguredGoogleClientSecret,
   type StoredOAuthTokens
 } from '../../src/main/services/backup/google-drive-auth'
 
@@ -141,5 +143,17 @@ describe('GoogleDriveAuthService scope & 403 permission diagnostics', () => {
       /Google Drive API is not enabled for this Google Cloud OAuth project/i
     )
     expect(auth.getStatus().status).toBe('connected')
+  })
+
+  it('resolves publisher desktop OAuth defaults with explicit > env > build-time precedence', () => {
+    expect(resolveConfiguredGoogleClientId('exp-id', 'env-id', 'build-id')).toBe('exp-id')
+    expect(resolveConfiguredGoogleClientId('   ', 'env-id', 'build-id')).toBe('env-id')
+    expect(resolveConfiguredGoogleClientId(undefined, '', 'build-id')).toBe('build-id')
+    expect(resolveConfiguredGoogleClientId(undefined, '  ', '   ')).toBeUndefined()
+
+    expect(resolveConfiguredGoogleClientSecret('exp-sec', 'env-sec', 'build-sec')).toBe('exp-sec')
+    expect(resolveConfiguredGoogleClientSecret(undefined, 'env-sec', 'build-sec')).toBe('env-sec')
+    expect(resolveConfiguredGoogleClientSecret(undefined, '', 'build-sec')).toBe('build-sec')
+    expect(resolveConfiguredGoogleClientSecret(undefined, undefined, '')).toBeUndefined()
   })
 })

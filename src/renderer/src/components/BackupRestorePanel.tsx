@@ -100,15 +100,15 @@ interface VerifiedSnapshotInfo {
 
 function getDestinationLocationLabel(
   dest: BackupDestinationRecordDto,
-  isSimulatedDrive = false
+  isSimulatedDrive = false,
+  driveFolderName?: string | null
 ): string {
   if (dest.kind === 'google_drive') {
     if (isSimulatedDrive || dest.targetPath?.startsWith('pv-sim-drive-')) {
-      return dest.targetPath
-        ? `Simulated Google Drive — local sandbox (${dest.targetPath})`
-        : 'Simulated Google Drive (local sandbox)'
+      return 'Simulated Google Drive (local sandbox)'
     }
-    return dest.targetPath ? `Google Drive folder (${dest.targetPath})` : 'Google Drive'
+    const cleanFolder = driveFolderName?.trim()
+    return cleanFolder ? `Google Drive · ${cleanFolder}` : 'Google Drive'
   }
   return dest.targetPath ?? '—'
 }
@@ -2762,9 +2762,18 @@ export function BackupRestorePanel({
                     </span>
                     <span className="backup-metric-sub">
                       {latestDestination
-                        ? getDestinationLocationLabel(latestDestination)
+                        ? getDestinationLocationLabel(
+                            latestDestination,
+                            Boolean(gdriveAuth?.isSimulated),
+                            gdriveFolders.find((f) => f.id === latestDestination.targetPath)?.name
+                          )
                         : selectedDestination
-                          ? getDestinationLocationLabel(selectedDestination)
+                          ? getDestinationLocationLabel(
+                              selectedDestination,
+                              Boolean(gdriveAuth?.isSimulated),
+                              gdriveFolders.find((f) => f.id === selectedDestination.targetPath)
+                                ?.name
+                            )
                           : '—'}
                     </span>
                     <span className="backup-metric-sub">
@@ -2773,6 +2782,22 @@ export function BackupRestorePanel({
                         ? 'Protected with recovery key'
                         : 'Not encrypted'}
                     </span>
+                    {(latestDestination ?? selectedDestination).kind === 'google_drive' &&
+                      (latestDestination ?? selectedDestination).targetPath && (
+                        <details
+                          className="backup-advanced-settings"
+                          data-testid="backup-destination-technical-details"
+                          style={{ marginTop: '4px' }}
+                        >
+                          <summary style={{ cursor: 'pointer', fontSize: '12px' }}>
+                            Advanced details
+                          </summary>
+                          <div style={{ marginTop: '4px', fontSize: '12px' }}>
+                            Google Drive folder ID:{' '}
+                            <code>{(latestDestination ?? selectedDestination).targetPath}</code>
+                          </div>
+                        </details>
+                      )}
                   </div>
 
                   <div className="backup-metric">
@@ -2878,8 +2903,27 @@ export function BackupRestorePanel({
                       <span className="backup-metric-label">Next backup destination</span>
                       <span className="backup-metric-value">{selectedDestination.name}</span>
                       <span className="backup-metric-sub">
-                        {getDestinationLocationLabel(selectedDestination)}
+                        {getDestinationLocationLabel(
+                          selectedDestination,
+                          Boolean(gdriveAuth?.isSimulated),
+                          gdriveFolders.find((f) => f.id === selectedDestination.targetPath)?.name
+                        )}
                       </span>
+                      {selectedDestination.kind === 'google_drive' &&
+                        selectedDestination.targetPath && (
+                          <details
+                            className="backup-advanced-settings"
+                            data-testid="backup-destination-technical-details"
+                            style={{ marginTop: '4px' }}
+                          >
+                            <summary style={{ cursor: 'pointer', fontSize: '12px' }}>
+                              Advanced details
+                            </summary>
+                            <div style={{ marginTop: '4px', fontSize: '12px' }}>
+                              Google Drive folder ID: <code>{selectedDestination.targetPath}</code>
+                            </div>
+                          </details>
+                        )}
                     </div>
 
                     <div className="backup-metric" data-testid="backup-prestart-files">
@@ -2972,8 +3016,27 @@ export function BackupRestorePanel({
                     <span className="backup-metric-label">Destination</span>
                     <span className="backup-metric-value">{selectedDestination.name}</span>
                     <span className="backup-metric-sub">
-                      {getDestinationLocationLabel(selectedDestination)}
+                      {getDestinationLocationLabel(
+                        selectedDestination,
+                        Boolean(gdriveAuth?.isSimulated),
+                        gdriveFolders.find((f) => f.id === selectedDestination.targetPath)?.name
+                      )}
                     </span>
+                    {selectedDestination.kind === 'google_drive' &&
+                      selectedDestination.targetPath && (
+                        <details
+                          className="backup-advanced-settings"
+                          data-testid="backup-destination-technical-details"
+                          style={{ marginTop: '4px' }}
+                        >
+                          <summary style={{ cursor: 'pointer', fontSize: '12px' }}>
+                            Advanced details
+                          </summary>
+                          <div style={{ marginTop: '4px', fontSize: '12px' }}>
+                            Google Drive folder ID: <code>{selectedDestination.targetPath}</code>
+                          </div>
+                        </details>
+                      )}
                   </div>
                   <div className="backup-metric">
                     <span className="backup-metric-label">Status</span>
@@ -3017,9 +3080,17 @@ export function BackupRestorePanel({
                                     </span>
                                   )}{' '}
                                 —{' '}
-                                <code>
-                                  {getDestinationLocationLabel(d, Boolean(gdriveAuth?.isSimulated))}
-                                </code>{' '}
+                                {d.kind === 'google_drive' ? (
+                                  <span>
+                                    {getDestinationLocationLabel(
+                                      d,
+                                      Boolean(gdriveAuth?.isSimulated),
+                                      gdriveFolders.find((f) => f.id === d.targetPath)?.name
+                                    )}
+                                  </span>
+                                ) : (
+                                  <code>{getDestinationLocationLabel(d)}</code>
+                                )}{' '}
                                 •{' '}
                                 {d.encryptionMode === 'aes-256-gcm-v1'
                                   ? 'Protected with recovery key'

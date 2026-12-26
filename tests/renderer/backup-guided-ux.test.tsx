@@ -212,4 +212,60 @@ describe('BackupRestorePanel consumer UX & TEST MODE guards', () => {
     expect(errorEl).toHaveTextContent(/Google Drive permission was not granted during sign-in/i)
     expect(errorEl).toHaveTextContent(/check the box/i)
   })
+
+  it('hides technical Google Drive folder IDs from the normal view and keeps them in collapsed Advanced details', async () => {
+    const folderId = '13XEn57Hqm7TCLdh3xZQpg2SEM5c7cX4D'
+    ;(window as unknown as { api: unknown }).api = buildApiMock({
+      getAppInfo: vi.fn(async () => ({
+        name: 'Personal Vault',
+        version: '0.1.3',
+        platform: 'win32',
+        isPackaged: true,
+        testMode: { enabled: false }
+      })),
+      listBackupDestinations: vi.fn(async () => [
+        {
+          id: 'dest-gd-1',
+          name: 'Family Google Drive Backup',
+          kind: 'google_drive',
+          targetPath: folderId,
+          maxBytesPerSecond: null,
+          dailyBudgetBytes: null,
+          encryptionMode: 'aes-256-gcm-v1',
+          repositoryId: 'repo-gd-1',
+          isEnabled: true,
+          lastVerifiedSnapshotId: null,
+          lastVerifiedAtMs: null,
+          createdAtMs: 1_700_000_000_000,
+          updatedAtMs: 1_700_000_000_000
+        }
+      ]),
+      getGoogleDriveAuthStatus: vi.fn(async () => ({
+        status: 'connected',
+        accountEmail: 'user@example.com',
+        accountDisplayName: 'Test User',
+        lastError: null,
+        isConfigured: true,
+        isFeatureEnabled: true,
+        isSimulated: false
+      })),
+      listGoogleDriveFolders: vi.fn(async () => [{ id: folderId, name: 'Personal Vault Backup' }])
+    })
+    render(<BackupRestorePanel />)
+
+    const details = (await screen.findByTestId(
+      'backup-destination-technical-details'
+    )) as HTMLDetailsElement
+    expect(details.open).toBe(false)
+    expect(details.textContent).toContain(folderId)
+
+    // Verify the folder ID is only inside the collapsed <details> element, not in normal visible summary
+    const metricCard = details.parentElement!
+    const visibleTextWithoutDetails = Array.from(metricCard.children)
+      .filter((el) => el !== details)
+      .map((el) => el.textContent ?? '')
+      .join(' ')
+    expect(visibleTextWithoutDetails).toContain('Google Drive')
+    expect(visibleTextWithoutDetails).not.toContain(folderId)
+  })
 })

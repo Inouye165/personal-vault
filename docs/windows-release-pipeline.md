@@ -41,6 +41,16 @@ A build with `--feed-provider=none` (including default local `npm run build:inst
 - **Same-machine NSIS installers (`mode=test-updater` vs `mode=rc`)**: `mode=test-updater` uses the separate `com.personalvault.updatertest` test identity intended for automated `verify:updater` runs, whereas `mode=rc` uses `com.personalvault.app`. Do not mix interactive installs on the same machine without verifying the target install directory, and verify `/D=` paths point to an isolated directory before running silent NSIS checks.
 - **Windows SChannel feed checks and artifact pruning**: Verify private HTTPS feed reachability with a Windows SChannel client (for example `Invoke-WebRequest`) rather than relying solely on `curl`, so TLS trust issues that affect `electron-updater` are caught before release. Publish the installer, blockmap, and `SHA256SUMS.txt` before `latest.yml`, and archive or clean up stale local `dist\win-unpacked` staging builds once a release is promoted.
 
+## Publisher-side Google Drive OAuth configuration
+
+Personal Vault releases can embed the publisher's **Google OAuth 2.0 Desktop client** identifiers at build time so ordinary users can click **Connect Google Drive** without PowerShell, environment variables, or a Google Cloud project:
+
+- Configure repository secrets `PV_GOOGLE_CLIENT_ID` and `PV_GOOGLE_CLIENT_SECRET` in GitHub (**Settings → Secrets and variables → Actions**). [`.github/workflows/release-windows.yml`](../.github/workflows/release-windows.yml) passes them into `electron-vite build` (`__PV_BUILD_GOOGLE_CLIENT_ID__` / `__PV_BUILD_GOOGLE_CLIENT_SECRET__`).
+- Runtime overrides still work in order: explicit constructor option → runtime `PV_GOOGLE_CLIENT_*` env var → build-time default.
+- **TEST MODE builds** (`PV_BUILD_TEST_MODE=1`) always leave build-time OAuth defaults empty so test builds never carry or touch real Google credentials.
+- Desktop OAuth client identifiers are non-confidential installed-app identifiers; actual user security comes from **PKCE S256**, local loopback redirect (`127.0.0.1`), minimal **`drive.file`** scope, per-user browser consent, OS `safeStorage` token encryption, and client-side `aes-256-gcm-v1` encryption. Never commit client credentials, tokens, or recovery keys into Git or logs.
+- In Google Cloud Console (**OAuth consent screen / Google Auth Platform**), confirm the **Google Drive API** is enabled and switch publishing status from **Testing** to **In production** (removes the 100-test-user limit and 7-day token expiry; `drive.file` qualifies for Google's free verification without a paid CASA audit).
+
 ## Windows code-signing options
 
 Currently, local and CI release builds skip Authenticode signing (`NotSigned`). Choose one of the following before publishing `v0.1.3`:

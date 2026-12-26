@@ -27,6 +27,37 @@ const GOOGLE_USERINFO_URL = 'https://www.googleapis.com/oauth2/v2/userinfo'
 const GOOGLE_DRIVE_FILE_SCOPE = 'https://www.googleapis.com/auth/drive.file'
 const DRIVE_FOLDER_MIME_TYPE = 'application/vnd.google-apps.folder'
 
+declare const __PV_BUILD_GOOGLE_CLIENT_ID__: string | undefined
+declare const __PV_BUILD_GOOGLE_CLIENT_SECRET__: string | undefined
+
+export function resolveConfiguredGoogleClientId(
+  explicit?: string,
+  envVal: string | undefined = process.env.PV_GOOGLE_CLIENT_ID,
+  buildDefault: string | undefined = typeof __PV_BUILD_GOOGLE_CLIENT_ID__ === 'string'
+    ? __PV_BUILD_GOOGLE_CLIENT_ID__
+    : undefined
+): string | undefined {
+  const pick = (v?: string): string | undefined => {
+    const t = v?.trim()
+    return t ? t : undefined
+  }
+  return pick(explicit) ?? pick(envVal) ?? pick(buildDefault)
+}
+
+export function resolveConfiguredGoogleClientSecret(
+  explicit?: string,
+  envVal: string | undefined = process.env.PV_GOOGLE_CLIENT_SECRET,
+  buildDefault: string | undefined = typeof __PV_BUILD_GOOGLE_CLIENT_SECRET__ === 'string'
+    ? __PV_BUILD_GOOGLE_CLIENT_SECRET__
+    : undefined
+): string | undefined {
+  const pick = (v?: string): string | undefined => {
+    const t = v?.trim()
+    return t ? t : undefined
+  }
+  return pick(explicit) ?? pick(envVal) ?? pick(buildDefault)
+}
+
 export function hasRequiredDriveFileScope(scopeRaw: string | undefined): boolean {
   if (typeof scopeRaw !== 'string') return false
   return scopeRaw.trim().split(/\s+/).includes(GOOGLE_DRIVE_FILE_SCOPE)
@@ -224,8 +255,8 @@ export class GoogleDriveAuthService {
         }
       }
     }
-    this.clientId = options.clientId ?? process.env.PV_GOOGLE_CLIENT_ID
-    this.clientSecret = options.clientSecret ?? process.env.PV_GOOGLE_CLIENT_SECRET
+    this.clientId = resolveConfiguredGoogleClientId(options.clientId)
+    this.clientSecret = resolveConfiguredGoogleClientSecret(options.clientSecret)
     this.fetchFn = options.fetchFn ?? globalThis.fetch.bind(globalThis)
     this.apiBaseUrl = (options.apiBaseUrl ?? GOOGLE_DRIVE_API_BASE_URL).replace(/\/+$/, '')
     this.signInFlow = options.signInFlow

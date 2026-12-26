@@ -46,6 +46,9 @@ jobs:
         run: npm run fetch:ffmpeg
 
       - name: Build application bundles
+        env:
+          PV_GOOGLE_CLIENT_ID: ${{ secrets.PV_GOOGLE_CLIENT_ID }}
+          PV_GOOGLE_CLIENT_SECRET: ${{ secrets.PV_GOOGLE_CLIENT_SECRET }}
         run: npm run build
 
       - name: Run TypeScript typecheck
@@ -78,6 +81,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build Windows GitHub-feed release bundle
+        env:
+          PV_GOOGLE_CLIENT_ID: ${{ secrets.PV_GOOGLE_CLIENT_ID }}
+          PV_GOOGLE_CLIENT_SECRET: ${{ secrets.PV_GOOGLE_CLIENT_SECRET }}
         run: |
           npm run build:release -- --mode=rc --version="${{ steps.version.outputs.version }}" --feed-provider=github --output-dir=dist/rc
 
