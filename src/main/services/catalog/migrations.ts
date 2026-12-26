@@ -10,7 +10,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { MigrationError, UnsupportedSchemaVersionError } from './errors'
 
-export const CURRENT_SCHEMA_VERSION = 28
+export const CURRENT_SCHEMA_VERSION = 29
 
 export interface Migration {
   readonly version: number
@@ -2287,6 +2287,44 @@ export const MIGRATIONS: readonly Migration[] = [
           ON identity_observations(file_location_id, identity_id, is_active, assignment_state);
         CREATE INDEX IF NOT EXISTS idx_id_obs_identity_active_file
           ON identity_observations(identity_id, is_active, assignment_state, file_location_id);
+      `)
+    }
+  },
+  {
+    version: 29,
+    name: 'stage7_life_story_and_milestones',
+    up: (db) => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS identity_life_story_preferences (
+          identity_id TEXT PRIMARY KEY REFERENCES identities(id) ON DELETE CASCADE,
+          view_mode TEXT NOT NULL DEFAULT 'timeline'
+            CHECK (view_mode IN ('timeline', 'milestones', 'then_and_now')),
+          grouping TEXT NOT NULL DEFAULT 'earliest'
+            CHECK (grouping IN ('earliest', 'latest', 'year', 'month', 'age', 'life_stage')),
+          confirmed_only INTEGER NOT NULL DEFAULT 0 CHECK (confirmed_only IN (0, 1)),
+          date_from TEXT,
+          date_to TEXT,
+          age_min_months INTEGER,
+          age_max_months INTEGER,
+          slideshow_interval_ms INTEGER NOT NULL DEFAULT 4000,
+          slideshow_repeat INTEGER NOT NULL DEFAULT 0 CHECK (slideshow_repeat IN (0, 1)),
+          slideshow_show_captions INTEGER NOT NULL DEFAULT 1 CHECK (slideshow_show_captions IN (0, 1)),
+          updated_at_ms INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS identity_milestone_overrides (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          identity_id TEXT NOT NULL REFERENCES identities(id) ON DELETE CASCADE,
+          slot_key TEXT NOT NULL,
+          file_location_id INTEGER NOT NULL REFERENCES file_locations(id) ON DELETE CASCADE,
+          override_kind TEXT NOT NULL CHECK (override_kind IN ('selected', 'excluded')),
+          created_at_ms INTEGER NOT NULL,
+          updated_at_ms INTEGER NOT NULL,
+          UNIQUE (identity_id, slot_key, file_location_id)
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_milestone_overrides_identity
+          ON identity_milestone_overrides(identity_id, override_kind);
       `)
     }
   }

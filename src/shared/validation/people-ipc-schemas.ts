@@ -471,3 +471,152 @@ export const PeopleSetExecutionPrefRequestSchema = z.object({
   executionProvider: z.enum(['auto', 'dml', 'cpu'])
 })
 export type PeopleSetExecutionPrefRequest = z.infer<typeof PeopleSetExecutionPrefRequestSchema>
+
+// --- Stage 7: Life Story, Watch Them Grow, Then & Now & Slideshow ---
+
+export const LifeStoryViewModeSchema = z.enum(['timeline', 'milestones', 'then_and_now'])
+export type LifeStoryViewMode = z.infer<typeof LifeStoryViewModeSchema>
+
+export const LifeStoryGroupingSchema = z.enum([
+  'earliest',
+  'latest',
+  'year',
+  'month',
+  'age',
+  'life_stage'
+])
+export type LifeStoryGrouping = z.infer<typeof LifeStoryGroupingSchema>
+
+export const LifeStoryPreferencesSchema = z.object({
+  viewMode: LifeStoryViewModeSchema,
+  grouping: LifeStoryGroupingSchema,
+  confirmedOnly: z.boolean(),
+  dateFrom: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable(),
+  dateTo: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable(),
+  ageMinMonths: z.number().int().min(0).max(2400).nullable(),
+  ageMaxMonths: z.number().int().min(0).max(2400).nullable(),
+  slideshowIntervalMs: z.number().int().min(1000).max(30_000),
+  slideshowRepeat: z.boolean(),
+  slideshowShowCaptions: z.boolean()
+})
+export type LifeStoryPreferencesDto = z.infer<typeof LifeStoryPreferencesSchema>
+
+export const LifeStoryPhotoSchema = z.object({
+  observationId: z.string().min(1),
+  fileLocationId: z.number().int().positive(),
+  fileName: z.string().min(1),
+  originalPath: z.string().min(1),
+  mediaKind: z.enum(['photo', 'video']),
+  byteSize: z.number().int().nonnegative(),
+  mtimeMs: z.number().nullable(),
+  bbox: NormalizedBboxSchema,
+  assignmentState: z.enum(['confirmed', 'auto_matched']),
+  isFavorite: z.boolean(),
+  rating: z.number().int().min(1).max(5).nullable(),
+  flag: z.enum(['none', 'pick', 'reject']),
+  captureDate: z.string().nullable(),
+  captureDateDisplay: z.string().nullable(),
+  dateSource: z.enum(['exif', 'user_exact', 'user_approx', 'unreliable_exif', 'unknown']),
+  ageMonths: z.number().nullable(),
+  ageLabel: z.string().nullable(),
+  lifeStage: z.string().nullable(),
+  displayWidthPx: z.number().int().positive().nullable(),
+  displayHeightPx: z.number().int().positive().nullable(),
+  qualityScore: z.number().nullable(),
+  detectionConfidence: z.number().nullable()
+})
+export type LifeStoryPhotoDto = z.infer<typeof LifeStoryPhotoSchema>
+
+export const LifeStoryGroupSchema = z.object({
+  key: z.string().min(1),
+  label: z.string().min(1),
+  photos: z.array(LifeStoryPhotoSchema)
+})
+export type LifeStoryGroupDto = z.infer<typeof LifeStoryGroupSchema>
+
+export const LifeStoryGapSchema = z.object({
+  fromDate: z.string(),
+  toDate: z.string(),
+  daysApart: z.number().int().nonnegative(),
+  label: z.string()
+})
+export type LifeStoryGapDto = z.infer<typeof LifeStoryGapSchema>
+
+export const MilestoneSlotSchema = z.object({
+  slotKey: z.string().min(1),
+  slotLabel: z.string().min(1),
+  selected: LifeStoryPhotoSchema,
+  selectionReason: z.string().min(1),
+  isManualOverride: z.boolean(),
+  candidateCount: z.number().int().positive(),
+  alternatives: z.array(LifeStoryPhotoSchema)
+})
+export type MilestoneSlotDto = z.infer<typeof MilestoneSlotSchema>
+
+export const PeopleGetLifeStoryRequestSchema = z
+  .object({
+    identityId: z.string().min(1).max(128),
+    confirmedOnly: z.boolean().optional(),
+    grouping: LifeStoryGroupingSchema.optional(),
+    dateFrom: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
+    dateTo: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
+    ageMinMonths: z.number().int().min(0).max(2400).nullable().optional(),
+    ageMaxMonths: z.number().int().min(0).max(2400).nullable().optional()
+  })
+  .strict()
+export type PeopleGetLifeStoryRequest = z.infer<typeof PeopleGetLifeStoryRequestSchema>
+
+export const PeopleGetLifeStoryResponseSchema = z.object({
+  identityId: z.string().min(1),
+  displayName: z.string(),
+  kind: IdentityKindSchema,
+  species: IdentitySpeciesSchema,
+  birthday: BirthdaySpecSchema,
+  preferences: LifeStoryPreferencesSchema,
+  datedPhotos: z.array(LifeStoryPhotoSchema),
+  unknownDatePhotos: z.array(LifeStoryPhotoSchema),
+  groups: z.array(LifeStoryGroupSchema),
+  milestones: z.array(MilestoneSlotSchema),
+  excludedMilestoneFileIds: z.array(z.number().int().positive()),
+  gaps: z.array(LifeStoryGapSchema),
+  thenAndNowDefault: z
+    .object({
+      thenPhoto: LifeStoryPhotoSchema.nullable(),
+      nowPhoto: LifeStoryPhotoSchema.nullable(),
+      spanLabel: z.string().nullable()
+    })
+    .nullable(),
+  coverageNotice: z.string().nullable()
+})
+export type PeopleGetLifeStoryResponse = z.infer<typeof PeopleGetLifeStoryResponseSchema>
+
+export const PeopleUpdateLifeStoryPrefsRequestSchema = z
+  .object({
+    identityId: z.string().min(1).max(128),
+    viewMode: LifeStoryViewModeSchema.optional(),
+    grouping: LifeStoryGroupingSchema.optional(),
+    confirmedOnly: z.boolean().optional(),
+    dateFrom: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
+    dateTo: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
+    ageMinMonths: z.number().int().min(0).max(2400).nullable().optional(),
+    ageMaxMonths: z.number().int().min(0).max(2400).nullable().optional(),
+    slideshowIntervalMs: z.number().int().min(1000).max(30_000).optional(),
+    slideshowRepeat: z.boolean().optional(),
+    slideshowShowCaptions: z.boolean().optional()
+  })
+  .strict()
+export type PeopleUpdateLifeStoryPrefsRequest = z.infer<
+  typeof PeopleUpdateLifeStoryPrefsRequestSchema
+>
+
+export const PeopleSetMilestoneOverrideRequestSchema = z
+  .object({
+    identityId: z.string().min(1).max(128),
+    action: z.enum(['select', 'exclude', 'restore_slot', 'restore_all']),
+    slotKey: z.string().min(1).max(64).optional(),
+    fileLocationId: z.number().int().positive().optional()
+  })
+  .strict()
+export type PeopleSetMilestoneOverrideRequest = z.infer<
+  typeof PeopleSetMilestoneOverrideRequestSchema
+>

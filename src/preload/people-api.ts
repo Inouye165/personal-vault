@@ -1,6 +1,7 @@
 import type { IpcRenderer } from 'electron'
 import { IPC_CHANNELS } from '../shared/contracts/channels.js'
 import {
+  LifeStoryPreferencesSchema,
   PeopleActionResponseSchema,
   PeopleAddRelationshipRequestSchema,
   PeopleAssignObservationRequestSchema,
@@ -10,6 +11,8 @@ import {
   PeopleGetIdentityDetailResponseSchema,
   PeopleGetIdentityPhotosRequestSchema,
   PeopleGetIdentityPhotosResponseSchema,
+  PeopleGetLifeStoryRequestSchema,
+  PeopleGetLifeStoryResponseSchema,
   PeopleGetPhotoObservationsRequestSchema,
   PeopleGetPhotoObservationsResponseSchema,
   PeopleGetPortraitRequestSchema,
@@ -26,11 +29,14 @@ import {
   PeopleRecognitionProgressSchema,
   PeopleRemoveRelationshipRequestSchema,
   PeopleSetExecutionPrefRequestSchema,
+  PeopleSetMilestoneOverrideRequestSchema,
   PeopleSetPhotoDateRequestSchema,
   PeopleSplitObservationsRequestSchema,
   PeopleStartRecognitionRequestSchema,
   PeopleUndoResponseSchema,
   PeopleUpdateIdentityRequestSchema,
+  PeopleUpdateLifeStoryPrefsRequestSchema,
+  type LifeStoryPreferencesDto,
   type PeopleActionResponse,
   type PeopleAddRelationshipRequest,
   type PeopleAssignObservationRequest,
@@ -40,6 +46,8 @@ import {
   type PeopleGetIdentityDetailResponse,
   type PeopleGetIdentityPhotosRequest,
   type PeopleGetIdentityPhotosResponse,
+  type PeopleGetLifeStoryRequest,
+  type PeopleGetLifeStoryResponse,
   type PeopleGetPhotoObservationsResponse,
   type PeopleGetPortraitRequest,
   type PeopleGetPortraitResponse,
@@ -53,11 +61,13 @@ import {
   type PeopleModelStatusDto,
   type PeopleRecognitionProgressDto,
   type PeopleSetExecutionPrefRequest,
+  type PeopleSetMilestoneOverrideRequest,
   type PeopleSetPhotoDateRequest,
   type PeopleSplitObservationsRequest,
   type PeopleStartRecognitionRequest,
   type PeopleUndoResponse,
-  type PeopleUpdateIdentityRequest
+  type PeopleUpdateIdentityRequest,
+  type PeopleUpdateLifeStoryPrefsRequest
 } from '../shared/validation/people-ipc-schemas.js'
 
 export interface PeopleApi {
@@ -99,6 +109,11 @@ export interface PeopleApi {
   resumePeopleIndexing: () => Promise<PeopleRecognitionProgressDto>
   cancelPeopleIndexing: () => Promise<PeopleRecognitionProgressDto>
   onPeopleIndexProgress: (cb: (progress: PeopleRecognitionProgressDto) => void) => () => void
+  getIdentityLifeStory: (req: PeopleGetLifeStoryRequest) => Promise<PeopleGetLifeStoryResponse>
+  updateLifeStoryPreferences: (
+    req: PeopleUpdateLifeStoryPrefsRequest
+  ) => Promise<LifeStoryPreferencesDto>
+  setMilestoneOverride: (req: PeopleSetMilestoneOverrideRequest) => Promise<PeopleActionResponse>
 }
 
 function parseOut<T>(
@@ -299,6 +314,25 @@ export function createPeopleApi(ipcRenderer: IpcRenderer): PeopleApi {
       return () => {
         ipcRenderer.removeListener(IPC_CHANNELS.PEOPLE_INDEX_PROGRESS_EVENT, listener)
       }
+    },
+    getIdentityLifeStory: async (req) => {
+      const valid = parseIn(PeopleGetLifeStoryRequestSchema, req, 'getIdentityLifeStory')
+      const res = await ipcRenderer.invoke(IPC_CHANNELS.PEOPLE_GET_LIFE_STORY, valid)
+      return parseOut(PeopleGetLifeStoryResponseSchema, res, 'getIdentityLifeStory')
+    },
+    updateLifeStoryPreferences: async (req) => {
+      const valid = parseIn(
+        PeopleUpdateLifeStoryPrefsRequestSchema,
+        req,
+        'updateLifeStoryPreferences'
+      )
+      const res = await ipcRenderer.invoke(IPC_CHANNELS.PEOPLE_UPDATE_LIFE_STORY_PREFS, valid)
+      return parseOut(LifeStoryPreferencesSchema, res, 'updateLifeStoryPreferences')
+    },
+    setMilestoneOverride: async (req) => {
+      const valid = parseIn(PeopleSetMilestoneOverrideRequestSchema, req, 'setMilestoneOverride')
+      const res = await ipcRenderer.invoke(IPC_CHANNELS.PEOPLE_SET_MILESTONE_OVERRIDE, valid)
+      return parseOut(PeopleActionResponseSchema, res, 'setMilestoneOverride')
     }
   }
 }
