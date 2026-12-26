@@ -450,6 +450,14 @@ export interface PhotosPanelProps {
   readonly onPeopleUpdated?: () => void
   readonly onFavoriteUpdated?: () => void
   readonly onSelectIdentity?: (identityId: string) => void
+  readonly requestedIdentityFilter?: {
+    readonly identityId: string
+    readonly displayName: string
+    readonly kind: 'person' | 'pet'
+    readonly species: string
+    readonly seq: number
+  } | null
+  readonly peopleDataVersion?: number
 }
 
 export function PhotosPanel({
@@ -463,7 +471,9 @@ export function PhotosPanel({
   onOpenLibraryPhotoPicker,
   onPeopleUpdated,
   onFavoriteUpdated,
-  onSelectIdentity
+  onSelectIdentity,
+  requestedIdentityFilter = null,
+  peopleDataVersion = 0
 }: PhotosPanelProps = {}) {
   const { showRecognizedNames, toggleShowRecognizedNames } = usePeopleDisplayPreferences()
   const {
@@ -501,6 +511,9 @@ export function PhotosPanel({
     clearSearch,
     updateInterpretedFilters,
     clearInterpretedFilter,
+    removeSubjectFilter,
+    selectDisambiguatedSubjects,
+    applyIdentityFilter,
     showMetadataMatchesWithoutVisualModel,
     saveEventAndRetrySearch,
     selectDisambiguatedPlace,
@@ -528,6 +541,32 @@ export function PhotosPanel({
     requestThumbnail,
     cancelThumbnail
   } = usePhotos()
+
+  const lastAppliedIdentityFilterSeqRef = useRef<number>(0)
+  useEffect(() => {
+    if (
+      requestedIdentityFilter &&
+      requestedIdentityFilter.seq !== lastAppliedIdentityFilterSeqRef.current
+    ) {
+      lastAppliedIdentityFilterSeqRef.current = requestedIdentityFilter.seq
+      applyIdentityFilter({
+        identityId: requestedIdentityFilter.identityId,
+        displayName: requestedIdentityFilter.displayName,
+        kind: requestedIdentityFilter.kind,
+        species: requestedIdentityFilter.species
+      })
+    }
+  }, [requestedIdentityFilter, applyIdentityFilter])
+
+  const lastPeopleDataVersionRef = useRef<number>(peopleDataVersion)
+  useEffect(() => {
+    if (peopleDataVersion !== lastPeopleDataVersionRef.current) {
+      lastPeopleDataVersionRef.current = peopleDataVersion
+      if (interpretedFilters?.subjects?.length || interpretedFilters?.excludedSubjects?.length) {
+        void refresh()
+      }
+    }
+  }, [peopleDataVersion, interpretedFilters, refresh])
 
   const {
     collections,
@@ -1392,6 +1431,8 @@ export function PhotosPanel({
                   }}
                   onUpdateInterpretedFilters={updateInterpretedFilters}
                   onClearInterpretedFilter={clearInterpretedFilter}
+                  onRemoveSubjectFilter={removeSubjectFilter}
+                  onSelectDisambiguatedSubjects={selectDisambiguatedSubjects}
                   onBypassVisualModel={showMetadataMatchesWithoutVisualModel}
                   onSaveEventAndSearch={saveEventAndRetrySearch}
                   onSelectDisambiguatedPlace={selectDisambiguatedPlace}

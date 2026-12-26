@@ -10,6 +10,7 @@ import {
   Pencil,
   Pin,
   Scissors,
+  Search,
   Trash2,
   Undo2,
   X
@@ -89,6 +90,12 @@ export interface IdentityDetailViewProps {
     req: PeopleSetPhotoDateRequest
   ) => Promise<PeopleActionResponse | null>
   readonly onFavoriteUpdated?: (fileLocationId: number, isFavorite: boolean) => void
+  readonly onSearchInPhotos?: (identity: {
+    identityId: string
+    displayName: string
+    kind: 'person' | 'pet'
+    species: string
+  }) => void
 }
 
 export function IdentityDetailView({
@@ -118,7 +125,8 @@ export function IdentityDetailView({
   onSplitObservations,
   onDeleteIdentity,
   onSetPhotoUserDate,
-  onFavoriteUpdated
+  onFavoriteUpdated,
+  onSearchInPhotos
 }: IdentityDetailViewProps): ReactElement {
   // Quick inline naming (unnamed prompt & named pencil rename)
   const [quickName, setQuickName] = useState('')
@@ -631,6 +639,24 @@ export function IdentityDetailView({
             >
               <Undo2 size={14} aria-hidden="true" />
               <span>Undo</span>
+            </button>
+          )}
+          {detail.isNamed && detail.displayName && onSearchInPhotos && (
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              data-testid="people-search-in-photos-btn"
+              onClick={() =>
+                onSearchInPhotos({
+                  identityId: detail.id,
+                  displayName: detail.displayName!,
+                  kind: detail.kind,
+                  species: detail.species
+                })
+              }
+            >
+              <Search size={14} aria-hidden="true" />
+              <span>Search in Photos</span>
             </button>
           )}
           <button

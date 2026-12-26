@@ -4,9 +4,13 @@ import type {
   DocumentExtensionFacetItem,
   DocumentSummaryItem,
   HydratedDocSearchItemDto,
+  InterpretedSearchFilters,
+  MetadataAwarePhotoSearchResponse,
   PhotoFileTypeBasis,
   PhotoItem,
   PhotoMetadataFacetItem,
+  ResolvedSubjectSelection,
+  SearchClarificationPrompt,
   SemanticSearchResultItem,
   UnifiedDocumentFilters,
   UnifiedPhotoFilters,
@@ -15,6 +19,10 @@ import type {
   UnifiedSearchPhotosResponse,
   UnifiedSearchStatus
 } from '../../../shared/validation/ipc-schemas'
+import {
+  hasAnyVisibleInterpretedChip,
+  type RemovableInterpretedFilterField
+} from '../components/search/SearchFilterChips'
 import { getDocumentSearchSetupController } from './document-search-setup'
 import { allocateSearchOwnerGen } from './search-owner'
 import {
@@ -128,6 +136,10 @@ function mapRejectedErrorToPhase(err: unknown): {
 }
 
 interface InternalPhotosState {
+  readonly matchedSubjects?: boolean
+  readonly subjectNotice?: string
+  readonly interpretedFilters?: InterpretedSearchFilters | null
+  readonly clarification?: SearchClarificationPrompt | null
   readonly semanticPhase: UnifiedModalityPhase
   readonly semanticResponse: UnifiedSearchPhotosResponse | null
   readonly semanticItems: readonly SemanticSearchResultItem[]
@@ -200,6 +212,10 @@ function createIdleDocsState(): InternalDocsState {
 }
 
 export interface UnifiedPhotosViewState {
+  readonly matchedSubjects?: boolean
+  readonly subjectNotice?: string
+  readonly interpretedFilters?: InterpretedSearchFilters | null
+  readonly clarification?: SearchClarificationPrompt | null
   readonly semanticPhase: UnifiedModalityPhase
   readonly semanticResponse: UnifiedSearchPhotosResponse | null
   readonly semanticErrorMessage: string | null
@@ -261,6 +277,10 @@ export interface UseUnifiedSearchResult {
   readonly showMoreDocuments: () => void
   readonly retryPhotos: () => void
   readonly retryDocuments: () => void
+  readonly selectDisambiguatedSubjects: (selections: ResolvedSubjectSelection[]) => void
+  readonly removeSubjectFilter: (identityId: string, role: 'include' | 'exclude') => void
+  readonly clearInterpretedFilter: (field: RemovableInterpretedFilterField) => void
+  readonly updateInterpretedFilters: (next: InterpretedSearchFilters) => void
 }
 
 function summarizeViewState(
@@ -335,6 +355,8 @@ export function useUnifiedSearch({
   const documentFiltersRef = useRef<UnifiedDocumentQuickFilters>(DEFAULT_UNIFIED_DOCUMENT_FILTERS)
   const photosStateRef = useRef<InternalPhotosState>(photosState)
   const docsStateRef = useRef<InternalDocsState>(docsState)
+  const filterOverridesRef = useRef<InterpretedSearchFilters | null>(null)
+  const resolvedSubjectsRef = useRef<ResolvedSubjectSelection[] | null>(null)
   const docFacetsGenRef = useRef(0)
   const photoFacetsGenRef = useRef(0)
   const pendingRefreshRef = useRef<{ photos: boolean; documents: boolean }>({
@@ -441,6 +463,128 @@ export function useUnifiedSearch({
         const filenameTrimmed = query.trim().slice(0, 200)
         const searchSemanticFn = window.api?.searchUnifiedPhotos
         const getPhotosPageFn = window.api?.getPhotosPage
+        const searchMetaFn = window.api?.searchPhotosMetadataAware
+
+        const shouldRunMetaAware =
+          reset &&
+          typeof searchMetaFn === 'function' &&
+          (query.trim().length > 0 || filterOverridesRef.current !== null)
+
+        const applyMetaAwareResult = (res: MetadataAwarePhotoSearchResponse): boolean => {
+          const isSubjectOrStructured = Boolean(
+            filterOverridesRef.current !== null ||
+            res.clarification?.kind === 'disambiguate_subjects' ||
+            (res.interpretedFilters.subjects && res.interpretedFilters.subjects.length > 0) ||
+            (res.interpretedFilters.excludedSubjects &&
+              res.interpretedFilters.excludedSubjects.length > 0) ||
+            res.interpretedFilters.age ||
+            res.interpretedFilters.excludeOtherDogs ||
+            res.interpretedFilters.excludeOtherSubjects ||
+            res.interpretedFilters.unsupportedNotice ||
+            res.interpretedFilters.visualFallback
+          )
+          if (!isSubjectOrStructured) return false
+          void window.api
+            ?.cancelUnifiedSearch?.({
+              ownerSurface: 'unified',
+              ownerGen,
+              modality: 'photos'
+            })
+            ?.catch(() => {})
+          const items = res.items.map((item) => item.photo)
+          setPhotosState((prev) => ({
+            ...prev,
+            matchedSubjects: true,
+            subjectNotice: res.interpretedFilters.subjectNotice,
+            interpretedFilters: res.interpretedFilters,
+            clarification: res.clarification ?? null,
+            namePhase: 'ready',
+            nameItems: items,
+            nameTotal: res.totalMatched,
+            nameHasMore: res.hasMore,
+            nameErrorMessage: null,
+            orderedIds: items.map((item) => item.id),
+            semanticPhase: 'ready',
+            semanticResponse: null,
+            semanticErrorMessage: null,
+            semanticItems: [],
+            semanticHasMore: false,
+            semanticTotal: 0,
+            isLoadingMore: false
+          }))
+          return true
+        }
+
+        if (shouldRunMetaAware && (filterOverridesRef.current !== null || resolvedSubjectsRef.current !== null)) {
+          setPhotosState((prev) => ({
+            ...createIdlePhotosState(),
+            interpretedFilters: filterOverridesRef.current ?? prev.interpretedFilters,
+            semanticPhase: 'loading',
+            namePhase: 'loading'
+          }))
+          void searchMetaFn({
+            queryText: query,
+            ...(filterOverridesRef.current ? { filterOverrides: filterOverridesRef.current } : {}),
+            ...(resolvedSubjectsRef.current?.length
+              ? { resolvedSubjects: resolvedSubjectsRef.current }
+              : {}),
+            offset: 0,
+            limit: UNIFIED_SEARCH_PAGE_SIZE,
+            fileTypeBasis: filters.fileTypeBasis,
+            fileTypeValue: filters.fileTypeValue,
+            onlyUnknownDetectedFormat: filters.onlyUnknownDetectedFormat,
+            ownerGen
+          })
+            .then((res) => {
+              if (
+                !isMountedRef.current ||
+                queryGen !== queryGenRef.current ||
+                pageGen !== photosPageGenRef.current
+              ) {
+                return
+              }
+              applyMetaAwareResult(res)
+            })
+            .catch((err: unknown) => {
+              if (
+                !isMountedRef.current ||
+                queryGen !== queryGenRef.current ||
+                pageGen !== photosPageGenRef.current
+              ) {
+                return
+              }
+              setPhotosState((prev) => ({
+                ...prev,
+                semanticPhase: 'error',
+                namePhase: 'error',
+                nameErrorMessage: err instanceof Error ? err.message : String(err)
+              }))
+            })
+          return
+        }
+
+        const metaPromise: Promise<void> = shouldRunMetaAware
+          ? searchMetaFn({
+              queryText: query,
+              offset: 0,
+              limit: UNIFIED_SEARCH_PAGE_SIZE,
+              fileTypeBasis: filters.fileTypeBasis,
+              fileTypeValue: filters.fileTypeValue,
+              onlyUnknownDetectedFormat: filters.onlyUnknownDetectedFormat,
+              ownerGen
+            })
+              .then((res) => {
+                if (
+                  !isMountedRef.current ||
+                  queryGen !== queryGenRef.current ||
+                  pageGen !== photosPageGenRef.current
+                ) {
+                  return
+                }
+                applyMetaAwareResult(res)
+              })
+              .catch(() => {})
+          : Promise.resolve()
 
         setPhotosState((prev) => {
           const base = reset ? createIdlePhotosState() : prev
@@ -482,6 +626,7 @@ export function useUnifiedSearch({
                     return
                   }
                   setPhotosState((prev) => {
+                    if (prev.matchedSubjects) return prev
                     if (res.status === 'ready') {
                       if (!res.result) {
                         return {
@@ -539,11 +684,15 @@ export function useUnifiedSearch({
                     return
                   }
                   const mapped = mapRejectedErrorToPhase(err)
-                  setPhotosState((prev) => ({
-                    ...prev,
-                    semanticPhase: mapped.phase,
-                    semanticErrorMessage: mapped.errorMessage
-                  }))
+                  setPhotosState((prev) =>
+                    prev.matchedSubjects
+                      ? prev
+                      : {
+                          ...prev,
+                          semanticPhase: mapped.phase,
+                          semanticErrorMessage: mapped.errorMessage
+                        }
+                  )
                 })
             : Promise.resolve()
 
@@ -574,6 +723,7 @@ export function useUnifiedSearch({
                 fileTypeBasis: filters.fileTypeBasis,
                 fileTypeValue: filters.fileTypeValue,
                 onlyUnknownDetectedFormat: filters.onlyUnknownDetectedFormat,
+                matchNamedSubjects: query.trim().length <= 200,
                 filenameQuery: filenameTrimmed
               })
                 .then((res) => {
@@ -584,6 +734,15 @@ export function useUnifiedSearch({
                   ) {
                     return
                   }
+                  if (res.matchedSubjects) {
+                    void window.api
+                      ?.cancelUnifiedSearch?.({
+                        ownerSurface: 'unified',
+                        ownerGen,
+                        modality: 'photos'
+                      })
+                      ?.catch(() => {})
+                  }
                   setPhotosState((prev) => {
                     const nextNameItems =
                       nameOffset === 0 ? res.items : [...prev.nameItems, ...res.items]
@@ -591,6 +750,25 @@ export function useUnifiedSearch({
                       typeof res.hasMore === 'boolean'
                         ? res.hasMore
                         : nextNameItems.length < res.totalCount
+                    if (res.matchedSubjects) {
+                      return {
+                        ...prev,
+                        matchedSubjects: true,
+                        subjectNotice: res.subjectNotice,
+                        namePhase: 'ready',
+                        nameItems: nextNameItems,
+                        nameTotal: res.totalCount,
+                        nameHasMore: hasMore,
+                        nameErrorMessage: null,
+                        orderedIds: nextNameItems.map((item) => item.id),
+                        semanticPhase: 'ready',
+                        semanticResponse: null,
+                        semanticErrorMessage: null,
+                        semanticItems: [],
+                        semanticHasMore: false,
+                        semanticTotal: 0
+                      }
+                    }
                     const merged = mergePhotoMatches({
                       previousOrderedIds: prev.orderedIds,
                       nameItems: nextNameItems,
@@ -627,7 +805,7 @@ export function useUnifiedSearch({
                 })
             : Promise.resolve()
 
-        void Promise.all([semPromise, namePromise]).then(() => {
+        void Promise.all([semPromise, namePromise, metaPromise]).then(() => {
           if (
             !isMountedRef.current ||
             queryGen !== queryGenRef.current ||
@@ -1178,6 +1356,8 @@ export function useUnifiedSearch({
       const trimmed = rawQuery.trim()
       if (!trimmed) return
       activeQueryRef.current = trimmed
+      filterOverridesRef.current = null
+      resolvedSubjectsRef.current = null
       setSubmittedQuery(trimmed)
       setHasActiveSearch(true)
       dispatchQueryForCurrentState(
@@ -1196,6 +1376,8 @@ export function useUnifiedSearch({
     documentsPageGenRef.current += 1
     pendingRefreshRef.current = { photos: false, documents: false }
     activeQueryRef.current = ''
+    filterOverridesRef.current = null
+    resolvedSubjectsRef.current = null
     setHasActiveSearch(false)
     setSubmittedQuery('')
     setPhotosState(createIdlePhotosState())
@@ -1381,6 +1563,62 @@ export function useUnifiedSearch({
     const pageGen = ++photosPageGenRef.current
     const ownerGen =
       photosOwnerGenRef.current ?? (photosOwnerGenRef.current = allocateSearchOwnerGen())
+
+    if (
+      cur.interpretedFilters &&
+      typeof window.api?.searchPhotosMetadataAware === 'function'
+    ) {
+      setPhotosState((prev) => ({ ...prev, isLoadingMore: true }))
+      void window.api
+        .searchPhotosMetadataAware({
+          queryText: query,
+          filterOverrides: filterOverridesRef.current ?? cur.interpretedFilters,
+          ...(resolvedSubjectsRef.current?.length
+            ? { resolvedSubjects: resolvedSubjectsRef.current }
+            : {}),
+          offset: cur.nameItems.length,
+          limit: UNIFIED_SEARCH_PAGE_SIZE,
+          fileTypeBasis: photoFiltersRef.current.fileTypeBasis,
+          fileTypeValue: photoFiltersRef.current.fileTypeValue,
+          onlyUnknownDetectedFormat: photoFiltersRef.current.onlyUnknownDetectedFormat,
+          ownerGen
+        })
+        .then((res) => {
+          if (
+            !isMountedRef.current ||
+            queryGen !== queryGenRef.current ||
+            pageGen !== photosPageGenRef.current
+          ) {
+            return
+          }
+          const morePhotos = res.items.map((i) => i.photo)
+          setPhotosState((prev) => {
+            const combined = [...prev.nameItems, ...morePhotos]
+            const seen = new Set<number>()
+            const deduped = combined.filter((p) => (seen.has(p.id) ? false : (seen.add(p.id), true)))
+            return {
+              ...prev,
+              nameItems: deduped,
+              nameTotal: res.totalMatched,
+              nameHasMore: res.hasMore,
+              orderedIds: deduped.map((p) => p.id),
+              isLoadingMore: false
+            }
+          })
+        })
+        .catch(() => {
+          if (
+            !isMountedRef.current ||
+            queryGen !== queryGenRef.current ||
+            pageGen !== photosPageGenRef.current
+          ) {
+            return
+          }
+          setPhotosState((prev) => ({ ...prev, isLoadingMore: false }))
+        })
+      return
+    }
+
     fetchPhotosStreams({
       query,
       ownerGen,
@@ -1466,7 +1704,7 @@ export function useUnifiedSearch({
       pageGen,
       filters: photoFiltersRef.current,
       reset: false,
-      fetchSemantic: shouldRetrySem || !shouldRetryName,
+      fetchSemantic: !cur.matchedSubjects && (shouldRetrySem || !shouldRetryName),
       fetchName: shouldRetryName,
       semanticOffset: cur.semanticItems.length,
       nameOffset: cur.nameItems.length
@@ -1504,8 +1742,119 @@ export function useUnifiedSearch({
     })
   }, [fetchDocumentsStreams])
 
+  const updateInterpretedFilters = useCallback(
+    (next: InterpretedSearchFilters) => {
+      filterOverridesRef.current = next
+      const queryGen = ++queryGenRef.current
+      const pageGen = ++photosPageGenRef.current
+      const ownerGen = allocateSearchOwnerGen()
+      photosOwnerGenRef.current = ownerGen
+      fetchPhotosStreams({
+        query: activeQueryRef.current,
+        ownerGen,
+        queryGen,
+        pageGen,
+        filters: photoFiltersRef.current,
+        reset: true,
+        fetchSemantic: true,
+        fetchName: false,
+        semanticOffset: 0,
+        nameOffset: 0
+      })
+    },
+    [fetchPhotosStreams]
+  )
+
+  const clearInterpretedFilter = useCallback(
+    (field: RemovableInterpretedFilterField) => {
+      const curr = photosStateRef.current.interpretedFilters
+      if (!curr) {
+        clearSearch()
+        return
+      }
+      const next: InterpretedSearchFilters = { ...curr }
+      if (field === 'place' || field === 'date' || field === 'camera' || field === 'visualTerms') {
+        next[field] = null
+      } else if (field === 'age') {
+        delete next.age
+      } else if (field === 'excludeOtherDogs') {
+        delete next.excludeOtherDogs
+      } else if (field === 'excludeOtherSubjects') {
+        delete next.excludeOtherSubjects
+      } else if (field === 'sortOrder') {
+        delete next.sortOrder
+      } else if (field === 'together') {
+        delete next.together
+      }
+      if (!hasAnyVisibleInterpretedChip(next)) {
+        clearSearch()
+        return
+      }
+      updateInterpretedFilters(next)
+    },
+    [clearSearch, updateInterpretedFilters]
+  )
+
+  const removeSubjectFilter = useCallback(
+    (identityId: string, role: 'include' | 'exclude') => {
+      const curr = photosStateRef.current.interpretedFilters
+      if (!curr) {
+        clearSearch()
+        return
+      }
+      const next: InterpretedSearchFilters = { ...curr }
+      if (role === 'include') {
+        const remaining = (curr.subjects ?? []).filter((s) => s.identityId !== identityId)
+        next.subjects = remaining.length > 0 ? remaining : undefined
+        if (remaining.length < 2) delete next.together
+        if (next.age && next.age.subjectId === identityId) delete next.age
+        if (!remaining.length) {
+          delete next.excludeOtherDogs
+          delete next.excludeOtherSubjects
+        }
+      } else {
+        const remaining = (curr.excludedSubjects ?? []).filter((s) => s.identityId !== identityId)
+        next.excludedSubjects = remaining.length > 0 ? remaining : undefined
+      }
+      if (!hasAnyVisibleInterpretedChip(next)) {
+        clearSearch()
+        return
+      }
+      updateInterpretedFilters(next)
+    },
+    [clearSearch, updateInterpretedFilters]
+  )
+
+  const selectDisambiguatedSubjects = useCallback(
+    (selections: ResolvedSubjectSelection[]) => {
+      resolvedSubjectsRef.current = selections
+      filterOverridesRef.current = null
+      const queryGen = ++queryGenRef.current
+      const pageGen = ++photosPageGenRef.current
+      const ownerGen = allocateSearchOwnerGen()
+      photosOwnerGenRef.current = ownerGen
+      fetchPhotosStreams({
+        query: activeQueryRef.current,
+        ownerGen,
+        queryGen,
+        pageGen,
+        filters: photoFiltersRef.current,
+        reset: true,
+        fetchSemantic: true,
+        fetchName: false,
+        semanticOffset: 0,
+        nameOffset: 0
+      })
+    },
+    [fetchPhotosStreams]
+  )
+
   const photosView: UnifiedPhotosViewState = useMemo(
     () => ({
+      matchedSubjects: photosState.matchedSubjects,
+      subjectNotice: photosState.subjectNotice,
+      interpretedFilters: photosState.interpretedFilters ?? null,
+      clarification: photosState.clarification ?? null,
       semanticPhase: photosState.semanticPhase,
       semanticResponse: photosState.semanticResponse,
       semanticErrorMessage: photosState.semanticErrorMessage,
@@ -1526,6 +1875,10 @@ export function useUnifiedSearch({
       mergedPhotos.exactTotal,
       mergedPhotos.items,
       photosHasMore,
+      photosState.matchedSubjects,
+      photosState.subjectNotice,
+      photosState.interpretedFilters,
+      photosState.clarification,
       photosState.isLoadingMore,
       photosState.nameErrorMessage,
       photosState.namePhase,
@@ -1664,6 +2017,10 @@ export function useUnifiedSearch({
     showMorePhotos,
     showMoreDocuments,
     retryPhotos,
-    retryDocuments
+    retryDocuments,
+    selectDisambiguatedSubjects,
+    removeSubjectFilter,
+    clearInterpretedFilter,
+    updateInterpretedFilters
   }
 }

@@ -54,6 +54,67 @@ export function buildPhotoFilterClauses(options: QueryFileLocationsOptions): Pho
     params.push(options.sha256.toLowerCase())
   }
 
+  if (options.noSubjectResults) conditions.push('0')
+  if (options.excludeOtherDogs && options.subjectIds?.length) {
+    conditions.push(`NOT EXISTS (SELECT 1 FROM identity_observations dog
+      LEFT JOIN identities dog_id ON dog_id.id = dog.identity_id
+      WHERE dog.file_location_id = f.id AND dog.is_active = 1
+      AND COALESCE(
+        CASE WHEN dog.assignment_state IN ('confirmed', 'auto_matched') THEN dog_id.species ELSE NULL END,
+        dog.species
+      ) = 'dog'
+      AND (dog.identity_id IS NULL OR dog.assignment_state NOT IN ('confirmed', 'auto_matched')
+      OR dog.identity_id NOT IN (${options.subjectIds.map(() => '?').join(',')})))`)
+    params.push(...options.subjectIds)
+  }
+  if (options.excludeOtherSubjects && options.subjectIds?.length) {
+    conditions.push(`NOT EXISTS (SELECT 1 FROM identity_observations other_obs
+      WHERE other_obs.file_location_id = f.id AND other_obs.is_active = 1
+      AND (other_obs.identity_id IS NULL
+        OR other_obs.assignment_state NOT IN ('confirmed', 'auto_matched')
+        OR other_obs.identity_id NOT IN (${options.subjectIds.map(() => '?').join(',')})))`)
+    params.push(...options.subjectIds)
+  }
+  for (const excludedId of options.excludeSubjectIds ?? []) {
+    conditions.push(`NOT EXISTS (SELECT 1 FROM identity_observations ex_obs
+      JOIN identities ex_person ON ex_person.id = ex_obs.identity_id
+      WHERE ex_obs.file_location_id = f.id AND ex_obs.identity_id = ? AND ex_obs.is_active = 1
+      AND ex_obs.assignment_state IN ('confirmed','auto_matched')
+      AND ex_person.is_named = 1 AND ex_person.is_hidden = 0 AND ex_person.is_ignored_unknown = 0
+      AND ex_person.merged_into_identity_id IS NULL)`)
+    params.push(excludedId)
+  }
+  if (options.subjectAge && (options.subjectAge.from || options.subjectAge.until)) {
+    const ageBounds: string[] = []
+    const ageParams: SQLInputValue[] = []
+    if (options.subjectAge.from) {
+      ageBounds.push('COALESCE(ad.date_from,md.capture_calendar_date)>=?')
+      ageParams.push(options.subjectAge.from)
+    }
+    if (options.subjectAge.until) {
+      ageBounds.push('COALESCE(ad.date_from,md.capture_calendar_date)<?')
+      ageParams.push(options.subjectAge.until)
+    }
+    conditions.push(`EXISTS (SELECT 1 FROM (SELECT 1) seed
+      LEFT JOIN photo_user_date_annotations ad ON ad.file_location_id=f.id
+      LEFT JOIN photo_technical_metadata md ON md.id=(
+        SELECT t.id FROM photo_technical_metadata t WHERE t.file_location_id=f.id AND t.is_current=1
+        ORDER BY t.parser_recipe_version DESC,t.id DESC LIMIT 1)
+      WHERE (ad.date_precision IS NULL OR ad.date_precision='exact')
+      AND length(COALESCE(ad.date_from,md.capture_calendar_date))=10
+      AND ${ageBounds.join(' AND ')})`)
+    params.push(...ageParams)
+  }
+  for (const id of options.subjectIds ?? []) {
+    conditions.push(`EXISTS (SELECT 1 FROM identity_observations obs
+      JOIN identities person ON person.id = obs.identity_id
+      WHERE obs.file_location_id = f.id AND obs.identity_id = ? AND obs.is_active = 1
+      AND obs.assignment_state IN ('confirmed','auto_matched')
+      AND person.is_named = 1 AND person.is_hidden = 0 AND person.is_ignored_unknown = 0
+      AND person.merged_into_identity_id IS NULL)`)
+    params.push(id)
+  }
+
   if (options.filenameQuery !== undefined) {
     const trimmed = options.filenameQuery.trim()
     if (trimmed.length > 0) {
@@ -151,40 +212,53 @@ export function buildPhotoFilterClauses(options: QueryFileLocationsOptions): Pho
          AND tm.is_current = 1
          AND tm.parser_recipe_version = ?
          AND tm.discovery_observation_id = d.id
+        ${
+          hasDateFilter
+            ? 'LEFT JOIN photo_user_date_annotations uda_flt ON uda_flt.file_location_id = f.id'
+            : ''
+        }
       `
     joinParams.push(recipeVersion)
   }
 
   if (hasDateFilter) {
-    const knownDateParts: string[] = ["tm.extraction_status IN ('extracted', 'no_metadata')"]
+    const effectiveCaptureDateExpr = `CASE WHEN uda_flt.date_precision = 'unreliable_exif' THEN uda_flt.date_from WHEN uda_flt.date_precision = 'exact' THEN uda_flt.date_from ELSE tm.capture_calendar_date END`
+    const hasExactUserDate = `(uda_flt.date_precision = 'exact' AND uda_flt.date_from IS NOT NULL)`
+    const knownDateParts: string[] = [
+      `(${hasExactUserDate} OR tm.extraction_status IN ('extracted', 'no_metadata'))`
+    ]
     const knownDateParams: SQLInputValue[] = []
 
     if (hasDateRange) {
-      knownDateParts.push('tm.capture_calendar_date IS NOT NULL')
+      knownDateParts.push(`(${effectiveCaptureDateExpr}) IS NOT NULL`)
       if (options.captureDateFrom) {
-        knownDateParts.push('tm.capture_calendar_date >= ?')
+        knownDateParts.push(`(${effectiveCaptureDateExpr}) >= ?`)
         knownDateParams.push(options.captureDateFrom)
       }
       if (options.captureDateTo) {
-        knownDateParts.push('tm.capture_calendar_date <= ?')
+        knownDateParts.push(`(${effectiveCaptureDateExpr}) <= ?`)
         knownDateParams.push(options.captureDateTo)
       }
     }
 
     if (hasRecurringDate) {
       if (typeof options.captureMonth === 'number') {
-        knownDateParts.push('tm.capture_month = ?')
+        knownDateParts.push(
+          `(CASE WHEN ${hasExactUserDate} THEN CAST(substr(uda_flt.date_from, 6, 2) AS INTEGER) WHEN uda_flt.date_precision = 'unreliable_exif' THEN NULL ELSE tm.capture_month END) = ?`
+        )
         knownDateParams.push(options.captureMonth)
       }
       if (typeof options.captureDay === 'number') {
-        knownDateParts.push('tm.capture_day = ?')
+        knownDateParts.push(
+          `(CASE WHEN ${hasExactUserDate} THEN CAST(substr(uda_flt.date_from, 9, 2) AS INTEGER) WHEN uda_flt.date_precision = 'unreliable_exif' THEN NULL ELSE tm.capture_day END) = ?`
+        )
         knownDateParams.push(options.captureDay)
       }
     }
 
     if ((hasDateRange || hasRecurringDate) && options.includeUnknownCaptureDate) {
       conditions.push(
-        `((${knownDateParts.join(' AND ')}) OR (tm.extraction_status IN ('extracted', 'no_metadata') AND tm.capture_calendar_date IS NULL))`
+        `((${knownDateParts.join(' AND ')}) OR (tm.extraction_status IN ('extracted', 'no_metadata') AND (${effectiveCaptureDateExpr}) IS NULL))`
       )
       params.push(...knownDateParams)
     } else if (hasDateRange || hasRecurringDate) {
@@ -192,7 +266,7 @@ export function buildPhotoFilterClauses(options: QueryFileLocationsOptions): Pho
       params.push(...knownDateParams)
     } else if (options.includeUnknownCaptureDate) {
       conditions.push("tm.extraction_status IN ('extracted', 'no_metadata')")
-      conditions.push('tm.capture_calendar_date IS NULL')
+      conditions.push(`(${effectiveCaptureDateExpr}) IS NULL`)
     }
   }
 

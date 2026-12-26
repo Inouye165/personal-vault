@@ -18,6 +18,7 @@ import type {
   PhotoItem,
   PhotoRatingFilter,
   PhotoUserPlace,
+  ResolvedSubjectSelection,
   SavedEvent,
   SavedPlace,
   SearchClarificationOption,
@@ -25,6 +26,8 @@ import type {
   ThumbnailPrepProgress,
   ThumbnailResult
 } from '../../../shared/validation/ipc-schemas'
+import type { RemovableInterpretedFilterField } from '../components/search/SearchFilterChips'
+import { hasAnyVisibleInterpretedChip } from '../components/search/SearchFilterChips'
 import type {
   PhotosSearchBarResultMeta,
   PhotosSearchModelStatus
@@ -145,7 +148,15 @@ export interface UsePhotosResult {
   readonly setSearchQuery: (query: string) => void
   readonly clearSearch: () => void
   readonly updateInterpretedFilters: (next: InterpretedSearchFilters) => void
-  readonly clearInterpretedFilter: (field: 'place' | 'date' | 'camera' | 'visualTerms') => void
+  readonly clearInterpretedFilter: (field: RemovableInterpretedFilterField) => void
+  readonly removeSubjectFilter: (identityId: string, role: 'include' | 'exclude') => void
+  readonly selectDisambiguatedSubjects: (selections: ResolvedSubjectSelection[]) => void
+  readonly applyIdentityFilter: (identity: {
+    identityId: string
+    displayName: string
+    kind: 'person' | 'pet'
+    species: string
+  }) => void
   readonly showMetadataMatchesWithoutVisualModel: () => void
   readonly saveEventAndRetrySearch: (input: {
     name: string
@@ -283,6 +294,7 @@ export function usePhotos(): UsePhotosResult {
   const [searchQuery, setSearchQueryState] = useState<string>('')
   const searchQueryRef = useRef<string>('')
   const filterOverridesRef = useRef<InterpretedSearchFilters | null>(null)
+  const resolvedSubjectsRef = useRef<ResolvedSubjectSelection[] | null>(null)
   const bypassVisualModelRef = useRef<boolean>(false)
   const [isSearching, setIsSearching] = useState<boolean>(false)
   const [searchMode, setSearchMode] = useState<
@@ -484,6 +496,9 @@ export function usePhotos(): UsePhotosResult {
               await window.api.searchPhotosMetadataAware({
                 queryText: query,
                 ...(activeFilterOverrides ? { filterOverrides: activeFilterOverrides } : {}),
+                ...(resolvedSubjectsRef.current && resolvedSubjectsRef.current.length > 0
+                  ? { resolvedSubjects: resolvedSubjectsRef.current }
+                  : {}),
                 bypassVisualModel: activeBypassVisualModel,
                 offset: pageIndex * PHOTO_BOUNDS.PAGE_SIZE,
                 limit: PHOTO_BOUNDS.PAGE_SIZE,
@@ -890,6 +905,7 @@ export function usePhotos(): UsePhotosResult {
       const trimmed = newQuery.trim()
       searchQueryRef.current = trimmed
       filterOverridesRef.current = null
+      resolvedSubjectsRef.current = null
       bypassVisualModelRef.current = false
       setSearchQueryState(trimmed)
       setClarification(null)
@@ -931,6 +947,7 @@ export function usePhotos(): UsePhotosResult {
   const clearSearch = useCallback(() => {
     searchQueryRef.current = ''
     filterOverridesRef.current = null
+    resolvedSubjectsRef.current = null
     bypassVisualModelRef.current = false
     setSearchQueryState('')
     setSearchMode(null)
@@ -1007,23 +1024,133 @@ export function usePhotos(): UsePhotosResult {
   )
 
   const clearInterpretedFilter = useCallback(
-    (field: 'place' | 'date' | 'camera' | 'visualTerms') => {
+    (field: RemovableInterpretedFilterField) => {
       const curr = interpretedFiltersRef.current
       if (!curr) {
         clearSearch()
         return
       }
-      const next: InterpretedSearchFilters = {
-        ...curr,
-        [field]: null
+      const next: InterpretedSearchFilters = { ...curr }
+      if (field === 'place' || field === 'date' || field === 'camera' || field === 'visualTerms') {
+        next[field] = null
+      } else if (field === 'age') {
+        delete next.age
+      } else if (field === 'excludeOtherDogs') {
+        delete next.excludeOtherDogs
+      } else if (field === 'excludeOtherSubjects') {
+        delete next.excludeOtherSubjects
+      } else if (field === 'sortOrder') {
+        delete next.sortOrder
+      } else if (field === 'together') {
+        delete next.together
       }
-      if (!next.place && !next.date && !next.camera && !next.visualTerms) {
+      if (!hasAnyVisibleInterpretedChip(next)) {
         clearSearch()
         return
       }
       updateInterpretedFilters(next)
     },
     [clearSearch, updateInterpretedFilters]
+  )
+
+  const removeSubjectFilter = useCallback(
+    (identityId: string, role: 'include' | 'exclude') => {
+      const curr = interpretedFiltersRef.current
+      if (!curr) {
+        clearSearch()
+        return
+      }
+      const next: InterpretedSearchFilters = { ...curr }
+      if (role === 'include') {
+        const remaining = (curr.subjects ?? []).filter((s) => s.identityId !== identityId)
+        next.subjects = remaining.length > 0 ? remaining : undefined
+        if (!remaining.length || remaining.length < 2) {
+          delete next.together
+        }
+        if (next.age && next.age.subjectId === identityId) {
+          delete next.age
+        }
+        if (!remaining.length) {
+          delete next.excludeOtherDogs
+          delete next.excludeOtherSubjects
+        }
+      } else {
+        const remaining = (curr.excludedSubjects ?? []).filter((s) => s.identityId !== identityId)
+        next.excludedSubjects = remaining.length > 0 ? remaining : undefined
+      }
+      if (!hasAnyVisibleInterpretedChip(next)) {
+        clearSearch()
+        return
+      }
+      updateInterpretedFilters(next)
+    },
+    [clearSearch, updateInterpretedFilters]
+  )
+
+  const selectDisambiguatedSubjects = useCallback(
+    (selections: ResolvedSubjectSelection[]) => {
+      resolvedSubjectsRef.current = selections
+      filterOverridesRef.current = null
+      bypassVisualModelRef.current = false
+      setClarification(null)
+      searchOwnerGenRef.current = allocateSearchOwnerGen()
+      restoredGridQueryRef.current = null
+      const nextGen = ++generationRef.current
+      pageLruRef.current = []
+      pagePhotoIdsRef.current.clear()
+      inFlightPagesRef.current.clear()
+      inFlightThumbsRef.current.clear()
+      setPages(new Map())
+      setTotalCount(0)
+      setSearchScores(new Map())
+      setIsLoading(true)
+      setIsSearching(true)
+      setError(null)
+      setErrorDetails(null)
+      setFilterGeneration((prev) => prev + 1)
+      void loadPage(0, nextGen, {
+        mediaKind: mediaKindFilterRef.current,
+        rating: ratingFilterRef.current,
+        flag: flagFilterRef.current,
+        collection: collectionIdRef.current,
+        metadata: metadataFiltersRef.current,
+        searchQuery: searchQueryRef.current
+      })
+    },
+    [loadPage]
+  )
+
+  const applyIdentityFilter = useCallback(
+    (identity: {
+      identityId: string
+      displayName: string
+      kind: 'person' | 'pet'
+      species: string
+    }) => {
+      searchQueryRef.current = identity.displayName
+      setSearchQueryState(identity.displayName)
+      resolvedSubjectsRef.current = null
+      updateInterpretedFilters({
+        place: null,
+        date: null,
+        camera: null,
+        visualTerms: null,
+        subjects: [
+          {
+            identityId: identity.identityId,
+            displayName: identity.displayName,
+            kind: identity.kind,
+            species: identity.species,
+            matchedTerm: identity.displayName,
+            matchedVia: 'name',
+            role: 'include',
+            preferredFileLocationId: null,
+            preferredBbox: null
+          }
+        ]
+      })
+    },
+    [updateInterpretedFilters]
   )
 
   const showMetadataMatchesWithoutVisualModel = useCallback(() => {
@@ -1633,6 +1760,9 @@ export function usePhotos(): UsePhotosResult {
     clearSearch,
     updateInterpretedFilters,
     clearInterpretedFilter,
+    removeSubjectFilter,
+    selectDisambiguatedSubjects,
+    applyIdentityFilter,
     showMetadataMatchesWithoutVisualModel,
     saveEventAndRetrySearch,
     selectDisambiguatedPlace,

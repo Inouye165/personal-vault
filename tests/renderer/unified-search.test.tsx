@@ -525,6 +525,102 @@ describe('All Items Library Search Redesign & Regressions', () => {
     expect(screen.getByTestId('unified-search-panel')).toBeInTheDocument()
   })
 
+  it('keeps unrelated visual guesses out of a recognized name search', async () => {
+    installMockApi({
+      getPhotosPage: vi.fn(async () => ({
+        matchedSubjects: true,
+        subjectNotice: 'Recognition can miss dogs.',
+        items: [makePhoto(1, { fileName: 'portrait.jpg' })],
+        totalCount: 1,
+        offset: 0,
+        limit: 20,
+        hasMore: false
+      })),
+      searchUnifiedPhotos: vi.fn(async () =>
+        makePhotosResponse({
+          items: [makePhotoResult(2, 0.77, 1, { fileName: 'unrelated.jpg' })],
+          totalMatched: 1
+        })
+      )
+    })
+    await mountApp()
+    await act(async () => {
+      submitHeaderSearch('photos of Bo without other dogs')
+    })
+    expect(screen.getByText('Recognition can miss dogs.')).toBeInTheDocument()
+    expect(screen.getByTestId('unified-photo-result-1')).toBeInTheDocument()
+    expect(screen.queryByTestId('unified-photo-result-2')).toBeNull()
+  })
+
+  it('cancels in-flight visual search when subject match resolves after semantic race and never retries visual search', async () => {
+    const semDeferred = deferred<UnifiedSearchPhotosResponse>()
+    const nameDeferred = deferred<{
+      matchedSubjects: true
+      subjectNotice: string
+      items: PhotoItem[]
+      totalCount: number
+      offset: number
+      limit: number
+      hasMore: boolean
+    }>()
+    const cancelUnifiedSearch = vi.fn(async () => ({ cancelled: true }))
+    const searchUnifiedPhotos = vi.fn(() => semDeferred.promise)
+    const getPhotosPage = vi
+      .fn()
+      .mockImplementationOnce(() => nameDeferred.promise)
+      .mockRejectedValueOnce(new Error('temporary db error'))
+
+    installMockApi({
+      cancelUnifiedSearch,
+      searchUnifiedPhotos,
+      getPhotosPage
+    })
+
+    const { result, unmount } = renderHook(() => useUnifiedSearch({ isSurfaceActive: true }))
+    act(() => {
+      result.current.submitSearch('photos of Dobby')
+    })
+
+    // Visual search resolves first with unrelated photo
+    await act(async () => {
+      semDeferred.resolve(
+        makePhotosResponse({
+          items: [makePhotoResult(99, 0.88, 1, { fileName: 'visual_guess.jpg' })],
+          totalMatched: 1
+        })
+      )
+    })
+
+    // Recognized subject search resolves second -> drops visual guess and cancels semantic search
+    await act(async () => {
+      nameDeferred.resolve({
+        matchedSubjects: true,
+        subjectNotice: 'Only recognized photos shown.',
+        items: [makePhoto(7, { fileName: 'dobby_real.jpg' })],
+        totalCount: 1,
+        offset: 0,
+        limit: 20,
+        hasMore: false
+      })
+    })
+
+    expect(result.current.photos.matchedSubjects).toBe(true)
+    expect(result.current.photos.displayedItems.map((i) => i.photo.id)).toEqual([7])
+    expect(cancelUnifiedSearch).toHaveBeenCalledWith(
+      expect.objectContaining({
+        ownerSurface: 'unified',
+        modality: 'photos'
+      })
+    )
+
+    // Retrying photos on a matched-subject search must NOT dispatch searchUnifiedPhotos again
+    await act(async () => {
+      result.current.retryPhotos()
+    })
+    expect(searchUnifiedPhotos).toHaveBeenCalledTimes(1)
+    unmount()
+  })
+
   it('deduplicates files matching both filename and content and reports one accurate total heading', async () => {
     installMockApi({
       getVaultStatus: vi.fn(async () => ({ sourceCount: 1, itemCount: 150, isReady: true })),

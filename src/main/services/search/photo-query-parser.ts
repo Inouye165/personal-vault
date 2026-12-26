@@ -23,6 +23,7 @@ export interface InterpretPhotoQueryInput {
   readonly savedPlaces: readonly SavedPlaceRecord[]
   readonly knownCameras: readonly PhotoMetadataFacetItem[]
   readonly cameraLabels: readonly CameraLabelRecord[]
+  readonly referenceDate?: Date
 }
 
 export interface InterpretPhotoQueryResult {
@@ -209,6 +210,41 @@ const NON_PLACE_VISUAL_CONTEXTS = new Set([
   'wild',
   'indoors',
   'outdoors',
+  'outside',
+  'inside',
+  'tree',
+  'christmas tree',
+  'holiday tree',
+  'pine tree',
+  'oak tree',
+  'lawn',
+  'porch',
+  'deck',
+  'patio',
+  'balcony',
+  'driveway',
+  'sidewalk',
+  'hallway',
+  'garage',
+  'kitchen table',
+  'table',
+  'counter',
+  'fireplace',
+  'stairs',
+  'carpet',
+  'rug',
+  'floor',
+  'blanket',
+  'pillow',
+  'crate',
+  'kennel',
+  'trail',
+  'meadow',
+  'field',
+  'fence',
+  'bridge',
+  'dock',
+  'poolside',
   'uniform',
   'uniforms',
   'costume',
@@ -331,7 +367,7 @@ function cleanupRemainingText(text: string): string {
   while (cleaned !== prev) {
     prev = cleaned
     cleaned = cleaned
-      .replace(/^(in|at|on|from|during|near|around|with|for|and|&|,|-)\b\s*/i, '')
+      .replace(/^(in|at|on|from|during|near|around|with|for|and|&|,|-|the|a|an)\b\s*/i, '')
       .replace(/\s*\b(in|at|on|from|during|near|around|with|for|and|&|,|-)$/i, '')
       .replace(/^[,.\-–—:;?!]+|[,.\-–—:;?!]+$/g, '')
       .replace(/\s+/g, ' ')
@@ -347,7 +383,8 @@ function removeMatchedSpan(text: string, matched: string): string {
 
 function extractDateFilter(
   text: string,
-  savedEvents: readonly SavedEventRecord[]
+  savedEvents: readonly SavedEventRecord[],
+  referenceDate: Date = new Date()
 ): {
   remainingText: string
   date: InterpretedDateFilter | null
@@ -502,9 +539,11 @@ function extractDateFilter(
     }
   }
 
-  // 6. Year range ("from 2023 to 2025")
+  // 6. Year range ("from 2023 to 2025", "between 2022 and 2024", "2023-2025")
   const yearRangeMatch =
-    /\b(?:from\s+)?((?:19|20)\d{2})\s*(?:to|through|-|–)\s*((?:19|20)\d{2})\b/i.exec(text)
+    /\b(?:between\s+|from\s+)?((?:19|20)\d{2})\s*(?:to|through|and|-|–)\s*((?:19|20)\d{2})\b/i.exec(
+      text
+    )
   if (yearRangeMatch && yearRangeMatch[1] && yearRangeMatch[2]) {
     const y1 = Number(yearRangeMatch[1])
     const y2 = Number(yearRangeMatch[2])
@@ -516,6 +555,37 @@ function extractDateFilter(
         label: `${fromYear}–${toYear}`,
         captureDateFrom: `${fromYear}-01-01`,
         captureDateTo: `${toYear}-12-31`
+      },
+      clarification: null
+    }
+  }
+
+  // 6b. Relative year ("last year", "this year")
+  const lastYearMatch = /\b(?:in\s+|during\s+|from\s+)?last\s+year\b/i.exec(text)
+  if (lastYearMatch) {
+    const year = referenceDate.getFullYear() - 1
+    return {
+      remainingText: text.replace(lastYearMatch[0], ' '),
+      date: {
+        mode: 'year',
+        label: String(year),
+        captureDateFrom: `${year}-01-01`,
+        captureDateTo: `${year}-12-31`
+      },
+      clarification: null
+    }
+  }
+
+  const thisYearMatch = /\b(?:in\s+|during\s+|from\s+)?this\s+year\b/i.exec(text)
+  if (thisYearMatch) {
+    const year = referenceDate.getFullYear()
+    return {
+      remainingText: text.replace(thisYearMatch[0], ' '),
+      date: {
+        mode: 'year',
+        label: String(year),
+        captureDateFrom: `${year}-01-01`,
+        captureDateTo: `${year}-12-31`
       },
       clarification: null
     }
@@ -719,7 +789,7 @@ export function interpretPhotoQuery(input: InterpretPhotoQueryInput): InterpretP
     }
   }
 
-  const dateResult = extractDateFilter(normalizedQuery, input.savedEvents)
+  const dateResult = extractDateFilter(normalizedQuery, input.savedEvents, input.referenceDate)
   if (dateResult.clarification) {
     return {
       interpretedFilters: {

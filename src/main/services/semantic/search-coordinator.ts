@@ -126,6 +126,7 @@ function computeQueryKey(queryText: string, request: SemanticSearchRequest): str
   const normalizedText = queryText.trim().toLowerCase()
   return JSON.stringify({
     text: normalizedText,
+    mediaKind: request.mediaKindFilter ?? 'all',
     rating: request.ratingFilter ?? 'all',
     flag: request.flagFilter ?? 'all',
     collectionId: request.collectionId ?? null,
@@ -146,7 +147,14 @@ function computeQueryKey(queryText: string, request: SemanticSearchRequest): str
     incUnknownDims: request.includeUnknownDimensions ?? false,
     typeBasis: request.fileTypeBasis ?? 'detected_format',
     typeVal: request.fileTypeValue ?? null,
-    onlyUnknownFormat: request.onlyUnknownDetectedFormat ?? false
+    onlyUnknownFormat: request.onlyUnknownDetectedFormat ?? false,
+    subjectIds: request.subjectIds ?? null,
+    excludeSubjectIds: request.excludeSubjectIds ?? null,
+    excludeOtherDogs: request.excludeOtherDogs ?? false,
+    excludeOtherSubjects: request.excludeOtherSubjects ?? false,
+    subjectAge: request.subjectAge ?? null,
+    noSubjectResults: request.noSubjectResults ?? false,
+    subjectOrder: request.subjectOrder ?? null
   })
 }
 
@@ -636,6 +644,7 @@ export class SemanticSearchCoordinator {
     if (modelStatus.state !== 'ready') {
       const filterOptions = {
         category: 'photo' as const,
+        mediaKindFilter: request.mediaKindFilter,
         ratingFilter: request.ratingFilter,
         flagFilter: request.flagFilter,
         collectionId: request.collectionId,
@@ -656,7 +665,14 @@ export class SemanticSearchCoordinator {
         includeUnknownDimensions: request.includeUnknownDimensions,
         fileTypeBasis: request.fileTypeBasis,
         fileTypeValue: request.fileTypeValue,
-        onlyUnknownDetectedFormat: request.onlyUnknownDetectedFormat
+        onlyUnknownDetectedFormat: request.onlyUnknownDetectedFormat,
+        subjectIds: request.subjectIds,
+        excludeSubjectIds: request.excludeSubjectIds,
+        excludeOtherDogs: request.excludeOtherDogs,
+        excludeOtherSubjects: request.excludeOtherSubjects,
+        subjectAge: request.subjectAge ?? null,
+        noSubjectResults: request.noSubjectResults,
+        subjectOrder: request.subjectOrder ?? undefined
       }
       const page = this.catalog.queryFileLocations(filterOptions)
 
@@ -734,6 +750,7 @@ export class SemanticSearchCoordinator {
         queryVector: embedding.vector,
         filters: {
           category: 'photo',
+          mediaKindFilter: request.mediaKindFilter,
           ratingFilter: request.ratingFilter,
           flagFilter: request.flagFilter,
           collectionId: request.collectionId,
@@ -754,7 +771,14 @@ export class SemanticSearchCoordinator {
           includeUnknownDimensions: request.includeUnknownDimensions,
           fileTypeBasis: request.fileTypeBasis,
           fileTypeValue: request.fileTypeValue,
-          onlyUnknownDetectedFormat: request.onlyUnknownDetectedFormat
+          onlyUnknownDetectedFormat: request.onlyUnknownDetectedFormat,
+          subjectIds: request.subjectIds,
+          excludeSubjectIds: request.excludeSubjectIds,
+          excludeOtherDogs: request.excludeOtherDogs,
+          excludeOtherSubjects: request.excludeOtherSubjects,
+          subjectAge: request.subjectAge ?? null,
+          noSubjectResults: request.noSubjectResults,
+          subjectOrder: request.subjectOrder ?? undefined
         },
         limit,
         offset,

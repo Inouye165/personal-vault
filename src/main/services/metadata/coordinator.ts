@@ -360,6 +360,7 @@ export class PhotoMetadataCoordinator {
 
           await this.processSingleJobItem(jobId, item, signal)
           this.emitProgress()
+          await yieldToEventLoop()
 
           if (crashAfter > 0) {
             const currentJob = this.catalog.getPhotoMetadataJob(jobId)
@@ -1045,4 +1046,8 @@ export class PhotoMetadataCoordinator {
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+function yieldToEventLoop(): Promise<void> {
+  return new Promise((resolve) => setImmediate(resolve))
 }

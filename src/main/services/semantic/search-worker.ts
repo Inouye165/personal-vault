@@ -131,6 +131,8 @@ export interface SearchDatabaseQueryParams {
   readonly limit?: number
   readonly offset?: number
   readonly minScore?: number
+  readonly subjectOrder?: 'asc' | 'desc' | null
+  readonly minVisualScoreForChronological?: number
   readonly modelId?: string
   readonly modelCommit?: string
   readonly modelManifestSha256?: string
@@ -170,6 +172,8 @@ export function executeSearchDatabaseQuery(
     limit = 50,
     offset = 0,
     minScore = 0.0,
+    subjectOrder = filters.subjectOrder ?? null,
+    minVisualScoreForChronological = 0.2,
     modelId = SEMANTIC_MODEL_ID,
     modelCommit = SEMANTIC_MODEL_COMMIT,
     modelManifestSha256 = DEFAULT_SEMANTIC_MANIFEST_SHA256,
@@ -342,17 +346,69 @@ export function executeSearchDatabaseQuery(
       }
     }
 
+    const effectiveMinScore =
+      subjectOrder && minScore <= 0 ? minVisualScoreForChronological : minScore
+    const rankLimit = subjectOrder ? Math.min(Math.max(sqlCandidateCount, 1), 10_000) : limit
+    const rankOffset = subjectOrder ? 0 : offset
+
     const rankResult = rankCandidatesWithBoundedPaging(queryVector, streamCandidates(), {
-      limit,
-      offset,
-      minScore
+      limit: rankLimit,
+      offset: rankOffset,
+      minScore: effectiveMinScore
     })
 
     if (onAfterRanking) {
       onAfterRanking()
     }
 
-    const rankedItems = rankResult.items.map((item) => ({
+    let orderedSlice = rankResult.items
+    let finalHasMore = rankResult.hasMore
+
+    if (subjectOrder && orderedSlice.length > 0) {
+      const dateById = new Map<number, string | null>()
+      const chunkSize = 400
+      for (let i = 0; i < orderedSlice.length; i += chunkSize) {
+        const chunkIds = orderedSlice.slice(i, i + chunkSize).map((r) => r.fileLocationId)
+        const placeholders = chunkIds.map(() => '?').join(',')
+        const dateRows = db
+          .prepare(
+            `SELECT
+               f.id AS id,
+               CASE WHEN uda_s.date_precision = 'unreliable_exif'
+                    THEN uda_s.date_from
+                    ELSE COALESCE(uda_s.date_from, tm_s.capture_calendar_date)
+               END AS effective_date
+             FROM file_locations f
+             LEFT JOIN photo_user_date_annotations uda_s ON uda_s.file_location_id = f.id
+             LEFT JOIN photo_technical_metadata tm_s ON tm_s.id = (
+               SELECT t2.id FROM photo_technical_metadata t2
+               WHERE t2.file_location_id = f.id AND t2.is_current = 1
+               ORDER BY t2.parser_recipe_version DESC, t2.id DESC LIMIT 1
+             )
+             WHERE f.id IN (${placeholders});`
+          )
+          .all(...chunkIds) as Array<{ id: number; effective_date: string | null }>
+        for (const dr of dateRows) {
+          dateById.set(Number(dr.id), dr.effective_date ?? null)
+        }
+      }
+
+      const sorted = [...orderedSlice].sort((a, b) => {
+        const da = dateById.get(a.fileLocationId) ?? null
+        const dbDate = dateById.get(b.fileLocationId) ?? null
+        if (da === null && dbDate !== null) return 1
+        if (da !== null && dbDate === null) return -1
+        if (da !== null && dbDate !== null && da !== dbDate) {
+          return subjectOrder === 'asc' ? da.localeCompare(dbDate) : dbDate.localeCompare(da)
+        }
+        if (b.score !== a.score) return b.score - a.score
+        return a.fileLocationId - b.fileLocationId
+      })
+      orderedSlice = sorted.slice(offset, offset + limit)
+      finalHasMore = offset + orderedSlice.length < sorted.length
+    }
+
+    const rankedItems = orderedSlice.map((item) => ({
       fileLocationId: item.fileLocationId,
       score: item.score,
       discoveryObservationId: item.identity?.discoveryObservationId ?? 0,
@@ -371,7 +427,7 @@ export function executeSearchDatabaseQuery(
       corruptCount,
       offset,
       limit,
-      hasMore: rankResult.hasMore
+      hasMore: finalHasMore
     }
   } finally {
     if (inReadTransaction) {
@@ -535,6 +591,7 @@ if (parentPort) {
             limit,
             offset,
             minScore,
+            subjectOrder: filters.subjectOrder ?? null,
             modelId,
             modelCommit,
             modelManifestSha256,

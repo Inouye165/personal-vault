@@ -10,7 +10,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { MigrationError, UnsupportedSchemaVersionError } from './errors'
 
-export const CURRENT_SCHEMA_VERSION = 27
+export const CURRENT_SCHEMA_VERSION = 28
 
 export interface Migration {
   readonly version: number
@@ -2275,6 +2275,18 @@ export const MIGRATIONS: readonly Migration[] = [
               AND d.last_verified_snapshot_id = backup_jobs.snapshot_id
               AND d.last_verified_at_ms IS NOT NULL
           );
+      `)
+    }
+  },
+  {
+    version: 28,
+    name: 'stage6_identity_search_indexes',
+    up: (db) => {
+      db.exec(`
+        CREATE INDEX IF NOT EXISTS idx_id_obs_file_identity_active
+          ON identity_observations(file_location_id, identity_id, is_active, assignment_state);
+        CREATE INDEX IF NOT EXISTS idx_id_obs_identity_active_file
+          ON identity_observations(identity_id, is_active, assignment_state, file_location_id);
       `)
     }
   }

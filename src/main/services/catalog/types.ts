@@ -154,7 +154,19 @@ export interface GpsBoundingBox {
   readonly maxLon: number
 }
 
+export interface SubjectAgeRange {
+  readonly from: string | null
+  readonly until: string | null
+}
+
 export interface QueryFileLocationsOptions extends PaginationOptions {
+  readonly subjectIds?: readonly string[]
+  readonly excludeSubjectIds?: readonly string[]
+  readonly subjectOrder?: 'asc' | 'desc'
+  readonly subjectAge?: SubjectAgeRange | null
+  readonly excludeOtherDogs?: boolean
+  readonly excludeOtherSubjects?: boolean
+  readonly noSubjectResults?: boolean
   readonly sourceId?: number
   readonly category?: 'photo' | 'document'
   readonly mediaKindFilter?: MediaKindFilter
