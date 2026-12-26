@@ -918,7 +918,8 @@ export type DocumentSearchExceptionItemDto = z.infer<typeof DocumentSearchExcept
 
 export const DocumentSearchExceptionsRequestSchema = z
   .object({
-    limit: z.number().int().min(1).max(200).default(100)
+    limit: z.number().int().min(1).max(200).default(100),
+    offset: z.number().int().min(0).max(100_000).default(0)
   })
   .optional()
 export type DocumentSearchExceptionsRequest = z.input<typeof DocumentSearchExceptionsRequestSchema>

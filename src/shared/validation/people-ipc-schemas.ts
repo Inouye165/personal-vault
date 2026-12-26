@@ -491,8 +491,14 @@ export const LifeStoryPreferencesSchema = z.object({
   viewMode: LifeStoryViewModeSchema,
   grouping: LifeStoryGroupingSchema,
   confirmedOnly: z.boolean(),
-  dateFrom: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable(),
-  dateTo: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable(),
+  dateFrom: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/)
+    .nullable(),
+  dateTo: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/)
+    .nullable(),
   ageMinMonths: z.number().int().min(0).max(2400).nullable(),
   ageMaxMonths: z.number().int().min(0).max(2400).nullable(),
   slideshowIntervalMs: z.number().int().min(1000).max(30_000),
@@ -558,8 +564,16 @@ export const PeopleGetLifeStoryRequestSchema = z
     identityId: z.string().min(1).max(128),
     confirmedOnly: z.boolean().optional(),
     grouping: LifeStoryGroupingSchema.optional(),
-    dateFrom: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
-    dateTo: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
+    dateFrom: z
+      .string()
+      .regex(/^\d{4}-\d{2}-\d{2}$/)
+      .nullable()
+      .optional(),
+    dateTo: z
+      .string()
+      .regex(/^\d{4}-\d{2}-\d{2}$/)
+      .nullable()
+      .optional(),
     ageMinMonths: z.number().int().min(0).max(2400).nullable().optional(),
     ageMaxMonths: z.number().int().min(0).max(2400).nullable().optional()
   })
@@ -596,8 +610,16 @@ export const PeopleUpdateLifeStoryPrefsRequestSchema = z
     viewMode: LifeStoryViewModeSchema.optional(),
     grouping: LifeStoryGroupingSchema.optional(),
     confirmedOnly: z.boolean().optional(),
-    dateFrom: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
-    dateTo: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
+    dateFrom: z
+      .string()
+      .regex(/^\d{4}-\d{2}-\d{2}$/)
+      .nullable()
+      .optional(),
+    dateTo: z
+      .string()
+      .regex(/^\d{4}-\d{2}-\d{2}$/)
+      .nullable()
+      .optional(),
     ageMinMonths: z.number().int().min(0).max(2400).nullable().optional(),
     ageMaxMonths: z.number().int().min(0).max(2400).nullable().optional(),
     slideshowIntervalMs: z.number().int().min(1000).max(30_000).optional(),

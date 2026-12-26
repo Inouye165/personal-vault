@@ -28,7 +28,11 @@ describe('Stage 7 — LifeStoryService', () => {
     fileName: string,
     opts?: {
       captureDate?: string | null
-      userDate?: { precision: 'exact' | 'month' | 'year' | 'unreliable_exif'; dateFrom: string | null; label?: string }
+      userDate?: {
+        precision: 'exact' | 'month' | 'year' | 'unreliable_exif'
+        dateFrom: string | null
+        label?: string
+      }
       favorite?: boolean
     }
   ): number {

@@ -4,6 +4,7 @@ on:
   pull_request:
     branches:
       - main
+      - 'feat/**'
   workflow_dispatch:
 
 permissions:
@@ -23,10 +24,10 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Setup Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v6
         with:
           node-version: '22'
           cache: 'npm'
@@ -76,6 +77,12 @@ jobs:
 
       - name: Verify document gallery & processing (unpacked)
         run: npm run verify:documents:unpacked
+
+      - name: Verify Stage 6 intelligent natural-language search (unpacked)
+        run: npm run verify:stage6-search:unpacked
+
+      - name: Verify Stage 7 Life Story & Watch Them Grow (unpacked)
+        run: npm run verify:life-story:unpacked
 
       - name: Prepare pinned search models for clean Windows runners
         run: |

@@ -1320,137 +1320,137 @@ export function IdentityDetailView({
 
       {detailSection === 'photos' && (
         <section className="people-gallery-controls">
-        <div className="people-gallery-filter-group">
-          <label className="people-inline-label">
-            <span>Order:</span>
-            <select
-              data-testid="people-sort-select"
-              value={sortOrder}
-              onChange={(e) => onSetSortOrder(e.target.value as 'oldest_first' | 'newest_first')}
-            >
-              <option value="oldest_first">Oldest to newest</option>
-              <option value="newest_first">Newest to oldest</option>
-            </select>
-          </label>
+          <div className="people-gallery-filter-group">
+            <label className="people-inline-label">
+              <span>Order:</span>
+              <select
+                data-testid="people-sort-select"
+                value={sortOrder}
+                onChange={(e) => onSetSortOrder(e.target.value as 'oldest_first' | 'newest_first')}
+              >
+                <option value="oldest_first">Oldest to newest</option>
+                <option value="newest_first">Newest to oldest</option>
+              </select>
+            </label>
 
-          <label className="people-checkbox-label">
-            <input
-              type="checkbox"
-              checked={confirmedOnly}
-              data-testid="people-confirmed-only-toggle"
-              onChange={(e) => onSetConfirmedOnly(e.target.checked)}
-            />
-            <span>Confirmed photos only</span>
-          </label>
-
-          {unconfirmedMatches.length > 0 && reviewItems.length === 0 && (
-            <span className="sub-text">{unconfirmedMatches.length} waiting for review</span>
-          )}
-        </div>
-
-        <div className="people-gallery-split-controls">
-          <button
-            type="button"
-            className={`btn btn-sm ${splitMode ? 'btn-primary' : 'btn-secondary'}`}
-            data-testid="people-split-toggle-btn"
-            onClick={() => {
-              setSplitMode((v) => !v)
-              setSplitObsIds([])
-            }}
-          >
-            <Scissors size={14} aria-hidden="true" />
-            <span>{splitMode ? 'Done selecting' : 'Separate wrong photos'}</span>
-          </button>
-
-          {splitMode && splitObsIds.length > 0 && (
-            <div className="people-split-confirm-bar">
+            <label className="people-checkbox-label">
               <input
-                type="text"
-                maxLength={120}
-                aria-label="Optional name for new profile"
-                placeholder="Optional name for new profile"
-                value={splitNewName}
-                onChange={(e) => setSplitNewName(e.target.value)}
+                type="checkbox"
+                checked={confirmedOnly}
+                data-testid="people-confirmed-only-toggle"
+                onChange={(e) => onSetConfirmedOnly(e.target.checked)}
               />
-              <button
-                type="button"
-                className="btn btn-primary btn-sm"
-                data-testid="people-split-submit-btn"
-                onClick={() => {
-                  const cleanName = splitNewName.trim().replace(/\s+/g, ' ')
-                  const runSplit = async (): Promise<void> => {
-                    const res = await onSplitObservations({
-                      observationIds: [...splitObsIds],
-                      kind: detail.kind,
-                      species: detail.species,
-                      displayName: cleanName || null
-                    })
-                    if (res?.success) {
-                      setSplitMode(false)
-                      setSplitObsIds([])
-                      setSplitNewName('')
-                    }
-                  }
+              <span>Confirmed photos only</span>
+            </label>
 
-                  void (async () => {
-                    if (cleanName) {
-                      const duplicate = await lookupDuplicateNamedIdentity(
-                        allIdentities,
-                        cleanName,
-                        '',
-                        detail.kind
-                      )
-                      if (duplicate) {
-                        const firstPhoto =
-                          [...datedPhotos, ...unknownDatePhotos].find((p) =>
-                            splitObsIds.includes(p.observationId)
-                          ) ?? null
-                        const splitPreview: IdentitySummaryDto = {
-                          ...detail,
-                          id: '__split__',
-                          displayName: cleanName,
-                          isNamed: true,
-                          preferredObservationId: firstPhoto?.observationId ?? null,
-                          preferredFileLocationId:
-                            firstPhoto?.fileLocationId ?? detail.preferredFileLocationId,
-                          preferredBbox: firstPhoto?.bbox ?? detail.preferredBbox,
-                          photoCount: splitObsIds.length,
-                          confirmedCount: splitObsIds.length,
-                          needsReviewCount: 0
-                        }
-                        setPendingDup({
-                          proposedName: cleanName,
-                          sourceIdentity: splitPreview,
-                          existingIdentity: duplicate,
-                          sourceHeading: 'Selected photos',
-                          combineLabel: 'Move selected photos into existing profile',
-                          keepSeparateLabel: 'Create separate profile',
-                          onCombine: async () => {
-                            await onBulkConfirmObservations([...splitObsIds], duplicate.id)
-                            setPendingDup(null)
-                            setSplitMode(false)
-                            setSplitObsIds([])
-                            setSplitNewName('')
-                            await onRefreshAll()
-                          },
-                          onKeepSeparate: async () => {
-                            setPendingDup(null)
-                            await runSplit()
-                          }
-                        })
-                        return
+            {unconfirmedMatches.length > 0 && reviewItems.length === 0 && (
+              <span className="sub-text">{unconfirmedMatches.length} waiting for review</span>
+            )}
+          </div>
+
+          <div className="people-gallery-split-controls">
+            <button
+              type="button"
+              className={`btn btn-sm ${splitMode ? 'btn-primary' : 'btn-secondary'}`}
+              data-testid="people-split-toggle-btn"
+              onClick={() => {
+                setSplitMode((v) => !v)
+                setSplitObsIds([])
+              }}
+            >
+              <Scissors size={14} aria-hidden="true" />
+              <span>{splitMode ? 'Done selecting' : 'Separate wrong photos'}</span>
+            </button>
+
+            {splitMode && splitObsIds.length > 0 && (
+              <div className="people-split-confirm-bar">
+                <input
+                  type="text"
+                  maxLength={120}
+                  aria-label="Optional name for new profile"
+                  placeholder="Optional name for new profile"
+                  value={splitNewName}
+                  onChange={(e) => setSplitNewName(e.target.value)}
+                />
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  data-testid="people-split-submit-btn"
+                  onClick={() => {
+                    const cleanName = splitNewName.trim().replace(/\s+/g, ' ')
+                    const runSplit = async (): Promise<void> => {
+                      const res = await onSplitObservations({
+                        observationIds: [...splitObsIds],
+                        kind: detail.kind,
+                        species: detail.species,
+                        displayName: cleanName || null
+                      })
+                      if (res?.success) {
+                        setSplitMode(false)
+                        setSplitObsIds([])
+                        setSplitNewName('')
                       }
                     }
-                    await runSplit()
-                  })()
-                }}
-              >
-                Move {splitObsIds.length} to new profile
-              </button>
-            </div>
-          )}
-        </div>
-      </section>
+
+                    void (async () => {
+                      if (cleanName) {
+                        const duplicate = await lookupDuplicateNamedIdentity(
+                          allIdentities,
+                          cleanName,
+                          '',
+                          detail.kind
+                        )
+                        if (duplicate) {
+                          const firstPhoto =
+                            [...datedPhotos, ...unknownDatePhotos].find((p) =>
+                              splitObsIds.includes(p.observationId)
+                            ) ?? null
+                          const splitPreview: IdentitySummaryDto = {
+                            ...detail,
+                            id: '__split__',
+                            displayName: cleanName,
+                            isNamed: true,
+                            preferredObservationId: firstPhoto?.observationId ?? null,
+                            preferredFileLocationId:
+                              firstPhoto?.fileLocationId ?? detail.preferredFileLocationId,
+                            preferredBbox: firstPhoto?.bbox ?? detail.preferredBbox,
+                            photoCount: splitObsIds.length,
+                            confirmedCount: splitObsIds.length,
+                            needsReviewCount: 0
+                          }
+                          setPendingDup({
+                            proposedName: cleanName,
+                            sourceIdentity: splitPreview,
+                            existingIdentity: duplicate,
+                            sourceHeading: 'Selected photos',
+                            combineLabel: 'Move selected photos into existing profile',
+                            keepSeparateLabel: 'Create separate profile',
+                            onCombine: async () => {
+                              await onBulkConfirmObservations([...splitObsIds], duplicate.id)
+                              setPendingDup(null)
+                              setSplitMode(false)
+                              setSplitObsIds([])
+                              setSplitNewName('')
+                              await onRefreshAll()
+                            },
+                            onKeepSeparate: async () => {
+                              setPendingDup(null)
+                              await runSplit()
+                            }
+                          })
+                          return
+                        }
+                      }
+                      await runSplit()
+                    })()
+                  }}
+                >
+                  Move {splitObsIds.length} to new profile
+                </button>
+              </div>
+            )}
+          </div>
+        </section>
       )}
 
       {detailSection === 'photos' && photosLoading && (

@@ -45,49 +45,70 @@ export function SearchExceptionsHelp({
     loadError: null
   })
   const triggerRef = useRef<HTMLButtonElement>(null)
+  const loadSeqRef = useRef(0)
   const panelId = useId()
   const headingId = useId()
 
-  const loadDetails = useCallback(async () => {
-    const api = window.api
-    setLoaded((prev) => ({ ...prev, loading: true, loadError: null }))
-    try {
-      const [docRes, photoFailedRes, photoUnsupportedRes] = await Promise.all([
-        includeDocuments && typeof api?.getDocumentSearchExceptions === 'function'
-          ? api.getDocumentSearchExceptions({ limit: 100 })
-          : Promise.resolve(null),
-        includePhotos && typeof api?.getSemanticIndexJobItems === 'function'
-          ? api.getSemanticIndexJobItems({ status: 'failed', page: 1, pageSize: 100 })
-          : Promise.resolve(null),
-        includePhotos && typeof api?.getSemanticIndexJobItems === 'function'
-          ? api.getSemanticIndexJobItems({ status: 'unsupported', page: 1, pageSize: 100 })
-          : Promise.resolve(null)
-      ])
-      const photoById = new Map<number, SemanticIndexJobItem>()
-      for (const item of photoFailedRes?.items ?? []) {
-        photoById.set(item.fileLocationId, item)
+  const loadDetails = useCallback(
+    async (append = false, docOffset = 0) => {
+      const seq = ++loadSeqRef.current
+      const api = window.api
+      setLoaded((prev) => ({ ...prev, loading: !append, loadError: null }))
+      try {
+        const [docRes, photoFailedRes, photoUnsupportedRes] = await Promise.all([
+          includeDocuments && typeof api?.getDocumentSearchExceptions === 'function'
+            ? api.getDocumentSearchExceptions({ limit: 100, offset: docOffset })
+            : Promise.resolve(null),
+          !append && includePhotos && typeof api?.getSemanticIndexJobItems === 'function'
+            ? api.getSemanticIndexJobItems({ status: 'failed', page: 1, pageSize: 100 })
+            : Promise.resolve(null),
+          !append && includePhotos && typeof api?.getSemanticIndexJobItems === 'function'
+            ? api.getSemanticIndexJobItems({ status: 'unsupported', page: 1, pageSize: 100 })
+            : Promise.resolve(null)
+        ])
+        if (seq !== loadSeqRef.current) return
+        setLoaded((prev) => {
+          const nextDocItems = append
+            ? [
+                ...prev.docItems,
+                ...(docRes?.items ?? []).filter(
+                  (item) => !prev.docItems.some((e) => e.fileLocationId === item.fileLocationId)
+                )
+              ]
+            : (docRes?.items ?? [])
+          let nextPhotoItems = prev.photoItems
+          if (!append) {
+            const photoById = new Map<number, SemanticIndexJobItem>()
+            for (const item of photoFailedRes?.items ?? []) {
+              photoById.set(item.fileLocationId, item)
+            }
+            for (const item of photoUnsupportedRes?.items ?? []) {
+              if (!photoById.has(item.fileLocationId)) {
+                photoById.set(item.fileLocationId, item)
+              }
+            }
+            nextPhotoItems = Array.from(photoById.values())
+          }
+          return {
+            loading: false,
+            docItems: nextDocItems,
+            docTotalCount: docRes?.totalCount ?? prev.docTotalCount,
+            docTruncated: docRes?.truncated ?? false,
+            photoItems: nextPhotoItems,
+            loadError: null
+          }
+        })
+      } catch (err) {
+        if (seq !== loadSeqRef.current) return
+        setLoaded((prev) => ({
+          ...prev,
+          loading: false,
+          loadError: err instanceof Error ? err.message : String(err)
+        }))
       }
-      for (const item of photoUnsupportedRes?.items ?? []) {
-        if (!photoById.has(item.fileLocationId)) {
-          photoById.set(item.fileLocationId, item)
-        }
-      }
-      setLoaded({
-        loading: false,
-        docItems: docRes?.items ?? [],
-        docTotalCount: docRes?.totalCount ?? 0,
-        docTruncated: docRes?.truncated ?? false,
-        photoItems: Array.from(photoById.values()),
-        loadError: null
-      })
-    } catch (err) {
-      setLoaded((prev) => ({
-        ...prev,
-        loading: false,
-        loadError: err instanceof Error ? err.message : String(err)
-      }))
-    }
-  }, [includeDocuments, includePhotos])
+    },
+    [includeDocuments, includePhotos]
+  )
 
   const handleToggle = () => {
     const next = !isOpen
@@ -203,9 +224,19 @@ export function SearchExceptionsHelp({
               )}
 
               {loaded.docTruncated && (
-                <p className="search-exceptions-panel-note">
-                  Showing {loaded.docItems.length} of {loaded.docTotalCount} affected documents.
-                </p>
+                <div className="search-exceptions-panel-note">
+                  <span>
+                    Showing {loaded.docItems.length} of {loaded.docTotalCount} affected documents.
+                  </span>{' '}
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-xs"
+                    data-testid={`${testIdPrefix}-doc-load-more-btn`}
+                    onClick={() => void loadDetails(true, loaded.docItems.length)}
+                  >
+                    Show more
+                  </button>
+                </div>
               )}
 
               {loaded.photoItems.length > 0 && (

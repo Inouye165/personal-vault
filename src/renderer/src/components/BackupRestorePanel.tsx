@@ -190,10 +190,10 @@ function joinChildPath(parentDir: string, childName: string): string {
 
 function getPlainJobHeadline(job: BackupJobRecordDto): string {
   if (job.status === 'paused' && job.errorCode === 'wrong_recovery_secret') {
-    return 'Backup paused — incorrect recovery secret'
+    return 'Backup paused — incorrect recovery key'
   }
   if (job.status === 'paused' && job.errorCode === 'recovery_secret_required') {
-    return 'Backup paused — recovery secret required'
+    return 'Backup paused — recovery key required'
   }
   if (job.status === 'paused' && job.pauseReason === 'daily_budget_exhausted') {
     return 'Backup paused — daily upload budget reached'
@@ -233,10 +233,10 @@ function getPlainJobHeadline(job: BackupJobRecordDto): string {
 
 function getPlainPauseOrFailureDetail(job: BackupJobRecordDto): string | null {
   if (job.errorCode === 'wrong_recovery_secret') {
-    return 'The recovery secret did not match this backup repository. Enter the correct recovery secret, then click Resume.'
+    return 'The recovery key did not match this backup. Enter the correct recovery key, then click Resume.'
   }
   if (job.errorCode === 'recovery_secret_required') {
-    return 'Enter your encryption recovery secret, then click Resume.'
+    return 'Enter your encryption recovery key, then click Resume.'
   }
   if (job.errorCode === 'destination_access_denied') {
     return 'Google Drive authorization expired or was revoked. Reconnect your Google Drive account, then click Resume.'
@@ -1541,7 +1541,10 @@ export function BackupRestorePanel({
     const selectedDest = destinations.find((d) => d.id === selectedDestId) ?? null
     const isEncryptedDest =
       selectedDest?.kind === 'google_drive' || selectedDest?.encryptionMode === 'aes-256-gcm-v1'
-    const hasExistingJobForDest = jobs.some((j) => j.destinationId === selectedDest?.id)
+    const hasExistingJobForDest = jobs.some(
+      (j) =>
+        j.destinationId === selectedDest?.id && j.status !== 'failed' && j.status !== 'cancelled'
+    )
     const isFirstTimeKeySetupForDest = Boolean(
       isEncryptedDest &&
       selectedDest?.repositoryId === null &&
@@ -2663,7 +2666,7 @@ export function BackupRestorePanel({
                             ? 'Checking backup destination…'
                             : !isDestinationDisconnected &&
                                 isLockedEncryptedSnapshot(matchedLatestRecoveryPoint)
-                              ? 'Encrypted backup is locked — enter the recovery secret to verify or restore.'
+                              ? 'Encrypted backup is locked — enter the recovery key to verify or restore.'
                               : isDestinationDisconnected
                                 ? 'Destination is disconnected or cannot be read.'
                                 : 'File count is not available for this backup.'}
@@ -3883,7 +3886,7 @@ export function BackupRestorePanel({
               {useCustomRestoreSource && (
                 <div className="backup-field-row">
                   <label style={{ flex: 1, minWidth: '220px' }}>
-                    Backup Repository Folder
+                    Backup Folder
                     <input
                       type="text"
                       value={restoreRepoDir}

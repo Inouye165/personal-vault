@@ -9,7 +9,12 @@ import type {
   PeopleGetLifeStoryResponse
 } from '../../src/shared/validation/people-ipc-schemas'
 
-function makePhoto(id: number, date: string | null, ageLabel: string | null, lifeStage: string | null): LifeStoryPhotoDto {
+function makePhoto(
+  id: number,
+  date: string | null,
+  ageLabel: string | null,
+  lifeStage: string | null
+): LifeStoryPhotoDto {
   return {
     observationId: `obs-${id}`,
     fileLocationId: id,
@@ -74,7 +79,14 @@ describe('Stage 7 UI — Life Story, Watch Them Grow, Then & Now & Slideshow', (
       }
     ],
     excludedMilestoneFileIds: [],
-    gaps: [{ fromDate: '2022-04-01', toDate: '2024-01-01', daysApart: 640, label: 'No dated photos between 2022-04-01 and 2024-01-01' }],
+    gaps: [
+      {
+        fromDate: '2022-04-01',
+        toDate: '2024-01-01',
+        daysApart: 640,
+        label: 'No dated photos between 2022-04-01 and 2024-01-01'
+      }
+    ],
     thenAndNowDefault: { thenPhoto: p1, nowPhoto: p2, spanLabel: '1 year, 9 months apart' },
     coverageNotice: null
   }
@@ -95,8 +107,14 @@ describe('Stage 7 UI — Life Story, Watch Them Grow, Then & Now & Slideshow', (
         getIdentityLifeStory: vi.fn(async () => mockStory),
         updateLifeStoryPreferences: vi.fn(async () => mockStory.preferences),
         setMilestoneOverride: vi.fn(async () => ({ success: true, canUndo: false })),
-        getThumbnail: vi.fn(async () => ({ status: 'ready', dataUrl: 'data:image/png;base64,AA==' })),
-        getOriginalPhoto: vi.fn(async () => ({ status: 'ready', dataUrl: 'data:image/png;base64,AA==' }))
+        getThumbnail: vi.fn(async () => ({
+          status: 'ready',
+          dataUrl: 'data:image/png;base64,AA=='
+        })),
+        getOriginalPhoto: vi.fn(async () => ({
+          status: 'ready',
+          dataUrl: 'data:image/png;base64,AA=='
+        }))
       }
     })
   })

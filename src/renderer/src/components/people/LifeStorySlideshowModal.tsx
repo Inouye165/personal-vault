@@ -51,6 +51,8 @@ export function LifeStorySlideshowModal({
   const reducedMotion = useMediaQuery('(prefers-reduced-motion: reduce)')
   const containerRef = useRef<HTMLDivElement>(null)
   const inFlightRef = useRef<Set<number>>(new Set())
+  const cacheRef = useRef<Map<number, string | 'error'>>(new Map())
+  const isOpenRef = useRef(open)
 
   const [cache, setCache] = useState<Map<number, string | 'error'>>(() => new Map())
   const [index, setIndex] = useState(0)
@@ -60,12 +62,24 @@ export function LifeStorySlideshowModal({
   const [showCaptions, setShowCaptions] = useState(initialShowCaptions)
   const [isFullscreen, setIsFullscreen] = useState(false)
 
+  useEffect(() => {
+    isOpenRef.current = open
+    if (!open) {
+      inFlightRef.current.clear()
+      cacheRef.current = new Map()
+    }
+  }, [open])
+
   const handleClose = useCallback(() => {
     if (document.fullscreenElement) {
       void document.exitFullscreen().catch(() => {})
       return
     }
+    inFlightRef.current.clear()
+    cacheRef.current = new Map()
     setCache(new Map())
+    setIndex(0)
+    setIsPlaying(true)
     onClose()
   }, [onClose])
 
@@ -85,11 +99,25 @@ export function LifeStorySlideshowModal({
   // Bounded preload for current + next 2 images
   useEffect(() => {
     if (!open || photos.length === 0) return
-    let cancelled = false
+
+    const commitCache = (id: number, value: string | 'error') => {
+      if (!isOpenRef.current) return
+      setCache((prev) => {
+        const next = new Map(prev)
+        next.set(id, value)
+        while (next.size > MAX_PRELOAD_CACHE) {
+          const oldestKey = next.keys().next().value
+          if (oldestKey === undefined) break
+          next.delete(oldestKey)
+        }
+        cacheRef.current = next
+        return next
+      })
+    }
 
     const ensureLoaded = async (photo: LifeStoryPhotoDto) => {
       const id = photo.fileLocationId
-      if (cache.has(id) || inFlightRef.current.has(id)) return
+      if (cacheRef.current.has(id) || inFlightRef.current.has(id)) return
       inFlightRef.current.add(id)
       try {
         let dataUrl: string | null = null
@@ -105,30 +133,9 @@ export function LifeStorySlideshowModal({
           })
           if (thumb?.status === 'ready' && thumb.dataUrl) dataUrl = thumb.dataUrl
         }
-        if (cancelled) return
-        setCache((prev) => {
-          const next = new Map(prev)
-          next.set(id, dataUrl ?? 'error')
-          while (next.size > MAX_PRELOAD_CACHE) {
-            const oldestKey = next.keys().next().value
-            if (oldestKey === undefined) break
-            next.delete(oldestKey)
-          }
-          return next
-        })
+        commitCache(id, dataUrl ?? 'error')
       } catch {
-        if (!cancelled) {
-          setCache((prev) => {
-            const next = new Map(prev)
-            next.set(id, 'error')
-            while (next.size > MAX_PRELOAD_CACHE) {
-              const oldestKey = next.keys().next().value
-              if (oldestKey === undefined) break
-              next.delete(oldestKey)
-            }
-            return next
-          })
-        }
+        commitCache(id, 'error')
       } finally {
         inFlightRef.current.delete(id)
       }
@@ -144,25 +151,22 @@ export function LifeStorySlideshowModal({
             : undefined
       if (item) void ensureLoaded(item)
     }
+  }, [open, index, photos, repeat])
 
-    return () => {
-      cancelled = true
-    }
-  }, [open, index, photos, repeat, cache])
-
-  // Auto-advance timer
+  // Auto-advance timer (no setState inside updater)
   useEffect(() => {
     if (!open || !isPlaying || photos.length <= 1) return
     const timer = window.setInterval(() => {
-      setIndex((curr) => {
-        if (curr + 1 < photos.length) return curr + 1
-        if (repeat) return 0
+      if (index + 1 < photos.length) {
+        setIndex(index + 1)
+      } else if (repeat) {
+        setIndex(0)
+      } else {
         setIsPlaying(false)
-        return curr
-      })
+      }
     }, intervalMs)
     return () => window.clearInterval(timer)
-  }, [open, isPlaying, photos.length, intervalMs, repeat])
+  }, [open, isPlaying, index, photos.length, intervalMs, repeat])
 
   const toggleFullscreen = useCallback(() => {
     const el = containerRef.current
@@ -290,7 +294,11 @@ export function LifeStorySlideshowModal({
           aria-label={isPlaying ? 'Pause slideshow' : 'Play slideshow'}
           onClick={() => setIsPlaying((p) => !p)}
         >
-          {isPlaying ? <Pause size={16} aria-hidden="true" /> : <Play size={16} aria-hidden="true" />}
+          {isPlaying ? (
+            <Pause size={16} aria-hidden="true" />
+          ) : (
+            <Play size={16} aria-hidden="true" />
+          )}
           <span>{isPlaying ? 'Pause' : 'Play'}</span>
         </button>
 
@@ -300,9 +308,7 @@ export function LifeStorySlideshowModal({
           aria-label="Next photo"
           data-testid="slideshow-next-btn"
           disabled={safeIdx >= photos.length - 1 && !repeat}
-          onClick={() =>
-            setIndex((c) => (c + 1 < photos.length ? c + 1 : repeat ? 0 : c))
-          }
+          onClick={() => setIndex((c) => (c + 1 < photos.length ? c + 1 : repeat ? 0 : c))}
         >
           <ChevronRight size={16} aria-hidden="true" />
         </button>

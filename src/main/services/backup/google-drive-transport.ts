@@ -358,6 +358,7 @@ export class GoogleDriveTransport implements BackupTransport {
     context: string,
     retryAfterHeader?: string | null
   ): BackupSnapshotError {
+    const safeBody = bodyText.length > 256 ? `${bodyText.slice(0, 256)}…` : bodyText
     if (status === 401 || status === 403 || status === 429) {
       if (isDriveQuotaExceededBody(bodyText)) {
         return new BackupSnapshotError(
@@ -376,7 +377,7 @@ export class GoogleDriveTransport implements BackupTransport {
       }
       return new BackupSnapshotError(
         'destination_access_denied',
-        `Google Drive access denied (${status}) during ${context}: ${bodyText}`
+        `Google Drive access denied (${status}) during ${context}: ${safeBody}`
       )
     }
     if (status === 507) {
@@ -394,12 +395,12 @@ export class GoogleDriveTransport implements BackupTransport {
     if (isRetryableStatus(status)) {
       return new BackupSnapshotError(
         'destination_unavailable',
-        `Google Drive transient failure (${status}) during ${context}: ${bodyText}`
+        `Google Drive transient failure (${status}) during ${context}: ${safeBody}`
       )
     }
     return new BackupSnapshotError(
       'destination_write_failed',
-      `Google Drive request failed (${status}) during ${context}: ${bodyText}`
+      `Google Drive request failed (${status}) during ${context}: ${safeBody}`
     )
   }
 

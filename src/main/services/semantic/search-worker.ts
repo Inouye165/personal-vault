@@ -16,7 +16,13 @@ import { open } from 'node:fs/promises'
 import { join, sep } from 'node:path'
 import { embedQueryText, releaseTextSession } from './text-embedder'
 import { applySearchTestBarrier } from '../search-test-barrier'
-import { rankCandidatesWithBoundedPaging, type RankCandidate } from './ranking'
+import {
+  cosineSimilarity,
+  rankCandidatesWithBoundedPaging,
+  validateQueryVector,
+  type RankCandidate,
+  type RankedItem
+} from './ranking'
 import { tryDeserializeEmbeddingVector, isSemanticEmbeddingRecordCompatible } from './vector'
 import {
   SEMANTIC_MODEL_ID,
@@ -348,35 +354,43 @@ export function executeSearchDatabaseQuery(
 
     const effectiveMinScore =
       subjectOrder && minScore <= 0 ? minVisualScoreForChronological : minScore
-    const rankLimit = subjectOrder ? Math.min(Math.max(sqlCandidateCount, 1), 10_000) : limit
-    const rankOffset = subjectOrder ? 0 : offset
 
-    const rankResult = rankCandidatesWithBoundedPaging(queryVector, streamCandidates(), {
-      limit: rankLimit,
-      offset: rankOffset,
-      minScore: effectiveMinScore
-    })
+    let orderedSlice: readonly RankedItem[]
+    let totalMatched: number
+    let finalHasMore: boolean
 
-    if (onAfterRanking) {
-      onAfterRanking()
-    }
+    if (subjectOrder) {
+      validateQueryVector(queryVector)
+      // Stream ALL qualifying candidates above effectiveMinScore, retaining only
+      // lightweight scalar metadata (zero Float32Array vectors held in memory) so
+      // chronological sorting never silently drops valid matches beyond 10,000.
+      const qualifying: RankedItem[] = []
+      for (const candidate of streamCandidates()) {
+        const score = cosineSimilarity(queryVector, candidate.vector)
+        if (!Number.isFinite(score) || score < effectiveMinScore) continue
+        qualifying.push({
+          fileLocationId: candidate.fileLocationId,
+          score,
+          identity: candidate.identity
+        })
+      }
 
-    let orderedSlice = rankResult.items
-    let finalHasMore = rankResult.hasMore
+      if (onAfterRanking) {
+        onAfterRanking()
+      }
 
-    if (subjectOrder && orderedSlice.length > 0) {
       const dateById = new Map<number, string | null>()
       const chunkSize = 400
-      for (let i = 0; i < orderedSlice.length; i += chunkSize) {
-        const chunkIds = orderedSlice.slice(i, i + chunkSize).map((r) => r.fileLocationId)
+      for (let i = 0; i < qualifying.length; i += chunkSize) {
+        const chunkIds = qualifying.slice(i, i + chunkSize).map((r) => r.fileLocationId)
         const placeholders = chunkIds.map(() => '?').join(',')
         const dateRows = db
           .prepare(
             `SELECT
                f.id AS id,
-               CASE WHEN uda_s.date_precision = 'unreliable_exif'
+               CASE WHEN uda_s.date_precision IN ('exact', 'unreliable_exif')
                     THEN uda_s.date_from
-                    ELSE COALESCE(uda_s.date_from, tm_s.capture_calendar_date)
+                    ELSE tm_s.capture_calendar_date
                END AS effective_date
              FROM file_locations f
              LEFT JOIN photo_user_date_annotations uda_s ON uda_s.file_location_id = f.id
@@ -393,7 +407,7 @@ export function executeSearchDatabaseQuery(
         }
       }
 
-      const sorted = [...orderedSlice].sort((a, b) => {
+      qualifying.sort((a, b) => {
         const da = dateById.get(a.fileLocationId) ?? null
         const dbDate = dateById.get(b.fileLocationId) ?? null
         if (da === null && dbDate !== null) return 1
@@ -404,8 +418,23 @@ export function executeSearchDatabaseQuery(
         if (b.score !== a.score) return b.score - a.score
         return a.fileLocationId - b.fileLocationId
       })
-      orderedSlice = sorted.slice(offset, offset + limit)
-      finalHasMore = offset + orderedSlice.length < sorted.length
+      totalMatched = qualifying.length
+      orderedSlice = qualifying.slice(offset, offset + limit)
+      finalHasMore = offset + orderedSlice.length < totalMatched
+    } else {
+      const rankResult = rankCandidatesWithBoundedPaging(queryVector, streamCandidates(), {
+        limit,
+        offset,
+        minScore: effectiveMinScore
+      })
+
+      if (onAfterRanking) {
+        onAfterRanking()
+      }
+
+      totalMatched = rankResult.totalMatched
+      orderedSlice = rankResult.items
+      finalHasMore = rankResult.hasMore
     }
 
     const rankedItems = orderedSlice.map((item) => ({
@@ -420,7 +449,7 @@ export function executeSearchDatabaseQuery(
 
     return {
       rankedItems,
-      totalMatched: rankResult.totalMatched,
+      totalMatched,
       eligibleCount: validEligibleCount,
       unindexedCount,
       staleCount: sqlStaleCount + extraStaleCount,

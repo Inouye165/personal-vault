@@ -8,15 +8,7 @@
  */
 
 import { useState, type FormEvent, type ReactElement } from 'react'
-import {
-  Search,
-  X,
-  Loader2,
-  AlertCircle,
-  Info,
-  Sparkles,
-  CheckCircle2
-} from 'lucide-react'
+import { Search, X, Loader2, AlertCircle, Info, Sparkles, CheckCircle2 } from 'lucide-react'
 import { classifyFeatureError } from '../utils/feature-status'
 import type {
   InterpretedSearchFilters,
@@ -280,7 +272,11 @@ export function PhotosSearchBar({
       </form>
 
       {interpretedFilters?.unsupportedNotice && (
-        <p role="status" className="search-unsupported-notice" data-testid="search-unsupported-notice">
+        <p
+          role="status"
+          className="search-unsupported-notice"
+          data-testid="search-unsupported-notice"
+        >
           {interpretedFilters.unsupportedNotice}
         </p>
       )}

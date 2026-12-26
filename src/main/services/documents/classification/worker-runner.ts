@@ -41,6 +41,7 @@ export interface DocumentClassificationWorkerRunnerOptions {
   readonly isPackaged?: boolean
   readonly workerTimeoutMs?: number
   readonly maxQueuedRequests?: number
+  readonly idleReleaseMs?: number
 }
 
 interface PendingRequest {
@@ -70,6 +71,8 @@ export class DocumentClassificationWorkerRunner {
   private readonly isPackagedOverride?: boolean
   private readonly workerTimeoutMs: number
   private readonly maxQueuedRequests: number
+  private readonly idleReleaseMs: number
+  private idleReleaseTimer: ReturnType<typeof setTimeout> | null = null
 
   private worker: Worker | null = null
   private spawningWorkerPromise: Promise<Worker> | null = null
@@ -97,6 +100,7 @@ export class DocumentClassificationWorkerRunner {
     this.isPackagedOverride = options.isPackaged
     this.workerTimeoutMs = options.workerTimeoutMs ?? DOC_CLASSIFY_LIMITS.WORKER_TIMEOUT_MS
     this.maxQueuedRequests = options.maxQueuedRequests ?? DOC_CLASSIFY_LIMITS.MAX_QUEUED_REQUESTS
+    this.idleReleaseMs = options.idleReleaseMs ?? 30_000
   }
 
   public getDiagnostics(): DocClassifyRuntimeDiagnostics {
@@ -156,6 +160,7 @@ export class DocumentClassificationWorkerRunner {
   public async cancelActiveRequests(
     reason = 'CANCELLED: Document classification cancelled'
   ): Promise<void> {
+    this.clearIdleReleaseTimer()
     this.cancelGeneration += 1
     this.lastCancelReason = reason
 
@@ -182,6 +187,7 @@ export class DocumentClassificationWorkerRunner {
   }
 
   public async releaseIdleWorker(): Promise<boolean> {
+    this.clearIdleReleaseTimer()
     if (this.pendingRequests.size > 0 || this.queue.length > 0 || this.activeDispatch) {
       return false
     }
@@ -192,6 +198,23 @@ export class DocumentClassificationWorkerRunner {
     this.worker = null
     await this.terminateAndAwaitExit(activeWorker)
     return true
+  }
+
+  private clearIdleReleaseTimer(): void {
+    if (this.idleReleaseTimer) {
+      clearTimeout(this.idleReleaseTimer)
+      this.idleReleaseTimer = null
+    }
+  }
+
+  private scheduleIdleRelease(): void {
+    this.clearIdleReleaseTimer()
+    if (this.isShutdown || this.idleReleaseMs <= 0 || !this.worker) return
+    this.idleReleaseTimer = setTimeout(() => {
+      this.idleReleaseTimer = null
+      void this.releaseIdleWorker()
+    }, this.idleReleaseMs)
+    this.idleReleaseTimer.unref?.()
   }
 
   public async shutdown(): Promise<void> {
@@ -211,6 +234,7 @@ export class DocumentClassificationWorkerRunner {
         new Error('SHUTDOWN: Document classification worker runner is shut down')
       )
     }
+    this.clearIdleReleaseTimer()
     if (this.queue.length >= this.maxQueuedRequests) {
       return Promise.reject(
         new Error(
@@ -289,6 +313,8 @@ export class DocumentClassificationWorkerRunner {
       this.activeDispatch = false
       if (this.queue.length > 0 && !this.isShutdown) {
         void this.pumpQueue()
+      } else if (!this.isShutdown && this.pendingRequests.size === 0 && this.worker) {
+        this.scheduleIdleRelease()
       }
     }
   }

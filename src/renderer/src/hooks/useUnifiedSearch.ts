@@ -515,7 +515,10 @@ export function useUnifiedSearch({
           return true
         }
 
-        if (shouldRunMetaAware && (filterOverridesRef.current !== null || resolvedSubjectsRef.current !== null)) {
+        if (
+          shouldRunMetaAware &&
+          (filterOverridesRef.current !== null || resolvedSubjectsRef.current !== null)
+        ) {
           setPhotosState((prev) => ({
             ...createIdlePhotosState(),
             interpretedFilters: filterOverridesRef.current ?? prev.interpretedFilters,
@@ -1564,10 +1567,7 @@ export function useUnifiedSearch({
     const ownerGen =
       photosOwnerGenRef.current ?? (photosOwnerGenRef.current = allocateSearchOwnerGen())
 
-    if (
-      cur.interpretedFilters &&
-      typeof window.api?.searchPhotosMetadataAware === 'function'
-    ) {
+    if (cur.interpretedFilters && typeof window.api?.searchPhotosMetadataAware === 'function') {
       setPhotosState((prev) => ({ ...prev, isLoadingMore: true }))
       void window.api
         .searchPhotosMetadataAware({
@@ -1595,7 +1595,9 @@ export function useUnifiedSearch({
           setPhotosState((prev) => {
             const combined = [...prev.nameItems, ...morePhotos]
             const seen = new Set<number>()
-            const deduped = combined.filter((p) => (seen.has(p.id) ? false : (seen.add(p.id), true)))
+            const deduped = combined.filter((p) =>
+              seen.has(p.id) ? false : (seen.add(p.id), true)
+            )
             return {
               ...prev,
               nameItems: deduped,

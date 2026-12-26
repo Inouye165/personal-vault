@@ -94,3 +94,5 @@ spikes/ocr-eval/.dist-unpacked/
 # Stage 7D Document Semantic Evaluation Spike isolated caches
 spikes/doc-semantic-eval/.model-cache/
 spikes/doc-semantic-eval/.fixtures-temp/
+
+dist-rons-test/

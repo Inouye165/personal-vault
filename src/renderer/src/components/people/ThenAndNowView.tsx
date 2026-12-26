@@ -15,13 +15,7 @@ function formatDateHeading(photo: LifeStoryPhotoDto): string {
   return photo.ageLabel ? `${datePart} · ${photo.ageLabel}` : datePart
 }
 
-function CompareImage({
-  photo,
-  alt
-}: {
-  readonly photo: LifeStoryPhotoDto
-  readonly alt: string
-}) {
+function CompareImage({ photo, alt }: { readonly photo: LifeStoryPhotoDto; readonly alt: string }) {
   const [state, setState] = useState<{
     photoId: number
     src: string | null
@@ -95,8 +89,7 @@ export function ThenAndNowView({
     datedPhotos.findIndex((p) => p.fileLocationId === defaultThenId)
   )
   const initialRightRaw = datedPhotos.findIndex((p) => p.fileLocationId === defaultNowId)
-  const initialRight =
-    initialRightRaw >= 0 ? initialRightRaw : Math.max(0, datedPhotos.length - 1)
+  const initialRight = initialRightRaw >= 0 ? initialRightRaw : Math.max(0, datedPhotos.length - 1)
 
   const [leftIdx, setLeftIdx] = useState(initialLeft)
   const [rightIdx, setRightIdx] = useState(initialRight)
@@ -208,7 +201,10 @@ export function ThenAndNowView({
             </div>
 
             <div className="then-now-stage">
-              <CompareImage photo={photo} alt={`${displayName} ${label}: ${formatDateHeading(photo)}`} />
+              <CompareImage
+                photo={photo}
+                alt={`${displayName} ${label}: ${formatDateHeading(photo)}`}
+              />
             </div>
 
             <div className="then-now-caption">

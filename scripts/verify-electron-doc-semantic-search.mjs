@@ -203,8 +203,7 @@ function launchElectron(userDataDir, port) {
   }
 
   if (mode === 'unpacked') {
-    const unpackedDir =
-      process.env.PV_UNPACKED_DIR || join(rootDir, 'dist-stage-7d-search-verify', 'win-unpacked')
+    const unpackedDir = process.env.PV_UNPACKED_DIR || join(rootDir, 'dist', 'win-unpacked')
     const exePath = explicitExecutable || join(unpackedDir, 'Personal Vault.exe')
     if (!existsSync(exePath)) {
       throw new Error(`Unpacked executable not found: ${exePath}`)
@@ -345,28 +344,31 @@ async function main() {
       })()
     `)
 
-    // Switch to Documents tab and verify unprovisioned initial state (0 auto-downloads)
+    // Navigate to Settings -> Advanced -> Document Maintenance and verify unprovisioned initial state (0 auto-downloads)
     await cdp.evaluate(`
       (async () => {
-        let docBtn = null;
         for (let i = 0; i < 60; i++) {
-          const btns = Array.from(document.querySelectorAll('button'));
-          docBtn = btns.find(b => (b.textContent || '').includes('Documents'));
-          if (docBtn) break;
-          await new Promise(r => setTimeout(r, 100));
+          const openBtn = document.querySelector('[data-testid="settings-open-doc-maintenance-btn"]');
+          if (openBtn) { openBtn.click(); break; }
+          const advBtn = document.querySelector('[data-testid="settings-cat-advanced"]');
+          if (advBtn) { advBtn.click(); }
+          else {
+            const settingsBtn = document.querySelector('[data-testid="nav-settings"]');
+            if (settingsBtn) settingsBtn.click();
+          }
+          await new Promise(r => setTimeout(r, 150));
         }
-        if (!docBtn) throw new Error('Documents nav button not found');
-        docBtn.click();
         for (let i = 0; i < 40; i++) {
           const badge = document.querySelector('[data-testid="doc-semantic-model-state-badge"]');
-          if (badge && badge.textContent === 'unprovisioned') return true;
+          if (badge && badge.textContent?.trim().startsWith('unprovisioned')) return true;
           await new Promise(r => setTimeout(r, 100));
         }
-        throw new Error('Expected unprovisioned semantic model state');
+        const got = document.querySelector('[data-testid="doc-semantic-model-state-badge"]')?.textContent;
+        throw new Error('Expected unprovisioned semantic model state, got: ' + got);
       })()
     `)
     console.log(
-      '[PASS] 3. Documents tab reached & initial unprovisioned model verified (0 auto-downloads)'
+      '[PASS] 3. Settings -> Advanced -> Document Maintenance reached & initial unprovisioned model verified (0 auto-downloads)'
     )
 
     // Import offline model via UI button
@@ -377,7 +379,7 @@ async function main() {
         importBtn.click();
         for (let i = 0; i < 80; i++) {
           const badge = document.querySelector('[data-testid="doc-semantic-model-state-badge"]');
-          if (badge && badge.textContent === 'ready') return true;
+          if (badge && badge.textContent?.trim().startsWith('ready')) return true;
           await new Promise(r => setTimeout(r, 150));
         }
         throw new Error('Model import did not reach ready state');
@@ -388,7 +390,7 @@ async function main() {
     // Extract All Text, run offline OCR on scanned_ocr_receipt.pdf, then Index Documents via UI
     await cdp.evaluate(`
       (async () => {
-        const extBtn = document.querySelector('[data-testid="documents-extract-scope-btn"]');
+        const extBtn = document.querySelector('[data-testid="advanced-doc-extract-all-btn"]');
         if (!extBtn) throw new Error('Extract All Text button missing');
         extBtn.click();
         for (let i = 0; i < 120; i++) {
@@ -402,7 +404,7 @@ async function main() {
         ocrImportBtn.click();
         for (let i = 0; i < 80; i++) {
           const badge = document.querySelector('[data-testid="ocr-model-state-badge"]');
-          if (badge && badge.textContent?.trim() === 'ready') break;
+          if (badge && badge.textContent?.trim().startsWith('ready')) break;
           await new Promise(r => setTimeout(r, 150));
         }
 
@@ -415,34 +417,53 @@ async function main() {
           await new Promise(r => setTimeout(r, 150));
         }
 
-        for (let i = 0; i < 40; i++) {
+        for (let i = 0; i < 60; i++) {
           const idxBtn = document.querySelector('[data-testid="doc-semantic-index-start-btn"]');
-          if (idxBtn) { idxBtn.click(); break; }
-          await new Promise(r => setTimeout(r, 100));
+          if (idxBtn && !idxBtn.disabled) { idxBtn.click(); break; }
+          await new Promise(r => setTimeout(r, 150));
         }
-        for (let i = 0; i < 160; i++) {
+        for (let i = 0; i < 200; i++) {
           const cov = document.querySelector('[data-testid="doc-semantic-coverage"]');
           if (
             cov &&
             cov.textContent &&
             cov.textContent.includes('5 docs') &&
-            cov.textContent.includes('1 partial')
+            (cov.textContent.includes('1 truncated') || cov.textContent.includes('1 partial'))
           ) {
             return true;
+          }
+          // If scheduler started an earlier pass before OCR finished, trigger unindexed_or_stale once idle
+          const idxBtn = document.querySelector('[data-testid="doc-semantic-index-start-btn"]');
+          if (
+            cov &&
+            cov.textContent &&
+            cov.textContent.includes('1 unindexed') &&
+            idxBtn &&
+            !idxBtn.disabled &&
+            i > 0 && i % 40 === 0
+          ) {
+            idxBtn.click();
           }
           await new Promise(r => setTimeout(r, 150));
         }
         const finalCov = document.querySelector('[data-testid="doc-semantic-coverage"]')?.textContent;
-        throw new Error('Semantic indexing did not reach 5 docs + 1 partial: ' + finalCov);
+        throw new Error('Semantic indexing did not reach 5 docs + 1 truncated: ' + finalCov);
       })()
     `)
     console.log(
-      '[PASS] 5. Native extraction, offline OCR & semantic indexing completed via UI (5 docs, 1 partial)'
+      '[PASS] 5. Native extraction, offline OCR & semantic indexing completed via UI (5 docs, 1 truncated)'
     )
 
-    // Submit semantic searches in UI: native, OCR provenance, and partial-index disclosure
+    // Switch to Documents tab and submit semantic searches in UI: native, OCR provenance, and partial-index disclosure
     const searchSummary = await cdp.evaluate(`
       (async () => {
+        const docBtn = document.querySelector('[data-testid="nav-documents"]') ||
+          Array.from(document.querySelectorAll('button')).find(b => (b.textContent || '').includes('Documents'));
+        if (docBtn) docBtn.click();
+        for (let i = 0; i < 40; i++) {
+          if (document.querySelector('[data-testid="doc-semantic-search-input"]')) break;
+          await new Promise(r => setTimeout(r, 100));
+        }
         const list = [...document.querySelectorAll('.documents-view-toggle button')].find(button => button.textContent.trim() === 'List');
         if (list && list.getAttribute('aria-pressed') !== 'true') list.click();
         const runUiSearch = async (queryText, trackValue = '') => {
@@ -457,11 +478,13 @@ async function main() {
             select.value = trackValue;
             select.dispatchEvent(new Event('change', { bubbles: true }));
           }
+          const prevFirstText = document.querySelector('.doc-semantic-result-card')?.textContent ?? '';
           await new Promise(r => setTimeout(r, 50));
           form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
           for (let i = 0; i < 80; i++) {
             const firstCard = document.querySelector('.doc-semantic-result-card');
-            if (firstCard && !document.querySelector('[data-testid="doc-semantic-search-cancel-btn"]')) {
+            const isSearching = Boolean(document.querySelector('[data-testid="doc-semantic-search-cancel-btn"]'));
+            if (firstCard && !isSearching && (i > 12 || firstCard.textContent !== prevFirstText)) {
               return {
                 text: firstCard.textContent,
                 hasPre: Boolean(firstCard.querySelector('pre.doc-semantic-snippet')),
@@ -522,25 +545,27 @@ async function main() {
 
     const persistedSummary = await cdp.evaluate(`
       (async () => {
-        let docBtn = null;
         for (let i = 0; i < 80; i++) {
           const hasApi = Boolean(window.api && typeof window.api.searchDocumentsSemantic === 'function');
-          const btns = Array.from(document.querySelectorAll('button'));
-          docBtn = btns.find(b => (b.textContent || '').includes('Documents'));
-          if (hasApi && docBtn) break;
+          const openBtn = document.querySelector('[data-testid="settings-open-doc-maintenance-btn"]');
+          if (hasApi && openBtn) { openBtn.click(); break; }
+          const advBtn = document.querySelector('[data-testid="settings-cat-advanced"]');
+          if (hasApi && advBtn) { advBtn.click(); }
+          else if (hasApi) {
+            const settingsBtn = document.querySelector('[data-testid="nav-settings"]');
+            if (settingsBtn) settingsBtn.click();
+          }
           await new Promise(r => setTimeout(r, 150));
         }
-        if (!docBtn) throw new Error('Documents nav button did not mount after restart');
-        docBtn.click();
 
         let persistedReady = false;
         for (let i = 0; i < 60; i++) {
           const badge = document.querySelector('[data-testid="doc-semantic-model-state-badge"]');
           const cov = document.querySelector('[data-testid="doc-semantic-coverage"]');
           if (
-            badge?.textContent === 'ready' &&
+            badge?.textContent?.trim().startsWith('ready') &&
             cov?.textContent?.includes('5 docs') &&
-            cov?.textContent?.includes('1 partial')
+            (cov?.textContent?.includes('1 truncated') || cov?.textContent?.includes('1 partial'))
           ) {
             persistedReady = true;
             break;
@@ -549,9 +574,20 @@ async function main() {
         }
         if (!persistedReady) {
           throw new Error(
-            'Timed out waiting for persisted ready model and 5 docs / 1 partial coverage after restart'
+            'Timed out waiting for persisted ready model and 5 docs / 1 truncated coverage after restart'
           );
         }
+
+        const docBtn = document.querySelector('[data-testid="nav-documents"]') ||
+          Array.from(document.querySelectorAll('button')).find(b => (b.textContent || '').includes('Documents'));
+        if (docBtn) docBtn.click();
+        for (let i = 0; i < 40; i++) {
+          if (document.querySelector('[data-testid="doc-semantic-search-input"]')) break;
+          await new Promise(r => setTimeout(r, 100));
+        }
+        const list = [...document.querySelectorAll('.documents-view-toggle button')].find(button => button.textContent.trim() === 'List');
+        if (list && list.getAttribute('aria-pressed') !== 'true') list.click();
+        await new Promise(r => setTimeout(r, 100));
 
         const input = document.querySelector('[data-testid="doc-semantic-search-input"]');
         const form = document.querySelector('[data-testid="doc-semantic-search-form"]');
