@@ -11,7 +11,8 @@ export default defineConfig({
     include: ['tests/**/*.{test,spec}.{ts,tsx}'],
     testTimeout: 20000,
     hookTimeout: 20000,
-    maxWorkers: 4
+    // Leave CPU time for the nested worker threads exercised by integration suites.
+    maxWorkers: process.env.GITHUB_ACTIONS === 'true' ? 2 : 4
   },
   resolve: {
     alias: {

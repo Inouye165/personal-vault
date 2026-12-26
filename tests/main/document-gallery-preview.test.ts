@@ -374,7 +374,8 @@ describe('DocumentGalleryPreviewCoordinator', () => {
     const coord = new DocumentGalleryPreviewCoordinator({
       catalog: db,
       workerScriptPath: workerPath,
-      pdfRenderTimeoutMs: 120
+      // Allow cold worker startup on shared runners, well below the 5s app deadline.
+      pdfRenderTimeoutMs: 1000
     })
     coordinatorsToClose.push(coord)
 
@@ -403,7 +404,15 @@ describe('DocumentGalleryPreviewCoordinator', () => {
     expect(timerFiredBeforeDeadline).toBe(true)
 
     const [stalledTile, nextTile] = await Promise.all([stalledPromise, nextPdfPromise])
-    expect(Date.now() - stalledStart).toBeGreaterThanOrEqual(90)
+    expect(Date.now() - stalledStart).toBeGreaterThanOrEqual(950)
+    const calls = readFileSync(workerLog, 'utf8')
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line) as { threadId: number; tag: string })
+    expect(calls).toHaveLength(2)
+    expect(calls[0]!.tag).toContain('STALL_FOREVER')
+    expect(calls[1]!.tag).toContain('HEALTHY_PDF')
+    expect(calls[1]!.threadId).not.toBe(calls[0]!.threadId)
     expect(stalledTile).toEqual({ image: null, text: null })
     expect(nextTile).toEqual({ image: VALID_1X1_PNG, text: null })
   })

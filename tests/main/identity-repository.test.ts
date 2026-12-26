@@ -122,12 +122,15 @@ describe('Stage 2 Identity Foundation — Migration 25 & IdentityRepository', ()
     raw.exec(
       'CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY NOT NULL, name TEXT NOT NULL, applied_at_ms INTEGER NOT NULL);'
     )
+    // Batch fixture DDL before closing and testing the actual on-disk upgrade.
+    raw.exec('BEGIN')
     for (const m of MIGRATIONS.filter((mig) => mig.version <= 24)) {
       m.up(raw)
       raw
         .prepare('INSERT INTO schema_migrations (version, name, applied_at_ms) VALUES (?, ?, ?);')
         .run(m.version, m.name, 1000)
     }
+    raw.exec('COMMIT')
     raw.close()
 
     const upgraded = CatalogDatabase.open({ catalogPath: legacyPath })

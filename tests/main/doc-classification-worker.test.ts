@@ -190,7 +190,11 @@ describe('Stage 7E Slice 1 — DocumentClassificationWorkerRunner & AppWorkerBud
       histogram.enable()
       const startMs = performance.now()
       let count = 0
-      while (count < 80 && (count < 15 || performance.now() - startMs < 150)) {
+      // Keep the worker busy until the histogram actually has enough timer samples.
+      while (
+        performance.now() - startMs < 3000 &&
+        (count < 15 || performance.now() - startMs < 150 || histogram.count < 10)
+      ) {
         const res = await runner.classifyDocument({
           fileName: `large-${count}.txt`,
           extension: '.txt',
