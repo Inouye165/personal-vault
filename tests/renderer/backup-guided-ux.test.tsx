@@ -268,4 +268,34 @@ describe('BackupRestorePanel consumer UX & TEST MODE guards', () => {
     expect(visibleTextWithoutDetails).toContain('Google Drive')
     expect(visibleTextWithoutDetails).not.toContain(folderId)
   })
+
+  it('hides Connect Google Drive inside Guided Restore when isConfigured is false outside TEST MODE', async () => {
+    ;(window as unknown as { api: unknown }).api = buildApiMock({
+      getAppInfo: vi.fn(async () => ({
+        name: 'Personal Vault',
+        version: '0.1.4',
+        platform: 'win32',
+        isPackaged: true,
+        testMode: { enabled: false }
+      })),
+      getGoogleDriveAuthStatus: vi.fn(async () => ({
+        status: 'disconnected',
+        accountEmail: null,
+        accountDisplayName: null,
+        lastError: null,
+        isConfigured: false,
+        isFeatureEnabled: false,
+        isSimulated: false
+      }))
+    })
+    render(<BackupRestorePanel />)
+
+    fireEvent.click(await screen.findByTestId('open-guided-restore-btn'))
+    fireEvent.click(await screen.findByTestId('restore-source-google-drive'))
+    const notice = await screen.findByTestId('restore-gdrive-unconfigured-notice')
+    expect(notice).toHaveTextContent(
+      /Google Drive sign-in is not set up in this copy of Personal Vault/i
+    )
+    expect(screen.queryByTestId('restore-gdrive-connect-btn')).not.toBeInTheDocument()
+  })
 })

@@ -7,6 +7,11 @@ on:
         description: 'Optional explicit SemVer (e.g. 0.2.0)'
         required: false
         type: string
+      draft_only:
+        description: 'Create a draft GitHub Release and upload artifacts for verification without publishing as latest'
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -44,6 +49,12 @@ jobs:
 
       - name: Fetch and verify FFmpeg & FFprobe 9.1
         run: npm run fetch:ffmpeg
+
+      - name: Verify publisher Google OAuth secrets are configured
+        env:
+          PV_GOOGLE_CLIENT_ID: ${{ secrets.PV_GOOGLE_CLIENT_ID }}
+          PV_GOOGLE_CLIENT_SECRET: ${{ secrets.PV_GOOGLE_CLIENT_SECRET }}
+        run: node scripts/verify-release-oauth.mjs --check-env
 
       - name: Build application bundles
         env:
@@ -85,11 +96,18 @@ jobs:
           PV_GOOGLE_CLIENT_ID: ${{ secrets.PV_GOOGLE_CLIENT_ID }}
           PV_GOOGLE_CLIENT_SECRET: ${{ secrets.PV_GOOGLE_CLIENT_SECRET }}
         run: |
-          npm run build:release -- --mode=rc --version="${{ steps.version.outputs.version }}" --feed-provider=github --output-dir=dist/rc
+          npm run build:release -- --mode=rc --version="${{ steps.version.outputs.version }}" --feed-provider=github --output-dir=dist/rc --require-google-oauth
 
       - name: Verify release bundle integrity and tag match
         run: |
           npm run verify:release-bundle -- --bundle-dir=dist/rc --expected-tag="${{ steps.version.outputs.tag }}"
+
+      - name: Upload release bundle artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: personal-vault-release-${{ steps.version.outputs.tag }}
+          path: dist/rc/*
+          retention-days: 7
 
       - name: Publish GitHub Release atomically
         env:
@@ -114,5 +132,9 @@ jobs:
             --title "Personal Vault $tag" `
             --generate-notes
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          gh release edit $tag --draft=false --latest
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ('${{ github.event.inputs.draft_only }}' -ne 'true') {
+            gh release edit $tag --draft=false --latest
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } else {
+            Write-Host "Draft release $tag created for verification (not published as latest)."
+          }
