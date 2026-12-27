@@ -51,6 +51,25 @@ export interface BackupJobDrain {
   setUpdateInstallPending(pending: boolean): void
 }
 
+export interface BackupOperationsDrain {
+  isRestoreActive(): boolean
+  isRecoveryActive(): boolean
+  isVerificationActive(): boolean
+  hasActiveOperation(): boolean
+  waitForActiveOperationsToFinish(): Promise<void>
+  setUpdateInstallPending(pending: boolean): void
+}
+
+export interface ExportJobDrain {
+  isRunningJob(): boolean
+  waitForActiveJobToFinish(): Promise<void>
+  setUpdateInstallPending(pending: boolean): void
+}
+
+export interface JournalPersistenceDrain {
+  drainPendingWrites(): Promise<void>
+}
+
 export interface ResolvedFeedConfiguration {
   readonly configured: boolean
   readonly source: 'env' | 'app-update-yml' | 'none'
@@ -70,6 +89,9 @@ export interface UpdateCoordinatorOptions {
   readonly env?: NodeJS.ProcessEnv
   readonly vaultDrain?: VaultWriteDrain
   readonly backupDrain?: BackupJobDrain
+  readonly backupOperationsDrain?: BackupOperationsDrain
+  readonly exportDrain?: ExportJobDrain
+  readonly journalDrain?: JournalPersistenceDrain
   readonly prepareForUpdateQuit: () => Promise<void>
   readonly log?: (message: string) => void
   readonly nowMs?: () => number
@@ -307,6 +329,9 @@ export class UpdateCoordinator {
   private readonly env: NodeJS.ProcessEnv
   private readonly vaultDrain?: VaultWriteDrain
   private readonly backupDrain?: BackupJobDrain
+  private readonly backupOperationsDrain?: BackupOperationsDrain
+  private readonly exportDrain?: ExportJobDrain
+  private readonly journalDrain?: JournalPersistenceDrain
   private readonly prepareForUpdateQuit: () => Promise<void>
   private readonly log: (message: string) => void
   private readonly nowMs: () => number
@@ -470,6 +495,9 @@ export class UpdateCoordinator {
     this.env = options.env ?? process.env
     this.vaultDrain = options.vaultDrain
     this.backupDrain = options.backupDrain
+    this.backupOperationsDrain = options.backupOperationsDrain
+    this.exportDrain = options.exportDrain
+    this.journalDrain = options.journalDrain
     this.prepareForUpdateQuit = options.prepareForUpdateQuit
     this.log = options.log ?? (() => {})
     this.nowMs = options.nowMs ?? (() => Date.now())
@@ -742,6 +770,7 @@ export class UpdateCoordinator {
   }
 
   private async runInstallFlow(targetVersion: string): Promise<void> {
+    let teardownStarted = false
     try {
       if (this.isShutdown) return
 
@@ -775,25 +804,42 @@ export class UpdateCoordinator {
 
       if (this.isShutdown) return
 
-      // Block new vault writes and backup jobs while draining active ones cleanly.
+      // Block new conflicting work immediately before waiting for active jobs to finish.
       this.vaultDrain?.setUpdateInstallPending(true)
       this.backupDrain?.setUpdateInstallPending(true)
+      this.backupOperationsDrain?.setUpdateInstallPending(true)
+      this.exportDrain?.setUpdateInstallPending(true)
 
       while (!this.isShutdown) {
         const vaultActive = this.vaultDrain?.isWriting() ?? false
         const backupActive = this.backupDrain?.isRunningJob() ?? false
-        if (!vaultActive && !backupActive) {
+        const restoreActive = this.backupOperationsDrain?.isRestoreActive() ?? false
+        const recoveryActive = this.backupOperationsDrain?.isRecoveryActive() ?? false
+        const verificationActive = this.backupOperationsDrain?.isVerificationActive() ?? false
+        const exportActive = this.exportDrain?.isRunningJob() ?? false
+        if (
+          !vaultActive &&
+          !backupActive &&
+          !restoreActive &&
+          !recoveryActive &&
+          !verificationActive &&
+          !exportActive
+        ) {
           break
         }
         this.log(
-          `Waiting for active jobs before update install: vaultWrite=${vaultActive}, backupJob=${backupActive}`
+          `Waiting for active jobs before update install: vaultWrite=${vaultActive}, backupJob=${backupActive}, restore=${restoreActive}, recovery=${recoveryActive}, verify=${verificationActive}, export=${exportActive}`
         )
         this.setState({
           phase: 'waiting_for_jobs',
           downloadProgress: null,
           activeJobs: {
             vaultImportActive: vaultActive,
-            backupActive
+            backupActive,
+            restoreActive,
+            recoveryActive,
+            verificationActive,
+            exportActive
           }
         })
         const waiters: Promise<void>[] = []
@@ -803,10 +849,25 @@ export class UpdateCoordinator {
         if (backupActive && this.backupDrain) {
           waiters.push(this.backupDrain.waitForActiveJobToFinish())
         }
+        if ((restoreActive || recoveryActive || verificationActive) && this.backupOperationsDrain) {
+          waiters.push(this.backupOperationsDrain.waitForActiveOperationsToFinish())
+        }
+        if (exportActive && this.exportDrain) {
+          waiters.push(this.exportDrain.waitForActiveJobToFinish())
+        }
         if (waiters.length === 0) {
           break
         }
         await Promise.race(waiters)
+      }
+
+      if (this.isShutdown) {
+        this.releaseInstallPendingFlags()
+        return
+      }
+
+      if (this.journalDrain) {
+        await this.journalDrain.drainPendingWrites()
       }
 
       if (this.isShutdown) {
@@ -822,25 +883,68 @@ export class UpdateCoordinator {
       this.setState({
         phase: 'installing',
         downloadProgress: null,
-        activeJobs: { vaultImportActive: false, backupActive: false }
+        activeJobs: {
+          vaultImportActive: false,
+          backupActive: false,
+          restoreActive: false,
+          recoveryActive: false,
+          verificationActive: false,
+          exportActive: false
+        }
       })
 
       this.log(`Drained active jobs; shutting down services before installing ${targetVersion}`)
+      teardownStarted = true
       await this.prepareForUpdateQuit()
+
+      if (this.isShutdown) {
+        this.releaseInstallPendingFlags()
+        return
+      }
 
       this.activeFlow = null
       this.log(`Calling quitAndInstall(isSilent=true, isForceRunAfter=true) for ${targetVersion}`)
       this.adapter.quitAndInstall(true, true)
     } catch (err) {
-      this.releaseInstallPendingFlags()
-      if (!this.isShutdown) {
-        this.setState({
-          phase: 'error',
-          failedStage: 'install',
-          downloadProgress: null,
-          activeJobs: { vaultImportActive: false, backupActive: false },
-          errorMessage: this.sanitizeError(err)
-        })
+      if (teardownStarted) {
+        // Services are already torn down or shutting down; do NOT re-enable writes or claim app is ready.
+        if (!this.isShutdown) {
+          this.setState({
+            phase: 'error',
+            failedStage: 'install',
+            requiresRestart: true,
+            downloadProgress: null,
+            activeJobs: {
+              vaultImportActive: false,
+              backupActive: false,
+              restoreActive: false,
+              recoveryActive: false,
+              verificationActive: false,
+              exportActive: false
+            },
+            errorMessage:
+              'Personal Vault finished saving your work, but could not launch the installer automatically. Close and reopen Personal Vault to continue.'
+          })
+        }
+      } else {
+        this.releaseInstallPendingFlags()
+        if (!this.isShutdown) {
+          this.setState({
+            phase: 'error',
+            failedStage: 'install',
+            requiresRestart: false,
+            downloadProgress: null,
+            activeJobs: {
+              vaultImportActive: false,
+              backupActive: false,
+              restoreActive: false,
+              recoveryActive: false,
+              verificationActive: false,
+              exportActive: false
+            },
+            errorMessage: this.sanitizeError(err)
+          })
+        }
       }
     } finally {
       if (this.activeFlow === 'install') {
@@ -868,6 +972,8 @@ export class UpdateCoordinator {
   private releaseInstallPendingFlags(): void {
     this.vaultDrain?.setUpdateInstallPending(false)
     this.backupDrain?.setUpdateInstallPending(false)
+    this.backupOperationsDrain?.setUpdateInstallPending(false)
+    this.exportDrain?.setUpdateInstallPending(false)
   }
 
   private sanitizeError(err: unknown): string {

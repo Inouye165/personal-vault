@@ -26,11 +26,13 @@ import { VaultImportPanel } from './VaultImportPanel'
 import { GuidedRestoreWizard } from './backup/GuidedRestoreWizard'
 import { RecoveryKeySetupCard } from './backup/RecoveryKeySetupCard'
 import {
+  formatBackupError as formatUnifiedBackupError,
   formatMediaBreakdown,
   formatStorageSize,
   getOverviewStatusSummary,
   isSimulatedDriveDestination,
-  redactSecretFromText
+  redactSecretFromText,
+  type FormatBackupErrorContext
 } from './backup/backup-utils'
 import { HelpPill } from './HelpPill'
 import type {
@@ -47,7 +49,8 @@ import type {
   BackupRestoreResponse,
   BackupSummaryDto,
   BackupVerifyProgressEvent,
-  BackupVerifyRecoveryPointResponse
+  BackupVerifyRecoveryPointResponse,
+  CatalogRecoveryProgressEvent
 } from '../../../shared/validation/backup-ipc-schemas'
 import type { VaultImportJobRecord } from '../../../shared/validation/ipc-schemas'
 
@@ -284,204 +287,23 @@ function getTrustedExpectedRepositoryId(
 
 function formatBackupError(
   err: unknown,
-  fallback: string
-): { readonly message: string; readonly rawDetail: string | null; readonly retryable: boolean } {
-  if (!(err instanceof Error)) {
-    return { message: fallback, rawDetail: null, retryable: true }
-  }
-  const raw = err.message
-  const stripped = raw
-    .replace(/^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/i, '')
-    .replace(/^Error:\s*/i, '')
-    .trim()
-  const lower = stripped.toLowerCase()
-
-  if (lower.includes('test mode') && (lower.includes('google drive') || lower.includes('cloud'))) {
-    return {
-      message:
-        'Real Google Drive accounts are disabled in TEST MODE so your personal cloud storage is never touched. Use Simulated Google Drive or choose a folder inside the test sandbox.',
-      rawDetail: raw !== stripped ? raw : null,
-      retryable: false
-    }
-  }
-  if (lower.includes('test mode')) {
-    return {
-      message:
-        'This action is not allowed in TEST MODE. Choose a folder inside the test sandbox instead.',
-      rawDetail: raw !== stripped ? raw : null,
-      retryable: false
-    }
-  }
-  if (
-    lower.includes('oauth client id is not configured') ||
-    lower.includes('google drive sign-in is not configured') ||
-    lower.includes('google drive auth service is not initialized') ||
-    lower.includes('google drive backup is disabled')
-  ) {
-    return {
-      message:
-        'Google Drive is unavailable in this copy of Personal Vault. You can still back up to a USB drive or another folder.',
-      rawDetail: raw,
-      retryable: false
-    }
-  }
-  if (
-    lower.includes('google drive permission was not granted') ||
-    lower.includes('google drive permission is missing')
-  ) {
-    return {
-      message:
-        'Google Drive permission was not granted during sign-in. Click Connect or Reconnect Google Drive and check the box allowing Personal Vault to manage its own backup files.',
-      rawDetail: raw,
-      retryable: true
-    }
-  }
-  if (lower.includes('google drive api is not enabled')) {
-    return {
-      message:
-        'Google Drive backup is not enabled for this Google Cloud OAuth client. Enable the Google Drive API in Google Cloud Console and try again.',
-      rawDetail: raw,
-      retryable: false
-    }
-  }
-  if (lower.includes('non-empty and does not contain a valid repository.json')) {
-    return {
-      message:
-        'This folder contains other files. Choose an empty folder, an existing Personal Vault backup, or let Personal Vault create a dedicated folder.',
-      rawDetail: raw,
-      retryable: false
-    }
-  }
-  if (lower.includes('erofs') || lower.includes('read-only')) {
-    return {
-      message:
-        'This drive or folder is read-only. Unlock the drive or choose another writable folder.',
-      rawDetail: raw,
-      retryable: false
-    }
-  }
-  if (lower.includes('eacces') || lower.includes('eperm') || lower.includes('permission')) {
-    return {
-      message:
-        'Personal Vault does not have permission to write to this folder. Choose another folder or check folder permissions.',
-      rawDetail: raw,
-      retryable: false
-    }
-  }
-  if (
-    lower.includes('enoent') ||
-    lower.includes('no such file') ||
-    lower.includes('cannot find the path') ||
-    lower.includes('does not exist') ||
-    lower.includes('unavailable') ||
-    lower.includes('disconnected')
-  ) {
-    return {
-      message:
-        'This drive or folder is unavailable. Reconnect the drive, or choose another folder.',
-      rawDetail: raw,
-      retryable: true
-    }
-  }
-  if (lower.includes('overlaps with')) {
-    return {
-      message:
-        'Choose a separate backup folder that is not inside your connected folders, vault storage, or app data.',
-      rawDetail: raw,
-      retryable: false
-    }
-  }
-  if (
-    lower.includes('wrong_recovery_secret') ||
-    lower.includes('incorrect recovery secret') ||
-    lower.includes('invalid recovery secret') ||
-    lower.includes('failed to decrypt') ||
-    lower.includes('unable to authenticate data')
-  ) {
-    return {
-      message:
-        'That recovery key did not match this backup. Check your recovery key and try again.',
-      rawDetail: raw,
-      retryable: true
-    }
-  }
-  if (
-    lower.includes('recovery_secret_required') ||
-    lower.includes('recovery secret is required') ||
-    lower.includes('enter an encryption recovery')
-  ) {
-    return {
-      message: 'Enter your recovery key to continue.',
-      rawDetail: raw,
-      retryable: true
-    }
-  }
-  if (
-    lower.includes('repository_mismatch') ||
-    lower.includes('belongs to a different personal vault backup') ||
-    lower.includes('missing repository identity matching')
-  ) {
-    return {
-      message:
-        'This backup folder belongs to a different Personal Vault backup. Choose the matching backup destination.',
-      rawDetail: raw,
-      retryable: false
-    }
-  }
-  if (
-    lower.includes('repository_invalid') ||
-    lower.includes('repository.json is damaged or unreadable') ||
-    lower.includes('backup repository metadata (repository.json) is damaged')
-  ) {
-    return {
-      message:
-        'This folder contains damaged or unreadable backup information. Existing backup files were left untouched. Choose another folder or inspect the drive.',
-      rawDetail: raw,
-      retryable: false
-    }
-  }
-  if (lower.includes('snapshot_id_invalid') || lower.includes('snapshot identifier is invalid')) {
-    return {
-      message: 'That backup snapshot cannot be opened safely.',
-      rawDetail: raw,
-      retryable: false
-    }
-  }
-  if (lower.includes('restore_cleanup_refused') || lower.includes('restore folder because its')) {
-    return {
-      message:
-        'Personal Vault could not safely clean up the previous restore folder because its status information is unreadable. Choose a new empty restore folder so existing files stay protected.',
-      rawDetail: raw,
-      retryable: false
-    }
-  }
-  if (
-    lower.includes('already contains an encrypted backup') ||
-    lower.includes('already contains an unencrypted backup')
-  ) {
-    return {
-      message: stripped,
-      rawDetail: raw !== stripped ? raw : null,
-      retryable: false
-    }
-  }
-  const looksTechnical =
-    raw !== stripped ||
-    /\b(sqlite_[a-z0-9_]+|database is locked|typeerror|referenceerror|syntaxerror|rangeerror|errno|ebusy|enospc|econn[a-z]*|ipc|error invoking remote method)\b/i.test(
-      stripped
-    ) ||
-    /\n\s*at\s+/.test(stripped)
-  if (looksTechnical) {
-    return {
-      message: fallback,
-      rawDetail: raw,
-      retryable: false
-    }
-  }
+  fallback: string,
+  context?: FormatBackupErrorContext
+): {
+  readonly message: string
+  readonly rawDetail: string | null
+  readonly retryable: boolean
+  readonly isCancelled?: boolean
+} {
+  const formatted = formatUnifiedBackupError(err, {
+    ...context,
+    fallback
+  })
   return {
-    message: stripped || fallback,
-    rawDetail: null,
-    retryable: true
+    message: formatted.message,
+    rawDetail: formatted.technicalDetail,
+    retryable: formatted.retryable,
+    isCancelled: formatted.isCancelled
   }
 }
 
@@ -743,6 +565,14 @@ export function BackupRestorePanel({
   const [recoverTargetProfileDir, setRecoverTargetProfileDir] = useState<string>('')
   const [recoverResult, setRecoverResult] = useState<BackupRecoverCatalogResponse | null>(null)
   const [copiedRecoverCommand, setCopiedRecoverCommand] = useState<boolean>(false)
+  const [catalogRecoveryProgress, setCatalogRecoveryProgress] =
+    useState<CatalogRecoveryProgressEvent | null>(null)
+  const [isRecoveringCatalog, setIsRecoveringCatalog] = useState<boolean>(false)
+  const isRecoveringCatalogRef = useRef(false)
+  const [isCancellingCatalogRecovery, setIsCancellingCatalogRecovery] = useState<boolean>(false)
+  const [catalogRecoveryCancelledMessage, setCatalogRecoveryCancelledMessage] = useState<
+    string | null
+  >(null)
 
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
   const [errorDetail, setErrorDetail] = useState<string | null>(null)
@@ -772,9 +602,25 @@ export function BackupRestorePanel({
   }, [destinations])
 
   const applyFormattedError = useCallback(
-    (err: unknown, fallback: string, secretOverride?: string): void => {
+    (
+      err: unknown,
+      fallback: string,
+      secretOverride?: string,
+      context?: FormatBackupErrorContext
+    ): void => {
       const activeSecret = secretOverride ?? backupRecoverySecret
-      const formatted = formatBackupError(err, fallback)
+      const formatted = formatBackupError(err, fallback, context)
+      if (formatted.isCancelled) {
+        setErrorMessage(null)
+        setErrorDetail(null)
+        setActionFeedback({
+          tone: 'info',
+          message: formatted.message,
+          nextAction: 'You can start again whenever you are ready.',
+          jobId: `cancelled-${Date.now()}`
+        })
+        return
+      }
       setErrorMessage(redactSecretFromText(formatted.message, activeSecret))
       setErrorDetail(
         formatted.rawDetail ? redactSecretFromText(formatted.rawDetail, activeSecret) : null
@@ -1066,7 +912,22 @@ export function BackupRestorePanel({
       void refreshState(controller.signal)
     })
     const unsubscribeVerify = window.api?.onBackupVerifyProgress?.((evt) => {
-      setVerifyProgress(evt.phase === 'completed' || evt.phase === 'failed' ? null : evt)
+      setVerifyProgress(
+        evt.phase === 'completed' || evt.phase === 'failed' || evt.phase === 'cancelled'
+          ? null
+          : evt
+      )
+    })
+    const unsubscribeCatalogRecovery = window.api?.onCatalogRecoveryProgress?.((evt) => {
+      if (!isRecoveringCatalogRef.current) return
+      if (evt.phase === 'completed' || evt.phase === 'failed' || evt.phase === 'cancelled') {
+        setCatalogRecoveryProgress(null)
+        if (evt.phase === 'cancelled') {
+          setCatalogRecoveryCancelledMessage(evt.statusText)
+        }
+      } else {
+        setCatalogRecoveryProgress(evt)
+      }
     })
     if (typeof window.api?.listUsbDrives === 'function') {
       void window.api
@@ -1084,6 +945,7 @@ export function BackupRestorePanel({
       controller.abort()
       unsubscribe?.()
       unsubscribeVerify?.()
+      unsubscribeCatalogRecovery?.()
     }
   }, [refreshState])
 
@@ -1116,6 +978,26 @@ export function BackupRestorePanel({
     }
   }, [destinations, selectedDestId, repoDir, loadRecoveryPointsForDir, loadRecoveryPointsForTarget])
 
+  const handleCancelCatalogRecovery = async (): Promise<void> => {
+    if (typeof window.api?.cancelCatalogRecovery !== 'function' || isCancellingCatalogRecovery) {
+      return
+    }
+    setIsCancellingCatalogRecovery(true)
+    try {
+      await window.api.cancelCatalogRecovery({})
+    } catch (err) {
+      const formatted = formatBackupError(err, 'Could not cancel catalog recovery.', {
+        operation: 'catalog_recovery'
+      })
+      if (!formatted.isCancelled) {
+        setErrorMessage(formatted.message)
+        setErrorDetail(formatted.rawDetail)
+      }
+    } finally {
+      setIsCancellingCatalogRecovery(false)
+    }
+  }
+
   const handleRecoverFromVault = async (): Promise<void> => {
     if (typeof window.api?.recoverCatalogFromVault !== 'function') return
     const sourceVaultDir = recoverVaultDir.trim()
@@ -1129,19 +1011,36 @@ export function BackupRestorePanel({
     setErrorMessage(null)
     setErrorDetail(null)
     setRecoverResult(null)
+    setCatalogRecoveryCancelledMessage(null)
+    setCatalogRecoveryProgress(null)
     setCopiedRecoverCommand(false)
     setIsBusy(true)
+    isRecoveringCatalogRef.current = true
+    setIsRecoveringCatalog(true)
     try {
       const res = await window.api.recoverCatalogFromVault({
         sourceVaultDir,
         targetProfileDir
       })
       setRecoverResult(res)
+      setCatalogRecoveryCancelledMessage(null)
     } catch (err) {
-      const formatted = formatBackupError(err, 'Failed to recover catalog from existing vault')
-      setErrorMessage(formatted.message)
-      setErrorDetail(formatted.rawDetail)
+      const formatted = formatBackupError(err, 'Failed to recover catalog from existing vault', {
+        operation: 'catalog_recovery'
+      })
+      if (formatted.isCancelled) {
+        setErrorMessage(null)
+        setErrorDetail(null)
+        setCatalogRecoveryCancelledMessage(formatted.message)
+      } else {
+        setErrorMessage(formatted.message)
+        setErrorDetail(formatted.rawDetail)
+      }
     } finally {
+      isRecoveringCatalogRef.current = false
+      setCatalogRecoveryProgress(null)
+      setIsRecoveringCatalog(false)
+      setIsCancellingCatalogRecovery(false)
       setIsBusy(false)
     }
   }
@@ -1895,6 +1794,15 @@ export function BackupRestorePanel({
       })
     } catch (err) {
       if (!mountedRef.current || contextSeq !== contextSeqRef.current) return
+      const formatted = formatBackupError(
+        err,
+        "We couldn't finish checking this backup. Your existing backup wasn't changed.",
+        { operation: 'verify' }
+      )
+      if (formatted.isCancelled) {
+        applyFormattedError(err, 'Backup check cancelled.', secret, { operation: 'verify' })
+        return
+      }
       setVerifiedByKey((prev) => {
         if (!(key in prev)) return prev
         const next = { ...prev }
@@ -1904,8 +1812,9 @@ export function BackupRestorePanel({
       setFailedVerifyByKey((prev) => ({ ...prev, [key]: true }))
       applyFormattedError(
         err,
-        'Backup verification failed. Check the recovery key and try again.',
-        secret
+        "We couldn't finish checking this backup. Your existing backup wasn't changed.",
+        secret,
+        { operation: 'verify' }
       )
     } finally {
       if (mountedRef.current) {
@@ -1975,7 +1884,12 @@ export function BackupRestorePanel({
       })
       setRestoreResult(res)
     } catch (err) {
-      applyFormattedError(err, 'Restore failed', secret)
+      applyFormattedError(
+        err,
+        "We couldn't finish restoring your files. Your existing library hasn't been changed.",
+        secret,
+        { operation: 'restore' }
+      )
     } finally {
       setIsBusy(false)
     }
@@ -2224,6 +2138,18 @@ export function BackupRestorePanel({
                 </div>
               )}
             </div>
+            {typeof window.api?.cancelBackupVerify === 'function' && (
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                data-testid="backup-verify-cancel-btn"
+                onClick={() =>
+                  void window.api.cancelBackupVerify({ id: verifyProgress.snapshotId })
+                }
+              >
+                Cancel check
+              </button>
+            )}
           </div>
         )}
 
@@ -4449,7 +4375,9 @@ export function BackupRestorePanel({
                   </div>
                 </div>
 
-                <div>
+                <div
+                  style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}
+                >
                   <button
                     type="button"
                     className="btn btn-primary"
@@ -4457,9 +4385,77 @@ export function BackupRestorePanel({
                     disabled={isBusy || !recoverVaultDir.trim() || !recoverTargetProfileDir.trim()}
                     onClick={() => void handleRecoverFromVault()}
                   >
-                    <RotateCcw size={14} aria-hidden="true" /> Recover from an existing vault
+                    <RotateCcw size={14} aria-hidden="true" />{' '}
+                    {isRecoveringCatalog ? 'Recovering catalog…' : 'Recover from an existing vault'}
                   </button>
+                  {isRecoveringCatalog && (
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      data-testid="recover-catalog-cancel-btn"
+                      disabled={isCancellingCatalogRecovery}
+                      onClick={() => void handleCancelCatalogRecovery()}
+                    >
+                      <XCircle size={14} aria-hidden="true" />{' '}
+                      {isCancellingCatalogRecovery ? 'Cancelling…' : 'Cancel recovery'}
+                    </button>
+                  )}
                 </div>
+
+                {(isRecoveringCatalog || catalogRecoveryProgress) && (
+                  <div
+                    className="backup-notice-box"
+                    role="status"
+                    aria-live="polite"
+                    data-testid="recover-catalog-progress"
+                  >
+                    <div style={{ width: '100%' }}>
+                      <div
+                        style={{
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          gap: '8px',
+                          fontSize: '13px',
+                          marginBottom: '6px'
+                        }}
+                      >
+                        <span>
+                          {catalogRecoveryProgress?.statusText ?? 'Preparing catalog recovery…'}
+                        </span>
+                        {catalogRecoveryProgress?.totalCount !== null &&
+                          catalogRecoveryProgress?.totalCount !== undefined && (
+                            <span>
+                              {catalogRecoveryProgress.completedCount} of{' '}
+                              {catalogRecoveryProgress.totalCount}
+                            </span>
+                          )}
+                      </div>
+                      <progress
+                        style={{ width: '100%' }}
+                        max={catalogRecoveryProgress?.totalCount ?? undefined}
+                        value={
+                          catalogRecoveryProgress?.totalCount !== null &&
+                          catalogRecoveryProgress?.totalCount !== undefined
+                            ? catalogRecoveryProgress.completedCount
+                            : undefined
+                        }
+                        aria-label="Catalog recovery progress"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {catalogRecoveryCancelledMessage && !isRecoveringCatalog && (
+                  <div
+                    className="backup-notice-box"
+                    role="status"
+                    aria-live="polite"
+                    data-testid="recover-catalog-cancelled-notice"
+                  >
+                    <AlertTriangle size={16} aria-hidden="true" />
+                    <span>{catalogRecoveryCancelledMessage}</span>
+                  </div>
+                )}
 
                 {recoverResult && (
                   <div

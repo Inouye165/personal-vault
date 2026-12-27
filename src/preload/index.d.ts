@@ -32,7 +32,11 @@ import type {
   BackupGetDestinationStatusesResponse,
   BackupGoogleDriveAuthStatusDto,
   BackupGoogleDriveCreateFolderRequest,
+  BackupCancelOperationRequest,
+  BackupCancelOperationResponse,
   BackupGoogleDriveFolderDto,
+  BackupRestoreProgressEvent,
+  CatalogRecoveryProgressEvent,
   BackupGoogleDriveListFoldersRequest,
   BackupGoogleDriveListFoldersResponse,
   BackupGoogleDrivePrepareDefaultDestinationResponse,
@@ -543,6 +547,15 @@ export interface VaultApi extends PeopleApi {
   ) => Promise<BackupOpenRecoveredLibraryResponse>
   onBackupProgress: (listener: (event: BackupProgressEvent) => void) => () => void
   onBackupVerifyProgress: (listener: (event: BackupVerifyProgressEvent) => void) => () => void
+  cancelBackupVerify: (
+    request?: BackupCancelOperationRequest
+  ) => Promise<BackupCancelOperationResponse>
+  cancelRestore: (request?: BackupCancelOperationRequest) => Promise<BackupCancelOperationResponse>
+  onBackupRestoreProgress: (listener: (event: BackupRestoreProgressEvent) => void) => () => void
+  cancelCatalogRecovery: (
+    request?: BackupCancelOperationRequest
+  ) => Promise<BackupCancelOperationResponse>
+  onCatalogRecoveryProgress: (listener: (event: CatalogRecoveryProgressEvent) => void) => () => void
   getUpdateState: () => Promise<UpdateStateDto>
   checkForUpdates: () => Promise<UpdateActionResponseDto>
   installUpdateNow: () => Promise<UpdateActionResponseDto>

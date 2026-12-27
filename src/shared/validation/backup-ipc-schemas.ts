@@ -749,6 +749,7 @@ export const BackupVerifyProgressEventSchema = z
       'checking_files',
       'retrying',
       'completed',
+      'cancelled',
       'failed'
     ]),
     statusText: z.string().min(1),
@@ -762,3 +763,62 @@ export const BackupVerifyProgressEventSchema = z
   })
   .strict()
 export type BackupVerifyProgressEvent = z.infer<typeof BackupVerifyProgressEventSchema>
+
+export const BackupRestoreProgressEventSchema = z
+  .object({
+    snapshotId: z.string().min(1),
+    phase: z.enum([
+      'preparing',
+      'checking_space',
+      'restoring_files',
+      'restoring_catalog',
+      'restoring_annotations',
+      'verifying',
+      'publishing',
+      'completed',
+      'cancelled',
+      'failed'
+    ]),
+    statusText: z.string().min(1),
+    completedCount: z.number().int().nonnegative(),
+    totalCount: z.number().int().positive().nullable(),
+    restoredBytes: z.number().int().nonnegative(),
+    totalBytes: z.number().int().positive().nullable()
+  })
+  .strict()
+export type BackupRestoreProgressEvent = z.infer<typeof BackupRestoreProgressEventSchema>
+
+export const CatalogRecoveryProgressEventSchema = z
+  .object({
+    phase: z.enum([
+      'preparing',
+      'verifying_vault',
+      'building_catalog',
+      'checking_space',
+      'publishing',
+      'completed',
+      'cancelled',
+      'failed'
+    ]),
+    statusText: z.string().min(1),
+    completedCount: z.number().int().nonnegative(),
+    totalCount: z.number().int().positive().nullable()
+  })
+  .strict()
+export type CatalogRecoveryProgressEvent = z.infer<typeof CatalogRecoveryProgressEventSchema>
+
+export const BackupCancelOperationRequestSchema = z
+  .object({
+    id: z.string().trim().min(1).optional()
+  })
+  .strict()
+export type BackupCancelOperationRequest = z.input<typeof BackupCancelOperationRequestSchema>
+
+export const BackupCancelOperationResponseSchema = z
+  .object({
+    cancelled: z.boolean(),
+    cleanedUp: z.boolean(),
+    message: z.string().min(1)
+  })
+  .strict()
+export type BackupCancelOperationResponse = z.infer<typeof BackupCancelOperationResponseSchema>

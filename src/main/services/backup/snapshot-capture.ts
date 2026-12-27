@@ -56,6 +56,7 @@ export interface CaptureConsistentBackupSnapshotOptions {
   readonly workerScriptPath?: string
   readonly appPath?: string | null
   readonly isPackaged?: boolean
+  readonly signal?: AbortSignal
 }
 
 export interface BackupSnapshotTestHooks {
@@ -112,15 +113,39 @@ function writeStagingManifestAtomically(
 
 function runSnapshotWorker(
   workerScriptPath: string,
-  data: BackupSnapshotWorkerData
+  data: BackupSnapshotWorkerData,
+  signal?: AbortSignal
 ): Promise<BackupSnapshotWorkerSuccessResult> {
+  if (signal?.aborted) {
+    return Promise.reject(new BackupSnapshotError('backup_cancelled', 'Backup cancelled'))
+  }
   return new Promise((resolvePromise, rejectPromise) => {
     let settled = false
     const worker = new Worker(workerScriptPath, { workerData: data })
 
+    const cleanupAbort = (): void => {
+      if (signal) {
+        signal.removeEventListener('abort', onAbort)
+      }
+    }
+
+    const onAbort = (): void => {
+      if (settled) return
+      settled = true
+      cleanupAbort()
+      void worker.terminate().finally(() => {
+        rejectPromise(new BackupSnapshotError('backup_cancelled', 'Backup cancelled'))
+      })
+    }
+
+    if (signal) {
+      signal.addEventListener('abort', onAbort, { once: true })
+    }
+
     worker.on('message', (msg: BackupSnapshotWorkerMessage) => {
       if (settled) return
       settled = true
+      cleanupAbort()
       if (msg.ok) {
         resolvePromise(msg.result)
       } else {
@@ -131,6 +156,7 @@ function runSnapshotWorker(
     worker.on('error', (err) => {
       if (settled) return
       settled = true
+      cleanupAbort()
       rejectPromise(
         new BackupSnapshotError(
           'snapshot_sqlite_error',
@@ -142,6 +168,7 @@ function runSnapshotWorker(
     worker.on('exit', (code) => {
       if (settled) return
       settled = true
+      cleanupAbort()
       rejectPromise(
         new BackupSnapshotError(
           'snapshot_sqlite_error',
@@ -157,6 +184,7 @@ async function captureAndVerifyJournal(options: {
   readonly stagedAnnotationsDir: string
   readonly requiredJournalSeq: number
   readonly snapshotJournalOpIds: readonly string[]
+  readonly signal?: AbortSignal
 }): Promise<BackupStagingManifestV1['annotations']> {
   const ownerMarkerSrc = join(options.annotationsDir, '.pv_annotations_owner')
   const journalSrc = join(options.annotationsDir, 'review-journal.jsonl')
@@ -243,6 +271,9 @@ async function captureAndVerifyJournal(options: {
     let lineNumber = 0
 
     while (fileOffset < totalSize && !stoppedAtWatermark) {
+      if (options.signal?.aborted) {
+        throw new BackupSnapshotError('backup_cancelled', 'Backup cancelled')
+      }
       const { bytesRead } = await fileHandle.read(buffer, 0, CHUNK_SIZE, fileOffset)
       if (bytesRead === 0) break
       fileOffset += bytesRead
@@ -362,7 +393,8 @@ async function verifyVaultPayloadReadOnly(
   vaultPath: string,
   relativePath: string,
   expectedSha256: string,
-  expectedByteSize: number
+  expectedByteSize: number,
+  signal?: AbortSignal
 ): Promise<void> {
   const absPath = join(vaultPath, relativePath)
   assertPathContainedInVault(vaultPath, absPath, 'vault payload file')
@@ -397,6 +429,9 @@ async function verifyVaultPayloadReadOnly(
     let totalRead = 0
     let offset = 0
     while (true) {
+      if (signal?.aborted) {
+        throw new BackupSnapshotError('backup_cancelled', 'Backup cancelled')
+      }
       const { bytesRead } = await handle.read(buf, 0, buf.length, offset)
       if (bytesRead === 0) break
       hash.update(buf.subarray(0, bytesRead))
@@ -431,6 +466,7 @@ async function captureAndVerifyActiveVault(options: {
   readonly stagingDir: string
   readonly workerResult: BackupSnapshotWorkerSuccessResult
   readonly hooks?: BackupSnapshotTestHooks
+  readonly signal?: AbortSignal
 }): Promise<BackupStagingManifestV1['vault']> {
   const { activeVault, vaultCopies, importJobIds, importItems } = options.workerResult
   if (!activeVault) {
@@ -475,7 +511,16 @@ async function captureAndVerifyActiveVault(options: {
   const stagedCopies: BackupStagedVaultCopy[] = []
 
   for (const copy of vaultCopies) {
-    await verifyVaultPayloadReadOnly(vaultPath, copy.relativePath, copy.sha256, copy.byteSize)
+    if (options.signal?.aborted) {
+      throw new BackupSnapshotError('backup_cancelled', 'Backup cancelled')
+    }
+    await verifyVaultPayloadReadOnly(
+      vaultPath,
+      copy.relativePath,
+      copy.sha256,
+      copy.byteSize,
+      options.signal
+    )
 
     await options.hooks?.onBeforeManifestRead?.(copy.sha256)
 
@@ -600,10 +645,14 @@ export async function captureConsistentBackupSnapshot(
     esbuildExternals: ['electron', 'esbuild']
   })
 
-  const workerResult = await runSnapshotWorker(workerScriptPath, {
-    catalogPath: options.catalogPath,
-    stagingCatalogPath
-  })
+  const workerResult = await runSnapshotWorker(
+    workerScriptPath,
+    {
+      catalogPath: options.catalogPath,
+      stagingCatalogPath
+    },
+    options.signal
+  )
 
   await hooks?.onAfterSqliteSnapshot?.()
 
@@ -611,13 +660,15 @@ export async function captureConsistentBackupSnapshot(
     annotationsDir: options.annotationsDir,
     stagedAnnotationsDir: join(canonicalStagingDir, 'annotations'),
     requiredJournalSeq: workerResult.requiredJournalSeq,
-    snapshotJournalOpIds: workerResult.snapshotJournalOpIds
+    snapshotJournalOpIds: workerResult.snapshotJournalOpIds,
+    signal: options.signal
   })
 
   const vault = await captureAndVerifyActiveVault({
     stagingDir: canonicalStagingDir,
     workerResult,
-    hooks
+    hooks,
+    signal: options.signal
   })
 
   const stagingManifest: BackupStagingManifestV1 = {

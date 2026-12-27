@@ -3,7 +3,9 @@
  * Acceptance 4 — Restored Media Usability (Real Backup Engine + Packaged App UI)
  *
  * 1. Creates a disposable TEST MODE sandbox with:
- *    - Valid photograph
+ *    - Deterministic generated JPEG photograph (synthetic structural fixture;
+ *      real-model identity acceptance lives separately in
+ *      tests/main/independent-identity-recognition-acceptance.test.ts)
  *    - Valid PDF and DOCX documents
  *    - Original playable MP4 video
  *    - Genuine repaired (`remux`) and compatible (`playable_copy`) derived copies
@@ -29,7 +31,6 @@ import { createHash } from 'node:crypto'
 import {
   appendFileSync,
   chmodSync,
-  cpSync,
   existsSync,
   mkdirSync,
   readFileSync,
@@ -40,6 +41,7 @@ import {
 import { createServer as createNetServer } from 'node:net'
 import { join, resolve } from 'node:path'
 import { strToU8, zipSync } from 'fflate'
+import sharp from 'sharp'
 
 const root = resolve(import.meta.dirname, '..')
 const unpackedDir = process.env.PV_UNPACKED_DIR || join(root, 'dist', 'win-unpacked')
@@ -415,13 +417,26 @@ async function main() {
   mkdirSync(origVault, { recursive: true })
   mkdirSync(backupRepo, { recursive: true })
 
-  // Generate real media fixtures
-  const photoFixture = join(root, 'temp', 'independent-identity-fixtures', 'bo_enroll_1.jpg')
-  if (existsSync(photoFixture)) {
-    cpSync(photoFixture, join(srcDir, 'restore_photo.jpg'))
-  } else {
-    throw new Error('Missing photo fixture temp/independent-identity-fixtures/bo_enroll_1.jpg')
+  // Generate deterministic synthetic media fixtures (no external/personal photos required)
+  const syntheticWidth = 640
+  const syntheticHeight = 480
+  const rawRgb = Buffer.alloc(syntheticWidth * syntheticHeight * 3)
+  for (let y = 0; y < syntheticHeight; y++) {
+    for (let x = 0; x < syntheticWidth; x++) {
+      const idx = (y * syntheticWidth + x) * 3
+      rawRgb[idx] = (x * 255) / syntheticWidth
+      rawRgb[idx + 1] = (y * 255) / syntheticHeight
+      rawRgb[idx + 2] = ((x + y) * 127) / (syntheticWidth + syntheticHeight)
+    }
   }
+  await sharp(rawRgb, {
+    raw: { width: syntheticWidth, height: syntheticHeight, channels: 3 }
+  })
+    .jpeg({ quality: 92 })
+    .toFile(join(srcDir, 'restore_photo.jpg'))
+  console.log(
+    '[restored-media] generated deterministic synthetic restore_photo.jpg (640x480 structural fixture)'
+  )
   writeFileSync(
     join(srcDir, 'restore_notes.pdf'),
     buildSimplePdf('Personal Vault Restored PDF Check')

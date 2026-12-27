@@ -102,10 +102,18 @@ import {
   BackupShowItemInFolderResponseSchema,
   BackupStartRequestSchema,
   BackupSummarySchema,
+  BackupCancelOperationRequestSchema,
+  BackupCancelOperationResponseSchema,
+  BackupRestoreProgressEventSchema,
   BackupVerifyProgressEventSchema,
   BackupVerifyRecoveryPointRequestSchema,
   BackupVerifyRecoveryPointResponseSchema,
+  CatalogRecoveryProgressEventSchema,
+  type BackupCancelOperationRequest,
+  type BackupCancelOperationResponse,
   type BackupCheckRecoveryKeyRequest,
+  type BackupRestoreProgressEvent,
+  type CatalogRecoveryProgressEvent,
   type BackupCheckRecoveryKeyResponse,
   type BackupConfigureDestinationRequest,
   type BackupDestinationRecordDto,
@@ -2906,6 +2914,77 @@ const api: VaultApi = {
     ipcRenderer.on(IPC_CHANNELS.BACKUP_VERIFY_PROGRESS_EVENT, wrapped)
     return () => {
       ipcRenderer.removeListener(IPC_CHANNELS.BACKUP_VERIFY_PROGRESS_EVENT, wrapped)
+    }
+  },
+
+  async cancelBackupVerify(
+    request?: BackupCancelOperationRequest
+  ): Promise<BackupCancelOperationResponse> {
+    const parsed = validatePayload(BackupCancelOperationRequestSchema, request ?? {})
+    if (!parsed.success) {
+      throw new Error(`Invalid cancelBackupVerify request: ${parsed.error}`)
+    }
+    const raw = await ipcRenderer.invoke(IPC_CHANNELS.BACKUP_CANCEL_VERIFY, parsed.data)
+    const result = validatePayload(BackupCancelOperationResponseSchema, raw)
+    if (!result.success) {
+      throw new Error(`Invalid cancelBackupVerify response from main: ${result.error}`)
+    }
+    return result.data
+  },
+
+  async cancelRestore(
+    request?: BackupCancelOperationRequest
+  ): Promise<BackupCancelOperationResponse> {
+    const parsed = validatePayload(BackupCancelOperationRequestSchema, request ?? {})
+    if (!parsed.success) {
+      throw new Error(`Invalid cancelRestore request: ${parsed.error}`)
+    }
+    const raw = await ipcRenderer.invoke(IPC_CHANNELS.BACKUP_CANCEL_RESTORE, parsed.data)
+    const result = validatePayload(BackupCancelOperationResponseSchema, raw)
+    if (!result.success) {
+      throw new Error(`Invalid cancelRestore response from main: ${result.error}`)
+    }
+    return result.data
+  },
+
+  onBackupRestoreProgress(listener: (event: BackupRestoreProgressEvent) => void): () => void {
+    const wrapped = (_event: Electron.IpcRendererEvent, raw: unknown): void => {
+      const result = validatePayload(BackupRestoreProgressEventSchema, raw)
+      if (result.success) {
+        listener(result.data)
+      }
+    }
+    ipcRenderer.on(IPC_CHANNELS.BACKUP_RESTORE_PROGRESS_EVENT, wrapped)
+    return () => {
+      ipcRenderer.removeListener(IPC_CHANNELS.BACKUP_RESTORE_PROGRESS_EVENT, wrapped)
+    }
+  },
+
+  async cancelCatalogRecovery(
+    request?: BackupCancelOperationRequest
+  ): Promise<BackupCancelOperationResponse> {
+    const parsed = validatePayload(BackupCancelOperationRequestSchema, request ?? {})
+    if (!parsed.success) {
+      throw new Error(`Invalid cancelCatalogRecovery request: ${parsed.error}`)
+    }
+    const raw = await ipcRenderer.invoke(IPC_CHANNELS.BACKUP_CANCEL_CATALOG_RECOVERY, parsed.data)
+    const result = validatePayload(BackupCancelOperationResponseSchema, raw)
+    if (!result.success) {
+      throw new Error(`Invalid cancelCatalogRecovery response from main: ${result.error}`)
+    }
+    return result.data
+  },
+
+  onCatalogRecoveryProgress(listener: (event: CatalogRecoveryProgressEvent) => void): () => void {
+    const wrapped = (_event: Electron.IpcRendererEvent, raw: unknown): void => {
+      const result = validatePayload(CatalogRecoveryProgressEventSchema, raw)
+      if (result.success) {
+        listener(result.data)
+      }
+    }
+    ipcRenderer.on(IPC_CHANNELS.BACKUP_CATALOG_RECOVERY_PROGRESS_EVENT, wrapped)
+    return () => {
+      ipcRenderer.removeListener(IPC_CHANNELS.BACKUP_CATALOG_RECOVERY_PROGRESS_EVENT, wrapped)
     }
   },
 

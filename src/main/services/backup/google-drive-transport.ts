@@ -19,6 +19,7 @@ import {
   BackupRepositoryIdentityV1Schema,
   BackupSnapshotCompleteMarkerV1Schema,
   BackupSnapshotInProgressMarkerV1Schema,
+  isValidBackupSnapshotId,
   type BackupRepositoryIdentityV1,
   type BackupSnapshotCompleteMarkerV1,
   type BackupSnapshotInProgressMarkerV1
@@ -48,6 +49,7 @@ export interface DriveFileMetadata {
   readonly name: string
   readonly mimeType?: string
   readonly size?: string
+  readonly parents?: readonly string[]
 }
 
 export interface GoogleDriveResumableSessionStore {
@@ -136,6 +138,10 @@ export function createSqlDriveBandwidthMeter(
 export interface GoogleDriveTransportOptions {
   readonly rootFolderId: string
   readonly getAccessToken: () => Promise<string> | string
+  readonly forceRefreshAccessToken?: () => Promise<string> | string
+  readonly onAuthExpired?: (reason: string) => void
+  readonly requestTimeoutMs?: number
+  readonly transferTimeoutMs?: number
   readonly fetchFn?: typeof fetch
   readonly apiBaseUrl?: string
   readonly uploadBaseUrl?: string
@@ -154,6 +160,65 @@ export interface GoogleDriveTransportOptions {
     readonly context: string
     readonly status?: number | null
   }) => void
+}
+
+const DEFAULT_DRIVE_REQUEST_TIMEOUT_MS = 30_000
+const DEFAULT_DRIVE_TRANSFER_TIMEOUT_MS = 120_000
+
+function createComposedRequestSignal(
+  callerSignal: AbortSignal | undefined,
+  timeoutMs: number
+): { signal: AbortSignal; didTimeout: () => boolean; dispose: () => void } {
+  const controller = new AbortController()
+  let timedOut = false
+  let timer: ReturnType<typeof setTimeout> | null = null
+
+  const onCallerAbort = (): void => {
+    controller.abort(callerSignal?.reason)
+  }
+
+  if (callerSignal) {
+    if (callerSignal.aborted) {
+      controller.abort(callerSignal.reason)
+    } else {
+      callerSignal.addEventListener('abort', onCallerAbort, { once: true })
+    }
+  }
+
+  if (timeoutMs > 0 && Number.isFinite(timeoutMs)) {
+    timer = setTimeout(() => {
+      timedOut = true
+      controller.abort(new Error(`Google Drive request timed out after ${timeoutMs}ms`))
+    }, timeoutMs)
+    if (typeof (timer as NodeJS.Timeout).unref === 'function') {
+      ;(timer as NodeJS.Timeout).unref()
+    }
+  }
+
+  return {
+    signal: controller.signal,
+    didTimeout: () => timedOut,
+    dispose: () => {
+      if (timer !== null) {
+        clearTimeout(timer)
+        timer = null
+      }
+      if (callerSignal) {
+        callerSignal.removeEventListener('abort', onCallerAbort)
+      }
+    }
+  }
+}
+
+function classifyDrive403Reason(bodyText: string): string | null {
+  const reasons = extractDriveErrorReasons(bodyText)
+  if (reasons.some((r) => r === 'insufficientPermissions' || r === 'insufficientFilePermissions')) {
+    return 'Google Drive permission is missing for this backup folder. Reconnect your Google Drive account.'
+  }
+  if (reasons.some((r) => r === 'accessNotConfigured')) {
+    return 'Google Drive API is not enabled for this Google Cloud project.'
+  }
+  return null
 }
 
 function escapeDriveQueryString(value: string): string {
@@ -269,6 +334,10 @@ export class GoogleDriveTransport implements BackupTransport {
 
   private readonly rootFolderId: string
   private readonly getAccessToken: () => Promise<string> | string
+  private readonly forceRefreshAccessToken?: () => Promise<string> | string
+  private readonly onAuthExpired?: (reason: string) => void
+  private readonly requestTimeoutMs: number
+  private readonly transferTimeoutMs: number
   private readonly fetchFn: typeof fetch
   private readonly apiBaseUrl: string
   private readonly uploadBaseUrl: string
@@ -296,6 +365,10 @@ export class GoogleDriveTransport implements BackupTransport {
     }
     this.rootFolderId = options.rootFolderId
     this.getAccessToken = options.getAccessToken
+    this.forceRefreshAccessToken = options.forceRefreshAccessToken
+    this.onAuthExpired = options.onAuthExpired
+    this.requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_DRIVE_REQUEST_TIMEOUT_MS
+    this.transferTimeoutMs = options.transferTimeoutMs ?? DEFAULT_DRIVE_TRANSFER_TIMEOUT_MS
     this.fetchFn = options.fetchFn ?? globalThis.fetch.bind(globalThis)
     this.apiBaseUrl = (options.apiBaseUrl ?? GOOGLE_DRIVE_API_BASE_URL).replace(/\/+$/, '')
     this.uploadBaseUrl = (options.uploadBaseUrl ?? GOOGLE_DRIVE_UPLOAD_BASE_URL).replace(/\/+$/, '')
@@ -329,11 +402,36 @@ export class GoogleDriveTransport implements BackupTransport {
     }
   }
 
-  private async authHeaders(extra?: Record<string, string>): Promise<Record<string, string>> {
-    const token = await this.getAccessToken()
+  private assertSafeObjectId(objectId: string): string {
+    if (!objectId || typeof objectId !== 'string' || !/^[0-9a-f]{64}$/i.test(objectId)) {
+      throw new BackupSnapshotError(
+        'backup_containment_error',
+        'Backup object identifier must be a valid SHA-256 hex digest'
+      )
+    }
+    return objectId.toLowerCase()
+  }
+
+  private assertSafeSnapshotId(snapshotId: string): void {
+    if (!isValidBackupSnapshotId(snapshotId)) {
+      throw new BackupSnapshotError(
+        'snapshot_id_invalid',
+        'Snapshot identifier is invalid and cannot be accessed safely'
+      )
+    }
+  }
+
+  private async authHeaders(
+    extra?: Record<string, string>,
+    forceRefresh = false
+  ): Promise<Record<string, string>> {
+    const token =
+      forceRefresh && this.forceRefreshAccessToken
+        ? await this.forceRefreshAccessToken()
+        : await this.getAccessToken()
     return {
-      Authorization: `Bearer ${token}`,
-      ...extra
+      ...extra,
+      Authorization: `Bearer ${token}`
     }
   }
 
@@ -375,6 +473,12 @@ export class GoogleDriveTransport implements BackupTransport {
           retryAfterSeconds
         )
       }
+      if (status === 403) {
+        const classified = classifyDrive403Reason(bodyText)
+        if (classified) {
+          return new BackupSnapshotError('destination_access_denied', classified)
+        }
+      }
       return new BackupSnapshotError(
         'destination_access_denied',
         `Google Drive access denied (${status}) during ${context}: ${safeBody}`
@@ -408,16 +512,122 @@ export class GoogleDriveTransport implements BackupTransport {
     url: string,
     init: RequestInit,
     context: string,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    timeoutMs: number = this.requestTimeoutMs
   ): Promise<Response> {
     let lastError: unknown
+    let attemptedTokenRefresh = false
+    const hasBearerAuth =
+      init.headers !== undefined &&
+      typeof init.headers === 'object' &&
+      !Array.isArray(init.headers) &&
+      !(init.headers instanceof Headers) &&
+      Object.keys(init.headers).some((k) => k.toLowerCase() === 'authorization')
+
     for (let attempt = 0; attempt <= this.retryDelaysMs.length; attempt++) {
       this.checkCancelled(signal)
+      const composed = createComposedRequestSignal(signal, timeoutMs)
       try {
-        const res = await this.fetchFn(url, { ...init, signal })
+        let headers = init.headers
+        if (hasBearerAuth) {
+          const baseHeaders = { ...(init.headers as Record<string, string>) }
+          const authKey = Object.keys(baseHeaders).find((k) => k.toLowerCase() === 'authorization')
+          if (authKey) delete baseHeaders[authKey]
+          headers = await this.authHeaders(baseHeaders, false)
+        }
+        const res = await this.fetchFn(url, { ...init, headers, signal: composed.signal })
+        if (res.status === 401 && hasBearerAuth) {
+          if (this.forceRefreshAccessToken && !attemptedTokenRefresh) {
+            attemptedTokenRefresh = true
+            try {
+              await res.body?.cancel?.()
+            } catch {
+              // ignore cancel error
+            }
+            const baseHeaders = { ...(init.headers as Record<string, string>) }
+            const authKey = Object.keys(baseHeaders).find(
+              (k) => k.toLowerCase() === 'authorization'
+            )
+            if (authKey) delete baseHeaders[authKey]
+            let refreshedHeaders: Record<string, string>
+            try {
+              refreshedHeaders = await this.authHeaders(baseHeaders, true)
+            } catch (refreshErr) {
+              if (signal?.aborted) {
+                throw new BackupSnapshotError('backup_cancelled', 'Backup cancelled')
+              }
+              if (refreshErr instanceof BackupSnapshotError) {
+                if (refreshErr.code === 'destination_access_denied') {
+                  this.onAuthExpired?.(refreshErr.message)
+                }
+                throw refreshErr
+              }
+              const msg = refreshErr instanceof Error ? refreshErr.message : String(refreshErr)
+              this.onAuthExpired?.(`Google Drive authorization refresh failed: ${msg}`)
+              throw new BackupSnapshotError(
+                'destination_access_denied',
+                `Google Drive authorization expired; please reconnect your account (${msg})`
+              )
+            }
+            const retryComposed = createComposedRequestSignal(signal, timeoutMs)
+            let retryRes: Response
+            try {
+              retryRes = await this.fetchFn(url, {
+                ...init,
+                headers: refreshedHeaders,
+                signal: retryComposed.signal
+              })
+            } catch (retryErr) {
+              if (signal?.aborted) {
+                throw new BackupSnapshotError('backup_cancelled', 'Backup cancelled')
+              }
+              lastError = retryComposed.didTimeout()
+                ? new Error(`Google Drive request timed out after ${timeoutMs}ms`)
+                : retryErr
+              if (attempt === this.retryDelaysMs.length) {
+                throw new BackupSnapshotError(
+                  'destination_unavailable',
+                  `Network failure during ${context}: ${(lastError as Error).message}`
+                )
+              }
+              const delayMs = this.computeRetryDelayMs(attempt, null)
+              this.onRetry?.({ attempt: attempt + 1, delayMs, context, status: null })
+              await this.sleepFn(delayMs, signal)
+              continue
+            } finally {
+              retryComposed.dispose()
+            }
+            if (retryRes.status === 401) {
+              this.onAuthExpired?.(
+                'Google Drive authorization expired; please reconnect your account.'
+              )
+              return retryRes
+            }
+            const retryCheck = await isRetryableHttpResponse(retryRes)
+            if (!retryCheck.retryable || attempt === this.retryDelaysMs.length) {
+              return retryRes
+            }
+            try {
+              await retryRes.body?.cancel?.()
+            } catch {
+              // ignore body drain error
+            }
+            const delayMs = this.computeRetryDelayMs(attempt, retryRes)
+            this.onRetry?.({ attempt: attempt + 1, delayMs, context, status: retryRes.status })
+            await this.sleepFn(delayMs, signal)
+            continue
+          }
+          this.onAuthExpired?.('Google Drive authorization expired; please reconnect your account.')
+          return res
+        }
         const check = await isRetryableHttpResponse(res)
         if (!check.retryable || attempt === this.retryDelaysMs.length) {
           return res
+        }
+        try {
+          await res.body?.cancel?.()
+        } catch {
+          // ignore body drain error
         }
         const delayMs = this.computeRetryDelayMs(attempt, res)
         this.onRetry?.({ attempt: attempt + 1, delayMs, context, status: res.status })
@@ -427,16 +637,20 @@ export class GoogleDriveTransport implements BackupTransport {
         if (signal?.aborted) {
           throw new BackupSnapshotError('backup_cancelled', 'Backup cancelled')
         }
-        lastError = err
+        lastError = composed.didTimeout()
+          ? new Error(`Google Drive request timed out after ${timeoutMs}ms`)
+          : err
         if (attempt === this.retryDelaysMs.length) {
           throw new BackupSnapshotError(
             'destination_unavailable',
-            `Network failure during ${context}: ${(err as Error).message}`
+            `Network failure during ${context}: ${(lastError as Error).message}`
           )
         }
         const delayMs = this.computeRetryDelayMs(attempt, null)
         this.onRetry?.({ attempt: attempt + 1, delayMs, context, status: null })
         await this.sleepFn(delayMs, signal)
+      } finally {
+        composed.dispose()
       }
     }
     throw new BackupSnapshotError(
@@ -563,7 +777,7 @@ export class GoogleDriveTransport implements BackupTransport {
     fileId: string,
     signal?: AbortSignal
   ): Promise<DriveFileMetadata | null> {
-    const params = new URLSearchParams({ fields: 'id,name,mimeType,size,trashed' })
+    const params = new URLSearchParams({ fields: 'id,name,mimeType,size,trashed,parents' })
     const res = await this.fetchWithRetry(
       `${this.apiBaseUrl}/files/${encodeURIComponent(fileId)}?${params.toString()}`,
       { method: 'GET', headers: await this.authHeaders() },
@@ -612,26 +826,60 @@ export class GoogleDriveTransport implements BackupTransport {
         byteSize: null
       })
     }
+    let attemptedFolderRefresh = false
+    let forceRefreshNextAttempt = false
     for (let attempt = 0; attempt <= this.retryDelaysMs.length; attempt++) {
       this.checkCancelled(signal)
       let res: Response | null = null
       let transientFailure = false
+      let requestHeaders: Record<string, string>
+      try {
+        requestHeaders = await this.authHeaders(
+          { 'Content-Type': 'application/json; charset=UTF-8' },
+          forceRefreshNextAttempt
+        )
+      } catch (refreshErr) {
+        if (signal?.aborted) {
+          throw new BackupSnapshotError('backup_cancelled', 'Backup cancelled')
+        }
+        if (refreshErr instanceof BackupSnapshotError) {
+          if (forceRefreshNextAttempt && refreshErr.code === 'destination_access_denied') {
+            this.onAuthExpired?.(refreshErr.message)
+          }
+          throw refreshErr
+        }
+        if (forceRefreshNextAttempt) {
+          const msg = refreshErr instanceof Error ? refreshErr.message : String(refreshErr)
+          this.onAuthExpired?.(`Google Drive authorization refresh failed: ${msg}`)
+          throw new BackupSnapshotError(
+            'destination_access_denied',
+            `Google Drive authorization expired; please reconnect your account (${msg})`
+          )
+        }
+        throw refreshErr
+      } finally {
+        forceRefreshNextAttempt = false
+      }
+      const composed = createComposedRequestSignal(signal, this.requestTimeoutMs)
       try {
         res = await this.fetchFn(`${this.apiBaseUrl}/files`, {
           method: 'POST',
-          headers: await this.authHeaders({ 'Content-Type': 'application/json; charset=UTF-8' }),
+          headers: requestHeaders,
           body: JSON.stringify({
             id: pregeneratedId,
             name,
             mimeType: DRIVE_FOLDER_MIME_TYPE,
             parents: [parentId]
           }),
-          signal
+          signal: composed.signal
         })
       } catch (err) {
         if (signal?.aborted) {
           throw new BackupSnapshotError('backup_cancelled', 'Backup cancelled')
         }
+        const effectiveErr = composed.didTimeout()
+          ? new Error(`Google Drive request timed out after ${this.requestTimeoutMs}ms`)
+          : err
         if (attempt === this.retryDelaysMs.length) {
           // Even on final attempt, check direct ID before failing
           const direct = await this.getFileMetadataById(pregeneratedId, signal)
@@ -642,10 +890,28 @@ export class GoogleDriveTransport implements BackupTransport {
           }
           throw new BackupSnapshotError(
             'destination_unavailable',
-            `Network failure creating Drive folder "${name}": ${(err as Error).message}`
+            `Network failure creating Drive folder "${name}": ${(effectiveErr as Error).message}`
           )
         }
         transientFailure = true
+      } finally {
+        composed.dispose()
+      }
+
+      if (res && res.status === 401) {
+        if (this.forceRefreshAccessToken && !attemptedFolderRefresh) {
+          attemptedFolderRefresh = true
+          forceRefreshNextAttempt = true
+          try {
+            await res.body?.cancel?.()
+          } catch {
+            // ignore
+          }
+          attempt -= 1
+          continue
+        }
+        this.onAuthExpired?.('Google Drive authorization expired; please reconnect your account.')
+        await this.throwHttpError(res, `create Drive folder "${name}"`)
       }
 
       if (res && res.ok) {
@@ -656,6 +922,11 @@ export class GoogleDriveTransport implements BackupTransport {
       }
 
       if (res && res.status === 409) {
+        try {
+          await res.body?.cancel?.()
+        } catch {
+          // ignore
+        }
         const direct = await this.getFileMetadataById(pregeneratedId, signal)
         if (direct) {
           this.folderCache.set(cacheKey, direct.id)
@@ -667,6 +938,14 @@ export class GoogleDriveTransport implements BackupTransport {
       const resCheck = res ? await isRetryableHttpResponse(res) : { retryable: false }
       if (res && !resCheck.retryable) {
         await this.throwHttpError(res, `create Drive folder "${name}"`)
+      }
+
+      if (res) {
+        try {
+          await res.body?.cancel?.()
+        } catch {
+          // ignore
+        }
       }
 
       // Lost response or retryable error: sleep first on rate limits to respect cooldown,
@@ -711,20 +990,109 @@ export class GoogleDriveTransport implements BackupTransport {
     )
   }
 
-  private async downloadFileBytes(fileId: string, signal?: AbortSignal): Promise<Buffer> {
-    this.checkCancelled(signal)
-    const res = await this.fetchWithRetry(
-      `${this.apiBaseUrl}/files/${encodeURIComponent(fileId)}?alt=media`,
-      { method: 'GET', headers: await this.authHeaders() },
-      `download Drive file ${fileId}`,
-      signal
-    )
-    if (!res.ok) {
-      await this.throwHttpError(res, `download Drive file ${fileId}`)
+  private async downloadFileBytes(
+    fileId: string,
+    signal?: AbortSignal,
+    cacheKeyToInvalidateOn404?: string
+  ): Promise<Buffer> {
+    let lastError: unknown
+    for (let attempt = 0; attempt <= this.retryDelaysMs.length; attempt++) {
+      this.checkCancelled(signal)
+      try {
+        const res = await this.fetchWithRetry(
+          `${this.apiBaseUrl}/files/${encodeURIComponent(fileId)}?alt=media`,
+          { method: 'GET', headers: await this.authHeaders() },
+          `download Drive file ${fileId}`,
+          signal,
+          this.transferTimeoutMs
+        )
+        if (!res.ok) {
+          if (res.status === 404 && cacheKeyToInvalidateOn404) {
+            this.committedFileIdCache.delete(cacheKeyToInvalidateOn404)
+          }
+          await this.throwHttpError(res, `download Drive file ${fileId}`)
+        }
+        const composed = createComposedRequestSignal(signal, this.transferTimeoutMs)
+        let buf: Buffer
+        let onBodyAbort: (() => void) | null = null
+        try {
+          buf = await new Promise<Buffer>((resolveBuf, rejectBuf) => {
+            onBodyAbort = () => {
+              void res.body?.cancel?.().catch(() => undefined)
+              rejectBuf(
+                composed.didTimeout()
+                  ? new Error(`Google Drive download timed out after ${this.transferTimeoutMs}ms`)
+                  : new Error('Google Drive download aborted')
+              )
+            }
+            if (composed.signal.aborted) {
+              onBodyAbort()
+              return
+            }
+            composed.signal.addEventListener('abort', onBodyAbort, { once: true })
+            res
+              .arrayBuffer()
+              .then((ab) => resolveBuf(Buffer.from(ab)))
+              .catch(rejectBuf)
+          })
+        } catch (bodyErr) {
+          if (signal?.aborted) {
+            throw new BackupSnapshotError('backup_cancelled', 'Backup cancelled')
+          }
+          lastError = composed.didTimeout()
+            ? new Error(`Google Drive download timed out after ${this.transferTimeoutMs}ms`)
+            : bodyErr
+          if (attempt === this.retryDelaysMs.length) {
+            throw new BackupSnapshotError(
+              'destination_unavailable',
+              `Interrupted download for Drive file ${fileId}: ${(lastError as Error).message}`
+            )
+          }
+          const delayMs = this.computeRetryDelayMs(attempt, null)
+          this.onRetry?.({
+            attempt: attempt + 1,
+            delayMs,
+            context: `download Drive file ${fileId}`,
+            status: null
+          })
+          await this.sleepFn(delayMs, signal)
+          continue
+        } finally {
+          if (onBodyAbort) {
+            composed.signal.removeEventListener('abort', onBodyAbort)
+          }
+          composed.dispose()
+        }
+        await this.rateLimiter.consume(buf.length, signal)
+        return buf
+      } catch (err) {
+        if (signal?.aborted) {
+          throw new BackupSnapshotError('backup_cancelled', 'Backup cancelled')
+        }
+        if (err instanceof BackupSnapshotError) {
+          throw err
+        }
+        lastError = err
+        if (attempt === this.retryDelaysMs.length) {
+          throw new BackupSnapshotError(
+            'destination_unavailable',
+            `Interrupted download for Drive file ${fileId}: ${(lastError as Error).message}`
+          )
+        }
+        const delayMs = this.computeRetryDelayMs(attempt, null)
+        this.onRetry?.({
+          attempt: attempt + 1,
+          delayMs,
+          context: `download Drive file ${fileId}`,
+          status: null
+        })
+        await this.sleepFn(delayMs, signal)
+      }
     }
-    const buf = Buffer.from(await res.arrayBuffer())
-    await this.rateLimiter.consume(buf.length, signal)
-    return buf
+    throw new BackupSnapshotError(
+      'destination_unavailable',
+      `Interrupted download for Drive file ${fileId}: ${String(lastError)}`
+    )
   }
 
   private async deleteFile(fileId: string, signal?: AbortSignal): Promise<void> {
@@ -746,7 +1114,8 @@ export class GoogleDriveTransport implements BackupTransport {
     mimeType: string,
     existingFileId?: string,
     signal?: AbortSignal,
-    reconcileOnLostCreate?: (existing: DriveFileMetadata) => Promise<boolean>
+    reconcileOnLostCreate?: (existing: DriveFileMetadata) => Promise<boolean>,
+    allowReusePriorIdOnHashChange = false
   ): Promise<DriveFileMetadata> {
     this.checkCancelled(signal)
 
@@ -761,12 +1130,36 @@ export class GoogleDriveTransport implements BackupTransport {
         savedState.byteSize === data.length
       ) {
         const direct = await this.getFileMetadataById(savedState.pregeneratedFileId, signal)
-        if (direct) {
+        if (
+          direct &&
+          direct.name === name &&
+          (!direct.parents || direct.parents.includes(parentId)) &&
+          Number(direct.size ?? -1) === data.length
+        ) {
+          this.committedFileIdCache.set(`${parentId}/${name}`, direct.id)
           this.uploadStateStore.delete(resourceKey)
           return direct
         }
         pregeneratedId = savedState.pregeneratedFileId
       } else {
+        // Encrypted objects regenerate a fresh AES-GCM nonce on resume, changing contentSha256.
+        // Only reuse a prior pregeneratedFileId when caller explicitly allows it AND name/parent/size match.
+        if (allowReusePriorIdOnHashChange && savedState?.pregeneratedFileId) {
+          const priorCommitted = await this.getFileMetadataById(
+            savedState.pregeneratedFileId,
+            signal
+          )
+          if (
+            priorCommitted &&
+            priorCommitted.name === name &&
+            (!priorCommitted.parents || priorCommitted.parents.includes(parentId)) &&
+            Number(priorCommitted.size ?? -1) === data.length
+          ) {
+            this.committedFileIdCache.set(`${parentId}/${name}`, priorCommitted.id)
+            this.uploadStateStore.delete(resourceKey)
+            return priorCommitted
+          }
+        }
         pregeneratedId = await this.allocateFileId(signal)
         this.uploadStateStore.set(resourceKey, {
           pregeneratedFileId: pregeneratedId,
@@ -794,29 +1187,87 @@ export class GoogleDriveTransport implements BackupTransport {
       ? `${this.uploadBaseUrl}/files/${encodeURIComponent(existingFileId)}?uploadType=multipart`
       : `${this.uploadBaseUrl}/files?uploadType=multipart`
 
+    let attemptedMultipartRefresh = false
+    let forceRefreshNextAttempt = false
+    let bandwidthReserved = false
     for (let attempt = 0; attempt <= this.retryDelaysMs.length; attempt++) {
       this.checkCancelled(signal)
-      this.bandwidthMeter?.reserveUploadBytes(data.length)
-      await this.rateLimiter.consume(data.length, signal)
+      if (!bandwidthReserved) {
+        this.bandwidthMeter?.reserveUploadBytes(data.length)
+        await this.rateLimiter.consume(data.length, signal)
+        bandwidthReserved = true
+      }
+
+      let requestHeaders: Record<string, string>
+      try {
+        requestHeaders = await this.authHeaders(
+          {
+            'Content-Type': `multipart/related; boundary=${boundary}`,
+            'Content-Length': String(body.length)
+          },
+          forceRefreshNextAttempt
+        )
+      } catch (refreshErr) {
+        if (signal?.aborted) {
+          throw new BackupSnapshotError('backup_cancelled', 'Backup cancelled')
+        }
+        if (refreshErr instanceof BackupSnapshotError) {
+          if (forceRefreshNextAttempt && refreshErr.code === 'destination_access_denied') {
+            this.onAuthExpired?.(refreshErr.message)
+          }
+          throw refreshErr
+        }
+        if (forceRefreshNextAttempt) {
+          const msg = refreshErr instanceof Error ? refreshErr.message : String(refreshErr)
+          this.onAuthExpired?.(`Google Drive authorization refresh failed: ${msg}`)
+          throw new BackupSnapshotError(
+            'destination_access_denied',
+            `Google Drive authorization expired; please reconnect your account (${msg})`
+          )
+        }
+        throw refreshErr
+      } finally {
+        forceRefreshNextAttempt = false
+      }
 
       let res: Response | null = null
       let networkErr: unknown = null
+      const composed = createComposedRequestSignal(signal, this.transferTimeoutMs)
       try {
         res = await this.fetchFn(url, {
           method: existingFileId ? 'PATCH' : 'POST',
-          headers: await this.authHeaders({
-            'Content-Type': `multipart/related; boundary=${boundary}`,
-            'Content-Length': String(body.length)
-          }),
+          headers: requestHeaders,
           body: new Uint8Array(body),
-          signal
+          signal: composed.signal
         })
       } catch (err) {
         if (signal?.aborted) {
           throw new BackupSnapshotError('backup_cancelled', 'Backup cancelled')
         }
-        networkErr = err
+        networkErr = composed.didTimeout()
+          ? new Error(`Google Drive upload timed out after ${this.transferTimeoutMs}ms`)
+          : err
+      } finally {
+        composed.dispose()
       }
+
+      if (res && res.status === 401) {
+        if (this.forceRefreshAccessToken && !attemptedMultipartRefresh) {
+          attemptedMultipartRefresh = true
+          forceRefreshNextAttempt = true
+          try {
+            await res.body?.cancel?.()
+          } catch {
+            // ignore
+          }
+          attempt -= 1
+          continue
+        }
+        this.onAuthExpired?.('Google Drive authorization expired; please reconnect your account.')
+        await this.throwHttpError(res, `multipart upload "${name}"`)
+      }
+
+      bandwidthReserved = false
 
       if (res && res.ok) {
         this.uploadStateStore.delete(resourceKey)
@@ -824,6 +1275,11 @@ export class GoogleDriveTransport implements BackupTransport {
       }
 
       if (res && res.status === 409 && pregeneratedId) {
+        try {
+          await res.body?.cancel?.()
+        } catch {
+          // ignore
+        }
         const direct = await this.getFileMetadataById(pregeneratedId, signal)
         if (direct) {
           this.uploadStateStore.delete(resourceKey)
@@ -834,6 +1290,14 @@ export class GoogleDriveTransport implements BackupTransport {
       const resCheck = res ? await isRetryableHttpResponse(res) : { retryable: false }
       if (res && !resCheck.retryable) {
         await this.throwHttpError(res, `multipart upload "${name}"`)
+      }
+
+      if (res) {
+        try {
+          await res.body?.cancel?.()
+        } catch {
+          // ignore
+        }
       }
 
       if (
@@ -1011,7 +1475,8 @@ export class GoogleDriveTransport implements BackupTransport {
     mimeType: string,
     existingFileId?: string,
     signal?: AbortSignal,
-    reconcileOnLostCreate?: (existing: DriveFileMetadata) => Promise<boolean>
+    reconcileOnLostCreate?: (existing: DriveFileMetadata) => Promise<boolean>,
+    allowReusePriorIdOnHashChange = false
   ): Promise<DriveFileMetadata> {
     if (data.length === 0) {
       return this.uploadMultipart(
@@ -1021,7 +1486,8 @@ export class GoogleDriveTransport implements BackupTransport {
         mimeType,
         existingFileId,
         signal,
-        reconcileOnLostCreate
+        reconcileOnLostCreate,
+        allowReusePriorIdOnHashChange
       )
     }
 
@@ -1043,6 +1509,28 @@ export class GoogleDriveTransport implements BackupTransport {
       (stateMatchesBytes ? (savedState.sessionUri ?? undefined) : undefined) ??
       this.sessionStore.get(sessionKey)
     let offset = 0
+
+    if (
+      allowReusePriorIdOnHashChange &&
+      !existingFileId &&
+      !pregeneratedId &&
+      savedState?.pregeneratedFileId
+    ) {
+      // Encrypted chunks regenerate a fresh AES-GCM nonce on resume, changing contentSha256.
+      // Only reuse when name, parent, and byte size match (caller explicitly opts in).
+      const priorCommitted = await this.getFileMetadataById(savedState.pregeneratedFileId, signal)
+      if (
+        priorCommitted &&
+        priorCommitted.name === name &&
+        (!priorCommitted.parents || priorCommitted.parents.includes(parentId)) &&
+        Number(priorCommitted.size ?? -1) === data.length
+      ) {
+        this.committedFileIdCache.set(`${parentId}/${name}`, priorCommitted.id)
+        this.sessionStore.delete(sessionKey)
+        this.uploadStateStore.delete(resourceKey)
+        return priorCommitted
+      }
+    }
 
     if (!existingFileId && pregeneratedId) {
       const direct = await this.verifyCommittedFile(
@@ -1133,6 +1621,7 @@ export class GoogleDriveTransport implements BackupTransport {
 
       let res: Response | null = null
       let networkError: unknown = null
+      const composed = createComposedRequestSignal(signal, this.transferTimeoutMs)
       try {
         res = await this.fetchFn(sessionUri, {
           method: 'PUT',
@@ -1141,19 +1630,54 @@ export class GoogleDriveTransport implements BackupTransport {
             'Content-Range': `bytes ${offset}-${endExclusive - 1}/${data.length}`
           },
           body: new Uint8Array(slice),
-          signal
+          signal: composed.signal
         })
       } catch (err) {
         if (signal?.aborted) {
+          composed.dispose()
           throw new BackupSnapshotError('backup_cancelled', 'Backup cancelled')
         }
-        networkError = err
+        networkError = composed.didTimeout()
+          ? new Error(`Google Drive upload timed out after ${this.transferTimeoutMs}ms`)
+          : err
+      } finally {
+        composed.dispose()
       }
 
       if (res && (res.status === 200 || res.status === 201)) {
+        const committed = (await res.json()) as DriveFileMetadata
+        if (committed?.id) {
+          this.committedFileIdCache.set(`${parentId}/${name}`, committed.id)
+        }
         this.sessionStore.delete(sessionKey)
         this.uploadStateStore.delete(resourceKey)
-        return (await res.json()) as DriveFileMetadata
+        return committed
+      }
+
+      if (res && res.status === 409) {
+        const conflictCommitted = await this.verifyCommittedFile(
+          parentId,
+          name,
+          data.length,
+          contentSha256,
+          existingFileId ?? pregeneratedId,
+          signal
+        )
+        if (conflictCommitted) {
+          this.committedFileIdCache.set(`${parentId}/${name}`, conflictCommitted.id)
+          this.sessionStore.delete(sessionKey)
+          this.uploadStateStore.delete(resourceKey)
+          return conflictCommitted
+        }
+        if (reconcileOnLostCreate) {
+          const existingCandidate = await this.findSingleChild(parentId, name, signal)
+          if (existingCandidate && (await reconcileOnLostCreate(existingCandidate))) {
+            this.committedFileIdCache.set(`${parentId}/${name}`, existingCandidate.id)
+            this.sessionStore.delete(sessionKey)
+            this.uploadStateStore.delete(resourceKey)
+            return existingCandidate
+          }
+        }
       }
 
       if (res && res.status === 308) {
@@ -1204,8 +1728,31 @@ export class GoogleDriveTransport implements BackupTransport {
       }
 
       if (res && (res.status === 404 || res.status === 410)) {
+        // Final PUT may have committed right before the session closed; ALWAYS check before deleting state!
+        const verifiedOnExpiry = await this.verifyCommittedFile(
+          parentId,
+          name,
+          data.length,
+          contentSha256,
+          existingFileId ?? pregeneratedId,
+          signal
+        )
+        if (verifiedOnExpiry) {
+          this.committedFileIdCache.set(`${parentId}/${name}`, verifiedOnExpiry.id)
+          this.sessionStore.delete(sessionKey)
+          this.uploadStateStore.delete(resourceKey)
+          return verifiedOnExpiry
+        }
+        if (reconcileOnLostCreate) {
+          const existingCandidate = await this.findSingleChild(parentId, name, signal)
+          if (existingCandidate && (await reconcileOnLostCreate(existingCandidate))) {
+            this.committedFileIdCache.set(`${parentId}/${name}`, existingCandidate.id)
+            this.sessionStore.delete(sessionKey)
+            this.uploadStateStore.delete(resourceKey)
+            return existingCandidate
+          }
+        }
         this.sessionStore.delete(sessionKey)
-        this.uploadStateStore.delete(resourceKey)
         throw new BackupSnapshotError(
           'destination_unavailable',
           `Google Drive resumable upload session expired (${res.status}) for "${name}"`
@@ -1224,8 +1771,30 @@ export class GoogleDriveTransport implements BackupTransport {
         }
         const recovery = await this.queryResumableOffset(sessionUri, data.length, signal)
         if (!recovery.active) {
+          const verifiedOnLost = await this.verifyCommittedFile(
+            parentId,
+            name,
+            data.length,
+            contentSha256,
+            existingFileId ?? pregeneratedId,
+            signal
+          )
+          if (verifiedOnLost) {
+            this.committedFileIdCache.set(`${parentId}/${name}`, verifiedOnLost.id)
+            this.sessionStore.delete(sessionKey)
+            this.uploadStateStore.delete(resourceKey)
+            return verifiedOnLost
+          }
+          if (reconcileOnLostCreate) {
+            const existingCandidate = await this.findSingleChild(parentId, name, signal)
+            if (existingCandidate && (await reconcileOnLostCreate(existingCandidate))) {
+              this.committedFileIdCache.set(`${parentId}/${name}`, existingCandidate.id)
+              this.sessionStore.delete(sessionKey)
+              this.uploadStateStore.delete(resourceKey)
+              return existingCandidate
+            }
+          }
           this.sessionStore.delete(sessionKey)
-          this.uploadStateStore.delete(resourceKey)
           throw new BackupSnapshotError(
             'destination_unavailable',
             `Google Drive resumable upload session lost for "${name}"`
@@ -1292,7 +1861,8 @@ export class GoogleDriveTransport implements BackupTransport {
     mimeType: string,
     existingFileId?: string,
     signal?: AbortSignal,
-    reconcileOnLostCreate?: (existing: DriveFileMetadata) => Promise<boolean>
+    reconcileOnLostCreate?: (existing: DriveFileMetadata) => Promise<boolean>,
+    allowReusePriorIdOnHashChange = false
   ): Promise<DriveFileMetadata> {
     if (data.length >= this.resumableThresholdBytes && data.length > 0) {
       return this.uploadResumable(
@@ -1302,7 +1872,8 @@ export class GoogleDriveTransport implements BackupTransport {
         mimeType,
         existingFileId,
         signal,
-        reconcileOnLostCreate
+        reconcileOnLostCreate,
+        allowReusePriorIdOnHashChange
       )
     }
     return this.uploadMultipart(
@@ -1312,7 +1883,8 @@ export class GoogleDriveTransport implements BackupTransport {
       mimeType,
       existingFileId,
       signal,
-      reconcileOnLostCreate
+      reconcileOnLostCreate,
+      allowReusePriorIdOnHashChange
     )
   }
 
@@ -1417,19 +1989,26 @@ export class GoogleDriveTransport implements BackupTransport {
     return null
   }
 
-  public async statObject(objectId: string): Promise<{ exists: boolean; byteSize: number }> {
-    const lower = objectId.toLowerCase()
-    const objectsFolderId = await this.findSingleFolder(this.rootFolderId, BACKUP_OBJECTS_DIR)
+  public async statObject(
+    objectId: string,
+    signal?: AbortSignal
+  ): Promise<{ exists: boolean; byteSize: number }> {
+    const lower = this.assertSafeObjectId(objectId)
+    const objectsFolderId = await this.findSingleFolder(
+      this.rootFolderId,
+      BACKUP_OBJECTS_DIR,
+      signal
+    )
     if (!objectsFolderId) return { exists: false, byteSize: 0 }
-    const prefixFolderId = await this.findSingleFolder(objectsFolderId, lower.slice(0, 2))
+    const prefixFolderId = await this.findSingleFolder(objectsFolderId, lower.slice(0, 2), signal)
     if (!prefixFolderId) return { exists: false, byteSize: 0 }
-    const file = await this.findOrReconcileChild(prefixFolderId, `${lower}.pvchunk`)
+    const file = await this.findOrReconcileChild(prefixFolderId, `${lower}.pvchunk`, signal)
     if (!file) return { exists: false, byteSize: 0 }
     return { exists: true, byteSize: Number(file.size ?? 0) }
   }
 
   public async readObject(objectId: string, signal?: AbortSignal): Promise<Buffer> {
-    const lower = objectId.toLowerCase()
+    const lower = this.assertSafeObjectId(objectId)
     const objectsFolderId = await this.findSingleFolder(
       this.rootFolderId,
       BACKUP_OBJECTS_DIR,
@@ -1441,6 +2020,15 @@ export class GoogleDriveTransport implements BackupTransport {
     const prefixFolderId = await this.findSingleFolder(objectsFolderId, lower.slice(0, 2), signal)
     if (!prefixFolderId) {
       throw new BackupSnapshotError('destination_corrupt', `Missing backup object ${lower}`)
+    }
+    const cachedKey = `${prefixFolderId}/${lower}.pvchunk`
+    const cachedId = this.committedFileIdCache.get(cachedKey)
+    if (cachedId) {
+      const direct = await this.getFileMetadataById(cachedId, signal)
+      if (direct && (!direct.parents || direct.parents.includes(prefixFolderId))) {
+        return this.downloadFileBytes(direct.id, signal, cachedKey)
+      }
+      this.committedFileIdCache.delete(cachedKey)
     }
     const file = await this.findOrReconcileChild(prefixFolderId, `${lower}.pvchunk`, signal)
     if (!file) {
@@ -1455,7 +2043,8 @@ export class GoogleDriveTransport implements BackupTransport {
     _jobId: string,
     options?: { readonly replaceIfCorrupt?: boolean; readonly signal?: AbortSignal }
   ): Promise<void> {
-    const lower = objectId.toLowerCase()
+    const lower = this.assertSafeObjectId(objectId)
+    await this.hooks?.onBeforeChunkWrite?.(lower)
     const objectsFolderId = await this.ensureFolder(
       this.rootFolderId,
       BACKUP_OBJECTS_DIR,
@@ -1469,16 +2058,23 @@ export class GoogleDriveTransport implements BackupTransport {
     const fileName = `${lower}.pvchunk`
     const existing = await this.findOrReconcileChild(prefixFolderId, fileName, options?.signal)
     if (existing && !options?.replaceIfCorrupt) {
+      this.committedFileIdCache.set(`${prefixFolderId}/${fileName}`, existing.id)
       return
     }
-    await this.uploadFile(
+    const uploaded = await this.uploadFile(
       prefixFolderId,
       fileName,
       data,
       'application/octet-stream',
       existing?.id,
-      options?.signal
+      options?.signal,
+      undefined,
+      !options?.replaceIfCorrupt
     )
+    if (uploaded?.id) {
+      this.committedFileIdCache.set(`${prefixFolderId}/${fileName}`, uploaded.id)
+    }
+    await this.hooks?.onAfterChunkWrite?.(lower)
   }
 
   private computeSnapshotOwnerHash(marker: BackupSnapshotInProgressMarkerV1): string {
@@ -1520,6 +2116,7 @@ export class GoogleDriveTransport implements BackupTransport {
     marker: BackupSnapshotInProgressMarkerV1,
     signal?: AbortSignal
   ): Promise<void> {
+    this.assertSafeSnapshotId(snapshotId)
     const snapshotsFolderId = await this.ensureFolder(
       this.rootFolderId,
       BACKUP_SNAPSHOTS_DIR,
@@ -1549,6 +2146,7 @@ export class GoogleDriveTransport implements BackupTransport {
     marker: BackupSnapshotInProgressMarkerV1,
     signal?: AbortSignal
   ): Promise<void> {
+    this.assertSafeSnapshotId(snapshotId)
     const snapshotsFolderId = await this.ensureFolder(
       this.rootFolderId,
       BACKUP_SNAPSHOTS_DIR,
@@ -1621,6 +2219,7 @@ export class GoogleDriveTransport implements BackupTransport {
     snapshotId: string,
     signal?: AbortSignal
   ): Promise<BackupSnapshotInProgressMarkerV1 | null> {
+    this.assertSafeSnapshotId(snapshotId)
     const snapshotsFolderId = await this.findSingleFolder(
       this.rootFolderId,
       BACKUP_SNAPSHOTS_DIR,
@@ -1639,18 +2238,28 @@ export class GoogleDriveTransport implements BackupTransport {
     return BackupSnapshotInProgressMarkerV1Schema.parse(JSON.parse(bytes.toString('utf8')))
   }
 
-  public async removeSnapshotInProgress(snapshotId: string): Promise<void> {
-    const snapshotsFolderId = await this.findSingleFolder(this.rootFolderId, BACKUP_SNAPSHOTS_DIR)
+  public async removeSnapshotInProgress(snapshotId: string, signal?: AbortSignal): Promise<void> {
+    this.assertSafeSnapshotId(snapshotId)
+    const snapshotsFolderId = await this.findSingleFolder(
+      this.rootFolderId,
+      BACKUP_SNAPSHOTS_DIR,
+      signal
+    )
     if (!snapshotsFolderId) return
-    const snapFolderId = await this.findSingleFolder(snapshotsFolderId, snapshotId)
+    const snapFolderId = await this.findSingleFolder(snapshotsFolderId, snapshotId, signal)
     if (!snapFolderId) return
-    const markerFile = await this.findSingleChild(snapFolderId, BACKUP_SNAPSHOT_IN_PROGRESS_FILE)
+    const markerFile = await this.findSingleChild(
+      snapFolderId,
+      BACKUP_SNAPSHOT_IN_PROGRESS_FILE,
+      signal
+    )
     if (markerFile) {
-      await this.deleteFile(markerFile.id)
+      await this.deleteFile(markerFile.id, signal)
     }
   }
 
   public async hasSnapshotInProgress(snapshotId: string, signal?: AbortSignal): Promise<boolean> {
+    this.assertSafeSnapshotId(snapshotId)
     const snapshotsFolderId = await this.findSingleFolder(
       this.rootFolderId,
       BACKUP_SNAPSHOTS_DIR,
@@ -1674,6 +2283,7 @@ export class GoogleDriveTransport implements BackupTransport {
     signal?: AbortSignal,
     fileName = BACKUP_SNAPSHOT_MANIFEST_FILE
   ): Promise<void> {
+    this.assertSafeSnapshotId(snapshotId)
     await this.hooks?.onBeforeSnapshotManifest?.(snapshotId)
     const snapshotsFolderId = await this.ensureFolder(
       this.rootFolderId,
@@ -1682,7 +2292,7 @@ export class GoogleDriveTransport implements BackupTransport {
     )
     const snapFolderId = await this.ensureFolder(snapshotsFolderId, snapshotId, signal)
     const existing = await this.findSingleChild(snapFolderId, fileName, signal)
-    await this.uploadFile(
+    const uploaded = await this.uploadFile(
       snapFolderId,
       fileName,
       manifestBytes,
@@ -1690,6 +2300,9 @@ export class GoogleDriveTransport implements BackupTransport {
       existing?.id,
       signal
     )
+    if (uploaded?.id) {
+      this.committedFileIdCache.set(`${snapFolderId}/${fileName}`, uploaded.id)
+    }
   }
 
   public async readSnapshotManifest(
@@ -1697,6 +2310,7 @@ export class GoogleDriveTransport implements BackupTransport {
     signal?: AbortSignal,
     fileName = BACKUP_SNAPSHOT_MANIFEST_FILE
   ): Promise<Buffer | null> {
+    this.assertSafeSnapshotId(snapshotId)
     const snapshotsFolderId = await this.findSingleFolder(
       this.rootFolderId,
       BACKUP_SNAPSHOTS_DIR,
@@ -1705,7 +2319,7 @@ export class GoogleDriveTransport implements BackupTransport {
     if (!snapshotsFolderId) return null
     const snapFolderId = await this.findSingleFolder(snapshotsFolderId, snapshotId, signal)
     if (!snapFolderId) return null
-    const file = await this.findSingleChild(snapFolderId, fileName, signal)
+    const file = await this.findOrReconcileChild(snapFolderId, fileName, signal)
     if (!file) return null
     return this.downloadFileBytes(file.id, signal)
   }
@@ -1714,6 +2328,7 @@ export class GoogleDriveTransport implements BackupTransport {
     snapshotId: string,
     signal?: AbortSignal
   ): Promise<BackupSnapshotCompleteMarkerV1 | null> {
+    this.assertSafeSnapshotId(snapshotId)
     const snapshotsFolderId = await this.findSingleFolder(
       this.rootFolderId,
       BACKUP_SNAPSHOTS_DIR,
@@ -1733,6 +2348,7 @@ export class GoogleDriveTransport implements BackupTransport {
     marker: BackupSnapshotCompleteMarkerV1,
     signal?: AbortSignal
   ): Promise<void> {
+    this.assertSafeSnapshotId(snapshotId)
     const validated = BackupSnapshotCompleteMarkerV1Schema.parse(marker)
     await this.hooks?.onBeforeCompleteMarker?.(snapshotId)
     const snapshotsFolderId = await this.ensureFolder(
@@ -1772,12 +2388,17 @@ export class GoogleDriveTransport implements BackupTransport {
     )
   }
 
-  public async listSnapshotIds(): Promise<string[]> {
-    const snapshotsFolderId = await this.findSingleFolder(this.rootFolderId, BACKUP_SNAPSHOTS_DIR)
+  public async listSnapshotIds(signal?: AbortSignal): Promise<string[]> {
+    const snapshotsFolderId = await this.findSingleFolder(
+      this.rootFolderId,
+      BACKUP_SNAPSHOTS_DIR,
+      signal
+    )
     if (!snapshotsFolderId) return []
     const children = await this.listChildren(
       snapshotsFolderId,
-      `mimeType = '${DRIVE_FOLDER_MIME_TYPE}'`
+      `mimeType = '${DRIVE_FOLDER_MIME_TYPE}'`,
+      signal
     )
     const seen = new Set<string>()
     for (const child of children) {

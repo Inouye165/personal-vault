@@ -230,6 +230,7 @@ import { UnifiedSearchCoordinator } from '../services/unified-search'
 import { PhotoSearchCoordinator } from '../services/search'
 import type { ExportCoordinator } from '../services/export/coordinator'
 import type { BackupCoordinator } from '../services/backup/coordinator'
+import type { BackupOperationsCoordinator } from '../services/backup/operations-coordinator'
 import type { VideoPlaybackCoordinator } from '../services/video'
 import type { GoogleDriveAuthService } from '../services/backup/google-drive-auth'
 import type { SimulatedGoogleDriveService } from '../services/backup/simulated-google-drive'
@@ -285,6 +286,7 @@ export interface IpcHandlerOptions {
   readonly documentGalleryPreviewCoordinator?: DocumentGalleryPreviewCoordinator
   readonly exportCoordinator?: ExportCoordinator
   readonly backupCoordinator?: BackupCoordinator
+  readonly backupOperationsCoordinator?: BackupOperationsCoordinator
   readonly videoPlaybackCoordinator?: VideoPlaybackCoordinator
   readonly googleDriveAuth?: GoogleDriveAuthService
   readonly simulatedGoogleDrive?: SimulatedGoogleDriveService
@@ -335,6 +337,7 @@ export function registerIpcHandlers({
   documentGalleryPreviewCoordinator,
   exportCoordinator,
   backupCoordinator,
+  backupOperationsCoordinator,
   videoPlaybackCoordinator,
   googleDriveAuth,
   simulatedGoogleDrive,
@@ -904,6 +907,9 @@ export function registerIpcHandlers({
     }
     if (testModeConfig?.enabled) {
       testModeConfig.assertPathAllowed(parsed.data.vaultPath, 'vault folder')
+    }
+    if (updateCoordinator?.isInstallPending()) {
+      throw new Error('Wait for the application update to finish before changing the active vault.')
     }
     if (vaultCoordinator?.hasActiveJob()) {
       throw new Error(
@@ -2802,6 +2808,7 @@ export function registerIpcHandlers({
   registerBackupIpcHandlers({
     handle,
     backupCoordinator,
+    backupOperationsCoordinator,
     googleDriveAuth,
     simulatedGoogleDrive,
     catalog,
@@ -2914,6 +2921,13 @@ export function registerIpcHandlers({
         success: false,
         removedSourceId: null,
         error: 'Wait for the current folder scan to finish or cancel it before removing a folder.'
+      })
+    }
+    if (updateCoordinator?.isInstallPending()) {
+      return RemoveSourceResponseSchema.parse({
+        success: false,
+        removedSourceId: null,
+        error: 'Wait for the application update to finish before removing a folder.'
       })
     }
     if (vaultCoordinator?.hasActiveJob()) {

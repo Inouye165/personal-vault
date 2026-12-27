@@ -643,7 +643,7 @@ describe('Vault Services — Identity, Overlap, Copier, and Manifests', () => {
         expectedByteSize: content.length
       },
       publishOps: {
-        renameSync: () => {
+        linkSync: () => {
           const err = new Error('EXDEV: cross-device link not permitted') as NodeJS.ErrnoException
           err.code = 'EXDEV'
           throw err
@@ -705,7 +705,7 @@ describe('Vault Services — Identity, Overlap, Copier, and Manifests', () => {
         expectedByteSize: content.length
       },
       publishOps: {
-        renameSync: () => {
+        linkSync: () => {
           const err = new Error('EXDEV: cross-device link not permitted') as NodeJS.ErrnoException
           err.code = 'EXDEV'
           throw err

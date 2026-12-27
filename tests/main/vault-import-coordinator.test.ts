@@ -664,7 +664,7 @@ describe('VaultImportCoordinator', () => {
         copyAndVerifyFileToVault({
           ...params,
           publishOps: {
-            renameSync: () => {
+            linkSync: () => {
               const err = new Error('EXDEV') as NodeJS.ErrnoException
               err.code = 'EXDEV'
               throw err
