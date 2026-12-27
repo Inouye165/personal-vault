@@ -57,6 +57,9 @@ jobs:
       - name: Run full unit & integration test suite
         run: npm test
 
+      - name: Run Batch 1 data integrity & recovery acceptance suite
+        run: npx vitest run tests/main/audit-batch1-integrity-acceptance.test.ts tests/main/backup-integrity-fault-injection.test.ts tests/main/vault-no-overwrite-regression.test.ts tests/main/backup-recovery-hardening.test.ts tests/main/audit-batch1-concurrency-updater.test.ts tests/main/backup-google-drive-resilience.test.ts
+
       - name: Package unpacked Windows desktop build
         run: npm run build:unpack
 
@@ -65,6 +68,9 @@ jobs:
 
       - name: Smoke test unpacked Electron app
         run: npm run smoke:unpacked
+
+      - name: Verify vault import & no-overwrite preservation (unpacked)
+        run: npm run verify:vault:unpacked
 
       - name: Verify bundled FFmpeg/FFprobe 9.1 & document visual bridge (unpacked)
         run: npm run verify:video-doc-visual:unpacked

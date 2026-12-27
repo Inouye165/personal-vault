@@ -101,9 +101,21 @@ export interface CopySourceParams {
   readonly expectedByteSize: number
 }
 
+export interface VaultManifestPublishOps {
+  readonly linkSync?: (existingPath: string, newPath: string) => void
+  readonly copyFileSync?: (src: string, dest: string, mode?: number) => void
+  readonly renameSync?: (oldPath: string, newPath: string) => void
+  readonly beforePublish?: (manifestPath: string) => void
+}
+
 export interface VaultPublishOps {
+  readonly linkSync?: (existingPath: string, newPath: string) => void
   readonly renameSync?: (oldPath: string, newPath: string) => void
   readonly copyFileSync?: (src: string, dest: string, mode?: number) => void
+  readonly beforePublish?: (destFilePath: string) => void | Promise<void>
+  readonly beforeFinalVerify?: (destFilePath: string) => void | Promise<void>
+  readonly beforeManifestPublish?: (manifestPath: string) => void | Promise<void>
+  readonly manifestPublishOps?: VaultManifestPublishOps
 }
 
 export interface CopyFileToVaultParams {

@@ -1706,7 +1706,9 @@ describe('BackupRestorePanel — Redesigned everyday view', () => {
     })
     fireEvent.click(screen.getByTestId('recover-catalog-submit-btn'))
     await waitFor(() => {
-      expect(screen.getByRole('alert')).toHaveTextContent(/This drive or folder is unavailable/i)
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        /Personal Vault lost connection to your backup drive/i
+      )
     })
     const alertEl = screen.getByRole('alert')
     const detailsEl = alertEl.querySelector('details')
@@ -1715,5 +1717,77 @@ describe('BackupRestorePanel — Redesigned everyday view', () => {
     expect(alertEl.querySelector('div > div > div')).not.toHaveTextContent(
       /Error invoking remote method/i
     )
+  })
+
+  it('classifies exact IPC Restore operation cancelled and verify cancel cleanly, and shows rate-limit guidance for paused backup', async () => {
+    const { formatBackupError, getOverviewStatusSummary } =
+      await import('../../src/renderer/src/components/backup/backup-utils')
+    const restoreCancel = formatBackupError(new Error('Restore operation cancelled'), {
+      operation: 'restore'
+    })
+    expect(restoreCancel.isCancelled).toBe(true)
+    expect(restoreCancel.message).toMatch(/Restore cancelled/i)
+
+    const verifyCancel = formatBackupError(new Error('Verification cancelled'), {
+      operation: 'verify'
+    })
+    expect(verifyCancel.isCancelled).toBe(true)
+    expect(verifyCancel.message).toBe('Backup check cancelled.')
+
+    const overview = getOverviewStatusSummary({
+      activeJob: null,
+      selectedDest: {
+        id: 'dest-1',
+        name: 'My Drive',
+        kind: 'google_drive',
+        targetPath: 'folder-1',
+        maxBytesPerSecond: null,
+        dailyBudgetBytes: null,
+        encryptionMode: 'aes-256-gcm-v1',
+        repositoryId: null,
+        isEnabled: true,
+        lastVerifiedSnapshotId: null,
+        lastVerifiedAtMs: null,
+        createdAtMs: 1,
+        updatedAtMs: 2
+      },
+      selectedStatus: undefined,
+      googleDriveAuth: {
+        status: 'connected',
+        accountEmail: 'test@example.invalid',
+        accountDisplayName: 'Test User',
+        lastError: null,
+        isConfigured: true,
+        isFeatureEnabled: true
+      },
+      summary: null,
+      isSimulatedDrive: true,
+      latestJob: {
+        id: 'job-rl',
+        destinationId: 'dest-1',
+        snapshotId: 'snap-1',
+        repositoryId: null,
+        status: 'paused',
+        pauseReason: 'destination_unavailable',
+        stagingDir: null,
+        verificationScope: null,
+        totalObjectCount: 10,
+        completedObjectCount: 2,
+        writtenChunkCount: 2,
+        reusedChunkCount: 0,
+        totalLogicalBytes: 1000,
+        totalStoredBytes: 1000,
+        transferredBytes: 200,
+        manifestSha256: null,
+        abandonedFromJobId: null,
+        errorCode: 'destination_rate_limited',
+        errorMessage: 'HTTP 429',
+        createdAtMs: 1,
+        startedAtMs: 1,
+        updatedAtMs: 2,
+        completedAtMs: null
+      }
+    })
+    expect(overview.detail).toMatch(/temporarily limiting requests/i)
   })
 })

@@ -1353,6 +1353,10 @@ export class AnnotationJournal {
     }))
   }
 
+  public async drainPendingWrites(): Promise<void> {
+    await this.writeLockChain.catch(() => undefined)
+  }
+
   private assertInitialized(): void {
     if (!this.isInitialized) {
       throw new Error('AnnotationJournal must be initialized before performing operations')

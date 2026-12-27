@@ -2,6 +2,17 @@
 
 This roadmap documents the staged implementation plan for Personal Vault (`personal-vault`).
 
+> **Comprehensive Audit Remediation — Batch 1 of 5** (`fix/audit-batch1-data-integrity-recovery`, on top of `83974f93` / `v0.1.4`): See [docs/audit-remediation-tracker.md](docs/audit-remediation-tracker.md).
+>
+> - [x] **WS1**: Backup integrity failure remediated (`engine.ts`, `transport.ts` — transient read errors never escalate to destructive replacement; `expectedCorruptSha256`, same-dir reversible backup-swap, hardened `writeSnapshotManifest`, anchored `cleanupJobTempFiles`, missing `repository.json` guard).
+> - [x] **WS2**: Vault no-overwrite race remediated (`copier.ts`, `manifest.ts` — `linkSync` → `O_EXCL`+`fstatSync`+`fsyncSync`, single-read `readVaultManifestWithHash`, `ino === 0n` fail-closed cleanup).
+> - [x] **WS3**: Restore & catalog recovery hardened (`catalog-recovery.ts`, `restore.ts`, typed progress/cancel IPC/preload).
+> - [x] **WS4**: Update, shutdown & active-job safety (`BackupOperationsCoordinator`, nested target locks, `teardownStarted`/`requiresRestart`, journal & recovery-index drains).
+> - [x] **WS5**: Google Drive resilience (timeouts, stalled-body abort, single-flight refresh, `authGeneration` expiry bump, `parents` validation; OAuth gate untouched; live testing deferred to Batch 5).
+> - [x] **WS6**: Plain-language safety & recovery messages (`backup-utils.ts`, `BackupRestorePanel.tsx`, `GuidedRestoreWizard.tsx`, `UpdateBanner.tsx`).
+> - [x] **WS7**: Permanent regression/acceptance suites, CI wiring, 8,000-item synthetic benchmark, and 3-pass independent reviews.
+> - [ ] **Batches 2–5**: Deferred (Batch 2: video metadata/search/People & Pets/pagination; Batch 3: broad UX overhaul; Batch 4: performance/cloud redesign; Batch 5: live USB/NAS/Google Drive & production-readiness acceptance).
+
 > **PR #35 — Operational Video Recovery, Video Intelligence, Document Visual Search & Batch 1B Closeout** (`feat/final-desktop-completion`):
 >
 > - Bundled FFmpeg/FFprobe 9.1 into `resources/bin/` via `scripts/fetch-ffmpeg-win-x64.mjs` (`fflate` + SHA-256 verification), verified standalone with `PATH=""`.

@@ -61,6 +61,7 @@ export class ExportCoordinator {
   private completionPromise: Promise<ExportJobRecord | null> | null = null
   private isStarting = false
   private isShutdown = false
+  private updateInstallPending = false
 
   public constructor(options: ExportCoordinatorOptions) {
     this.catalog = options.catalog
@@ -78,6 +79,20 @@ export class ExportCoordinator {
 
   public hasActiveJob(): boolean {
     return this.isStarting || this.activeJobId !== null
+  }
+
+  public isRunningJob(): boolean {
+    return this.hasActiveJob()
+  }
+
+  public setUpdateInstallPending(pending: boolean): void {
+    this.updateInstallPending = pending
+  }
+
+  public async waitForActiveJobToFinish(): Promise<void> {
+    while (this.completionPromise) {
+      await this.completionPromise.catch(() => undefined)
+    }
   }
 
   public getActiveExportJob(): ExportJobRecord | null {
@@ -149,6 +164,9 @@ export class ExportCoordinator {
   public startExport(input: StartExportInput): ExportJobRecord {
     if (this.isShutdown) {
       throw new Error('ExportCoordinator is shut down')
+    }
+    if (this.updateInstallPending) {
+      throw new Error('Cannot start an export while an application update is installing')
     }
     if (this.hasActiveJob()) {
       throw new Error('An export job is already running')

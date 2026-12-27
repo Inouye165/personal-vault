@@ -10,6 +10,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import {
   closeSync,
+  createReadStream,
   existsSync,
   fsyncSync,
   lstatSync,
@@ -21,9 +22,11 @@ import {
   realpathSync,
   renameSync,
   rmSync,
+  statfsSync,
   unlinkSync,
   writeSync
 } from 'node:fs'
+import { open, readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -59,6 +62,7 @@ import { CURRENT_SCHEMA_VERSION } from '../catalog/migrations'
 import { normalizePathForLookup } from '../catalog/path-normalization'
 import { assertPathContainedInVault } from '../vault/containment'
 import { VaultManifestSchema } from '../vault/manifest-schema'
+import { acquireOsProfileLock, computeProfileLockKey } from './catalog-recovery'
 import { Aes256GcmObjectCodec, PlaintextObjectCodec, type BackupObjectCodec } from './codec'
 import {
   assertContainedBackupReadPath,
@@ -108,6 +112,27 @@ export interface LocalRestoreTestHooks {
   readonly onAfterVaultPublish?: () => Promise<void> | void
   readonly onAfterProfilePublish?: () => Promise<void> | void
   readonly onAfterProfileCompleteMarker?: () => Promise<void> | void
+  readonly statfsSync?: typeof statfsSync
+}
+
+export interface BackupRestoreProgress {
+  readonly snapshotId: string
+  readonly phase:
+    | 'preparing'
+    | 'checking_space'
+    | 'restoring_files'
+    | 'restoring_catalog'
+    | 'restoring_annotations'
+    | 'verifying'
+    | 'publishing'
+    | 'completed'
+    | 'cancelled'
+    | 'failed'
+  readonly statusText: string
+  readonly completedCount: number
+  readonly totalCount: number | null
+  readonly restoredBytes: number
+  readonly totalBytes: number | null
 }
 
 export interface BackupVerifyProgress {
@@ -188,6 +213,7 @@ export interface RestoreRecoveryPointOptions {
   readonly hooks?: LocalRestoreTestHooks
   readonly sourceLabel?: string | null
   readonly backupDateMs?: number | null
+  readonly onProgress?: (progress: BackupRestoreProgress) => void
 }
 
 export interface RestoreRemoteRecoveryPointOptions extends Omit<
@@ -229,6 +255,184 @@ export interface CleanupInterruptedRestoreOptions {
 
 function sha256Hex(buf: Buffer): string {
   return createHash('sha256').update(buf).digest('hex')
+}
+
+async function hashFileSha256(filePath: string, signal?: AbortSignal): Promise<string> {
+  checkCancelled(signal)
+  const hash = createHash('sha256')
+  const stream = createReadStream(filePath, { highWaterMark: 64 * 1024 })
+  try {
+    for await (const chunk of stream) {
+      checkCancelled(signal)
+      hash.update(chunk as Buffer)
+    }
+  } finally {
+    stream.destroy()
+  }
+  return hash.digest('hex')
+}
+
+function isUnavailableFsErrno(err: unknown): boolean {
+  const code = (err as NodeJS.ErrnoException | null)?.code
+  if (
+    code === 'EIO' ||
+    code === 'ENOTCONN' ||
+    code === 'ENXIO' ||
+    code === 'EBUSY' ||
+    code === 'ENETUNREACH' ||
+    code === 'EHOSTUNREACH' ||
+    code === 'ECONNRESET' ||
+    code === 'ETIMEDOUT' ||
+    code === 'ERROR_BAD_NETPATH' ||
+    code === 'ERROR_NETNAME_DELETED' ||
+    code === 'ERROR_NOT_READY' ||
+    code === 'ERROR_DEV_NOT_EXIST' ||
+    code === 'ERROR_BAD_UNIT'
+  ) {
+    return true
+  }
+  const msg = (err as Error | null)?.message?.toLowerCase() ?? ''
+  return (
+    msg.includes('device is not ready') ||
+    msg.includes('network path was not found') ||
+    msg.includes('network name is no longer available') ||
+    msg.includes('terminated') ||
+    msg.includes('econnreset')
+  )
+}
+
+function probeFsAvailability(
+  targetPath: string,
+  statfsFn: typeof statfsSync
+): { dev: number | null; availableBytes: number | null } {
+  let probe = resolve(targetPath)
+  while (!existsSync(probe)) {
+    const parent = dirname(probe)
+    if (parent === probe) return { dev: null, availableBytes: null }
+    probe = parent
+  }
+  let dev: number | null
+  try {
+    dev = lstatSync(probe).dev
+  } catch {
+    dev = null
+  }
+  try {
+    const stats = statfsFn(probe)
+    if (typeof stats.bavail === 'bigint' && typeof stats.bsize === 'bigint') {
+      return { dev, availableBytes: Number(stats.bavail * stats.bsize) }
+    }
+    if (typeof stats.bavail === 'number' && typeof stats.bsize === 'number') {
+      return { dev, availableBytes: stats.bavail * stats.bsize }
+    }
+  } catch {
+    // ignore statfs failure on unsupported filesystems
+  }
+  return { dev, availableBytes: null }
+}
+
+async function acquireSortedRestoreLocks(
+  targetProfileDir: string,
+  targetVaultDir: string | null
+): Promise<() => Promise<void>> {
+  const dirs = [targetProfileDir]
+  if (targetVaultDir) {
+    dirs.push(targetVaultDir)
+  }
+  const uniqueByKey = new Map<string, string>()
+  for (const dir of dirs) {
+    uniqueByKey.set(computeProfileLockKey(dir), dir)
+  }
+  const ordered = Array.from(uniqueByKey.entries()).sort(([keyA], [keyB]) =>
+    keyA < keyB ? -1 : keyA > keyB ? 1 : 0
+  )
+  const releases: Array<() => Promise<void>> = []
+  try {
+    for (const [, dir] of ordered) {
+      const release = await acquireOsProfileLock(
+        dir,
+        (msg) => new BackupRestoreError('restore_target_invalid', msg)
+      )
+      releases.push(release)
+    }
+  } catch (err) {
+    for (let i = releases.length - 1; i >= 0; i--) {
+      await releases[i]!()
+    }
+    throw err
+  }
+  return async () => {
+    for (let i = releases.length - 1; i >= 0; i--) {
+      await releases[i]!()
+    }
+  }
+}
+
+function computeManifestRequiredBytes(manifest: BackupSnapshotManifestV1): {
+  profileBytes: number
+  vaultBytes: number
+} {
+  let profileBytes = manifest.catalogFile.byteSize
+  if (manifest.annotations) {
+    profileBytes +=
+      manifest.annotations.ownerMarkerFile.byteSize + manifest.annotations.journalFile.byteSize
+  }
+  let vaultBytes = 0
+  if (manifest.vault) {
+    vaultBytes += manifest.vault.identityFile.byteSize
+    for (const copy of manifest.vault.copies) {
+      vaultBytes += copy.payloadFile.byteSize + copy.manifestFile.byteSize
+    }
+  }
+  return { profileBytes, vaultBytes }
+}
+
+function checkRestoreDiskSpace(
+  targetProfileDir: string,
+  targetVaultDir: string | null,
+  manifest: BackupSnapshotManifestV1,
+  statfsFn: typeof statfsSync
+): void {
+  const { profileBytes, vaultBytes } = computeManifestRequiredBytes(manifest)
+  const headroom = 1024 * 1024 // 1 MiB headroom for markers/metadata
+  const profileProbe = probeFsAvailability(targetProfileDir, statfsFn)
+  if (!targetVaultDir || vaultBytes === 0) {
+    const needed = profileBytes + headroom
+    if (profileProbe.availableBytes !== null && profileProbe.availableBytes < needed) {
+      throw new BackupRestoreError(
+        'insufficient_space',
+        `Not enough free space to restore (${needed} bytes needed, ${profileProbe.availableBytes} bytes available).`
+      )
+    }
+    return
+  }
+
+  const vaultProbe = probeFsAvailability(targetVaultDir, statfsFn)
+  if (profileProbe.dev !== null && vaultProbe.dev !== null && profileProbe.dev === vaultProbe.dev) {
+    const combinedNeeded = profileBytes + vaultBytes + headroom
+    if (profileProbe.availableBytes !== null && profileProbe.availableBytes < combinedNeeded) {
+      throw new BackupRestoreError(
+        'insufficient_space',
+        `Not enough free space to restore your library and vault (${combinedNeeded} bytes needed, ${profileProbe.availableBytes} bytes available).`
+      )
+    }
+    return
+  }
+
+  const profileNeeded = profileBytes + headroom
+  if (profileProbe.availableBytes !== null && profileProbe.availableBytes < profileNeeded) {
+    throw new BackupRestoreError(
+      'insufficient_space',
+      `Not enough free space in the library restore folder (${profileNeeded} bytes needed, ${profileProbe.availableBytes} bytes available).`
+    )
+  }
+  const vaultNeeded = vaultBytes + headroom
+  if (vaultProbe.availableBytes !== null && vaultProbe.availableBytes < vaultNeeded) {
+    throw new BackupRestoreError(
+      'insufficient_space',
+      `Not enough free space in the vault restore folder (${vaultNeeded} bytes needed, ${vaultProbe.availableBytes} bytes available).`
+    )
+  }
 }
 
 function checkCancelled(signal?: AbortSignal): void {
@@ -550,18 +754,61 @@ function createLocalReadSource(backupRepoDir: string): BackupReadSource {
   }
   const canonicalRepoDir = validatedRepo.canonicalDir
   return {
-    async readObjectBytes(objectId: string, expectedStoredByteSize: number): Promise<Buffer> {
+    async readObjectBytes(
+      objectId: string,
+      expectedStoredByteSize: number,
+      signal?: AbortSignal
+    ): Promise<Buffer> {
+      checkCancelled(signal)
       const lower = objectId.toLowerCase()
-      const objPath = assertContainedBackupReadPath(
-        canonicalRepoDir,
-        [BACKUP_OBJECTS_DIR, lower.slice(0, 2), `${lower}.pvchunk`],
-        'file',
-        { allowMissing: true }
-      )
+      let objPath: string | null
+      try {
+        if (!existsSync(canonicalRepoDir)) {
+          throw new BackupRestoreError(
+            'source_unavailable',
+            'Personal Vault lost connection to your backup drive. Reconnect it and choose Try again.'
+          )
+        }
+        objPath = assertContainedBackupReadPath(
+          canonicalRepoDir,
+          [BACKUP_OBJECTS_DIR, lower.slice(0, 2), `${lower}.pvchunk`],
+          'file',
+          { allowMissing: true }
+        )
+      } catch (err) {
+        if (err instanceof BackupRestoreError) throw err
+        if (isUnavailableFsErrno(err) || !existsSync(canonicalRepoDir)) {
+          throw new BackupRestoreError(
+            'source_unavailable',
+            `Personal Vault lost connection to your backup drive: ${(err as Error).message}`
+          )
+        }
+        throw err
+      }
       if (!objPath) {
+        if (!existsSync(canonicalRepoDir)) {
+          throw new BackupRestoreError(
+            'source_unavailable',
+            'Personal Vault lost connection to your backup drive. Reconnect it and choose Try again.'
+          )
+        }
         throw new BackupRestoreError('chunk_missing', `Missing backup chunk object ${lower}`)
       }
-      const storedBytes = readFileSync(objPath)
+      let storedBytes: Buffer
+      try {
+        storedBytes = await readFile(objPath, { signal })
+      } catch (err) {
+        if (signal?.aborted) {
+          throw new BackupRestoreError('restore_cancelled', 'Restore operation cancelled')
+        }
+        if (isUnavailableFsErrno(err) || !existsSync(canonicalRepoDir)) {
+          throw new BackupRestoreError(
+            'source_unavailable',
+            `Personal Vault lost connection to your backup drive: ${(err as Error).message}`
+          )
+        }
+        throw err
+      }
       if (storedBytes.length !== expectedStoredByteSize) {
         throw new BackupRestoreError(
           'chunk_corrupt',
@@ -580,27 +827,49 @@ function createTransportReadSource(transport: BackupTransport): BackupReadSource
       expectedStoredByteSize: number,
       signal?: AbortSignal
     ): Promise<Buffer> {
+      checkCancelled(signal)
       const lower = objectId.toLowerCase()
-      const st = await transport.statObject(lower)
-      if (!st.exists) {
-        throw new BackupRestoreError('chunk_missing', `Missing remote backup chunk object ${lower}`)
-      }
       let storedBytes: Buffer
       try {
         storedBytes = await transport.readObject(lower, signal)
       } catch (err) {
         if (err instanceof BackupRestoreError) throw err
-        if (
-          err instanceof BackupSnapshotError &&
-          (err.code === 'destination_access_denied' ||
-            err.code === 'destination_unavailable' ||
-            err.code === 'backup_cancelled')
-        ) {
-          throw err
+        if (signal?.aborted) {
+          throw new BackupRestoreError('restore_cancelled', 'Restore operation cancelled')
+        }
+        if (err instanceof BackupSnapshotError) {
+          if (err.code === 'backup_cancelled') {
+            throw new BackupRestoreError('restore_cancelled', 'Restore operation cancelled')
+          }
+          if (err.code === 'destination_rate_limited') {
+            throw new BackupRestoreError('rate_limited', err.message)
+          }
+          if (err.code === 'destination_unavailable') {
+            throw new BackupRestoreError('source_unavailable', err.message)
+          }
+          if (err.code === 'destination_access_denied') {
+            throw err
+          }
+          if (err.code === 'destination_corrupt' && /missing backup object/i.test(err.message)) {
+            throw new BackupRestoreError(
+              'chunk_missing',
+              `Missing remote backup chunk object ${lower}`
+            )
+          }
+          throw new BackupRestoreError(
+            'chunk_corrupt',
+            `Failed to read remote chunk ${lower}: ${err.message}`
+          )
+        }
+        if (isUnavailableFsErrno(err)) {
+          throw new BackupRestoreError(
+            'source_unavailable',
+            `Lost connection while downloading backup chunk ${lower}: ${(err as Error).message}`
+          )
         }
         throw new BackupRestoreError(
-          'chunk_corrupt',
-          `Failed to read remote chunk ${lower}: ${(err as Error).message}`
+          'source_unavailable',
+          `Failed to download remote chunk ${lower}: ${(err as Error).message}`
         )
       }
       if (storedBytes.length !== expectedStoredByteSize) {
@@ -669,11 +938,12 @@ async function reassembleFileEntryToPath(
     return
   }
 
-  const fd = openSync(destPath, 'wx')
+  const handle = await open(destPath, 'wx')
   const fileHash = createHash('sha256')
   let totalWritten = 0
   try {
     for (let i = 0; i < entry.chunks.length; i++) {
+      checkCancelled(signal)
       const chunk = entry.chunks[i]!
       if (chunk.index !== i) {
         throw new BackupRestoreError(
@@ -694,17 +964,38 @@ async function reassembleFileEntryToPath(
       onChunkVerified?.(plaintext.length)
       let offset = 0
       while (offset < plaintext.length) {
-        const written = writeSync(fd, plaintext, offset, plaintext.length - offset)
-        if (written <= 0) {
+        const { bytesWritten } = await handle.write(
+          plaintext,
+          offset,
+          plaintext.length - offset,
+          null
+        )
+        if (bytesWritten <= 0) {
           throw new Error(`Zero bytes written reconstructing "${entry.logicalPath}"`)
         }
-        offset += written
+        offset += bytesWritten
       }
       totalWritten += plaintext.length
     }
-    fsyncSync(fd)
+    await handle.sync()
+  } catch (err) {
+    if (err instanceof BackupRestoreError) throw err
+    const code = (err as NodeJS.ErrnoException | null)?.code
+    if (code === 'ENOSPC') {
+      throw new BackupRestoreError(
+        'insufficient_space',
+        `Not enough free space while restoring "${entry.logicalPath}".`
+      )
+    }
+    if (code === 'EROFS' || code === 'EACCES' || code === 'EPERM' || isUnavailableFsErrno(err)) {
+      throw new BackupRestoreError(
+        'destination_unavailable',
+        `Restore folder is unavailable or not writable: ${(err as Error).message}`
+      )
+    }
+    throw err
   } finally {
-    closeSync(fd)
+    await handle.close()
   }
 
   const actualSha = fileHash.digest('hex')
@@ -712,6 +1003,58 @@ async function reassembleFileEntryToPath(
     throw new BackupRestoreError(
       'file_hash_mismatch',
       `Reconstructed file "${entry.logicalPath}" failed integrity check`
+    )
+  }
+}
+
+async function verifyFileEntryChunks(
+  source: BackupReadSource,
+  entry: BackupFileEntry,
+  codec: BackupObjectCodec,
+  signal?: AbortSignal,
+  onChunkVerified?: (plaintextBytes: number) => void
+): Promise<void> {
+  checkCancelled(signal)
+  if (entry.byteSize === 0) {
+    if (entry.chunks.length !== 0 || entry.sha256.toLowerCase() !== EMPTY_SHA256_HEX) {
+      throw new BackupRestoreError(
+        'file_hash_mismatch',
+        `Invalid empty file entry metadata for "${entry.logicalPath}"`
+      )
+    }
+    return
+  }
+
+  const fileHash = createHash('sha256')
+  let totalRead = 0
+  for (let i = 0; i < entry.chunks.length; i++) {
+    checkCancelled(signal)
+    const chunk = entry.chunks[i]!
+    if (chunk.index !== i) {
+      throw new BackupRestoreError(
+        'manifest_invalid',
+        `Non-contiguous chunk index ${chunk.index} for "${entry.logicalPath}"`
+      )
+    }
+    const plaintext = await decodeVerifiedChunk(
+      source,
+      chunk.objectId,
+      chunk.storedByteSize,
+      chunk.plaintextByteSize,
+      chunk.plaintextSha256,
+      codec,
+      signal
+    )
+    fileHash.update(plaintext)
+    totalRead += plaintext.length
+    onChunkVerified?.(plaintext.length)
+  }
+
+  const actualSha = fileHash.digest('hex')
+  if (totalRead !== entry.byteSize || actualSha.toLowerCase() !== entry.sha256.toLowerCase()) {
+    throw new BackupRestoreError(
+      'file_hash_mismatch',
+      `Verified file "${entry.logicalPath}" failed integrity check`
     )
   }
 }
@@ -768,7 +1111,7 @@ async function reassembleFileEntryToBuffer(
   return combined
 }
 
-function validateCatalogSqliteFile(dbPath: string): void {
+function validateCatalogSqliteFile(dbPath: string, expectedSchemaVersion?: number): void {
   let db: DatabaseSync | null = null
   try {
     db = new DatabaseSync(dbPath, { readOnly: true })
@@ -801,6 +1144,12 @@ function validateCatalogSqliteFile(dbPath: string): void {
       throw new BackupRestoreError(
         'unsupported_schema_version',
         `Restored SQLite catalog schema version ${maxVersion} exceeds supported version ${CURRENT_SCHEMA_VERSION}`
+      )
+    }
+    if (expectedSchemaVersion !== undefined && maxVersion !== expectedSchemaVersion) {
+      throw new BackupRestoreError(
+        'catalog_corrupt',
+        `Restored SQLite catalog schema version ${maxVersion} does not match manifest schemaVersion ${expectedSchemaVersion}`
       )
     }
   } catch (err) {
@@ -1177,7 +1526,7 @@ async function verifyRecoveryPointFromLoaded(
         emitProgress('checking_catalog', 'Checking library database…')
       }
     )
-    validateCatalogSqliteFile(tempDbPath)
+    validateCatalogSqliteFile(tempDbPath, manifest.schemaVersion)
     const mediaCounts = readCatalogMediaCounts(
       tempDbPath,
       manifest.vault
@@ -1237,18 +1586,10 @@ async function verifyRecoveryPointFromLoaded(
       )
 
       for (const copy of manifest.vault.copies) {
-        const payloadTempPath = join(tempDir, 'vault-payload', `${copy.sha256}.bin`)
-        await reassembleFileEntryToPath(
-          source,
-          copy.payloadFile,
-          payloadTempPath,
-          codec,
-          signal,
-          (b) => {
-            verifiedBytes += b
-          }
-        )
-        unlinkSync(payloadTempPath)
+        // Stream-verify chunks directly in memory without writing multi-GB payloads to tmpdir().
+        await verifyFileEntryChunks(source, copy.payloadFile, codec, signal, (b) => {
+          verifiedBytes += b
+        })
 
         const manifestBytes = await reassembleFileEntryToBuffer(
           source,
@@ -1326,25 +1667,35 @@ export async function restoreRecoveryPointToIsolatedProfile(
     activeVaultRoots: options.activeVaultRoots ?? []
   })
 
-  // 2. Pre-flight recovery point validation (including key unwrap & manifest decryption)
-  // Must fail closed before creating any target profile/vault directories.
-  const loaded = await loadAndValidateRecoveryPointMetadata(
-    validatedPaths.backupRepoDir,
-    options.snapshotId,
-    {
-      expectedRepositoryId: options.expectedRepositoryId,
-      codec: options.codec,
-      recoverySecret: options.recoverySecret
-    }
-  )
-
-  return restoreRecoveryPointFromLoaded(
-    createLocalReadSource(validatedPaths.backupRepoDir),
-    loaded,
+  // Acquire sorted OS locks across both targets BEFORE async metadata unlock/validation
+  // so concurrent or partially overlapping restores can never collide or corrupt a shared target.
+  const releaseLocks = await acquireSortedRestoreLocks(
     validatedPaths.targetProfileDir,
-    validatedPaths.targetVaultDir,
-    options
+    validatedPaths.targetVaultDir
   )
+  try {
+    // 2. Pre-flight recovery point validation (including key unwrap & manifest decryption)
+    // Must fail closed before creating any target profile/vault directories.
+    const loaded = await loadAndValidateRecoveryPointMetadata(
+      validatedPaths.backupRepoDir,
+      options.snapshotId,
+      {
+        expectedRepositoryId: options.expectedRepositoryId,
+        codec: options.codec,
+        recoverySecret: options.recoverySecret
+      }
+    )
+
+    return await restoreRecoveryPointFromLoaded(
+      createLocalReadSource(validatedPaths.backupRepoDir),
+      loaded,
+      validatedPaths.targetProfileDir,
+      validatedPaths.targetVaultDir,
+      options
+    )
+  } finally {
+    await releaseLocks()
+  }
 }
 
 async function restoreRecoveryPointFromLoaded(
@@ -1354,7 +1705,7 @@ async function restoreRecoveryPointFromLoaded(
   validatedTargetVaultDir: string | null,
   options: Pick<
     RestoreRecoveryPointOptions,
-    'restoreJobId' | 'signal' | 'hooks' | 'backupDateMs' | 'sourceLabel'
+    'restoreJobId' | 'signal' | 'hooks' | 'backupDateMs' | 'sourceLabel' | 'onProgress'
   >
 ): Promise<RestoreRecoveryPointResult> {
   const { repository, manifest, codec } = loaded
@@ -1370,6 +1721,29 @@ async function restoreRecoveryPointFromLoaded(
   const startedAtMs = Date.now()
   const targetProfileDir = validatedTargetProfileDir
   const targetVaultDir = manifest.vault !== null ? validatedTargetVaultDir : null
+
+  const { profileBytes, vaultBytes } = computeManifestRequiredBytes(manifest)
+  const totalBytes = profileBytes + vaultBytes
+  const totalCopyCount = manifest.vault?.copies.length ?? 0
+  let restoredBytes = 0
+  let restoredCopyCount = 0
+
+  const emitProgress = (phase: BackupRestoreProgress['phase'], statusText: string): void => {
+    options.onProgress?.({
+      snapshotId: manifest.snapshotId,
+      phase,
+      statusText,
+      completedCount: restoredCopyCount,
+      totalCount: totalCopyCount > 0 ? totalCopyCount : null,
+      restoredBytes,
+      totalBytes
+    })
+  }
+
+  emitProgress('checking_space', 'Checking available disk space…')
+  const statfsFn = options.hooks?.statfsSync ?? statfsSync
+  checkRestoreDiskSpace(targetProfileDir, targetVaultDir, manifest, statfsFn)
+  checkCancelled(options.signal)
 
   mkdirSync(targetProfileDir, { recursive: true })
   if (targetVaultDir !== null) {
@@ -1405,13 +1779,20 @@ async function restoreRecoveryPointFromLoaded(
 
   // Phase B — Vault staging, verification & vault publish
   if (manifest.vault !== null && targetVaultDir !== null && vaultTempDir !== null) {
+    emitProgress(
+      'restoring_files',
+      `Restoring your files — 0 of ${totalCopyCount} ${totalCopyCount === 1 ? 'file' : 'files'}`
+    )
     const stagedVaultIdentityPath = join(vaultTempDir, 'vault.json')
     await reassembleFileEntryToPath(
       source,
       manifest.vault.identityFile,
       stagedVaultIdentityPath,
       codec,
-      options.signal
+      options.signal,
+      (b) => {
+        restoredBytes += b
+      }
     )
     validateVaultIdentityBytes(readFileSync(stagedVaultIdentityPath), manifest.vault.vaultId)
     verifiedFileCount += 1
@@ -1435,7 +1816,10 @@ async function restoreRecoveryPointFromLoaded(
         copy.payloadFile,
         stagedPayloadPath,
         codec,
-        options.signal
+        options.signal,
+        (b) => {
+          restoredBytes += b
+        }
       )
       verifiedFileCount += 1
 
@@ -1445,7 +1829,10 @@ async function restoreRecoveryPointFromLoaded(
         copy.manifestFile,
         stagedManifestPath,
         codec,
-        options.signal
+        options.signal,
+        (b) => {
+          restoredBytes += b
+        }
       )
       validateVaultManifestBytes(
         readFileSync(stagedManifestPath),
@@ -1453,6 +1840,11 @@ async function restoreRecoveryPointFromLoaded(
         copy.sha256
       )
       verifiedFileCount += 1
+      restoredCopyCount += 1
+      emitProgress(
+        'restoring_files',
+        `Restoring your files — ${restoredCopyCount} of ${totalCopyCount} ${totalCopyCount === 1 ? 'file' : 'files'}`
+      )
 
       stagedCopies.push({
         stagedPayloadPath,
@@ -1465,6 +1857,7 @@ async function restoreRecoveryPointFromLoaded(
     await options.hooks?.onDuringVaultStaging?.()
     checkCancelled(options.signal)
 
+    emitProgress('publishing', 'Finishing restored files…')
     // Publish vault files into targetVaultDir (no overwrite)
     renameSync(stagedVaultIdentityPath, join(targetVaultDir, 'vault.json'))
     for (const item of stagedCopies) {
@@ -1479,20 +1872,25 @@ async function restoreRecoveryPointFromLoaded(
   }
 
   // Phase C — Catalog & journal staging, rebinding & verification
+  emitProgress('restoring_catalog', 'Restoring your library catalog…')
   const stagedCatalogPath = join(profileTempDir, 'vault-catalog.db')
   await reassembleFileEntryToPath(
     source,
     manifest.catalogFile,
     stagedCatalogPath,
     codec,
-    options.signal
+    options.signal,
+    (b) => {
+      restoredBytes += b
+    }
   )
-  validateCatalogSqliteFile(stagedCatalogPath)
+  validateCatalogSqliteFile(stagedCatalogPath, manifest.schemaVersion)
   rebindRestoredCatalogSqlite(stagedCatalogPath, targetVaultDir, manifest.vault?.vaultId ?? null)
   verifiedFileCount += 1
 
   let stagedAnnotationsDir: string | null = null
   if (manifest.annotations !== null) {
+    emitProgress('restoring_annotations', 'Restoring your favorites, ratings, and albums…')
     stagedAnnotationsDir = join(profileTempDir, 'annotations')
     mkdirSync(stagedAnnotationsDir, { recursive: true })
     const stagedOwnerPath = join(stagedAnnotationsDir, '.pv_annotations_owner')
@@ -1503,20 +1901,27 @@ async function restoreRecoveryPointFromLoaded(
       manifest.annotations.ownerMarkerFile,
       stagedOwnerPath,
       codec,
-      options.signal
+      options.signal,
+      (b) => {
+        restoredBytes += b
+      }
     )
     await reassembleFileEntryToPath(
       source,
       manifest.annotations.journalFile,
       stagedJournalPath,
       codec,
-      options.signal
+      options.signal,
+      (b) => {
+        restoredBytes += b
+      }
     )
     validateAnnotationsContent(readFileSync(stagedOwnerPath), readFileSync(stagedJournalPath))
     verifiedFileCount += 2
   }
 
   // Phase D — Profile publish & post-restore runtime verification
+  emitProgress('verifying', 'Verifying restored library…')
   const publishedCatalogPath = join(targetProfileDir, 'vault-catalog.db')
   renameSync(stagedCatalogPath, publishedCatalogPath)
 
@@ -1569,7 +1974,7 @@ async function restoreRecoveryPointFromLoaded(
     runtimeCatalog.close()
   }
 
-  const catalogSha256 = sha256Hex(readFileSync(publishedCatalogPath))
+  const catalogSha256 = await hashFileSha256(publishedCatalogPath, options.signal)
   const restoredAtMs = Date.now()
   const resolvedBackupDateMs = options.backupDateMs ?? manifest.createdAtMs ?? null
   const resolvedSourceLabel = options.sourceLabel?.trim() || null
@@ -1619,6 +2024,8 @@ async function restoreRecoveryPointFromLoaded(
     entryName: RESTORE_TEMP_DIR,
     jobId: restoreJobId
   })
+
+  emitProgress('completed', 'Restore complete')
 
   return {
     restoreJobId,
@@ -1849,6 +2256,7 @@ export function cleanupInterruptedRestoreTarget(options: CleanupInterruptedResto
     'vault-catalog.db',
     'vault-catalog.db-wal',
     'vault-catalog.db-shm',
+    'vault-catalog.db-journal',
     'annotations',
     RESTORE_COMPLETE_FILE,
     RESTORE_IN_PROGRESS_FILE
@@ -2308,9 +2716,24 @@ async function loadAndValidateRemoteRecoveryPointMetadata(
 
   let repository: BackupRepositoryIdentityV1 | null
   try {
-    repository = await transport.readRepositoryIdentity()
+    repository = await transport.readRepositoryIdentity(options?.signal)
   } catch (err) {
     if (err instanceof BackupContainmentError || err instanceof BackupRestoreError) {
+      throw err
+    }
+    if (err instanceof BackupSnapshotError && /unsupported.*formatversion/i.test(err.message)) {
+      throw new BackupRestoreError('unsupported_format_version', err.message)
+    }
+    if (err instanceof BackupSnapshotError && err.code === 'destination_rate_limited') {
+      throw new BackupRestoreError('rate_limited', err.message)
+    }
+    if (err instanceof BackupSnapshotError && err.code === 'destination_unavailable') {
+      throw new BackupRestoreError('source_unavailable', err.message)
+    }
+    if (err instanceof BackupSnapshotError && err.code === 'backup_cancelled') {
+      throw new BackupRestoreError('restore_cancelled', err.message)
+    }
+    if (err instanceof BackupSnapshotError && err.code === 'destination_access_denied') {
       throw err
     }
     throw new BackupRestoreError(
@@ -2370,6 +2793,20 @@ async function loadAndValidateRemoteRecoveryPointMetadata(
     } catch (err) {
       if (err instanceof BackupContainmentError || err instanceof BackupRestoreError) {
         throw err
+      }
+      if (err instanceof BackupSnapshotError) {
+        if (err.code === 'backup_cancelled') {
+          throw new BackupRestoreError('restore_cancelled', err.message)
+        }
+        if (err.code === 'destination_rate_limited') {
+          throw new BackupRestoreError('rate_limited', err.message)
+        }
+        if (err.code === 'destination_unavailable') {
+          throw new BackupRestoreError('source_unavailable', err.message)
+        }
+        if (err.code === 'destination_access_denied') {
+          throw err
+        }
       }
       throw new BackupRestoreError(
         'recovery_point_incomplete',
@@ -2539,24 +2976,32 @@ export async function restoreRemoteRecoveryPointToIsolatedProfile(
     activeVaultRoots: options.activeVaultRoots ?? []
   })
 
-  const loaded = await loadAndValidateRemoteRecoveryPointMetadata(
-    options.transport,
-    options.snapshotId,
-    {
-      expectedRepositoryId: options.expectedRepositoryId,
-      codec: options.codec,
-      recoverySecret: options.recoverySecret,
-      signal: options.signal
-    }
-  )
-
-  return restoreRecoveryPointFromLoaded(
-    createTransportReadSource(options.transport),
-    loaded,
+  const releaseLocks = await acquireSortedRestoreLocks(
     validatedPaths.targetProfileDir,
-    validatedPaths.targetVaultDir,
-    options
+    validatedPaths.targetVaultDir
   )
+  try {
+    const loaded = await loadAndValidateRemoteRecoveryPointMetadata(
+      options.transport,
+      options.snapshotId,
+      {
+        expectedRepositoryId: options.expectedRepositoryId,
+        codec: options.codec,
+        recoverySecret: options.recoverySecret,
+        signal: options.signal
+      }
+    )
+
+    return await restoreRecoveryPointFromLoaded(
+      createTransportReadSource(options.transport),
+      loaded,
+      validatedPaths.targetProfileDir,
+      validatedPaths.targetVaultDir,
+      options
+    )
+  } finally {
+    await releaseLocks()
+  }
 }
 
 const WRONG_KEY_USER_MESSAGE =

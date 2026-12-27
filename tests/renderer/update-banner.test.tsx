@@ -54,7 +54,7 @@ describe('UpdateBanner', () => {
     expect(screen.getByText(/Update available — Personal Vault 0\.1\.1/i)).toBeInTheDocument()
     expect(
       screen.getByText(
-        /will close and reopen automatically after any active vault writes and backups finish/i
+        /will close and reopen automatically after any active vault imports, backups, or restores finish/i
       )
     ).toBeInTheDocument()
     fireEvent.click(screen.getByTestId('update-now-btn'))
@@ -91,7 +91,7 @@ describe('UpdateBanner', () => {
     ).toBeInTheDocument()
     expect(
       screen.getByText(
-        /Personal Vault will close and reopen automatically after the download and any active vault writes or backups finish/i
+        /Personal Vault will close and reopen automatically after the download and any active vault imports, backups, or restores finish/i
       )
     ).toBeInTheDocument()
   })
@@ -113,7 +113,44 @@ describe('UpdateBanner', () => {
 
     const banner = screen.getByTestId('update-banner')
     expect(banner).toHaveAttribute('role', 'status')
-    expect(banner).toHaveTextContent(/active vault write and backup job/i)
+    expect(banner).toHaveTextContent(
+      /Personal Vault is finishing your backup and vault import before installing the update/i
+    )
+  })
+
+  it('shows finishing your restore notice when only a restore is active before installing the update', () => {
+    render(
+      <UpdateBanner
+        state={{
+          phase: 'waiting_for_jobs',
+          configured: true,
+          currentVersion: '0.1.0',
+          availableVersion: '0.1.1',
+          releaseDate: null,
+          downloadProgress: null,
+          activeJobs: {
+            vaultImportActive: false,
+            backupActive: false,
+            restoreActive: true,
+            recoveryActive: false,
+            verificationActive: false,
+            exportActive: false
+          },
+          errorMessage: null,
+          failedStage: null,
+          lastCheckedAtMs: null
+        }}
+        onInstallNow={vi.fn()}
+        onDefer={vi.fn()}
+        onCheckForUpdates={vi.fn()}
+        onDismissError={vi.fn()}
+      />
+    )
+    const banner = screen.getByTestId('update-banner')
+    expect(banner).toHaveAttribute('role', 'status')
+    expect(banner).toHaveTextContent(
+      'Personal Vault is finishing your restore before installing the update.'
+    )
   })
 
   it('shows failed download recovery actions while keeping current version usable', () => {
@@ -144,5 +181,28 @@ describe('UpdateBanner', () => {
     expect(onInstallNow).toHaveBeenCalledTimes(1)
     fireEvent.click(screen.getByTestId('update-dismiss-btn'))
     expect(onDefer).toHaveBeenCalledTimes(1)
+  })
+
+  it('hides Retry and ready-to-use copy when requiresRestart is true after post-teardown install error', () => {
+    render(
+      <UpdateBanner
+        state={makeState({
+          phase: 'error',
+          availableVersion: '0.1.5',
+          failedStage: 'install',
+          requiresRestart: true,
+          errorMessage:
+            'Personal Vault finished saving your work, but could not launch the installer automatically. Close and reopen Personal Vault to continue.'
+        })}
+        onInstallNow={vi.fn()}
+        onDefer={vi.fn()}
+        onCheckForUpdates={vi.fn()}
+        onDismissError={vi.fn()}
+      />
+    )
+    const banner = screen.getByTestId('update-banner')
+    expect(banner).toHaveTextContent(/Please restart Personal Vault/i)
+    expect(banner).not.toHaveTextContent(/still ready to use/i)
+    expect(screen.queryByTestId('update-retry-btn')).not.toBeInTheDocument()
   })
 })
