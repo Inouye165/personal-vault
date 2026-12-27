@@ -40,6 +40,16 @@ import type {
   VideoIdentityModalityAvailability
 } from './video-frame-identity-detector'
 import { VideoIdentityService, type VideoFrameIdentityDetection } from './video-identity-service'
+import {
+  chunkIds,
+  classifyVideoInspectionState,
+  CURRENT_VIR_JOIN_SQL,
+  CURRENT_VMM_JOIN_SQL,
+  EFFECTIVE_DURATION_MS_SQL,
+  normalizeVideoContainerFormat,
+  VIDEO_MATCH_SQL,
+  type VideoInspectionState
+} from './video-metadata-policy'
 
 const NEAR_DUPLICATE_COSINE_THRESHOLD = 0.96
 
@@ -99,14 +109,71 @@ export interface VideoSearchMatch {
   readonly bestTimestampMs: number | null
   readonly matchReason: string
   readonly score: number
+  readonly dateSource?: 'capture_date' | 'filesystem_mtime_fallback' | null
+  readonly inspectionState?: VideoInspectionState
 }
 
 export interface ParsedVideoQuery {
   readonly visualText: string
   readonly minDurationMs: number | null
+  readonly minDurationOp?: '>' | '>='
   readonly maxDurationMs: number | null
+  readonly maxDurationOp?: '<' | '<='
   readonly year: number | null
+  readonly dateFromIso?: string | null
+  readonly dateToIso?: string | null
+  readonly requireCaptureDateOnly?: boolean
+  readonly invalidDate?: boolean
   readonly needsAttention: boolean
+}
+
+const NUMBER_WORDS: Record<string, number> = {
+  a: 1,
+  an: 1,
+  one: 1,
+  two: 2,
+  three: 3,
+  four: 4,
+  five: 5,
+  six: 6,
+  seven: 7,
+  eight: 8,
+  nine: 9,
+  ten: 10,
+  eleven: 11,
+  twelve: 12,
+  fifteen: 15,
+  twenty: 20,
+  thirty: 30,
+  'forty-five': 45,
+  fortyfive: 45,
+  sixty: 60
+}
+
+function parseDurationTokenMs(rawNum: string, rawUnit: string): number | null {
+  const mmss = /^(\d+):(\d{2})$/.exec(rawNum.trim())
+  if (mmss) {
+    const mins = Number(mmss[1])
+    const secs = Number(mmss[2])
+    if (Number.isFinite(mins) && Number.isFinite(secs) && secs < 60) {
+      return (mins * 60 + secs) * 1000
+    }
+    return null
+  }
+  const lower = rawNum.trim().toLowerCase()
+  const val = lower in NUMBER_WORDS ? NUMBER_WORDS[lower]! : Number(lower)
+  if (!Number.isFinite(val) || val < 0) return null
+  const u = rawUnit.trim().toLowerCase()
+  if (u.startsWith('h')) return Math.round(val * 3_600_000)
+  if (u.startsWith('s')) return Math.round(val * 1_000)
+  return Math.round(val * 60_000)
+}
+
+function isValidCalendarDate(year: number, month: number, day: number): boolean {
+  if (month < 1 || month > 12 || day < 1) return false
+  const isLeap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0
+  const maxDays = [31, isLeap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1] ?? 31
+  return day <= maxDays
 }
 
 function dot(a: Float32Array, b: Float32Array): number {
@@ -116,11 +183,24 @@ function dot(a: Float32Array, b: Float32Array): number {
   return sum
 }
 
+function normalizeQueryText(raw: string): string {
+  return raw
+    .normalize('NFKC')
+    .replace(/[\u2018\u2019\u2032]/g, "'")
+    .trim()
+}
+
 export function parseVideoSearchQuery(rawQuery: string): ParsedVideoQuery {
-  let remaining = rawQuery.trim()
+  let remaining = normalizeQueryText(rawQuery)
   let minDurationMs: number | null = null
+  let minDurationOp: '>' | '>=' = '>='
   let maxDurationMs: number | null = null
+  let maxDurationOp: '<' | '<=' = '<='
   let year: number | null = null
+  let dateFromIso: string | null = null
+  let dateToIso: string | null = null
+  let requireCaptureDateOnly = false
+  let invalidDate = false
   let needsAttention = false
 
   if (/\b(needing attention|needs attention|damaged|broken|unplayable)\b/i.test(remaining)) {
@@ -130,41 +210,221 @@ export function parseVideoSearchQuery(rawQuery: string): ParsedVideoQuery {
       .trim()
   }
 
-  const longerMin = remaining.match(
-    /\b(?:longer than|over|more than)\s+(five|\d+)\s*(?:min|mins|minute|minutes)\b/i
+  const numPattern = `(?:\\d+:\\d{2}|\\d+(?:\\.\\d+)?|${Object.keys(NUMBER_WORDS).join('|')})`
+  const unitPattern = `(?:hours?|hrs?|h|minutes?|mins?|min|m|seconds?|secs?|sec|s)`
+
+  // Range: "between 2 and 5 minutes" / "between 30 seconds and 2 minutes"
+  const betweenRe = new RegExp(
+    `\\bbetween\\s+(${numPattern})\\s*(${unitPattern})?\\s+and\\s+(${numPattern})\\s*(${unitPattern})\\b`,
+    'i'
   )
-  if (longerMin) {
-    const val = longerMin[1]?.toLowerCase() === 'five' ? 5 : Number(longerMin[1])
-    if (Number.isFinite(val) && val > 0) minDurationMs = val * 60_000
-    remaining = remaining.replace(longerMin[0], ' ').trim()
+  const betweenMatch = betweenRe.exec(remaining)
+  if (betweenMatch) {
+    const unit2 = betweenMatch[4] ?? 'min'
+    const unit1 = betweenMatch[2] ?? unit2
+    const d1 = parseDurationTokenMs(betweenMatch[1]!, unit1)
+    const d2 = parseDurationTokenMs(betweenMatch[3]!, unit2)
+    if (d1 !== null && d2 !== null) {
+      minDurationMs = Math.min(d1, d2)
+      minDurationOp = '>='
+      maxDurationMs = Math.max(d1, d2)
+      maxDurationOp = '<='
+      remaining = remaining.replace(betweenMatch[0], ' ').trim()
+    }
   }
 
-  const shorterMin = remaining.match(
-    /\b(?:shorter than|under|less than)\s+(five|\d+)\s*(?:min|mins|minute|minutes)\b/i
+  const exactRe = new RegExp(`\\bexactly\\s+(${numPattern})\\s*(${unitPattern})?\\b`, 'i')
+  const exactMatch = exactRe.exec(remaining)
+  if (exactMatch && minDurationMs === null && maxDurationMs === null) {
+    const ms = parseDurationTokenMs(exactMatch[1]!, exactMatch[2] ?? 'min')
+    if (ms !== null) {
+      minDurationMs = ms
+      minDurationOp = '>='
+      maxDurationMs = ms
+      maxDurationOp = '<='
+      remaining = remaining.replace(exactMatch[0], ' ').trim()
+    }
+  }
+
+  const atLeastRe = new RegExp(
+    `(?:\\bat\\s+least\\s+|>\\s*=\\s*)(${numPattern})\\s*(${unitPattern})?\\b`,
+    'i'
   )
-  if (shorterMin) {
-    const val = shorterMin[1]?.toLowerCase() === 'five' ? 5 : Number(shorterMin[1])
-    if (Number.isFinite(val) && val > 0) maxDurationMs = val * 60_000
-    remaining = remaining.replace(shorterMin[0], ' ').trim()
+  const atLeastMatch = atLeastRe.exec(remaining)
+  if (atLeastMatch && minDurationMs === null) {
+    const ms = parseDurationTokenMs(atLeastMatch[1]!, atLeastMatch[2] ?? 'min')
+    if (ms !== null) {
+      minDurationMs = ms
+      minDurationOp = '>='
+      remaining = remaining.replace(atLeastMatch[0], ' ').trim()
+    }
   }
 
-  const yearMatch = remaining.match(/\b(?:from|in)\s+((?:19|20)\d{2})\b/i)
-  if (yearMatch) {
-    year = Number(yearMatch[1])
-    remaining = remaining.replace(yearMatch[0], ' ').trim()
+  const longerRe = new RegExp(
+    `(?:\\b(?:longer than|over|more than)\\s+|(?<!\\S)>\\s*)(${numPattern})\\s*(${unitPattern})?\\b`,
+    'i'
+  )
+  const longerMatch = longerRe.exec(remaining)
+  if (longerMatch && minDurationMs === null) {
+    const ms = parseDurationTokenMs(longerMatch[1]!, longerMatch[2] ?? 'min')
+    if (ms !== null) {
+      minDurationMs = ms
+      minDurationOp = '>'
+      remaining = remaining.replace(longerMatch[0], ' ').trim()
+    }
   }
 
-  // Strip leading filler like "videos of", "videos at the", "videos"
+  const atMostRe = new RegExp(
+    `(?:\\b(?:at\\s+most|up\\s+to)\\s+|<\\s*=\\s*)(${numPattern})\\s*(${unitPattern})?\\b`,
+    'i'
+  )
+  const atMostMatch = atMostRe.exec(remaining)
+  if (atMostMatch && maxDurationMs === null) {
+    const ms = parseDurationTokenMs(atMostMatch[1]!, atMostMatch[2] ?? 'min')
+    if (ms !== null) {
+      maxDurationMs = ms
+      maxDurationOp = '<='
+      remaining = remaining.replace(atMostMatch[0], ' ').trim()
+    }
+  }
+
+  const shorterRe = new RegExp(
+    `(?:\\b(?:shorter than|under|less than)\\s+|(?<!\\S)<\\s*)(${numPattern})\\s*(${unitPattern})?\\b`,
+    'i'
+  )
+  const shorterMatch = shorterRe.exec(remaining)
+  if (shorterMatch && maxDurationMs === null) {
+    const ms = parseDurationTokenMs(shorterMatch[1]!, shorterMatch[2] ?? 'min')
+    if (ms !== null) {
+      maxDurationMs = ms
+      maxDurationOp = '<'
+      remaining = remaining.replace(shorterMatch[0], ' ').trim()
+    }
+  }
+
+  if (
+    /\b(?:taken|recorded|shot|filmed|captured)\s+(?:in|on|from|before|after|since|between)\b/i.test(
+      remaining
+    )
+  ) {
+    requireCaptureDateOnly = true
+    remaining = remaining
+      .replace(
+        /\b(?:taken|recorded|shot|filmed|captured)(?=\s+(?:in|on|from|before|after|since|between)\b)/gi,
+        ' '
+      )
+      .replace(/\s+/g, ' ')
+      .trim()
+  }
+
+  // Mask only genuine media/document filename tokens so abbreviations ("St.Louis") or mixed
+  // queries ("IMG_001.jpg from 2024") still parse valid date constraints cleanly.
+  const dateParseText = remaining.replace(
+    /\S+\.(?:mp4|mov|m4v|avi|mkv|webm|wmv|flv|mpg|mpeg|3gp|jpg|jpeg|png|heic|heif|webp|gif|bmp|tif|tiff|pdf|docx|doc|txt|md|csv|xlsx)\b/gi,
+    ' '
+  )
+  {
+    const isoRangeMatch =
+      /\b(\d{4}-\d{2}-\d{2})\s*(?:to|through|-|–)\s*(\d{4}-\d{2}-\d{2})\b/i.exec(dateParseText)
+    if (isoRangeMatch) {
+      const a = isoRangeMatch[1]!
+      const b = isoRangeMatch[2]!
+      const [y1, m1, d1] = a.split('-').map(Number)
+      const [y2, m2, d2] = b.split('-').map(Number)
+      if (isValidCalendarDate(y1!, m1!, d1!) && isValidCalendarDate(y2!, m2!, d2!)) {
+        dateFromIso = a <= b ? a : b
+        dateToIso = a <= b ? b : a
+      } else {
+        invalidDate = true
+      }
+      remaining = remaining.replace(isoRangeMatch[0], ' ').trim()
+    } else {
+      const isoMatch = /\b(before|after|since|on|in|from)?\s*(\d{4})-(\d{2})-(\d{2})\b/i.exec(
+        dateParseText
+      )
+      if (isoMatch) {
+        const kw = isoMatch[1]?.toLowerCase() ?? ''
+        const y = Number(isoMatch[2])
+        const m = Number(isoMatch[3])
+        const d = Number(isoMatch[4])
+        if (isValidCalendarDate(y, m, d)) {
+          const iso = `${isoMatch[2]}-${isoMatch[3]}-${isoMatch[4]}`
+          if (kw === 'before') {
+            const dt = new Date(Date.UTC(y, m - 1, d - 1))
+            dateToIso = `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`
+          } else if (kw === 'after') {
+            const dt = new Date(Date.UTC(y, m - 1, d + 1))
+            dateFromIso = `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`
+          } else if (kw === 'since') {
+            dateFromIso = iso
+          } else {
+            dateFromIso = iso
+            dateToIso = iso
+          }
+        } else {
+          invalidDate = true
+        }
+        remaining = remaining.replace(isoMatch[0], ' ').trim()
+      }
+    }
+
+    if (!invalidDate && !dateFromIso && !dateToIso) {
+      const yearRangeMatch =
+        /\b(?:between\s+|from\s+)?((?:19|20)\d{2})\s*(?:to|through|and|-|–)\s*((?:19|20)\d{2})\b/i.exec(
+          dateParseText
+        )
+      if (yearRangeMatch) {
+        const y1 = Number(yearRangeMatch[1])
+        const y2 = Number(yearRangeMatch[2])
+        const lo = Math.min(y1, y2)
+        const hi = Math.max(y1, y2)
+        dateFromIso = `${lo}-01-01`
+        dateToIso = `${hi}-12-31`
+        remaining = remaining.replace(yearRangeMatch[0], ' ').trim()
+      } else {
+        const beforeMatch = /\bbefore\s+((?:19|20)\d{2})\b/i.exec(dateParseText)
+        const afterMatch = /\b(?:after|since)\s+((?:19|20)\d{2})\b/i.exec(dateParseText)
+        const yearMatch =
+          /\b(?:from|in)\s+((?:19|20)\d{2})\b/i.exec(dateParseText) ??
+          /\b((?:19|20)\d{2})\b/.exec(dateParseText)
+        if (beforeMatch) {
+          dateToIso = `${Number(beforeMatch[1]) - 1}-12-31`
+          remaining = remaining.replace(beforeMatch[0], ' ').trim()
+        } else if (afterMatch) {
+          const y = Number(afterMatch[1])
+          dateFromIso = `${/^since/i.test(afterMatch[0]) ? y : y + 1}-01-01`
+          remaining = remaining.replace(afterMatch[0], ' ').trim()
+        } else if (yearMatch) {
+          year = Number(yearMatch[1])
+          dateFromIso = `${year}-01-01`
+          dateToIso = `${year}-12-31`
+          remaining = remaining.replace(yearMatch[0], ' ').trim()
+        }
+      }
+    }
+  }
+
+  // Strip leading filler like "videos of", "video of", "videos at the", "videos"
   const visualText = remaining
-    .replace(/^\s*videos?\s*(?:of|at|with|in|from|containing)?\s*/i, '')
+    .replace(/^\s*(?:videos?|clips?)\s*(?:of|at|with|in|from|containing)?\s*/i, '')
+    .replace(/[?!,;]+$/g, '')
     .replace(/\s+/g, ' ')
     .trim()
 
-  return { visualText, minDurationMs, maxDurationMs, year, needsAttention }
+  return {
+    visualText,
+    minDurationMs,
+    minDurationOp,
+    maxDurationMs,
+    maxDurationOp,
+    year,
+    dateFromIso,
+    dateToIso,
+    requireCaptureDateOnly,
+    invalidDate,
+    needsAttention
+  }
 }
-
-const VIDEO_EXTENSIONS_SQL = "('.mp4', '.mov', '.m4v', '.webm', '.avi', '.mkv', '.mpg', '.mpeg')"
-const VIDEO_MATCH_SQL = `(fl.media_kind = 'video' OR LOWER(fl.extension) IN ${VIDEO_EXTENSIONS_SQL})`
 
 export class VideoVisualIndexService {
   private readonly catalog: CatalogDatabase
@@ -809,6 +1069,98 @@ export class VideoVisualIndexService {
           ? await probeVideoWithFfprobe(resolved.filePath, tools.ffprobePath)
           : null
 
+        // Persist valid FFprobe metadata (duration, dimensions, codec, container, genuine capture date)
+        // bound to the current observation + active SHA-256 so WebM/MKV/AVI/MPG videos do not require
+        // a separate manual integrity check for duration searches (B1).
+        if (probe?.containerReadable && probe.hasVideoStream) {
+          try {
+            const obsIdRow = db
+              .prepare(
+                `SELECT id FROM discovery_observations WHERE file_location_id = ? AND is_current = 1 LIMIT 1`
+              )
+              .get(cand.file_location_id) as { id: number } | undefined
+            if (obsIdRow) {
+              db.prepare(
+                `INSERT INTO video_media_metadata (
+                   file_location_id, discovery_observation_id, content_sha256, container_format,
+                   video_codec, audio_codec, duration_ms, width_px, height_px,
+                   capture_date_ms, capture_calendar_date, capture_date_source,
+                   is_playable_structure, structure_error, inspected_at_ms
+                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, NULL, ?)
+                 ON CONFLICT(file_location_id) DO UPDATE SET
+                   discovery_observation_id = excluded.discovery_observation_id,
+                   content_sha256 = excluded.content_sha256,
+                   container_format = excluded.container_format,
+                   video_codec = CASE
+                     WHEN video_media_metadata.content_sha256 = excluded.content_sha256
+                       AND video_media_metadata.discovery_observation_id = excluded.discovery_observation_id
+                       THEN COALESCE(excluded.video_codec, video_media_metadata.video_codec)
+                     ELSE excluded.video_codec
+                   END,
+                   audio_codec = CASE
+                     WHEN video_media_metadata.content_sha256 = excluded.content_sha256
+                       AND video_media_metadata.discovery_observation_id = excluded.discovery_observation_id
+                       THEN COALESCE(excluded.audio_codec, video_media_metadata.audio_codec)
+                     ELSE excluded.audio_codec
+                   END,
+                   duration_ms = CASE
+                     WHEN video_media_metadata.content_sha256 = excluded.content_sha256
+                       AND video_media_metadata.discovery_observation_id = excluded.discovery_observation_id
+                       THEN CASE WHEN excluded.duration_ms > 0 THEN excluded.duration_ms ELSE video_media_metadata.duration_ms END
+                     ELSE excluded.duration_ms
+                   END,
+                   width_px = CASE
+                     WHEN video_media_metadata.content_sha256 = excluded.content_sha256
+                       AND video_media_metadata.discovery_observation_id = excluded.discovery_observation_id
+                       THEN COALESCE(excluded.width_px, video_media_metadata.width_px)
+                     ELSE excluded.width_px
+                   END,
+                   height_px = CASE
+                     WHEN video_media_metadata.content_sha256 = excluded.content_sha256
+                       AND video_media_metadata.discovery_observation_id = excluded.discovery_observation_id
+                       THEN COALESCE(excluded.height_px, video_media_metadata.height_px)
+                     ELSE excluded.height_px
+                   END,
+                   capture_date_ms = CASE
+                     WHEN video_media_metadata.content_sha256 = excluded.content_sha256
+                       AND video_media_metadata.discovery_observation_id = excluded.discovery_observation_id
+                       THEN COALESCE(excluded.capture_date_ms, video_media_metadata.capture_date_ms)
+                     ELSE excluded.capture_date_ms
+                   END,
+                   capture_calendar_date = CASE
+                     WHEN video_media_metadata.content_sha256 = excluded.content_sha256
+                       AND video_media_metadata.discovery_observation_id = excluded.discovery_observation_id
+                       THEN COALESCE(excluded.capture_calendar_date, video_media_metadata.capture_calendar_date)
+                     ELSE excluded.capture_calendar_date
+                   END,
+                   capture_date_source = CASE
+                     WHEN video_media_metadata.content_sha256 = excluded.content_sha256
+                       AND video_media_metadata.discovery_observation_id = excluded.discovery_observation_id
+                       THEN COALESCE(excluded.capture_date_source, video_media_metadata.capture_date_source)
+                     ELSE excluded.capture_date_source
+                   END,
+                   inspected_at_ms = excluded.inspected_at_ms`
+              ).run(
+                cand.file_location_id,
+                obsIdRow.id,
+                cand.content_sha256,
+                normalizeVideoContainerFormat(probe.formatName),
+                probe.videoCodec,
+                probe.audioCodec,
+                probe.durationMs,
+                probe.widthPx,
+                probe.heightPx,
+                probe.captureDateMs ?? null,
+                probe.captureCalendarDate ?? null,
+                probe.captureDateSource ?? null,
+                Date.now()
+              )
+            }
+          } catch {
+            // Non-fatal metadata persistence failure; indexing proceeds
+          }
+        }
+
         const adaptiveMaxFrames =
           options.maxFramesPerVideo ??
           (probe?.durationMs && probe.durationMs > 5 * 60_000
@@ -1181,19 +1533,53 @@ export class VideoVisualIndexService {
 
   public async searchVideos(
     rawQuery: string,
-    options: { readonly limit?: number; readonly minScore?: number } = {}
+    options: {
+      readonly limit?: number
+      readonly offset?: number
+      readonly minScore?: number
+      readonly signal?: AbortSignal
+    } = {}
   ): Promise<{
     readonly parsed: ParsedVideoQuery
     readonly matches: readonly VideoSearchMatch[]
+    readonly totalCount: number
+    readonly offset: number
+    readonly limit: number
+    readonly hasMore: boolean
+    readonly cancelled?: boolean
+    readonly dateBasisNotice?: string | null
     readonly modelReady: boolean
   }> {
     const db = this.catalog.getRawDb()
     const parsed = parseVideoSearchQuery(rawQuery)
     const limit = Math.max(1, Math.min(100, Math.floor(options.limit ?? 20)))
-    // Above real-scene negative/gibberish CLIP ViT-B/32 scores (~0.15-0.19)
-    // Reject low-similarity/gibberish queries (e.g. "zzqxjnonexistent9999")
-    // while preserving genuine semantic matches (~0.26-0.35+).
+    const offset = Math.max(0, Math.floor(options.offset ?? 0))
     const minScore = options.minScore ?? 0.26
+
+    if (options.signal?.aborted) {
+      return {
+        parsed,
+        modelReady: true,
+        matches: [],
+        totalCount: 0,
+        offset,
+        limit,
+        hasMore: false,
+        cancelled: true
+      }
+    }
+
+    if (parsed.invalidDate) {
+      return {
+        parsed,
+        modelReady: true,
+        matches: [],
+        totalCount: 0,
+        offset,
+        limit,
+        hasMore: false
+      }
+    }
 
     const whereClauses: string[] = [VIDEO_MATCH_SQL]
     const params: (string | number)[] = []
@@ -1204,20 +1590,174 @@ export class VideoVisualIndexService {
       )
     }
     if (parsed.minDurationMs !== null) {
-      whereClauses.push(`vir.duration_ms >= ?`)
+      const op = parsed.minDurationOp ?? '>='
+      whereClauses.push(
+        `${EFFECTIVE_DURATION_MS_SQL} IS NOT NULL AND ${EFFECTIVE_DURATION_MS_SQL} > 0 AND ${EFFECTIVE_DURATION_MS_SQL} ${op} ?`
+      )
       params.push(parsed.minDurationMs)
     }
     if (parsed.maxDurationMs !== null) {
-      whereClauses.push(`vir.duration_ms <= ?`)
+      const op = parsed.maxDurationOp ?? '<='
+      whereClauses.push(
+        `${EFFECTIVE_DURATION_MS_SQL} IS NOT NULL AND ${EFFECTIVE_DURATION_MS_SQL} > 0 AND ${EFFECTIVE_DURATION_MS_SQL} ${op} ?`
+      )
       params.push(parsed.maxDurationMs)
     }
-    if (parsed.year !== null) {
-      const startMs = Date.UTC(parsed.year, 0, 1)
-      const endMs = Date.UTC(parsed.year + 1, 0, 1)
-      whereClauses.push(
-        `COALESCE(obs.filesystem_mtime_ms, fl.created_at_ms) >= ? AND COALESCE(obs.filesystem_mtime_ms, fl.created_at_ms) < ?`
-      )
-      params.push(startMs, endMs)
+
+    // Local-timezone calendar date boundaries (never UTC-shifted Date.UTC for local year/date queries).
+    let localStartMs: number | null = null
+    let localEndMs: number | null = null
+    if (parsed.dateFromIso) {
+      const [y, m, d] = parsed.dateFromIso.split('-').map(Number)
+      localStartMs = new Date(y!, m! - 1, d!, 0, 0, 0, 0).getTime()
+    }
+    if (parsed.dateToIso) {
+      const [y, m, d] = parsed.dateToIso.split('-').map(Number)
+      localEndMs = new Date(y!, m! - 1, d! + 1, 0, 0, 0, 0).getTime()
+    }
+    if (localStartMs !== null || localEndMs !== null) {
+      if (parsed.requireCaptureDateOnly) {
+        if (parsed.dateFromIso) {
+          whereClauses.push(
+            `vmm.capture_calendar_date IS NOT NULL AND vmm.capture_calendar_date >= ?`
+          )
+          params.push(parsed.dateFromIso)
+        }
+        if (parsed.dateToIso) {
+          whereClauses.push(
+            `vmm.capture_calendar_date IS NOT NULL AND vmm.capture_calendar_date <= ?`
+          )
+          params.push(parsed.dateToIso)
+        }
+      } else {
+        const capMatchParts: string[] = []
+        const mtimeMatchParts: string[] = []
+        const capParams: (string | number)[] = []
+        const mtimeParams: (string | number)[] = []
+        if (parsed.dateFromIso && localStartMs !== null) {
+          capMatchParts.push(`vmm.capture_calendar_date >= ?`)
+          capParams.push(parsed.dateFromIso)
+          mtimeMatchParts.push(`obs.filesystem_mtime_ms >= ?`)
+          mtimeParams.push(localStartMs)
+        }
+        if (parsed.dateToIso && localEndMs !== null) {
+          capMatchParts.push(`vmm.capture_calendar_date <= ?`)
+          capParams.push(parsed.dateToIso)
+          mtimeMatchParts.push(`obs.filesystem_mtime_ms < ?`)
+          mtimeParams.push(localEndMs)
+        }
+        whereClauses.push(
+          `((vmm.capture_calendar_date IS NOT NULL AND ${capMatchParts.join(' AND ')}) OR (vmm.capture_calendar_date IS NULL AND obs.filesystem_mtime_ms IS NOT NULL AND ${mtimeMatchParts.join(' AND ')}))`
+        )
+        params.push(...capParams, ...mtimeParams)
+      }
+    }
+
+    const fromAndWhereSql = `
+      FROM file_locations fl
+      INNER JOIN discovery_observations obs
+        ON obs.file_location_id = fl.id AND obs.is_current = 1
+      INNER JOIN hash_observations ho
+        ON ho.discovery_observation_id = obs.id AND ho.is_active = 1
+      ${CURRENT_VIR_JOIN_SQL}
+      ${CURRENT_VMM_JOIN_SQL}
+      WHERE ${whereClauses.join(' AND ')}
+    `
+
+    const formatDurationReason = (): string => {
+      if (parsed.needsAttention) return 'Needs attention'
+      if (parsed.minDurationMs !== null && parsed.maxDurationMs !== null) {
+        if (parsed.minDurationMs === parsed.maxDurationMs) {
+          return `Exactly ${Math.round(parsed.minDurationMs / 60_000)} minutes`
+        }
+        return 'Matches duration range'
+      }
+      if (parsed.minDurationMs !== null) {
+        const mins = parsed.minDurationMs / 60_000
+        const label = Number.isInteger(mins)
+          ? `${mins} ${mins === 1 ? 'minute' : 'minutes'}`
+          : `${Math.round(parsed.minDurationMs / 1000)} seconds`
+        return parsed.minDurationOp === '>' ? `Longer than ${label}` : `At least ${label}`
+      }
+      if (parsed.maxDurationMs !== null) {
+        const mins = parsed.maxDurationMs / 60_000
+        const label = Number.isInteger(mins)
+          ? `${mins} ${mins === 1 ? 'minute' : 'minutes'}`
+          : `${Math.round(parsed.maxDurationMs / 1000)} seconds`
+        return parsed.maxDurationOp === '<' ? `Shorter than ${label}` : `At most ${label}`
+      }
+      if (parsed.year !== null) return `From ${parsed.year}`
+      if (parsed.dateFromIso || parsed.dateToIso) return 'Matches date'
+      return 'Matching video'
+    }
+
+    // Fast SQL pagination for pure metadata queries (no full-table JS materialization!)
+    if (!parsed.visualText) {
+      const countRow = db.prepare(`SELECT COUNT(*) AS cnt ${fromAndWhereSql}`).get(...params) as {
+        cnt: number
+      }
+      const totalCount = Number(countRow?.cnt ?? 0)
+      const pageRows = db
+        .prepare(
+          `SELECT
+             fl.id AS file_location_id,
+             fl.file_name,
+             fl.original_path,
+             ${EFFECTIVE_DURATION_MS_SQL} AS duration_ms,
+             vir.review_category,
+             vmm.capture_calendar_date,
+             obs.filesystem_mtime_ms
+           ${fromAndWhereSql}
+           ORDER BY fl.id ASC
+           LIMIT ? OFFSET ?`
+        )
+        .all(...params, limit, offset) as Array<{
+        file_location_id: number
+        file_name: string
+        original_path: string
+        duration_ms: number | null
+        review_category: string | null
+        capture_calendar_date: string | null
+        filesystem_mtime_ms: number | null
+      }>
+
+      const hasDateQuery = localStartMs !== null || localEndMs !== null
+      const usedMtimeFallback = hasDateQuery && pageRows.some((r) => !r.capture_calendar_date)
+      const baseReason = formatDurationReason()
+      const matches: VideoSearchMatch[] = pageRows.map((r) => {
+        const dateSource: 'capture_date' | 'filesystem_mtime_fallback' | null = hasDateQuery
+          ? r.capture_calendar_date
+            ? 'capture_date'
+            : 'filesystem_mtime_fallback'
+          : null
+        return {
+          fileLocationId: r.file_location_id,
+          originalFilename: r.file_name,
+          originalPath: r.original_path,
+          durationMs: r.duration_ms,
+          bestTimestampMs: null,
+          matchReason:
+            dateSource === 'filesystem_mtime_fallback'
+              ? `${baseReason} (file date; capture date unknown)`
+              : baseReason,
+          score: 1,
+          dateSource,
+          inspectionState: classifyVideoInspectionState(r.review_category)
+        }
+      })
+
+      return {
+        parsed,
+        modelReady: true,
+        matches,
+        totalCount,
+        offset,
+        limit,
+        hasMore: offset + matches.length < totalCount,
+        dateBasisNotice: usedMtimeFallback
+          ? 'Some videos do not have an embedded capture date, so their file date was used.'
+          : null
+      }
     }
 
     const baseRows = db
@@ -1227,16 +1767,12 @@ export class VideoVisualIndexService {
            fl.file_name,
            fl.original_path,
            ho.sha256 AS content_sha256,
-           vir.duration_ms,
-           vir.review_category
-         FROM file_locations fl
-         INNER JOIN discovery_observations obs
-           ON obs.file_location_id = fl.id AND obs.is_current = 1
-         INNER JOIN hash_observations ho
-           ON ho.discovery_observation_id = obs.id AND ho.is_active = 1
-         LEFT JOIN video_integrity_reports vir
-           ON vir.file_location_id = fl.id
-         WHERE ${whereClauses.join(' AND ')}
+           ${EFFECTIVE_DURATION_MS_SQL} AS duration_ms,
+           vir.review_category,
+           vmm.capture_date_ms,
+           vmm.capture_calendar_date,
+           obs.filesystem_mtime_ms
+         ${fromAndWhereSql}
          ORDER BY fl.id ASC`
       )
       .all(...params) as Array<{
@@ -1246,63 +1782,58 @@ export class VideoVisualIndexService {
       content_sha256: string
       duration_ms: number | null
       review_category: string | null
+      capture_date_ms: number | null
+      capture_calendar_date: string | null
+      filesystem_mtime_ms: number | null
     }>
 
-    if (!parsed.visualText) {
+    if (baseRows.length === 0) {
       return {
         parsed,
         modelReady: true,
-        matches: baseRows.slice(0, limit).map((r) => ({
-          fileLocationId: r.file_location_id,
-          originalFilename: r.file_name,
-          originalPath: r.original_path,
-          durationMs: r.duration_ms,
-          bestTimestampMs: null,
-          matchReason: parsed.needsAttention
-            ? 'Needs attention'
-            : parsed.minDurationMs !== null
-              ? `Longer than ${Math.round(parsed.minDurationMs / 60_000)} minutes`
-              : parsed.year !== null
-                ? `From ${parsed.year}`
-                : 'Matching video',
-          score: 1
-        }))
+        matches: [],
+        totalCount: 0,
+        offset,
+        limit,
+        hasMore: false
       }
     }
 
     const allowedIds = new Map(baseRows.map((r) => [r.file_location_id, r]))
+    const allowedIdList = baseRows.map((r) => r.file_location_id)
+    const hasDateQuery = localStartMs !== null || localEndMs !== null
 
-    // Check shared People & Pets identity graph first for named identity / co-occurrence queries
-    // and enforce baseRows filters (needsAttention, minDurationMs, maxDurationMs, year).
-    const identityEval = this.searchIdentityClauses(parsed, limit)
-    const bestByVideo = new Map<number, VideoSearchMatch>()
-
-    if (identityEval.isIdentityQuery) {
-      // Mandatory identity gate: generic CLIP matches can NEVER bypass identity,
-      // co-occurrence, exclusion, age, date, or duration constraints.
-      const filteredIdentity = identityEval.matches.filter((m) => allowedIds.has(m.fileLocationId))
-      const candidateIds = new Set(filteredIdentity.map((m) => m.fileLocationId))
-
-      if (identityEval.sceneActivityText && candidateIds.size > 0) {
-        const sceneVec = await this.embedQuery(identityEval.sceneActivityText)
-        if (!sceneVec) {
-          return { parsed, modelReady: false, matches: [] }
+    // Helper: scan video_keyframes in bounded `.all()` batches so no live SQLite cursor is ever
+    // held open across an `await setImmediate` yield (prevents busy/lock conflicts on concurrent writes).
+    const scanKeyframesForCandidates = async (
+      queryVec: Float32Array,
+      candIds: readonly number[]
+    ): Promise<{
+      cancelled: boolean
+      bestByVideo: Map<number, { score: number; timestampMs: number }>
+    }> => {
+      const best = new Map<number, { score: number; timestampMs: number }>()
+      let scanned = 0
+      const batchSize = 100
+      for (const chunk of chunkIds(candIds, batchSize)) {
+        if (options.signal?.aborted) {
+          return { cancelled: true, bestByVideo: best }
         }
-        const candIdList = Array.from(candidateIds)
-        const placeholders = candIdList.map(() => '?').join(', ')
-        const kfStmt = db.prepare(
-          `SELECT vk.file_location_id, vk.content_sha256, vk.timestamp_ms, vk.embedding_blob
-           FROM video_keyframes vk
-           WHERE vk.is_current = 1 AND vk.model_id = ? AND vk.file_location_id IN (${placeholders})`
-        )
-        const sceneHitByVideo = new Map<number, { score: number; timestampMs: number }>()
-        for (const row of kfStmt.iterate(SEMANTIC_MODEL_ID, ...candIdList) as Iterable<{
+        const placeholders = chunk.map(() => '?').join(', ')
+        const rows = db
+          .prepare(
+            `SELECT vk.file_location_id, vk.content_sha256, vk.timestamp_ms, vk.embedding_blob
+             FROM video_keyframes vk
+             WHERE vk.is_current = 1 AND vk.model_id = ? AND vk.file_location_id IN (${placeholders})`
+          )
+          .all(SEMANTIC_MODEL_ID, ...chunk) as Array<{
           file_location_id: number
           content_sha256: string
           timestamp_ms: number
           embedding_blob: Uint8Array
-        }>) {
-          if (!candidateIds.has(row.file_location_id)) continue
+        }>
+        for (const row of rows) {
+          scanned += 1
           const meta = allowedIds.get(row.file_location_id)
           if (!meta || meta.content_sha256 !== row.content_sha256) continue
           const vec = tryDeserializeEmbeddingVector(
@@ -1310,147 +1841,237 @@ export class VideoVisualIndexService {
             SEMANTIC_EMBEDDING_DIMENSIONS
           )
           if (!vec) continue
-          const score = dot(sceneVec, vec)
+          const score = dot(queryVec, vec)
           if (!Number.isFinite(score) || score < minScore) continue
-          const prev = sceneHitByVideo.get(row.file_location_id)
+          const prev = best.get(row.file_location_id)
           if (!prev || score > prev.score) {
-            sceneHitByVideo.set(row.file_location_id, { score, timestampMs: row.timestamp_ms })
+            best.set(row.file_location_id, { score, timestampMs: row.timestamp_ms })
+          }
+        }
+        // Yield strictly AFTER the SQLite statement finishes & closes
+        if (scanned >= 512) {
+          scanned = 0
+          await new Promise<void>((resolve) => setImmediate(resolve))
+        }
+      }
+      if (options.signal?.aborted) {
+        return { cancelled: true, bestByVideo: best }
+      }
+      return { cancelled: false, bestByVideo: best }
+    }
+
+    // Check shared People & Pets identity graph first with ALL structured filters pre-applied
+    // and NO premature limit truncation (B3!).
+    const identityEval = this.searchIdentityClauses(parsed, allowedIdList, allowedIds)
+    const bestByVideo = new Map<number, VideoSearchMatch>()
+
+    if (identityEval.isIdentityQuery) {
+      const filteredIdentity = identityEval.matches.filter((m) => allowedIds.has(m.fileLocationId))
+      const candidateIdList = filteredIdentity.map((m) => m.fileLocationId)
+
+      if (identityEval.sceneActivityText && candidateIdList.length > 0) {
+        const sceneVec = await this.embedQuery(identityEval.sceneActivityText)
+        if (!sceneVec) {
+          return {
+            parsed,
+            modelReady: false,
+            matches: [],
+            totalCount: 0,
+            offset,
+            limit,
+            hasMore: false
+          }
+        }
+        if (options.signal?.aborted) {
+          return {
+            parsed,
+            modelReady: true,
+            matches: [],
+            totalCount: 0,
+            offset,
+            limit,
+            hasMore: false,
+            cancelled: true
+          }
+        }
+        const scanRes = await scanKeyframesForCandidates(sceneVec, candidateIdList)
+        if (scanRes.cancelled) {
+          return {
+            parsed,
+            modelReady: true,
+            matches: [],
+            totalCount: 0,
+            offset,
+            limit,
+            hasMore: false,
+            cancelled: true
           }
         }
 
         for (const m of filteredIdentity) {
-          const scene = sceneHitByVideo.get(m.fileLocationId)
+          const scene = scanRes.bestByVideo.get(m.fileLocationId)
           if (!scene) continue
           const meta = allowedIds.get(m.fileLocationId)!
+          const dateSource: 'capture_date' | 'filesystem_mtime_fallback' | null = hasDateQuery
+            ? meta.capture_calendar_date
+              ? 'capture_date'
+              : 'filesystem_mtime_fallback'
+            : null
           bestByVideo.set(m.fileLocationId, {
             fileLocationId: m.fileLocationId,
             originalFilename: m.originalFilename,
             originalPath: m.originalPath,
             durationMs: meta.duration_ms,
             bestTimestampMs: m.bestTimestampMs,
-            matchReason: `${m.matchReason} (${identityEval.sceneActivityText})`,
-            score: Math.min(1, m.score * 0.5 + scene.score * 0.5)
+            matchReason:
+              dateSource === 'filesystem_mtime_fallback'
+                ? `${m.matchReason} (${identityEval.sceneActivityText}; file date)`
+                : `${m.matchReason} (${identityEval.sceneActivityText})`,
+            score: Math.min(1, m.score * 0.5 + scene.score * 0.5),
+            dateSource,
+            inspectionState: classifyVideoInspectionState(meta.review_category)
           })
         }
       } else {
         for (const m of filteredIdentity) {
           const meta = allowedIds.get(m.fileLocationId)!
+          const dateSource: 'capture_date' | 'filesystem_mtime_fallback' | null = hasDateQuery
+            ? meta.capture_calendar_date
+              ? 'capture_date'
+              : 'filesystem_mtime_fallback'
+            : null
           bestByVideo.set(m.fileLocationId, {
             fileLocationId: m.fileLocationId,
             originalFilename: m.originalFilename,
             originalPath: m.originalPath,
             durationMs: meta.duration_ms,
             bestTimestampMs: m.bestTimestampMs,
-            matchReason: m.matchReason,
-            score: m.score
+            matchReason:
+              dateSource === 'filesystem_mtime_fallback'
+                ? `${m.matchReason} (file date; capture date unknown)`
+                : m.matchReason,
+            score: m.score,
+            dateSource,
+            inspectionState: classifyVideoInspectionState(meta.review_category)
           })
         }
       }
 
+      const sortedAll = Array.from(bestByVideo.values()).sort(
+        (a, b) => b.score - a.score || a.fileLocationId - b.fileLocationId
+      )
+      const page = sortedAll.slice(offset, offset + limit)
+      const usedMtimeFallback =
+        hasDateQuery && page.some((r) => r.dateSource === 'filesystem_mtime_fallback')
       return {
         parsed,
         modelReady: true,
-        matches: Array.from(bestByVideo.values())
-          .sort((a, b) => b.score - a.score || a.fileLocationId - b.fileLocationId)
-          .slice(0, limit)
+        matches: page,
+        totalCount: sortedAll.length,
+        offset,
+        limit,
+        hasMore: offset + page.length < sortedAll.length,
+        dateBasisNotice: usedMtimeFallback
+          ? 'Some videos do not have an embedded capture date, so their file date was used.'
+          : null
       }
     }
 
     const queryVec = await this.embedQuery(parsed.visualText)
     if (!queryVec) {
-      return { parsed, modelReady: false, matches: [] }
+      return {
+        parsed,
+        modelReady: false,
+        matches: [],
+        totalCount: 0,
+        offset,
+        limit,
+        hasMore: false
+      }
     }
-
-    const kfStmt = db.prepare(
-      `SELECT vk.file_location_id, vk.content_sha256, vk.timestamp_ms, vk.embedding_dimensions, vk.embedding_blob
-       FROM video_keyframes vk
-       WHERE vk.is_current = 1 AND vk.model_id = ?`
-    )
-
-    for (const row of kfStmt.iterate(SEMANTIC_MODEL_ID) as Iterable<{
-      file_location_id: number
-      content_sha256: string
-      timestamp_ms: number
-      embedding_dimensions: number
-      embedding_blob: Uint8Array
-    }>) {
-      const meta = allowedIds.get(row.file_location_id)
-      if (!meta || meta.content_sha256 !== row.content_sha256) continue
-      const vec = tryDeserializeEmbeddingVector(row.embedding_blob, SEMANTIC_EMBEDDING_DIMENSIONS)
-      if (!vec) continue
-      const score = dot(queryVec, vec)
-      if (!Number.isFinite(score) || score < minScore) continue
-
-      const existing = bestByVideo.get(row.file_location_id)
-      if (!existing || score > existing.score) {
-        const secs = Math.floor(row.timestamp_ms / 1000)
-        const mm = Math.floor(secs / 60)
-        const ss = String(secs % 60).padStart(2, '0')
-        bestByVideo.set(row.file_location_id, {
-          fileLocationId: row.file_location_id,
-          originalFilename: meta.file_name,
-          originalPath: meta.original_path,
-          durationMs: meta.duration_ms,
-          bestTimestampMs: row.timestamp_ms,
-          matchReason: `Matched scene around ${mm}:${ss}`,
-          score
-        })
+    if (options.signal?.aborted) {
+      return {
+        parsed,
+        modelReady: true,
+        matches: [],
+        totalCount: 0,
+        offset,
+        limit,
+        hasMore: false,
+        cancelled: true
       }
     }
 
+    const scanRes = await scanKeyframesForCandidates(queryVec, allowedIdList)
+    if (scanRes.cancelled) {
+      return {
+        parsed,
+        modelReady: true,
+        matches: [],
+        totalCount: 0,
+        offset,
+        limit,
+        hasMore: false,
+        cancelled: true
+      }
+    }
+
+    for (const [fileLocationId, hit] of scanRes.bestByVideo.entries()) {
+      const meta = allowedIds.get(fileLocationId)!
+      const secs = Math.floor(hit.timestampMs / 1000)
+      const mm = Math.floor(secs / 60)
+      const ss = String(secs % 60).padStart(2, '0')
+      const dateSource: 'capture_date' | 'filesystem_mtime_fallback' | null = hasDateQuery
+        ? meta.capture_calendar_date
+          ? 'capture_date'
+          : 'filesystem_mtime_fallback'
+        : null
+      bestByVideo.set(fileLocationId, {
+        fileLocationId,
+        originalFilename: meta.file_name,
+        originalPath: meta.original_path,
+        durationMs: meta.duration_ms,
+        bestTimestampMs: hit.timestampMs,
+        matchReason:
+          dateSource === 'filesystem_mtime_fallback'
+            ? `Matched scene around ${mm}:${ss} (file date; capture date unknown)`
+            : `Matched scene around ${mm}:${ss}`,
+        score: hit.score,
+        dateSource,
+        inspectionState: classifyVideoInspectionState(meta.review_category)
+      })
+    }
+
+    const sortedAll = Array.from(bestByVideo.values()).sort(
+      (a, b) => b.score - a.score || a.fileLocationId - b.fileLocationId
+    )
+    const page = sortedAll.slice(offset, offset + limit)
+    const usedMtimeFallback =
+      hasDateQuery && page.some((r) => r.dateSource === 'filesystem_mtime_fallback')
     return {
       parsed,
       modelReady: true,
-      matches: Array.from(bestByVideo.values())
-        .sort((a, b) => b.score - a.score || a.fileLocationId - b.fileLocationId)
-        .slice(0, limit)
+      matches: page,
+      totalCount: sortedAll.length,
+      offset,
+      limit,
+      hasMore: offset + page.length < sortedAll.length,
+      dateBasisNotice: usedMtimeFallback
+        ? 'Some videos do not have an embedded capture date, so their file date was used.'
+        : null
     }
-  }
-
-  private matchesPuppyAgeEvidence(identityName: string, fileLocationId: number): boolean {
-    const db = this.catalog.getRawDb()
-    const idIds = this.identityService.resolveIdentityIdsByName(identityName)
-    if (idIds.length === 0) return false
-
-    const vidRow = db
-      .prepare(
-        `SELECT COALESCE(obs.filesystem_mtime_ms, fl.created_at_ms) AS media_ms
-         FROM file_locations fl
-         INNER JOIN discovery_observations obs
-           ON obs.file_location_id = fl.id AND obs.is_current = 1
-         WHERE fl.id = ? LIMIT 1`
-      )
-      .get(fileLocationId) as { media_ms: number } | undefined
-    if (!vidRow?.media_ms) return false
-
-    for (const id of idIds) {
-      const row = db
-        .prepare(
-          `SELECT birth_precision, birth_date_iso, birth_year FROM identities WHERE id = ? LIMIT 1`
-        )
-        .get(id) as
-        | { birth_precision: string; birth_date_iso: string | null; birth_year: number | null }
-        | undefined
-      if (!row || row.birth_precision === 'unknown') continue
-
-      let birthMs: number | null = null
-      if (row.birth_date_iso) {
-        const parsed = Date.parse(row.birth_date_iso)
-        if (Number.isFinite(parsed)) birthMs = parsed
-      } else if (row.birth_year) {
-        birthMs = Date.UTC(row.birth_year, 0, 1)
-      }
-      if (birthMs === null) continue
-
-      const ageYears = (vidRow.media_ms - birthMs) / (365.2425 * 86_400_000)
-      if (ageYears >= -0.05 && ageYears <= 1.25) return true
-    }
-    return false
   }
 
   private searchIdentityClauses(
     parsed: ParsedVideoQuery,
-    limit: number
+    allowedFileLocationIds: readonly number[],
+    allowedMetaByLocId: ReadonlyMap<
+      number,
+      {
+        capture_date_ms: number | null
+        filesystem_mtime_ms: number | null
+      }
+    >
   ): {
     readonly isIdentityQuery: boolean
     readonly matches: ReturnType<VideoIdentityService['searchVideosByIdentity']>
@@ -1463,93 +2084,284 @@ export class VideoVisualIndexService {
     const withoutDogs = /\bwithout\s+other\s+dogs?\b/i.test(text)
     const requirePuppy = /\bas\s+a\s+puppy\b/i.test(text)
 
-    // Preserve visual/activity conditions instead of silently dropping them
-    const activityMatches = text.match(
-      /\b(?:playing\s+outside|outside|indoors?|playing|resting|sleeping|running|swimming|at\s+the\s+beach|on\s+the\s+beach)\b/gi
-    )
-    const sceneActivityText = activityMatches
-      ? activityMatches
-          .map((s) => s.trim().toLowerCase())
-          .filter((v, i, arr) => arr.indexOf(v) === i)
-          .join(' ')
-      : ''
+    // Preload visible identities ONCE (zero N+1) for longest-match extraction & age checks.
+    const visibleIdentities = this.identityService.loadVisibleIdentities()
 
-    const cleaned = text
+    let working = text
+      .replace(/\btogether\b/gi, ' ')
+      .replace(/\bwithout\s+other\s+dogs?\b/gi, ' ')
+      .replace(/\bas\s+a\s+puppy\b/gi, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+
+    // Extract "without <Name>" exclusions before positive identity matching (Unicode boundaries)
+    const excludedIds: string[] = []
+    const excludedIdSet = new Set<string>()
+    const termEntries = visibleIdentities
+      .flatMap((entry) => entry.terms.map((term) => ({ term, entry })))
+      .sort((a, b) => b.term.length - a.term.length)
+
+    const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
+    for (const { term, entry } of termEntries) {
+      const re = new RegExp(
+        `(?<![\\p{L}\\p{N}])without\\s+(${escapeRe(term)})(?![\\p{L}\\p{N}])`,
+        'giu'
+      )
+      if (re.test(working)) {
+        if (!excludedIdSet.has(entry.id)) {
+          excludedIdSet.add(entry.id)
+          excludedIds.push(entry.id)
+        }
+        working = working.replace(re, ' ').replace(/\s+/g, ' ').trim()
+      }
+    }
+
+    // Fail closed on unresolved "without <unknown>" exclusions rather than sending them to CLIP
+    const unresolvedWithoutMatch =
+      /(?<![\p{L}\p{N}])without\s+(?!other\s+dogs?(?![\p{L}\p{N}]))(?!other\s+rabbits?(?![\p{L}\p{N}]))(?!rabbits?(?![\p{L}\p{N}]))[\p{L}\p{N}'-]+/iu.exec(
+        working
+      )
+    if (unresolvedWithoutMatch) {
+      return { isIdentityQuery: true, matches: [], sceneActivityText: '' }
+    }
+
+    // Preserve explicit activity/scene phrases
+    const activityMatches = working.match(
+      /\b(?:playing\s+outside|outside|indoors?|playing|resting|sleeping|running|swimming|at\s+the\s+beach|on\s+the\s+beach|at\s+the\s+park|in\s+the\s+park)\b/gi
+    )
+    const sceneActivityParts: string[] = []
+    if (activityMatches) {
+      for (const s of activityMatches) {
+        const lower = s.trim().toLowerCase()
+        if (!sceneActivityParts.includes(lower)) sceneActivityParts.push(lower)
+      }
+    }
+    working = working
       .replace(
-        /\b(?:together|without\s+other\s+dogs?|as\s+a\s+puppy|playing\s+outside|outside|indoors?|playing|resting|sleeping|running|swimming|at\s+the\s+beach|on\s+the\s+beach)\b/gi,
+        /\b(?:playing\s+outside|outside|indoors?|playing|resting|sleeping|running|swimming|at\s+the\s+beach|on\s+the\s+beach|at\s+the\s+park|in\s+the\s+park)\b/gi,
         ' '
       )
       .replace(/\s+/g, ' ')
       .trim()
 
-    if (/\brabbits?\b/i.test(cleaned)) {
-      const rabbitExtra = cleaned
-        .replace(/\brabbits?\b/gi, ' ')
+    // Longest-match extraction of ANY known identity/alias anywhere in the query FIRST
+    // (supports multi-word names, non-leading names, distinct duplicate names, and multi-identity + scene!).
+    const includedIds: string[] = []
+    const matchedIds = new Set<string>()
+    let remainder = working
+    for (const { term, entry } of termEntries) {
+      const re = new RegExp(`(?<![\\p{L}\\p{N}])(${escapeRe(term)})(?![\\p{L}\\p{N}])`, 'giu')
+      if (re.test(remainder)) {
+        if (!matchedIds.has(entry.id)) {
+          matchedIds.add(entry.id)
+          includedIds.push(entry.id)
+        }
+        remainder = remainder.replace(re, ' ').replace(/\s+/g, ' ').trim()
+      }
+    }
+
+    // Guard against "without rabbits" / "without other rabbits" reversing negation
+    const withoutOtherRabbits =
+      /(?<![\p{L}\p{N}])without\s+other\s+rabbits?(?![\p{L}\p{N}])/iu.test(remainder)
+    const withoutAnyRabbits =
+      !withoutOtherRabbits &&
+      /(?<![\p{L}\p{N}])without\s+rabbits?(?![\p{L}\p{N}])/iu.test(remainder)
+    const excludeRabbits = withoutOtherRabbits || withoutAnyRabbits
+    if (excludeRabbits) {
+      remainder = remainder
+        .replace(/(?<![\p{L}\p{N}])without\s+(?:other\s+)?rabbits?(?![\p{L}\p{N}])/giu, ' ')
         .replace(/\s+/g, ' ')
         .trim()
-      const combinedScene = [sceneActivityText, rabbitExtra].filter(Boolean).join(' ')
+    }
+
+    // Species-only query ONLY when no positive identity matched (e.g., "Videos containing rabbits")
+    if (includedIds.length === 0 && !excludeRabbits && /\brabbits?\b/i.test(remainder)) {
+      const rabbitExtra = remainder
+        .replace(/\brabbits?\b/gi, ' ')
+        .replace(/\b(?:and|with|videos?|clips?|of|the|containing)\b|&/gi, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+      const combinedScene = [...sceneActivityParts, rabbitExtra].filter(Boolean).join(' ')
       return {
         isIdentityQuery: true,
         matches: this.identityService.searchVideosByIdentity({
           species: 'rabbit',
-          year: parsed.year,
-          limit
+          excludeIdentityIds: excludedIds,
+          allowedFileLocationIds,
+          applyLimit: false
         }),
         sceneActivityText: combinedScene
       }
     }
 
-    const parts = cleaned
-      .split(/\s+(?:and|&|with)\s+/i)
-      .map((s) => s.trim())
-      .filter((s) => s.length > 0 && s.length <= 40)
-    if (parts.length === 0) {
+    // Negative-only identity / species-exclusion query (e.g., "beach without Alice", "without other dogs", "without rabbits")
+    const isNegativeOnly =
+      includedIds.length === 0 && (excludedIds.length > 0 || withoutDogs || excludeRabbits)
+    if (includedIds.length === 0 && !isNegativeOnly) {
       return { isIdentityQuery: false, matches: [], sceneActivityText: '' }
     }
 
-    // Only treat as identity query if every part resolves to a known identity/alias.
-    // Otherwise check for a leading known identity/alias followed by unlisted scene/activity
-    // text (e.g. "Dobby at the park" or "Dobby eating") so generic CLIP never bypasses identity.
-    let identityParts = parts
-    let combinedSceneActivityText = sceneActivityText
-    if (parts.some((p) => this.identityService.resolveIdentityIdsByName(p).length === 0)) {
-      const tokens = cleaned.split(/\s+/).filter(Boolean)
-      let matchedPrefix: string | null = null
-      let trailingTokens: string[] = []
-      if (tokens.length >= 2) {
-        const twoWord = tokens.slice(0, 2).join(' ')
-        if (this.identityService.resolveIdentityIdsByName(twoWord).length > 0) {
-          matchedPrefix = twoWord
-          trailingTokens = tokens.slice(2)
+    // Strip leftover conjunctions/punctuation between names
+    const trailingScene = remainder
+      .replace(/\b(?:and|with|videos?|clips?|of|the)\b|&/gi, ' ')
+      .replace(/[?!.,;:]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+    const combinedSceneActivityText = [...sceneActivityParts, trailingScene]
+      .filter(Boolean)
+      .join(' ')
+
+    let matches: ReturnType<VideoIdentityService['searchVideosByIdentity']>
+    if (isNegativeOnly) {
+      // Negative-only query: start from all allowed videos and remove excluded identities / extra dogs
+      const db = this.catalog.getRawDb()
+      const excludedVideos = new Set<number>()
+      if (excludedIds.length > 0) {
+        for (const chunk of chunkIds(allowedFileLocationIds)) {
+          const locPh = chunk.map(() => '?').join(', ')
+          const exPh = excludedIds.map(() => '?').join(', ')
+          const exRows = db
+            .prepare(
+              `SELECT DISTINCT io.file_location_id
+               FROM identity_observations io
+               INNER JOIN discovery_observations obs ON obs.file_location_id = io.file_location_id AND obs.is_current = 1
+               INNER JOIN hash_observations ho ON ho.discovery_observation_id = obs.id AND ho.is_active = 1
+               WHERE io.media_kind = 'video'
+                 AND io.is_active = 1
+                 AND io.content_sha256 = ho.sha256
+                 AND io.assignment_state IN ('confirmed', 'auto_matched')
+                 AND io.identity_id IN (${exPh})
+                 AND io.file_location_id IN (${locPh})`
+            )
+            .all(...excludedIds, ...chunk) as Array<{ file_location_id: number }>
+          for (const r of exRows) excludedVideos.add(r.file_location_id)
         }
       }
-      if (!matchedPrefix && tokens.length >= 2) {
-        const oneWord = tokens[0]!
-        if (this.identityService.resolveIdentityIdsByName(oneWord).length > 0) {
-          matchedPrefix = oneWord
-          trailingTokens = tokens.slice(1)
+      if (withoutDogs) {
+        for (const chunk of chunkIds(allowedFileLocationIds)) {
+          const locPh = chunk.map(() => '?').join(', ')
+          const dogRows = db
+            .prepare(
+              `SELECT DISTINCT io.file_location_id
+               FROM identity_observations io
+               INNER JOIN discovery_observations obs ON obs.file_location_id = io.file_location_id AND obs.is_current = 1
+               INNER JOIN hash_observations ho ON ho.discovery_observation_id = obs.id AND ho.is_active = 1
+               WHERE io.media_kind = 'video'
+                 AND io.is_active = 1
+                 AND io.content_sha256 = ho.sha256
+                 AND LOWER(io.species) = 'dog'
+                 AND io.file_location_id IN (${locPh})`
+            )
+            .all(...chunk) as Array<{ file_location_id: number }>
+          for (const r of dogRows) excludedVideos.add(r.file_location_id)
         }
       }
-      if (!matchedPrefix) {
-        return { isIdentityQuery: false, matches: [], sceneActivityText: '' }
+      const allowedMeta = new Map<number, { file_name: string; original_path: string }>()
+      for (const chunk of chunkIds(allowedFileLocationIds)) {
+        const ph = chunk.map(() => '?').join(', ')
+        const rows = db
+          .prepare(`SELECT id, file_name, original_path FROM file_locations WHERE id IN (${ph})`)
+          .all(...chunk) as Array<{ id: number; file_name: string; original_path: string }>
+        for (const r of rows) allowedMeta.set(r.id, r)
       }
-      identityParts = [matchedPrefix]
-      const trailingScene = trailingTokens.join(' ').trim()
-      combinedSceneActivityText = [sceneActivityText, trailingScene].filter(Boolean).join(' ')
+      matches = allowedFileLocationIds
+        .filter((id) => !excludedVideos.has(id) && allowedMeta.has(id))
+        .map((id) => {
+          const info = allowedMeta.get(id)!
+          return {
+            fileLocationId: id,
+            originalFilename: info.file_name,
+            originalPath: info.original_path,
+            bestTimestampMs: 0,
+            matchedIdentityNames: [],
+            assignmentState: 'confirmed' as const,
+            score: 0.5,
+            matchReason: 'Excluded subjects absent'
+          }
+        })
+    } else {
+      matches = this.identityService.searchVideosByIdentity({
+        identityIds: includedIds,
+        excludeIdentityIds: excludedIds,
+        requireTogetherInSameFrame: together && includedIds.length >= 2,
+        excludeOtherSpecies: withoutDogs ? 'dog' : null,
+        allowedFileLocationIds,
+        applyLimit: false
+      })
     }
 
-    let matches = this.identityService.searchVideosByIdentity({
-      identityNames: identityParts,
-      requireTogetherInSameFrame: together && identityParts.length >= 2,
-      excludeOtherSpecies: withoutDogs ? 'dog' : null,
-      year: parsed.year,
-      limit
-    })
+    if (excludeRabbits && matches.length > 0) {
+      const db = this.catalog.getRawDb()
+      const rabbitVideos = new Set<number>()
+      const matchLocIds = matches.map((m) => m.fileLocationId)
+      const excludeSelfOther = withoutOtherRabbits && includedIds.length > 0
+      const selfClause = excludeSelfOther
+        ? `AND (io.identity_id IS NULL OR io.assignment_state NOT IN ('confirmed', 'auto_matched') OR io.identity_id NOT IN (${includedIds.map(() => '?').join(', ')}))`
+        : ''
+      const selfParams = excludeSelfOther ? includedIds : []
+      for (const chunk of chunkIds(matchLocIds)) {
+        const locPh = chunk.map(() => '?').join(', ')
+        const rows = db
+          .prepare(
+            `SELECT DISTINCT io.file_location_id
+             FROM identity_observations io
+             LEFT JOIN identities i ON i.id = io.identity_id
+             INNER JOIN discovery_observations obs ON obs.file_location_id = io.file_location_id AND obs.is_current = 1
+             INNER JOIN hash_observations ho ON ho.discovery_observation_id = obs.id AND ho.is_active = 1
+             WHERE io.media_kind = 'video'
+               AND io.is_active = 1
+               AND io.content_sha256 = ho.sha256
+               AND LOWER(COALESCE(
+                 CASE WHEN io.assignment_state IN ('confirmed', 'auto_matched') THEN i.species ELSE NULL END,
+                 io.species
+               )) = 'rabbit'
+               ${selfClause}
+               AND io.file_location_id IN (${locPh})`
+          )
+          .all(...selfParams, ...chunk) as Array<{ file_location_id: number }>
+        for (const r of rows) rabbitVideos.add(r.file_location_id)
+      }
+      if (rabbitVideos.size > 0) {
+        matches = matches.filter((m) => !rabbitVideos.has(m.fileLocationId))
+      }
+    }
 
     if (requirePuppy) {
-      matches = matches.filter((m) =>
-        identityParts.some((name) => this.matchesPuppyAgeEvidence(name, m.fileLocationId))
-      )
+      // Strictly aligned with Photo Search: < 12 months, local calendar parsing, species === 'dog',
+      // genuine embedded capture_date_ms required (never silent filesystem_mtime_ms fabrication),
+      // and every matched dog identity must satisfy the puppy age window.
+      const dogBirthBounds: Array<{ fromMs: number; untilMs: number }> = []
+      for (const id of matchedIds) {
+        const entry = visibleIdentities.find((e) => e.id === id)
+        if (!entry || entry.species.toLowerCase() !== 'dog' || entry.birthPrecision === 'unknown') {
+          continue
+        }
+        if (entry.birthDateIso) {
+          const bm = /^(\d{4})-(\d{2})-(\d{2})$/.exec(entry.birthDateIso)
+          if (bm) {
+            const by = Number(bm[1])
+            const bmo = Number(bm[2])
+            const bd = Number(bm[3])
+            dogBirthBounds.push({
+              fromMs: new Date(by, bmo - 1, bd, 0, 0, 0, 0).getTime(),
+              untilMs: new Date(by + 1, bmo - 1, bd, 0, 0, 0, 0).getTime()
+            })
+          }
+        } else if (entry.birthYear) {
+          dogBirthBounds.push({
+            fromMs: new Date(entry.birthYear, 0, 1, 0, 0, 0, 0).getTime(),
+            untilMs: new Date(entry.birthYear + 1, 0, 1, 0, 0, 0, 0).getTime()
+          })
+        }
+      }
+      matches = matches.filter((m) => {
+        if (dogBirthBounds.length === 0) return false
+        const meta = allowedMetaByLocId.get(m.fileLocationId)
+        const captureMs = meta?.capture_date_ms ?? null
+        if (captureMs === null) return false
+        return dogBirthBounds.every((b) => captureMs >= b.fromMs && captureMs < b.untilMs)
+      })
     }
 
     return {

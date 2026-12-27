@@ -473,7 +473,7 @@ export function useUnifiedSearch({
         const applyMetaAwareResult = (res: MetadataAwarePhotoSearchResponse): boolean => {
           const isSubjectOrStructured = Boolean(
             filterOverridesRef.current !== null ||
-            res.clarification?.kind === 'disambiguate_subjects' ||
+            res.clarification ||
             res.interpretedFilters.place ||
             res.interpretedFilters.date ||
             res.interpretedFilters.camera ||
@@ -487,13 +487,9 @@ export function useUnifiedSearch({
             res.interpretedFilters.visualFallback
           )
           if (!isSubjectOrStructured) return false
-          void window.api
-            ?.cancelUnifiedSearch?.({
-              ownerSurface: 'unified',
-              ownerGen,
-              modality: 'photos'
-            })
-            ?.catch(() => {})
+          // Do NOT call cancelUnifiedSearch here: the serial probe/override path has not
+          // launched a concurrent searchUnifiedPhotos stream, and retiring ownerGen would
+          // break subsequent Show more / Retry calls on hybrid queries.
           const items = res.items.map((item) => item.photo)
           setPhotosState((prev) => ({
             ...prev,
@@ -539,6 +535,7 @@ export function useUnifiedSearch({
             fileTypeBasis: filters.fileTypeBasis,
             fileTypeValue: filters.fileTypeValue,
             onlyUnknownDetectedFormat: filters.onlyUnknownDetectedFormat,
+            ownerSurface: 'unified',
             ownerGen
           })
             .then((res) => {
@@ -569,28 +566,248 @@ export function useUnifiedSearch({
           return
         }
 
-        const metaPromise: Promise<void> = shouldRunMetaAware
-          ? searchMetaFn({
-              queryText: query,
-              offset: 0,
-              limit: UNIFIED_SEARCH_PAGE_SIZE,
-              fileTypeBasis: filters.fileTypeBasis,
-              fileTypeValue: filters.fileTypeValue,
-              onlyUnknownDetectedFormat: filters.onlyUnknownDetectedFormat,
-              ownerGen
-            })
-              .then((res) => {
-                if (
-                  !isMountedRef.current ||
-                  queryGen !== queryGenRef.current ||
-                  pageGen !== photosPageGenRef.current
-                ) {
-                  return
-                }
-                applyMetaAwareResult(res)
+        const runSemanticAndNameStreams = () => {
+          const semPromise: Promise<void> =
+            fetchSemantic && typeof searchSemanticFn === 'function'
+              ? searchSemanticFn({
+                  query,
+                  ownerSurface: 'unified',
+                  ownerGen,
+                  offset: semanticOffset,
+                  limit: UNIFIED_SEARCH_PAGE_SIZE,
+                  photoFilters: buildPhotoFiltersPayload(filters)
+                })
+                  .then((res) => {
+                    if (
+                      !isMountedRef.current ||
+                      queryGen !== queryGenRef.current ||
+                      pageGen !== photosPageGenRef.current
+                    ) {
+                      return
+                    }
+                    setPhotosState((prev) => {
+                      if (prev.matchedSubjects) return prev
+                      if (res.status === 'ready') {
+                        if (!res.result) {
+                          return {
+                            ...prev,
+                            semanticPhase: 'error',
+                            semanticErrorMessage: 'Photo search returned an empty payload.'
+                          }
+                        }
+                        if (res.result.modelStatus !== 'ready') {
+                          return {
+                            ...prev,
+                            semanticPhase: res.result.modelStatus,
+                            semanticResponse: res,
+                            semanticErrorMessage: res.errorMessage
+                          }
+                        }
+                        const nextSemItems =
+                          semanticOffset === 0
+                            ? res.result.items
+                            : [...prev.semanticItems, ...res.result.items]
+                        const merged = mergePhotoMatches({
+                          previousOrderedIds: prev.orderedIds,
+                          nameItems: prev.nameItems,
+                          semanticItems: nextSemItems,
+                          nameTotal: prev.nameTotal,
+                          nameHasMore: prev.nameHasMore,
+                          semanticTotal: res.result.totalMatched,
+                          semanticHasMore: res.result.hasMore
+                        })
+                        return {
+                          ...prev,
+                          semanticPhase: 'ready',
+                          semanticResponse: res,
+                          semanticItems: nextSemItems,
+                          semanticTotal: res.result.totalMatched,
+                          semanticHasMore: res.result.hasMore,
+                          semanticErrorMessage: null,
+                          orderedIds: merged.orderedIds
+                        }
+                      }
+                      return {
+                        ...prev,
+                        semanticPhase: res.status,
+                        semanticResponse: res,
+                        semanticErrorMessage: res.errorMessage
+                      }
+                    })
+                  })
+                  .catch((err: unknown) => {
+                    if (
+                      !isMountedRef.current ||
+                      queryGen !== queryGenRef.current ||
+                      pageGen !== photosPageGenRef.current
+                    ) {
+                      return
+                    }
+                    const mapped = mapRejectedErrorToPhase(err)
+                    setPhotosState((prev) =>
+                      prev.matchedSubjects
+                        ? prev
+                        : {
+                            ...prev,
+                            semanticPhase: mapped.phase,
+                            semanticErrorMessage: mapped.errorMessage
+                          }
+                    )
+                  })
+              : Promise.resolve()
+
+          const namePromise: Promise<void> =
+            fetchName && typeof getPhotosPageFn === 'function' && filenameTrimmed.length > 0
+              ? getPhotosPageFn({
+                  offset: nameOffset,
+                  limit: UNIFIED_SEARCH_PAGE_SIZE,
+                  mediaKindFilter: 'all',
+                  ratingFilter: 'all',
+                  flagFilter: 'all',
+                  collectionId: null,
+                  captureDateFrom: null,
+                  captureDateTo: null,
+                  captureMonth: null,
+                  captureDay: null,
+                  includeUnknownCaptureDate: false,
+                  gpsBounds: null,
+                  userPlaceId: null,
+                  userPlaceLabel: null,
+                  cameraNormalized: null,
+                  onlyUnknownCamera: false,
+                  lensNormalized: null,
+                  onlyUnknownLens: false,
+                  minWidthPx: null,
+                  minHeightPx: null,
+                  includeUnknownDimensions: false,
+                  fileTypeBasis: filters.fileTypeBasis,
+                  fileTypeValue: filters.fileTypeValue,
+                  onlyUnknownDetectedFormat: filters.onlyUnknownDetectedFormat,
+                  matchNamedSubjects: query.trim().length <= 200,
+                  filenameQuery: filenameTrimmed
+                })
+                  .then((res) => {
+                    if (
+                      !isMountedRef.current ||
+                      queryGen !== queryGenRef.current ||
+                      pageGen !== photosPageGenRef.current
+                    ) {
+                      return
+                    }
+                    if (res.matchedSubjects) {
+                      if (photosOwnerGenRef.current === ownerGen) {
+                        photosOwnerGenRef.current = null
+                      }
+                      void window.api
+                        ?.cancelUnifiedSearch?.({
+                          ownerSurface: 'unified',
+                          ownerGen,
+                          modality: 'photos'
+                        })
+                        ?.catch(() => {})
+                    }
+                    setPhotosState((prev) => {
+                      if (prev.matchedSubjects) return prev
+                      const nextNameItems =
+                        nameOffset === 0 ? res.items : [...prev.nameItems, ...res.items]
+                      const hasMore =
+                        typeof res.hasMore === 'boolean'
+                          ? res.hasMore
+                          : nextNameItems.length < res.totalCount
+                      if (res.matchedSubjects) {
+                        return {
+                          ...prev,
+                          matchedSubjects: true,
+                          subjectNotice: res.subjectNotice,
+                          namePhase: 'ready',
+                          nameItems: nextNameItems,
+                          nameTotal: res.totalCount,
+                          nameHasMore: hasMore,
+                          nameErrorMessage: null,
+                          orderedIds: nextNameItems.map((item) => item.id),
+                          semanticPhase: 'ready',
+                          semanticResponse: null,
+                          semanticErrorMessage: null,
+                          semanticItems: [],
+                          semanticHasMore: false,
+                          semanticTotal: 0
+                        }
+                      }
+                      const merged = mergePhotoMatches({
+                        previousOrderedIds: prev.orderedIds,
+                        nameItems: nextNameItems,
+                        semanticItems: prev.semanticItems,
+                        nameTotal: res.totalCount,
+                        nameHasMore: hasMore,
+                        semanticTotal: prev.semanticTotal,
+                        semanticHasMore: prev.semanticHasMore
+                      })
+                      return {
+                        ...prev,
+                        namePhase: 'ready',
+                        nameItems: nextNameItems,
+                        nameTotal: res.totalCount,
+                        nameHasMore: hasMore,
+                        nameErrorMessage: null,
+                        orderedIds: merged.orderedIds
+                      }
+                    })
+                  })
+                  .catch((err: unknown) => {
+                    if (
+                      !isMountedRef.current ||
+                      queryGen !== queryGenRef.current ||
+                      pageGen !== photosPageGenRef.current
+                    ) {
+                      return
+                    }
+                    setPhotosState((prev) =>
+                      prev.matchedSubjects
+                        ? prev
+                        : {
+                            ...prev,
+                            namePhase: 'error',
+                            nameErrorMessage: err instanceof Error ? err.message : String(err)
+                          }
+                    )
+                  })
+              : Promise.resolve()
+
+          void Promise.all([semPromise, namePromise]).then(() => {
+            if (
+              !isMountedRef.current ||
+              queryGen !== queryGenRef.current ||
+              pageGen !== photosPageGenRef.current
+            ) {
+              return
+            }
+            const cur = photosStateRef.current
+            const baseCount = initialMergedCount ?? cur.orderedIds.length
+            const needMoreForDuplicates =
+              !reset &&
+              duplicatePrefetchLeft > 0 &&
+              cur.orderedIds.length <= baseCount &&
+              (cur.semanticHasMore || cur.nameHasMore)
+            if (needMoreForDuplicates) {
+              runBatch({
+                query,
+                ownerGen,
+                queryGen,
+                pageGen,
+                filters,
+                reset: false,
+                fetchSemantic: cur.semanticHasMore,
+                fetchName: cur.nameHasMore,
+                semanticOffset: cur.semanticItems.length,
+                nameOffset: cur.nameItems.length,
+                duplicatePrefetchLeft: duplicatePrefetchLeft - 1,
+                initialMergedCount: baseCount
               })
-              .catch(() => {})
-          : Promise.resolve()
+              return
+            }
+            setPhotosState((prev) => ({ ...prev, isLoadingMore: false }))
+          })
+        }
 
         setPhotosState((prev) => {
           const base = reset ? createIdlePhotosState() : prev
@@ -613,239 +830,47 @@ export function useUnifiedSearch({
           }
         })
 
-        const semPromise: Promise<void> =
-          fetchSemantic && typeof searchSemanticFn === 'function'
-            ? searchSemanticFn({
-                query,
-                ownerSurface: 'unified',
-                ownerGen,
-                offset: semanticOffset,
-                limit: UNIFIED_SEARCH_PAGE_SIZE,
-                photoFilters: buildPhotoFiltersPayload(filters)
-              })
-                .then((res) => {
-                  if (
-                    !isMountedRef.current ||
-                    queryGen !== queryGenRef.current ||
-                    pageGen !== photosPageGenRef.current
-                  ) {
-                    return
-                  }
-                  setPhotosState((prev) => {
-                    if (prev.matchedSubjects) return prev
-                    if (res.status === 'ready') {
-                      if (!res.result) {
-                        return {
-                          ...prev,
-                          semanticPhase: 'error',
-                          semanticErrorMessage: 'Photo search returned an empty payload.'
-                        }
-                      }
-                      if (res.result.modelStatus !== 'ready') {
-                        return {
-                          ...prev,
-                          semanticPhase: res.result.modelStatus,
-                          semanticResponse: res,
-                          semanticErrorMessage: res.errorMessage
-                        }
-                      }
-                      const nextSemItems =
-                        semanticOffset === 0
-                          ? res.result.items
-                          : [...prev.semanticItems, ...res.result.items]
-                      const merged = mergePhotoMatches({
-                        previousOrderedIds: prev.orderedIds,
-                        nameItems: prev.nameItems,
-                        semanticItems: nextSemItems,
-                        nameTotal: prev.nameTotal,
-                        nameHasMore: prev.nameHasMore,
-                        semanticTotal: res.result.totalMatched,
-                        semanticHasMore: res.result.hasMore
-                      })
-                      return {
-                        ...prev,
-                        semanticPhase: 'ready',
-                        semanticResponse: res,
-                        semanticItems: nextSemItems,
-                        semanticTotal: res.result.totalMatched,
-                        semanticHasMore: res.result.hasMore,
-                        semanticErrorMessage: null,
-                        orderedIds: merged.orderedIds
-                      }
-                    }
-                    return {
-                      ...prev,
-                      semanticPhase: res.status,
-                      semanticResponse: res,
-                      semanticErrorMessage: res.errorMessage
-                    }
-                  })
-                })
-                .catch((err: unknown) => {
-                  if (
-                    !isMountedRef.current ||
-                    queryGen !== queryGenRef.current ||
-                    pageGen !== photosPageGenRef.current
-                  ) {
-                    return
-                  }
-                  const mapped = mapRejectedErrorToPhase(err)
-                  setPhotosState((prev) =>
-                    prev.matchedSubjects
-                      ? prev
-                      : {
-                          ...prev,
-                          semanticPhase: mapped.phase,
-                          semanticErrorMessage: mapped.errorMessage
-                        }
-                  )
-                })
-            : Promise.resolve()
-
-        const namePromise: Promise<void> =
-          fetchName && typeof getPhotosPageFn === 'function' && filenameTrimmed.length > 0
-            ? getPhotosPageFn({
-                offset: nameOffset,
-                limit: UNIFIED_SEARCH_PAGE_SIZE,
-                mediaKindFilter: 'all',
-                ratingFilter: 'all',
-                flagFilter: 'all',
-                collectionId: null,
-                captureDateFrom: null,
-                captureDateTo: null,
-                captureMonth: null,
-                captureDay: null,
-                includeUnknownCaptureDate: false,
-                gpsBounds: null,
-                userPlaceId: null,
-                userPlaceLabel: null,
-                cameraNormalized: null,
-                onlyUnknownCamera: false,
-                lensNormalized: null,
-                onlyUnknownLens: false,
-                minWidthPx: null,
-                minHeightPx: null,
-                includeUnknownDimensions: false,
-                fileTypeBasis: filters.fileTypeBasis,
-                fileTypeValue: filters.fileTypeValue,
-                onlyUnknownDetectedFormat: filters.onlyUnknownDetectedFormat,
-                matchNamedSubjects: query.trim().length <= 200,
-                filenameQuery: filenameTrimmed
-              })
-                .then((res) => {
-                  if (
-                    !isMountedRef.current ||
-                    queryGen !== queryGenRef.current ||
-                    pageGen !== photosPageGenRef.current
-                  ) {
-                    return
-                  }
-                  if (res.matchedSubjects) {
-                    void window.api
-                      ?.cancelUnifiedSearch?.({
-                        ownerSurface: 'unified',
-                        ownerGen,
-                        modality: 'photos'
-                      })
-                      ?.catch(() => {})
-                  }
-                  setPhotosState((prev) => {
-                    const nextNameItems =
-                      nameOffset === 0 ? res.items : [...prev.nameItems, ...res.items]
-                    const hasMore =
-                      typeof res.hasMore === 'boolean'
-                        ? res.hasMore
-                        : nextNameItems.length < res.totalCount
-                    if (res.matchedSubjects) {
-                      if (prev.matchedSubjects) return prev
-                      return {
-                        ...prev,
-                        matchedSubjects: true,
-                        subjectNotice: res.subjectNotice,
-                        namePhase: 'ready',
-                        nameItems: nextNameItems,
-                        nameTotal: res.totalCount,
-                        nameHasMore: hasMore,
-                        nameErrorMessage: null,
-                        orderedIds: nextNameItems.map((item) => item.id),
-                        semanticPhase: 'ready',
-                        semanticResponse: null,
-                        semanticErrorMessage: null,
-                        semanticItems: [],
-                        semanticHasMore: false,
-                        semanticTotal: 0
-                      }
-                    }
-                    const merged = mergePhotoMatches({
-                      previousOrderedIds: prev.orderedIds,
-                      nameItems: nextNameItems,
-                      semanticItems: prev.semanticItems,
-                      nameTotal: res.totalCount,
-                      nameHasMore: hasMore,
-                      semanticTotal: prev.semanticTotal,
-                      semanticHasMore: prev.semanticHasMore
-                    })
-                    return {
-                      ...prev,
-                      namePhase: 'ready',
-                      nameItems: nextNameItems,
-                      nameTotal: res.totalCount,
-                      nameHasMore: hasMore,
-                      nameErrorMessage: null,
-                      orderedIds: merged.orderedIds
-                    }
-                  })
-                })
-                .catch((err: unknown) => {
-                  if (
-                    !isMountedRef.current ||
-                    queryGen !== queryGenRef.current ||
-                    pageGen !== photosPageGenRef.current
-                  ) {
-                    return
-                  }
-                  setPhotosState((prev) => ({
-                    ...prev,
-                    namePhase: 'error',
-                    nameErrorMessage: err instanceof Error ? err.message : String(err)
-                  }))
-                })
-            : Promise.resolve()
-
-        void Promise.all([semPromise, namePromise, metaPromise]).then(() => {
-          if (
-            !isMountedRef.current ||
-            queryGen !== queryGenRef.current ||
-            pageGen !== photosPageGenRef.current
-          ) {
-            return
-          }
-          const cur = photosStateRef.current
-          const baseCount = initialMergedCount ?? cur.orderedIds.length
-          const needMoreForDuplicates =
-            !reset &&
-            duplicatePrefetchLeft > 0 &&
-            cur.orderedIds.length <= baseCount &&
-            (cur.semanticHasMore || cur.nameHasMore)
-          if (needMoreForDuplicates) {
-            runBatch({
-              query,
-              ownerGen,
-              queryGen,
-              pageGen,
-              filters,
-              reset: false,
-              fetchSemantic: cur.semanticHasMore,
-              fetchName: cur.nameHasMore,
-              semanticOffset: cur.semanticItems.length,
-              nameOffset: cur.nameItems.length,
-              duplicatePrefetchLeft: duplicatePrefetchLeft - 1,
-              initialMergedCount: baseCount
+        // Probe metadata/subject parser FIRST when enabled so Unified Search never self-cancels
+        // or double-runs CLIP against a structured/subject query.
+        if (shouldRunMetaAware) {
+          void searchMetaFn({
+            queryText: query,
+            offset: 0,
+            limit: UNIFIED_SEARCH_PAGE_SIZE,
+            fileTypeBasis: filters.fileTypeBasis,
+            fileTypeValue: filters.fileTypeValue,
+            onlyUnknownDetectedFormat: filters.onlyUnknownDetectedFormat,
+            ownerSurface: 'unified',
+            onlyIfStructuredOrSubject: true,
+            ownerGen
+          })
+            .then((res) => {
+              if (
+                !isMountedRef.current ||
+                queryGen !== queryGenRef.current ||
+                pageGen !== photosPageGenRef.current
+              ) {
+                return
+              }
+              if (applyMetaAwareResult(res)) {
+                return
+              }
+              runSemanticAndNameStreams()
             })
-            return
-          }
-          setPhotosState((prev) => ({ ...prev, isLoadingMore: false }))
-        })
+            .catch(() => {
+              if (
+                !isMountedRef.current ||
+                queryGen !== queryGenRef.current ||
+                pageGen !== photosPageGenRef.current
+              ) {
+                return
+              }
+              runSemanticAndNameStreams()
+            })
+          return
+        }
+
+        runSemanticAndNameStreams()
       }
 
       runBatch(initialOptions)
@@ -1244,7 +1269,7 @@ export function useUnifiedSearch({
             prev.semanticPhase === 'loading'
               ? 'Search paused while viewing another tab.'
               : prev.semanticErrorMessage,
-          namePhase: prev.namePhase === 'loading' ? 'error' : prev.namePhase,
+          namePhase: prev.namePhase === 'loading' ? 'idle' : prev.namePhase,
           isLoadingMore: false
         }))
         setDocsState((prev) => ({
@@ -1254,7 +1279,7 @@ export function useUnifiedSearch({
             prev.semanticPhase === 'loading'
               ? 'Search paused while viewing another tab.'
               : prev.semanticErrorMessage,
-          namePhase: prev.namePhase === 'loading' ? 'error' : prev.namePhase,
+          namePhase: prev.namePhase === 'loading' ? 'idle' : prev.namePhase,
           isLoadingMore: false
         }))
       })
@@ -1585,6 +1610,7 @@ export function useUnifiedSearch({
           fileTypeBasis: photoFiltersRef.current.fileTypeBasis,
           fileTypeValue: photoFiltersRef.current.fileTypeValue,
           onlyUnknownDetectedFormat: photoFiltersRef.current.onlyUnknownDetectedFormat,
+          ownerSurface: 'unified',
           ownerGen
         })
         .then((res) => {
@@ -1620,7 +1646,12 @@ export function useUnifiedSearch({
           ) {
             return
           }
-          setPhotosState((prev) => ({ ...prev, isLoadingMore: false }))
+          setPhotosState((prev) => ({
+            ...prev,
+            nameErrorMessage:
+              'Could not load more photos right now. Your shown results are still available.',
+            isLoadingMore: false
+          }))
         })
       return
     }
@@ -1695,7 +1726,78 @@ export function useUnifiedSearch({
     if (photosOwnerGenRef.current === null || cur.semanticPhase === 'cancelled') {
       photosOwnerGenRef.current = allocateSearchOwnerGen()
     }
-    const ownerGen = photosOwnerGenRef.current
+    const ownerGen = photosOwnerGenRef.current ?? allocateSearchOwnerGen()
+    photosOwnerGenRef.current = ownerGen
+    if (cur.interpretedFilters && typeof window.api?.searchPhotosMetadataAware === 'function') {
+      setPhotosState((prev) => ({
+        ...prev,
+        nameErrorMessage: null,
+        semanticPhase: 'loading',
+        namePhase: 'loading'
+      }))
+      void window.api
+        .searchPhotosMetadataAware({
+          queryText: query,
+          filterOverrides: filterOverridesRef.current ?? cur.interpretedFilters,
+          ...(resolvedSubjectsRef.current?.length
+            ? { resolvedSubjects: resolvedSubjectsRef.current }
+            : {}),
+          offset: 0,
+          limit: UNIFIED_SEARCH_PAGE_SIZE,
+          fileTypeBasis: photoFiltersRef.current.fileTypeBasis,
+          fileTypeValue: photoFiltersRef.current.fileTypeValue,
+          onlyUnknownDetectedFormat: photoFiltersRef.current.onlyUnknownDetectedFormat,
+          ownerSurface: 'unified',
+          ownerGen
+        })
+        .then((res) => {
+          if (
+            !isMountedRef.current ||
+            queryGen !== queryGenRef.current ||
+            pageGen !== photosPageGenRef.current
+          ) {
+            return
+          }
+          const items = res.items.map((item) => item.photo)
+          setPhotosState((prev) => ({
+            ...prev,
+            matchedSubjects: true,
+            subjectNotice: res.interpretedFilters.subjectNotice,
+            interpretedFilters: res.interpretedFilters,
+            clarification: res.clarification ?? null,
+            namePhase: 'ready',
+            nameItems: items,
+            nameTotal: res.totalMatched,
+            nameHasMore: res.hasMore,
+            nameErrorMessage: null,
+            orderedIds: items.map((item) => item.id),
+            semanticPhase: 'ready',
+            semanticResponse: null,
+            semanticErrorMessage: null,
+            semanticItems: [],
+            semanticHasMore: false,
+            semanticTotal: 0,
+            isLoadingMore: false
+          }))
+        })
+        .catch((err: unknown) => {
+          if (
+            !isMountedRef.current ||
+            queryGen !== queryGenRef.current ||
+            pageGen !== photosPageGenRef.current
+          ) {
+            return
+          }
+          setPhotosState((prev) => ({
+            ...prev,
+            semanticPhase: 'error',
+            namePhase: 'error',
+            nameErrorMessage: err instanceof Error ? err.message : String(err),
+            isLoadingMore: false
+          }))
+        })
+      return
+    }
     const shouldRetrySem =
       cur.semanticPhase === 'idle' ||
       cur.semanticPhase === 'timed_out' ||
@@ -1751,7 +1853,9 @@ export function useUnifiedSearch({
   const updateInterpretedFilters = useCallback(
     (next: InterpretedSearchFilters) => {
       filterOverridesRef.current = next
-      const queryGen = ++queryGenRef.current
+      // Do NOT bump queryGenRef here — only photos are refreshing; bumping shared
+      // queryGenRef would silently stall any in-flight Documents search.
+      const queryGen = queryGenRef.current
       const pageGen = ++photosPageGenRef.current
       const ownerGen = allocateSearchOwnerGen()
       photosOwnerGenRef.current = ownerGen
@@ -1835,7 +1939,9 @@ export function useUnifiedSearch({
     (selections: ResolvedSubjectSelection[]) => {
       resolvedSubjectsRef.current = selections
       filterOverridesRef.current = null
-      const queryGen = ++queryGenRef.current
+      // Do NOT bump queryGenRef here — only photos are refreshing; bumping shared
+      // queryGenRef would silently stall any in-flight Documents search.
+      const queryGen = queryGenRef.current
       const pageGen = ++photosPageGenRef.current
       const ownerGen = allocateSearchOwnerGen()
       photosOwnerGenRef.current = ownerGen

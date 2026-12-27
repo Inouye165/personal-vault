@@ -280,6 +280,7 @@ function PhotoCardCell({
               locationId={photo.id}
               fileName={photo.fileName}
               durationMs={photo.videoDurationMs}
+              contentRevision={photo.activeHash ?? String(photo.discoveryObservationId)}
             />
             {photo.videoStructureError && (
               <span className="thumbnail-status-badge" title={photo.videoStructureError}>

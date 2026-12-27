@@ -2070,6 +2070,8 @@ export const MetadataAwarePhotoSearchRequestSchema = z
     fileTypeBasis: PhotoFileTypeBasisSchema.default('detected_format'),
     fileTypeValue: z.string().max(32).nullable().default(null),
     onlyUnknownDetectedFormat: z.boolean().default(false),
+    ownerSurface: z.enum(['photos-tab', 'unified']).optional(),
+    onlyIfStructuredOrSubject: z.boolean().optional(),
     ownerGen: z.number().int().nonnegative().optional()
   })
   .strict()

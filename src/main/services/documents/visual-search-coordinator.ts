@@ -18,7 +18,7 @@ import {
   getDocumentVisualCoverage,
   listDocumentsNeedingVisualIndex,
   replaceDocumentVisualEmbeddings,
-  searchDocumentVisualEmbeddings,
+  searchDocumentVisualEmbeddingsPaginated,
   type DocumentVisualCoverage,
   type DocumentVisualModelMeta,
   type DocumentVisualSearchMatch
@@ -319,13 +319,19 @@ export class DocumentVisualSearchCoordinator {
 
   public async searchByText(
     query: string,
-    options: { readonly limit?: number; readonly minScore?: number } = {}
+    options: { readonly limit?: number; readonly offset?: number; readonly minScore?: number } = {}
   ): Promise<{
     readonly modelReady: boolean
     readonly matches: readonly DocumentVisualSearchMatch[]
+    readonly totalCount: number
+    readonly offset: number
+    readonly limit: number
+    readonly hasMore: boolean
     readonly coverage: DocumentVisualCoverage
   }> {
     const db = this.catalog.getRawDb()
+    const safeOffset = Math.max(0, Math.floor(options.offset ?? 0))
+    const safeLimit = Math.max(1, Math.min(200, Math.floor(options.limit ?? 25)))
     const trimmed = query.trim()
     if (!trimmed) {
       const modelDir = this.getModelInstallDir()
@@ -336,6 +342,10 @@ export class DocumentVisualSearchCoordinator {
       return {
         modelReady: hasVision,
         matches: [],
+        totalCount: 0,
+        offset: safeOffset,
+        limit: safeLimit,
+        hasMore: false,
         coverage: getDocumentVisualCoverage(db, this.modelMeta)
       }
     }
@@ -345,20 +355,29 @@ export class DocumentVisualSearchCoordinator {
       return {
         modelReady: false,
         matches: [],
+        totalCount: 0,
+        offset: safeOffset,
+        limit: safeLimit,
+        hasMore: false,
         coverage: getDocumentVisualCoverage(db, this.modelMeta)
       }
     }
 
-    const matches = searchDocumentVisualEmbeddings(db, {
+    const paginated = searchDocumentVisualEmbeddingsPaginated(db, {
       queryVector: queryVec,
       modelMeta: this.modelMeta,
-      limit: options.limit ?? 25,
+      limit: safeLimit,
+      offset: safeOffset,
       minScore: options.minScore ?? 0.2
     })
 
     return {
       modelReady: true,
-      matches,
+      matches: paginated.matches,
+      totalCount: paginated.totalCount,
+      offset: paginated.offset,
+      limit: paginated.limit,
+      hasMore: paginated.hasMore,
       coverage: getDocumentVisualCoverage(db, this.modelMeta)
     }
   }

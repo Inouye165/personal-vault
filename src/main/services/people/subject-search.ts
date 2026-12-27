@@ -872,9 +872,11 @@ function findIdentitySpans(
   const overlaps = (s: number, e: number) => occupied.some(([a, b]) => s < b && e > a)
 
   // Check for possessive relationship "<owner>'s <rel>" (e.g. "Sarah's dog")
-  const possessiveRelRe = /\b([A-Za-z][A-Za-z0-9\s'-]{0,40})'s\s+([A-Za-z]+)\b/gi
+  const normPosText = text.normalize('NFKC').replace(/[\u2018\u2019\u201B\u2032]/g, "'")
+  const possessiveRelRe =
+    /(?<![\p{L}\p{N}'])(\p{L}[\p{L}\p{N}\s'-]{0,40})'s\s+(\p{L}+)(?![\p{L}\p{N}'])/giu
   let pMatch: RegExpExecArray | null
-  while ((pMatch = possessiveRelRe.exec(text)) !== null) {
+  while ((pMatch = possessiveRelRe.exec(normPosText)) !== null) {
     const ownerRaw = pMatch[1]!.trim()
     const relRaw = normalizeSearchText(pMatch[2]!)
     if (!KNOWN_RELATIONSHIP_NOUNS.has(relRaw)) continue
@@ -959,8 +961,8 @@ function findIdentitySpans(
   for (const cand of sortedCandidates) {
     // Allow optional trailing possessive "'s" ONLY for age/photo phrases handled separately
     const pattern = new RegExp(
-      `(?<![A-Za-z0-9'])${escapeRegex(cand.normPhrase)}(?:'s)?(?![A-Za-z0-9'])`,
-      'gi'
+      `(?<![\\p{L}\\p{N}'])${escapeRegex(cand.normPhrase)}(?:'s)?(?![\\p{L}\\p{N}'])`,
+      'giu'
     )
     let match: RegExpExecArray | null
     while ((match = pattern.exec(normText)) !== null) {
@@ -1393,7 +1395,7 @@ export function extractSubjectQueryParts(
     )
   }
 
-  if (subjects.length === 0 && excludedSubjects.length > 0) {
+  if (subjects.length === 0 && excludedSubjects.length > 0 && residual.trim().length === 0) {
     noSubjectResults = true
   }
 

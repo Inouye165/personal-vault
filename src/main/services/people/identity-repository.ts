@@ -32,7 +32,12 @@ import type {
 } from './types'
 
 function normalizeText(value: string): string {
-  return value.trim().replace(/\s+/g, ' ').toLowerCase()
+  return value
+    .normalize('NFKC')
+    .replace(/[\u2018\u2019\u2032]/g, "'")
+    .trim()
+    .replace(/\s+/g, ' ')
+    .toLowerCase()
 }
 
 const EFFECTIVE_DATE_EXPR =
@@ -546,13 +551,14 @@ export class IdentityRepository {
     })
 
     if (query) {
+      const escapedQuery = query.replace(/[\\%_]/g, '\\$&')
       const aliasMatches = new Set(
         (
           this.db
             .prepare(
-              'SELECT DISTINCT identity_id FROM identity_aliases WHERE normalized_alias LIKE ?;'
+              "SELECT DISTINCT identity_id FROM identity_aliases WHERE normalized_alias LIKE ? ESCAPE '\\';"
             )
-            .all(`%${query}%`) as Array<{ identity_id: string }>
+            .all(`%${escapedQuery}%`) as Array<{ identity_id: string }>
         ).map((r) => r.identity_id)
       )
       filtered = filtered.filter(
@@ -1064,9 +1070,14 @@ export class IdentityRepository {
           si.is_ignored_unknown AS sugg_is_ignored,
           si.merged_into_identity_id AS sugg_merged
         FROM identity_observations o
+        JOIN file_locations f ON f.id = o.file_location_id
+        JOIN discovery_observations d ON d.file_location_id = f.id AND d.is_current = 1
+        LEFT JOIN hash_observations h ON h.discovery_observation_id = d.id AND h.is_active = 1
         LEFT JOIN identities i ON i.id = o.identity_id
         LEFT JOIN identities si ON si.id = o.suggested_identity_id
         WHERE o.file_location_id IN (${placeholders}) AND o.is_active = 1
+          AND (o.content_sha256 IS NULL OR h.sha256 IS NULL OR o.content_sha256 = h.sha256)
+          AND (o.discovery_observation_id IS NULL OR o.discovery_observation_id = d.id OR (o.content_sha256 IS NOT NULL AND h.sha256 IS NOT NULL AND o.content_sha256 = h.sha256))
         ORDER BY
           o.file_location_id ASC,
           CASE o.assignment_state

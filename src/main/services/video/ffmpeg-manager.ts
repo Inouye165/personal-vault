@@ -47,6 +47,9 @@ export interface FfprobeMediaSummary {
   readonly heightPx: number | null
   readonly rotationDeg: number | null
   readonly frameRateFps: number | null
+  readonly captureDateMs?: number | null
+  readonly captureCalendarDate?: string | null
+  readonly captureDateSource?: string | null
   readonly rawError: string | null
 }
 
@@ -471,7 +474,7 @@ export async function probeVideoWithFfprobe(
       }
       try {
         const parsed = JSON.parse(stdout) as {
-          format?: { format_name?: string; duration?: string }
+          format?: { format_name?: string; duration?: string; tags?: Record<string, string> }
           streams?: Array<{
             codec_type?: string
             codec_name?: string
@@ -511,6 +514,45 @@ export async function probeVideoWithFfprobe(
           }
         }
 
+        // Extract genuine embedded container creation_time (never fabricate from filesystem mtime)
+        const rawCreationTime =
+          vStream?.tags?.creation_time ??
+          vStream?.tags?.CREATION_TIME ??
+          parsed.format?.tags?.creation_time ??
+          parsed.format?.tags?.CREATION_TIME ??
+          null
+        let captureDateMs: number | null = null
+        let captureCalendarDate: string | null = null
+        let captureDateSource: string | null = null
+        if (typeof rawCreationTime === 'string' && rawCreationTime.trim().length > 0) {
+          const trimmedTime = rawCreationTime.trim()
+          const isoMatch = /^(\d{4})-(\d{2})-(\d{2})/.exec(trimmedTime)
+          const parsedMs = Date.parse(trimmedTime)
+          if (isoMatch && Number.isFinite(parsedMs) && parsedMs > 0) {
+            const yr = Number(isoMatch[1])
+            const mo = Number(isoMatch[2])
+            const dy = Number(isoMatch[3])
+            const probe = new Date(Date.UTC(yr, mo - 1, dy))
+            const isValidCal =
+              yr >= 1970 &&
+              yr <= 2100 &&
+              mo >= 1 &&
+              mo <= 12 &&
+              dy >= 1 &&
+              probe.getUTCFullYear() === yr &&
+              probe.getUTCMonth() === mo - 1 &&
+              probe.getUTCDate() === dy
+            if (isValidCal) {
+              captureDateMs = parsedMs
+              captureCalendarDate = `${isoMatch[1]}-${isoMatch[2]}-${isoMatch[3]}`
+              captureDateSource =
+                vStream?.tags?.creation_time || vStream?.tags?.CREATION_TIME
+                  ? 'stream_creation_time'
+                  : 'format_creation_time'
+            }
+          }
+        }
+
         finish({
           containerReadable: true,
           formatName: parsed.format?.format_name ?? null,
@@ -523,6 +565,9 @@ export async function probeVideoWithFfprobe(
           heightPx: typeof vStream?.height === 'number' ? vStream.height : null,
           rotationDeg,
           frameRateFps,
+          captureDateMs,
+          captureCalendarDate,
+          captureDateSource,
           rawError: null
         })
       } catch {

@@ -3172,12 +3172,14 @@ const api: VaultApi = {
 
   async searchVideos(
     query: string,
-    options?: { limit?: number; minScore?: number }
+    options?: { limit?: number; offset?: number; minScore?: number; requestId?: string }
   ): Promise<VideoSearchResponse> {
     const parsed = validatePayload(VideoSearchRequestSchema, {
       query,
       limit: options?.limit,
-      minScore: options?.minScore
+      offset: options?.offset,
+      minScore: options?.minScore,
+      requestId: options?.requestId
     })
     if (!parsed.success) throw new Error(`Invalid searchVideos request: ${parsed.error}`)
     const raw = await ipcRenderer.invoke(IPC_CHANNELS.VIDEO_SEARCH, parsed.data)
@@ -3228,11 +3230,12 @@ const api: VaultApi = {
 
   async searchDocumentsVisual(
     query: string,
-    options?: { limit?: number; minScore?: number }
+    options?: { limit?: number; offset?: number; minScore?: number }
   ): Promise<DocVisualSearchResponse> {
     const parsed = validatePayload(DocVisualSearchRequestSchema, {
       query,
       limit: options?.limit,
+      offset: options?.offset,
       minScore: options?.minScore
     })
     if (!parsed.success) throw new Error(`Invalid searchDocumentsVisual request: ${parsed.error}`)

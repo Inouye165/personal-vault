@@ -64,6 +64,7 @@ function HomeMediaTile({
             locationId={item.id}
             fileName={item.fileName}
             durationMs={item.videoDurationMs}
+            contentRevision={item.activeHash ?? String(item.discoveryObservationId)}
           />
         ) : thumb?.status === 'ready' && thumb.dataUrl ? (
           <img

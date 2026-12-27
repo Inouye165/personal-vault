@@ -294,14 +294,35 @@ export function searchDocumentVisualEmbeddings(
     readonly queryVector: Float32Array
     readonly modelMeta: DocumentVisualModelMeta
     readonly limit?: number
+    readonly offset?: number
     readonly minScore?: number
   }
 ): DocumentVisualSearchMatch[] {
+  return searchDocumentVisualEmbeddingsPaginated(db, params).matches
+}
+
+export function searchDocumentVisualEmbeddingsPaginated(
+  db: DatabaseSync,
+  params: {
+    readonly queryVector: Float32Array
+    readonly modelMeta: DocumentVisualModelMeta
+    readonly limit?: number
+    readonly offset?: number
+    readonly minScore?: number
+  }
+): {
+  readonly matches: DocumentVisualSearchMatch[]
+  readonly totalCount: number
+  readonly offset: number
+  readonly limit: number
+  readonly hasMore: boolean
+} {
   const dims = params.modelMeta.dimensions ?? SEMANTIC_EMBEDDING_DIMENSIONS
   validateEmbeddingVector(params.queryVector, dims)
   const expectedBytes =
     dims === SEMANTIC_EMBEDDING_DIMENSIONS ? SEMANTIC_EMBEDDING_BYTE_LENGTH : dims * 4
   const limit = Math.max(1, Math.min(200, Math.floor(params.limit ?? 25)))
+  const offset = Math.max(0, Math.floor(params.offset ?? 0))
   const minScore = params.minScore ?? 0.2
 
   const stmt = db.prepare(
@@ -378,7 +399,15 @@ export function searchDocumentVisualEmbeddings(
     }
   }
 
-  return Array.from(bestByDoc.values())
-    .sort((a, b) => b.score - a.score || a.fileLocationId - b.fileLocationId)
-    .slice(0, limit)
+  const ranked = Array.from(bestByDoc.values()).sort(
+    (a, b) => b.score - a.score || a.fileLocationId - b.fileLocationId
+  )
+  const page = ranked.slice(offset, offset + limit)
+  return {
+    matches: page,
+    totalCount: ranked.length,
+    offset,
+    limit,
+    hasMore: offset + page.length < ranked.length
+  }
 }

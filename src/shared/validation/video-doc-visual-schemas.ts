@@ -86,7 +86,8 @@ export const VideoRecoveryRecordDtoSchema = z.object({
   comparisonNotes: z.string().nullable(),
   plainSummary: z.string(),
   technicalDetail: z.string().nullable(),
-  createdAtMs: z.number()
+  createdAtMs: z.number(),
+  matchesCurrentFile: z.boolean().optional()
 })
 export type VideoRecoveryRecordDto = z.infer<typeof VideoRecoveryRecordDtoSchema>
 
@@ -126,11 +127,14 @@ export const DocVisualIndexPendingResponseSchema = z.object({
 })
 export type DocVisualIndexPendingResponse = z.infer<typeof DocVisualIndexPendingResponseSchema>
 
-export const DocVisualSearchRequestSchema = z.object({
-  query: z.string().min(1).max(500),
-  limit: z.number().int().min(1).max(100).optional(),
-  minScore: z.number().min(-1).max(1).optional()
-})
+export const DocVisualSearchRequestSchema = z
+  .object({
+    query: z.string().min(1).max(500),
+    limit: z.number().int().min(1).max(100).optional(),
+    offset: z.number().int().min(0).max(100_000).optional(),
+    minScore: z.number().min(-1).max(1).optional()
+  })
+  .strict()
 
 export const DocVisualSearchMatchDtoSchema = z.object({
   fileLocationId: z.number().int().positive(),
@@ -147,6 +151,10 @@ export type DocVisualSearchMatchDto = z.infer<typeof DocVisualSearchMatchDtoSche
 export const DocVisualSearchResponseSchema = z.object({
   modelReady: z.boolean(),
   matches: z.array(DocVisualSearchMatchDtoSchema),
+  totalCount: z.number().int().nonnegative().optional(),
+  offset: z.number().int().nonnegative().optional(),
+  limit: z.number().int().positive().optional(),
+  hasMore: z.boolean().optional(),
   coverage: DocVisualCoverageDtoSchema
 })
 export type DocVisualSearchResponse = z.infer<typeof DocVisualSearchResponseSchema>
@@ -180,11 +188,15 @@ export const VideoIndexPendingResponseSchema = z.object({
 })
 export type VideoIndexPendingResponse = z.infer<typeof VideoIndexPendingResponseSchema>
 
-export const VideoSearchRequestSchema = z.object({
-  query: z.string().min(1).max(500),
-  limit: z.number().int().min(1).max(100).optional(),
-  minScore: z.number().min(-1).max(1).optional()
-})
+export const VideoSearchRequestSchema = z
+  .object({
+    query: z.string().min(1).max(500),
+    limit: z.number().int().min(1).max(100).optional(),
+    offset: z.number().int().min(0).max(100_000).optional(),
+    minScore: z.number().min(-1).max(1).optional(),
+    requestId: z.string().min(1).max(128).optional()
+  })
+  .strict()
 
 export const VideoSearchMatchDtoSchema = z.object({
   fileLocationId: z.number().int().positive(),
@@ -193,13 +205,25 @@ export const VideoSearchMatchDtoSchema = z.object({
   durationMs: z.number().nullable(),
   bestTimestampMs: z.number().nullable(),
   matchReason: z.string(),
+  score: z.number().optional(),
+  dateSource: z.enum(['capture_date', 'filesystem_mtime_fallback']).nullable().optional(),
+  inspectionState: z
+    .enum(['not_checked', 'healthy', 'needs_attention', 'damaged', 'unsupported'])
+    .optional(),
   mediaItem: PhotoItemSchema.optional()
 })
 export type VideoSearchMatchDto = z.infer<typeof VideoSearchMatchDtoSchema>
 
 export const VideoSearchResponseSchema = z.object({
   modelReady: z.boolean(),
-  matches: z.array(VideoSearchMatchDtoSchema)
+  matches: z.array(VideoSearchMatchDtoSchema),
+  totalCount: z.number().int().nonnegative().optional(),
+  offset: z.number().int().nonnegative().optional(),
+  limit: z.number().int().positive().optional(),
+  hasMore: z.boolean().optional(),
+  cancelled: z.boolean().optional(),
+  dateBasisNotice: z.string().nullable().optional(),
+  coverage: VideoVisualCoverageDtoSchema.optional()
 })
 export type VideoSearchResponse = z.infer<typeof VideoSearchResponseSchema>
 

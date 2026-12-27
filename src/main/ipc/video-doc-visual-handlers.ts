@@ -60,6 +60,8 @@ export function registerVideoDocVisualHandlers(
     }
   }
 
+  const activeVideoSearches = new Map<string, AbortController>()
+
   ipcMain.handle(IPC_CHANNELS.VIDEO_GET_TOOL_STATUS, async (event) => {
     assertAuthorized(event, IPC_CHANNELS.VIDEO_GET_TOOL_STATUS)
     const raw = await videoRecoveryService.getToolStatus()
@@ -107,7 +109,21 @@ export function registerVideoDocVisualHandlers(
     assertAuthorized(event, IPC_CHANNELS.VIDEO_CANCEL_OPERATION)
     const parsed = validatePayload(VideoCancelOperationRequestSchema, payload)
     if (!parsed.success) throw new Error(`Invalid VideoCancelOperationRequest: ${parsed.error}`)
-    const raw = videoRecoveryService.cancelOperation(parsed.data.jobId)
+    const { jobId } = parsed.data
+    let raw: boolean
+    if (jobId === 'video-search') {
+      for (const controller of activeVideoSearches.values()) {
+        controller.abort()
+      }
+      activeVideoSearches.clear()
+      raw = true
+    } else if (activeVideoSearches.has(jobId)) {
+      activeVideoSearches.get(jobId)?.abort()
+      activeVideoSearches.delete(jobId)
+      raw = true
+    } else {
+      raw = videoRecoveryService.cancelOperation(jobId)
+    }
     const validated = validatePayload(z.boolean(), raw)
     if (!validated.success) throw new Error(`Invalid cancel response: ${validated.error}`)
     return validated.data
@@ -139,14 +155,45 @@ export function registerVideoDocVisualHandlers(
     assertAuthorized(event, IPC_CHANNELS.VIDEO_SEARCH)
     const parsed = validatePayload(VideoSearchRequestSchema, payload)
     if (!parsed.success) throw new Error(`Invalid VideoSearchRequest: ${parsed.error}`)
-    const res = await videoVisualIndexService.searchVideos(parsed.data.query, {
-      limit: parsed.data.limit,
-      minScore: parsed.data.minScore
-    })
+    const requestKey = parsed.data.requestId ?? 'video-search'
+    const isFreshQuery = (parsed.data.offset ?? 0) === 0
+    if (isFreshQuery) {
+      for (const controller of activeVideoSearches.values()) {
+        controller.abort()
+      }
+      activeVideoSearches.clear()
+    } else {
+      activeVideoSearches.get(requestKey)?.abort()
+    }
+    const controller = new AbortController()
+    activeVideoSearches.set(requestKey, controller)
+    let res
+    try {
+      res = await videoVisualIndexService.searchVideos(parsed.data.query, {
+        limit: parsed.data.limit,
+        offset: parsed.data.offset,
+        minScore: parsed.data.minScore,
+        signal: controller.signal
+      })
+    } finally {
+      if (activeVideoSearches.get(requestKey) === controller) {
+        activeVideoSearches.delete(requestKey)
+      }
+    }
+    const hydratedById = catalog
+      ? catalog.getFileLocationsByIds(res.matches.map((m) => m.fileLocationId))
+      : new Map()
     const raw = {
       modelReady: res.modelReady,
+      totalCount: res.totalCount,
+      offset: res.offset,
+      limit: res.limit,
+      hasMore: res.hasMore,
+      cancelled: res.cancelled,
+      dateBasisNotice: res.dateBasisNotice ?? null,
+      coverage: videoVisualIndexService.getCoverage(),
       matches: res.matches.map((m) => {
-        const record = catalog?.getFileLocationById(m.fileLocationId)
+        const record = hydratedById.get(m.fileLocationId)
         const mediaItem =
           record && record.category === 'photo'
             ? {
@@ -186,6 +233,9 @@ export function registerVideoDocVisualHandlers(
           durationMs: m.durationMs,
           bestTimestampMs: m.bestTimestampMs,
           matchReason: m.matchReason,
+          score: m.score,
+          dateSource: m.dateSource ?? null,
+          inspectionState: m.inspectionState,
           ...(mediaItem ? { mediaItem } : {})
         }
       })
@@ -260,10 +310,15 @@ export function registerVideoDocVisualHandlers(
     if (!parsed.success) throw new Error(`Invalid DocVisualSearchRequest: ${parsed.error}`)
     const res = await documentVisualSearchCoordinator.searchByText(parsed.data.query, {
       limit: parsed.data.limit,
+      offset: parsed.data.offset,
       minScore: parsed.data.minScore
     })
     const raw = {
       modelReady: res.modelReady,
+      totalCount: res.totalCount,
+      offset: res.offset,
+      limit: res.limit,
+      hasMore: res.hasMore,
       coverage: res.coverage,
       matches: res.matches.map((m) => ({
         fileLocationId: m.fileLocationId,

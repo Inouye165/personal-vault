@@ -263,7 +263,7 @@ export function DocumentsPanel({ scanJobs }: { readonly scanJobs?: ScanJobsPanel
           : 'content'
   const showContentSearchResults =
     effectiveSearchMode === 'content' &&
-    (docs.docSearchResults !== null || docs.docSearchError !== null)
+    (docs.docSearchResults !== null || docs.docSearchError !== null || docs.docSearchCancelled)
 
   const setup = docs.setupState
   const isBackendRunning =
@@ -1104,6 +1104,27 @@ export function DocumentsPanel({ scanJobs }: { readonly scanJobs?: ScanJobsPanel
               </div>
               {showContentSearchResults ? (
                 <div className="documents-content-results-pane">
+                  {docs.docSearchCancelled && !docs.docSearchError && (
+                    <div
+                      className="notice"
+                      role="status"
+                      data-testid="doc-semantic-search-cancelled"
+                      style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}
+                    >
+                      <span>Document content search cancelled. You can run it again anytime.</span>
+                      {docSearchDraft.trim().length > 0 && (
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          data-testid="doc-semantic-search-rerun-btn"
+                          onClick={() => void docs.runDocSemanticSearch(docSearchDraft, 0)}
+                        >
+                          Search again
+                        </button>
+                      )}
+                    </div>
+                  )}
+
                   {docs.docSearchError && (
                     <div
                       className="notice notice-error"
@@ -1143,9 +1164,20 @@ export function DocumentsPanel({ scanJobs }: { readonly scanJobs?: ScanJobsPanel
                       </div>
 
                       {docs.docSearchResults.items.length === 0 ? (
-                        <p className="doc-semantic-empty" data-testid="doc-semantic-search-empty">
-                          No matching document text found.
-                        </p>
+                        <div className="doc-semantic-empty" data-testid="doc-semantic-search-empty">
+                          <p>No matching document text found.</p>
+                          {(docs.docSearchResults.coverage.unindexedTracks > 0 ||
+                            docs.docSearchResults.coverage.staleTracks > 0) && (
+                            <p role="status" data-testid="doc-semantic-empty-coverage-notice">
+                              {docs.docSearchResults.coverage.unindexedTracks > 0
+                                ? `${docs.docSearchResults.coverage.unindexedTracks} document${docs.docSearchResults.coverage.unindexedTracks === 1 ? ' is' : 's are'} still waiting to be indexed. `
+                                : ''}
+                              {docs.docSearchResults.coverage.staleTracks > 0
+                                ? `${docs.docSearchResults.coverage.staleTracks} document${docs.docSearchResults.coverage.staleTracks === 1 ? ' needs' : 's need'} updating after file changes.`
+                                : ''}
+                            </p>
+                          )}
+                        </div>
                       ) : documentView === 'gallery' ? (
                         <ul
                           className="documents-list documents-list--gallery"

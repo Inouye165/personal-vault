@@ -85,6 +85,8 @@ export function loadCatalogPhotoItemsByIds(
       JOIN discovery_observations d ON d.file_location_id = f.id AND d.is_current = 1
       LEFT JOIN hash_observations h ON h.discovery_observation_id = d.id AND h.is_active = 1
       LEFT JOIN video_media_metadata vm ON vm.file_location_id = f.id
+        AND ((vm.content_sha256 IS NOT NULL AND h.sha256 IS NOT NULL AND vm.content_sha256 = h.sha256)
+          OR (vm.content_sha256 IS NULL AND vm.discovery_observation_id = d.id))
       LEFT JOIN photo_annotations a ON a.file_location_id = f.id AND a.is_current = 1
         AND (a.discovery_observation_id = d.id OR (a.content_sha256 IS NOT NULL AND h.sha256 IS NOT NULL AND a.content_sha256 = h.sha256))
       LEFT JOIN photo_favorites pf ON pf.file_location_id = f.id AND pf.is_current = 1
