@@ -49,7 +49,8 @@ import type {
   BackupRestoreResponse,
   BackupSummaryDto,
   BackupVerifyProgressEvent,
-  BackupVerifyRecoveryPointResponse
+  BackupVerifyRecoveryPointResponse,
+  CatalogRecoveryProgressEvent
 } from '../../../shared/validation/backup-ipc-schemas'
 import type { VaultImportJobRecord } from '../../../shared/validation/ipc-schemas'
 
@@ -564,6 +565,14 @@ export function BackupRestorePanel({
   const [recoverTargetProfileDir, setRecoverTargetProfileDir] = useState<string>('')
   const [recoverResult, setRecoverResult] = useState<BackupRecoverCatalogResponse | null>(null)
   const [copiedRecoverCommand, setCopiedRecoverCommand] = useState<boolean>(false)
+  const [catalogRecoveryProgress, setCatalogRecoveryProgress] =
+    useState<CatalogRecoveryProgressEvent | null>(null)
+  const [isRecoveringCatalog, setIsRecoveringCatalog] = useState<boolean>(false)
+  const isRecoveringCatalogRef = useRef(false)
+  const [isCancellingCatalogRecovery, setIsCancellingCatalogRecovery] = useState<boolean>(false)
+  const [catalogRecoveryCancelledMessage, setCatalogRecoveryCancelledMessage] = useState<
+    string | null
+  >(null)
 
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
   const [errorDetail, setErrorDetail] = useState<string | null>(null)
@@ -909,6 +918,17 @@ export function BackupRestorePanel({
           : evt
       )
     })
+    const unsubscribeCatalogRecovery = window.api?.onCatalogRecoveryProgress?.((evt) => {
+      if (!isRecoveringCatalogRef.current) return
+      if (evt.phase === 'completed' || evt.phase === 'failed' || evt.phase === 'cancelled') {
+        setCatalogRecoveryProgress(null)
+        if (evt.phase === 'cancelled') {
+          setCatalogRecoveryCancelledMessage(evt.statusText)
+        }
+      } else {
+        setCatalogRecoveryProgress(evt)
+      }
+    })
     if (typeof window.api?.listUsbDrives === 'function') {
       void window.api
         .listUsbDrives({ forceRefresh: false })
@@ -925,6 +945,7 @@ export function BackupRestorePanel({
       controller.abort()
       unsubscribe?.()
       unsubscribeVerify?.()
+      unsubscribeCatalogRecovery?.()
     }
   }, [refreshState])
 
@@ -957,6 +978,26 @@ export function BackupRestorePanel({
     }
   }, [destinations, selectedDestId, repoDir, loadRecoveryPointsForDir, loadRecoveryPointsForTarget])
 
+  const handleCancelCatalogRecovery = async (): Promise<void> => {
+    if (typeof window.api?.cancelCatalogRecovery !== 'function' || isCancellingCatalogRecovery) {
+      return
+    }
+    setIsCancellingCatalogRecovery(true)
+    try {
+      await window.api.cancelCatalogRecovery({})
+    } catch (err) {
+      const formatted = formatBackupError(err, 'Could not cancel catalog recovery.', {
+        operation: 'catalog_recovery'
+      })
+      if (!formatted.isCancelled) {
+        setErrorMessage(formatted.message)
+        setErrorDetail(formatted.rawDetail)
+      }
+    } finally {
+      setIsCancellingCatalogRecovery(false)
+    }
+  }
+
   const handleRecoverFromVault = async (): Promise<void> => {
     if (typeof window.api?.recoverCatalogFromVault !== 'function') return
     const sourceVaultDir = recoverVaultDir.trim()
@@ -970,19 +1011,36 @@ export function BackupRestorePanel({
     setErrorMessage(null)
     setErrorDetail(null)
     setRecoverResult(null)
+    setCatalogRecoveryCancelledMessage(null)
+    setCatalogRecoveryProgress(null)
     setCopiedRecoverCommand(false)
     setIsBusy(true)
+    isRecoveringCatalogRef.current = true
+    setIsRecoveringCatalog(true)
     try {
       const res = await window.api.recoverCatalogFromVault({
         sourceVaultDir,
         targetProfileDir
       })
       setRecoverResult(res)
+      setCatalogRecoveryCancelledMessage(null)
     } catch (err) {
-      const formatted = formatBackupError(err, 'Failed to recover catalog from existing vault')
-      setErrorMessage(formatted.message)
-      setErrorDetail(formatted.rawDetail)
+      const formatted = formatBackupError(err, 'Failed to recover catalog from existing vault', {
+        operation: 'catalog_recovery'
+      })
+      if (formatted.isCancelled) {
+        setErrorMessage(null)
+        setErrorDetail(null)
+        setCatalogRecoveryCancelledMessage(formatted.message)
+      } else {
+        setErrorMessage(formatted.message)
+        setErrorDetail(formatted.rawDetail)
+      }
     } finally {
+      isRecoveringCatalogRef.current = false
+      setCatalogRecoveryProgress(null)
+      setIsRecoveringCatalog(false)
+      setIsCancellingCatalogRecovery(false)
       setIsBusy(false)
     }
   }
@@ -4317,7 +4375,9 @@ export function BackupRestorePanel({
                   </div>
                 </div>
 
-                <div>
+                <div
+                  style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}
+                >
                   <button
                     type="button"
                     className="btn btn-primary"
@@ -4325,9 +4385,77 @@ export function BackupRestorePanel({
                     disabled={isBusy || !recoverVaultDir.trim() || !recoverTargetProfileDir.trim()}
                     onClick={() => void handleRecoverFromVault()}
                   >
-                    <RotateCcw size={14} aria-hidden="true" /> Recover from an existing vault
+                    <RotateCcw size={14} aria-hidden="true" />{' '}
+                    {isRecoveringCatalog ? 'Recovering catalog…' : 'Recover from an existing vault'}
                   </button>
+                  {isRecoveringCatalog && (
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      data-testid="recover-catalog-cancel-btn"
+                      disabled={isCancellingCatalogRecovery}
+                      onClick={() => void handleCancelCatalogRecovery()}
+                    >
+                      <XCircle size={14} aria-hidden="true" />{' '}
+                      {isCancellingCatalogRecovery ? 'Cancelling…' : 'Cancel recovery'}
+                    </button>
+                  )}
                 </div>
+
+                {(isRecoveringCatalog || catalogRecoveryProgress) && (
+                  <div
+                    className="backup-notice-box"
+                    role="status"
+                    aria-live="polite"
+                    data-testid="recover-catalog-progress"
+                  >
+                    <div style={{ width: '100%' }}>
+                      <div
+                        style={{
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          gap: '8px',
+                          fontSize: '13px',
+                          marginBottom: '6px'
+                        }}
+                      >
+                        <span>
+                          {catalogRecoveryProgress?.statusText ?? 'Preparing catalog recovery…'}
+                        </span>
+                        {catalogRecoveryProgress?.totalCount !== null &&
+                          catalogRecoveryProgress?.totalCount !== undefined && (
+                            <span>
+                              {catalogRecoveryProgress.completedCount} of{' '}
+                              {catalogRecoveryProgress.totalCount}
+                            </span>
+                          )}
+                      </div>
+                      <progress
+                        style={{ width: '100%' }}
+                        max={catalogRecoveryProgress?.totalCount ?? undefined}
+                        value={
+                          catalogRecoveryProgress?.totalCount !== null &&
+                          catalogRecoveryProgress?.totalCount !== undefined
+                            ? catalogRecoveryProgress.completedCount
+                            : undefined
+                        }
+                        aria-label="Catalog recovery progress"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {catalogRecoveryCancelledMessage && !isRecoveringCatalog && (
+                  <div
+                    className="backup-notice-box"
+                    role="status"
+                    aria-live="polite"
+                    data-testid="recover-catalog-cancelled-notice"
+                  >
+                    <AlertTriangle size={16} aria-hidden="true" />
+                    <span>{catalogRecoveryCancelledMessage}</span>
+                  </div>
+                )}
 
                 {recoverResult && (
                   <div

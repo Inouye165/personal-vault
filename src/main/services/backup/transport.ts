@@ -186,6 +186,97 @@ export class LocalFsTransport implements BackupTransport {
     return join(this.repositoryDir, BACKUP_TEMP_DIR)
   }
 
+  private getJobTempDirName(jobId: string): string {
+    return `job-${Buffer.from(jobId, 'utf8').toString('hex')}`
+  }
+
+  private getJobTempDir(jobId: string): string {
+    return join(this.getTempDir(), this.getJobTempDirName(jobId))
+  }
+
+  private ensureOwnedJobTempDir(jobId: string): string {
+    if (!jobId || !/^[a-zA-Z0-9._-]+$/.test(jobId)) {
+      throw new BackupContainmentError('Backup job identifier contains unsupported characters')
+    }
+    const dirName = this.getJobTempDirName(jobId)
+    this.assertSafeContainedTarget([BACKUP_TEMP_DIR], 'dir')
+    this.assertSafeContainedTarget([BACKUP_TEMP_DIR, dirName], 'dir')
+    const jobTempDir = join(this.getTempDir(), dirName)
+    mkdirSync(jobTempDir, { recursive: true })
+    const ownerRel = [BACKUP_TEMP_DIR, dirName, '.pv-job-owner.json'] as const
+    this.assertSafeContainedTarget(ownerRel, 'file')
+    const ownerPath = join(jobTempDir, '.pv-job-owner.json')
+    const verifyExistingOwner = (): void => {
+      this.assertSafeContainedTarget(ownerRel, 'file')
+      const st = this.fs.lstatSync(ownerPath)
+      if (st.isSymbolicLink() || !st.isFile()) {
+        throw new BackupContainmentError('Job temp ownership marker is not a regular file')
+      }
+      let parsed: { formatVersion?: unknown; jobId?: unknown }
+      try {
+        parsed = JSON.parse(readFileSync(ownerPath, 'utf8')) as {
+          formatVersion?: unknown
+          jobId?: unknown
+        }
+      } catch (parseErr) {
+        throw new BackupSnapshotError(
+          'destination_corrupt',
+          `Backup temp ownership marker for job "${jobId}" is damaged: ${parseErr instanceof Error ? parseErr.message : String(parseErr)}`
+        )
+      }
+      if (parsed.formatVersion !== 1 || parsed.jobId !== jobId) {
+        throw new BackupSnapshotError(
+          'destination_collision',
+          `Backup temp directory for job "${jobId}" has mismatched ownership metadata.`
+        )
+      }
+    }
+
+    const existingStat = this.fs.lstatSync(ownerPath, { throwIfNoEntry: false })
+    if (existingStat) {
+      verifyExistingOwner()
+      return jobTempDir
+    }
+
+    // Write ownership marker atomically via unique sibling temp + fsync + exclusive publication
+    // so a partial write or ENOSPC never leaves a corrupt .pv-job-owner.json behind.
+    const ownerTempRel = [BACKUP_TEMP_DIR, dirName, `.pv-job-owner.${randomUUID()}.tmp`] as const
+    const ownerTempPath = join(jobTempDir, ownerTempRel[2])
+    const ownerBytes = Buffer.from(
+      JSON.stringify({ formatVersion: 1, jobId, createdAtMs: Date.now() }, null, 2),
+      'utf8'
+    )
+    try {
+      const fd = this.fs.openSync(
+        ownerTempPath,
+        fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL,
+        0o600
+      )
+      try {
+        let offset = 0
+        while (offset < ownerBytes.length) {
+          const written = this.fs.writeSync(fd, ownerBytes, offset, ownerBytes.length - offset)
+          if (written <= 0) {
+            throw new Error('Zero bytes written to job temp owner file')
+          }
+          offset += written
+        }
+        this.fs.fsyncSync(fd)
+      } finally {
+        this.fs.closeSync(fd)
+      }
+      const outcome = this.publishExclusiveNoOverwrite(ownerTempPath, ownerPath, ownerRel)
+      this.safeUnlinkOwned(ownerTempPath)
+      if (outcome === 'already_exists') {
+        verifyExistingOwner()
+      }
+    } catch (err) {
+      this.safeUnlinkOwned(ownerTempPath)
+      throw err
+    }
+    return jobTempDir
+  }
+
   private getObjectPath(objectId: string): string {
     const lower = objectId.toLowerCase()
     return join(this.repositoryDir, BACKUP_OBJECTS_DIR, lower.slice(0, 2), `${lower}.pvchunk`)
@@ -653,14 +744,15 @@ export class LocalFsTransport implements BackupTransport {
     this.assertSafeContainedTarget(relSegments, 'file')
     const objPath = this.getObjectPath(lower)
     const objParent = join(this.repositoryDir, BACKUP_OBJECTS_DIR, lower.slice(0, 2))
-    const tempPath = join(this.getTempDir(), `chunk_${jobId}_${lower}_${randomUUID()}.tmp`)
+    let tempPath: string | null = null
     let backupOldPath: string | null = null
     let movedOldAside = false
 
     try {
       await this.hooks?.onBeforeChunkWrite?.(lower)
       mkdirSync(objParent, { recursive: true })
-      mkdirSync(this.getTempDir(), { recursive: true })
+      const jobTempDir = this.ensureOwnedJobTempDir(jobId)
+      tempPath = join(jobTempDir, `chunk_${lower}_${randomUUID()}.tmp`)
 
       await this.writePacedFileFsync(tempPath, data, 'wx', options?.signal)
       this.verifyTempFileBytes(tempPath, data, `object ${lower}`)
@@ -1059,10 +1151,13 @@ export class LocalFsTransport implements BackupTransport {
     this.assertSafeContainedTarget(relSegments, 'file')
     const snapDir = this.getSnapshotDir(snapshotId)
     const manifestPath = join(snapDir, fileName)
-    const tempPath = join(this.getTempDir(), `snap_${jobId}_${snapshotId}_${randomUUID()}.tmp`)
+    let tempPath: string | null = null
     try {
       await this.hooks?.onBeforeSnapshotManifest?.(snapshotId)
       mkdirSync(snapDir, { recursive: true })
+      const jobTempDir = this.ensureOwnedJobTempDir(jobId)
+      const encodedSnapId = Buffer.from(snapshotId, 'utf8').toString('hex')
+      tempPath = join(jobTempDir, `snap_${encodedSnapId}_${randomUUID()}.tmp`)
       await this.writePacedFileFsync(tempPath, manifestBytes, 'wx', signal)
       this.verifyTempFileBytes(tempPath, manifestBytes, `snapshot manifest ${fileName}`)
       if (signal?.aborted) {
@@ -1262,16 +1357,80 @@ export class LocalFsTransport implements BackupTransport {
     if (!jobId || !/^[a-zA-Z0-9._-]+$/.test(jobId) || !existsSync(tempDir)) {
       return
     }
-    const escapedJobId = jobId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
     const uuidPattern =
       '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}'
-    const chunkPattern = new RegExp(`^chunk_${escapedJobId}_[0-9a-fA-F]{64}_${uuidPattern}\\.tmp$`)
-    const snapPattern = new RegExp(`^snap_${escapedJobId}_.+_${uuidPattern}\\.tmp$`)
     try {
       this.assertSafeContainedTarget([BACKUP_TEMP_DIR], 'dir')
+      // 1. Primary path: unambiguous per-job hex-encoded temp directory verified by persisted .pv-job-owner.json.
+      const dirName = this.getJobTempDirName(jobId)
+      const jobTempDir = this.getJobTempDir(jobId)
+      const jobDirStat = this.fs.lstatSync(jobTempDir, { throwIfNoEntry: false })
+      if (jobDirStat && !jobDirStat.isSymbolicLink() && jobDirStat.isDirectory()) {
+        this.assertSafeContainedTarget([BACKUP_TEMP_DIR, dirName], 'dir')
+        const ownerPath = join(jobTempDir, '.pv-job-owner.json')
+        const ownerStat = this.fs.lstatSync(ownerPath, { throwIfNoEntry: false })
+        if (ownerStat && !ownerStat.isSymbolicLink() && ownerStat.isFile()) {
+          let ownerMatches = false
+          try {
+            const parsed = JSON.parse(readFileSync(ownerPath, 'utf8')) as {
+              formatVersion?: unknown
+              jobId?: unknown
+            }
+            ownerMatches = parsed.formatVersion === 1 && parsed.jobId === jobId
+          } catch {
+            ownerMatches = false
+          }
+          if (ownerMatches) {
+            const ownedChunkPattern = new RegExp(`^chunk_[0-9a-fA-F]{64}_${uuidPattern}\\.tmp$`)
+            const ownedSnapPattern = new RegExp(`^snap_[0-9a-fA-F]+_${uuidPattern}\\.tmp$`)
+            const jobEntries = readdirSync(jobTempDir)
+            let hasForeignEntries = false
+            for (const entry of jobEntries) {
+              if (entry === '.pv-job-owner.json') continue
+              if (ownedChunkPattern.test(entry) || ownedSnapPattern.test(entry)) {
+                const full = join(jobTempDir, entry)
+                try {
+                  const st = this.fs.lstatSync(full)
+                  if (!st.isSymbolicLink() && st.isFile()) {
+                    this.safeUnlinkOwned(full)
+                  } else {
+                    hasForeignEntries = true
+                  }
+                } catch {
+                  hasForeignEntries = true
+                }
+              } else {
+                hasForeignEntries = true
+              }
+            }
+            // Only remove the ownership marker and empty job directory when no foreign/unexpected files exist.
+            if (!hasForeignEntries) {
+              this.safeUnlinkOwned(ownerPath)
+              try {
+                if (readdirSync(jobTempDir).length === 0) {
+                  rmdirSync(jobTempDir)
+                }
+              } catch {
+                // ignore rmdir race
+              }
+            }
+          }
+        }
+      }
+
+      // 2. Legacy flat-file fallback for pre-upgrade interrupted jobs:
+      //    NEVER match `.+` across underscores — only unambiguous fixed formats.
+      const escapedJobId = jobId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      const legacyChunkPattern = new RegExp(
+        `^chunk_${escapedJobId}_[0-9a-fA-F]{64}_${uuidPattern}\\.tmp$`
+      )
+      // Real snapshot IDs follow strict ISO-8601-safe timestamp + hex suffix format: YYYY-MM-DDTHH-MM-SS-mmmZ_<hex>
+      const legacySnapPattern = new RegExp(
+        `^snap_${escapedJobId}_\\d{4}-\\d{2}-\\d{2}T\\d{2}-\\d{2}-\\d{2}-\\d{3}Z_[0-9a-fA-F]+_${uuidPattern}\\.tmp$`
+      )
       const entries = readdirSync(tempDir)
       for (const entry of entries) {
-        if (chunkPattern.test(entry) || snapPattern.test(entry)) {
+        if (legacyChunkPattern.test(entry) || legacySnapPattern.test(entry)) {
           const full = join(tempDir, entry)
           try {
             const st = this.fs.lstatSync(full)

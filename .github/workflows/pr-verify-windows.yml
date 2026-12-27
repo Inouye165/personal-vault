@@ -87,6 +87,9 @@ jobs:
       - name: Verify catalog recovery (unpacked)
         run: npm run verify:recovery:unpacked
 
+      - name: Verify restored media usability with deterministic synthetic fixture (unpacked)
+        run: npm run verify:restored-media:unpacked
+
       - name: Verify simulated Google Drive backup & restore in TEST MODE (unpacked)
         run: npm run verify:simulated-gdrive:unpacked
 

@@ -11,6 +11,7 @@ This roadmap documents the staged implementation plan for Personal Vault (`perso
 > - [x] **WS5**: Google Drive resilience (timeouts, stalled-body abort, single-flight refresh, `authGeneration` expiry bump, `parents` validation; OAuth gate untouched; live testing deferred to Batch 5).
 > - [x] **WS6**: Plain-language safety & recovery messages (`backup-utils.ts`, `BackupRestorePanel.tsx`, `GuidedRestoreWizard.tsx`, `UpdateBanner.tsx`).
 > - [x] **WS7**: Permanent regression/acceptance suites, CI wiring, 8,000-item synthetic benchmark, and 3-pass independent reviews.
+> - [x] **A1–A7 Follow-Up Closeout**: Fixed `PV_TEST_ROOT` launcher generator & verifier, hex-encoded per-job temp dir ownership (`transport.ts`), catalog recovery progress/cancel UI (`BackupRestorePanel.tsx`), stateless 401 refresh & single bandwidth reservation (`google-drive-transport.ts`), deterministic synthetic fixture for `verify:restored-media:unpacked` (in PR CI), and permanent opt-in `npm run benchmark:integrity` (`2,048` unique copies / `1,080 MiB` acceptance run).
 > - [ ] **Batches 2–5**: Deferred (Batch 2: video metadata/search/People & Pets/pagination; Batch 3: broad UX overhaul; Batch 4: performance/cloud redesign; Batch 5: live USB/NAS/Google Drive & production-readiness acceptance).
 
 > **PR #35 — Operational Video Recovery, Video Intelligence, Document Visual Search & Batch 1B Closeout** (`feat/final-desktop-completion`):

@@ -1790,4 +1790,81 @@ describe('BackupRestorePanel — Redesigned everyday view', () => {
     })
     expect(overview.detail).toMatch(/temporarily limiting requests/i)
   })
+
+  it('shows catalog recovery progress, triggers cancel IPC, and renders calm cancellation notice (A4)', async () => {
+    const progressHolder: { fn: ((evt: unknown) => void) | null } = { fn: null }
+    const recoveryHolder: { reject: ((err: Error) => void) | null } = { reject: null }
+    const cancelCatalogRecovery = vi.fn().mockImplementation(async () => {
+      progressHolder.fn?.({
+        phase: 'cancelled',
+        statusText: 'Recovery cancelled. Your vault and existing library haven’t been changed.',
+        completedCount: 1,
+        totalCount: 5
+      })
+      recoveryHolder.reject?.(new Error('Catalog recovery was cancelled'))
+      return { cancelled: true, cleanedUp: true, message: 'Cancelled' }
+    })
+    const recoverCatalogFromVault = vi.fn().mockImplementation(
+      () =>
+        new Promise((_resolve, reject) => {
+          recoveryHolder.reject = reject
+        })
+    )
+
+    Object.defineProperty(window, 'api', {
+      value: {
+        listBackupDestinations: vi.fn().mockResolvedValue([]),
+        listBackupJobs: vi.fn().mockResolvedValue({ items: [], total: 0, limit: 20, offset: 0 }),
+        getActiveBackupJob: vi.fn().mockResolvedValue(null),
+        onBackupProgress: vi.fn().mockReturnValue(() => {}),
+        onCatalogRecoveryProgress: vi.fn().mockImplementation((cb) => {
+          progressHolder.fn = cb
+          return () => {
+            progressHolder.fn = null
+          }
+        }),
+        recoverCatalogFromVault,
+        cancelCatalogRecovery
+      },
+      configurable: true
+    })
+
+    render(<BackupRestorePanel />)
+    await screen.findByTestId('recover-from-vault-section')
+    fireEvent.change(screen.getByTestId('recover-vault-dir-input'), {
+      target: { value: 'D:\\SurvivingVault' }
+    })
+    fireEvent.change(screen.getByTestId('recover-profile-dir-input'), {
+      target: { value: 'D:\\NewRecoveredProfile' }
+    })
+    fireEvent.click(screen.getByTestId('recover-catalog-submit-btn'))
+
+    await waitFor(() => {
+      expect(screen.getByTestId('recover-catalog-cancel-btn')).toBeInTheDocument()
+    })
+    progressHolder.fn?.({
+      phase: 'verifying_vault',
+      statusText: 'Checking surviving vault files…',
+      completedCount: 2,
+      totalCount: 5
+    })
+    expect(await screen.findByTestId('recover-catalog-progress')).toHaveTextContent(/2 of 5/i)
+
+    fireEvent.click(screen.getByTestId('recover-catalog-cancel-btn'))
+    await waitFor(() => {
+      expect(cancelCatalogRecovery).toHaveBeenCalledTimes(1)
+    })
+    expect(await screen.findByTestId('recover-catalog-cancelled-notice')).toHaveTextContent(
+      /Recovery cancelled/i
+    )
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+
+    // Ensure non-cancelled recovery failure uses operation: 'catalog_recovery' fallback text
+    const { formatBackupError } =
+      await import('../../src/renderer/src/components/backup/backup-utils')
+    const recErr = formatBackupError(new Error('SQLITE_BUSY: database is locked'), {
+      operation: 'catalog_recovery'
+    })
+    expect(recErr.message).toMatch(/recovering your library catalog/i)
+  })
 })

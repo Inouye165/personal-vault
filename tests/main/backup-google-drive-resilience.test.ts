@@ -465,4 +465,244 @@ describe('Workstream 5 — Google Drive Transport Resilience (Simulated Provider
     expect(downloaded.equals(payload)).toBe(true)
     expect(mediaCalls).toBe(2)
   })
+
+  it('sends refreshed token from stateless forceRefreshAccessToken in ensureFolder and uploadMultipart (A5)', async () => {
+    let folderRefreshCalls = 0
+    const folderPostAuthHeaders: string[] = []
+    let uploadRefreshCalls = 0
+    const uploadPostAuthHeaders: string[] = []
+    const snapId = '2026-12-27T09-00-00-000Z_a5000001'
+
+    // getAccessToken ALWAYS returns 'stale-token' — simulates a stateless refresh stub!
+    const mockFetch: typeof fetch = async (rawUrl, init) => {
+      const url = String(rawUrl)
+      const auth = (init?.headers as Record<string, string>)?.Authorization ?? ''
+      if (url.includes('generateIds')) {
+        return new Response(JSON.stringify({ ids: ['id-1', 'id-2', 'id-3', 'id-4'] }), {
+          status: 200
+        })
+      }
+      if (
+        init?.method === 'POST' &&
+        url.includes('/files') &&
+        !url.includes('uploadType=multipart')
+      ) {
+        folderPostAuthHeaders.push(auth)
+        if (auth === 'Bearer stale-token') {
+          return new Response(JSON.stringify({ error: { message: 'expired' } }), { status: 401 })
+        }
+        const parsed = JSON.parse(String(init.body)) as { id: string; name: string }
+        return new Response(JSON.stringify({ id: parsed.id, name: parsed.name }), { status: 200 })
+      }
+      if (init?.method === 'POST' && url.includes('uploadType=multipart')) {
+        uploadPostAuthHeaders.push(auth)
+        if (auth === 'Bearer stale-token') {
+          return new Response(JSON.stringify({ error: { message: 'expired' } }), { status: 401 })
+        }
+        return new Response(JSON.stringify({ id: 'file-ok-1', name: 'snapshot.pvenc' }), {
+          status: 200
+        })
+      }
+      return new Response(JSON.stringify({ files: [] }), { status: 200 })
+    }
+
+    const transport1 = new GoogleDriveTransport({
+      rootFolderId: 'root-folder',
+      getAccessToken: () => 'stale-token',
+      forceRefreshAccessToken: () => {
+        folderRefreshCalls += 1
+        return 'fresh-token-folder'
+      },
+      fetchFn: mockFetch,
+      retryDelaysMs: []
+    })
+    await transport1.ensureRepositoryLayout()
+    // 2 folders created (objects/ and snapshots/), each refreshing once because getAccessToken is stateless
+    expect(folderRefreshCalls).toBe(2)
+    expect(folderPostAuthHeaders).toEqual([
+      'Bearer stale-token',
+      'Bearer fresh-token-folder',
+      'Bearer stale-token',
+      'Bearer fresh-token-folder'
+    ])
+
+    const transport2 = new GoogleDriveTransport({
+      rootFolderId: 'root-folder',
+      getAccessToken: () => 'stale-token',
+      forceRefreshAccessToken: () => {
+        uploadRefreshCalls += 1
+        return 'fresh-token-upload'
+      },
+      fetchFn: mockFetch,
+      retryDelaysMs: []
+    })
+    await transport2.writeSnapshotManifest(
+      snapId,
+      Buffer.from('encrypted-manifest'),
+      'job-a5',
+      undefined,
+      'snapshot.pvenc'
+    )
+    expect(uploadRefreshCalls).toBe(3) // snapshots/ + snapId/ + multipart
+    expect(uploadPostAuthHeaders).toEqual(['Bearer stale-token', 'Bearer fresh-token-upload'])
+  })
+
+  it('handles repeated 401, refresh failure, and cancellation during refresh cleanly (A5)', async () => {
+    let authExpiredCalls = 0
+    let postCount = 0
+    const always401Fetch: typeof fetch = async (rawUrl, init) => {
+      const url = String(rawUrl)
+      if (url.includes('generateIds')) {
+        return new Response(JSON.stringify({ ids: ['id-rep-1'] }), { status: 200 })
+      }
+      if (init?.method === 'POST') {
+        postCount += 1
+        return new Response(JSON.stringify({ error: { message: 'still unauthorized' } }), {
+          status: 401
+        })
+      }
+      return new Response(JSON.stringify({ files: [] }), { status: 200 })
+    }
+
+    const repTransport = new GoogleDriveTransport({
+      rootFolderId: 'root-folder',
+      getAccessToken: () => 'stale-1',
+      forceRefreshAccessToken: () => 'stale-2',
+      onAuthExpired: () => {
+        authExpiredCalls += 1
+      },
+      fetchFn: always401Fetch,
+      retryDelaysMs: []
+    })
+    await expect(repTransport.ensureRepositoryLayout()).rejects.toMatchObject({
+      code: 'destination_access_denied'
+    })
+    expect(postCount).toBe(2)
+    expect(authExpiredCalls).toBe(1)
+
+    // Refresh failure throws destination_access_denied and triggers onAuthExpired
+    let expiredOnThrow = 0
+    const failRefreshTransport = new GoogleDriveTransport({
+      rootFolderId: 'root-folder',
+      getAccessToken: () => 'stale-1',
+      forceRefreshAccessToken: () => {
+        throw new Error('refresh token revoked')
+      },
+      onAuthExpired: () => {
+        expiredOnThrow += 1
+      },
+      fetchFn: always401Fetch,
+      retryDelaysMs: []
+    })
+    await expect(failRefreshTransport.ensureRepositoryLayout()).rejects.toMatchObject({
+      code: 'destination_access_denied'
+    })
+    expect(expiredOnThrow).toBe(1)
+
+    // Cancellation during refresh returns backup_cancelled
+    const ac = new AbortController()
+    const cancelTransport = new GoogleDriveTransport({
+      rootFolderId: 'root-folder',
+      getAccessToken: () => 'stale-1',
+      forceRefreshAccessToken: () => {
+        ac.abort()
+        throw new Error('aborted')
+      },
+      fetchFn: always401Fetch,
+      retryDelaysMs: []
+    })
+    await expect(
+      cancelTransport.writeSnapshotManifest(
+        '2026-12-27T09-00-00-000Z_a5cancel',
+        Buffer.from('data'),
+        'job-cancel',
+        ac.signal,
+        'snapshot.pvenc'
+      )
+    ).rejects.toMatchObject({ code: 'backup_cancelled' })
+  })
+
+  it('preserves BackupSnapshotError from forceRefreshAccessToken and avoids double bandwidth reservation on 401 retry (A5)', async () => {
+    let onAuthExpiredCalls = 0
+    const cancelDuringFolderRefresh = new GoogleDriveTransport({
+      rootFolderId: 'root-folder',
+      getAccessToken: () => 'stale-1',
+      forceRefreshAccessToken: () => {
+        throw new BackupSnapshotError('backup_cancelled', 'Cancelled inside refresh')
+      },
+      onAuthExpired: () => {
+        onAuthExpiredCalls += 1
+      },
+      fetchFn: async (rawUrl, init) => {
+        const url = decodeURIComponent(String(rawUrl).replace(/\+/g, ' '))
+        if (url.includes('generateIds')) {
+          return new Response(JSON.stringify({ ids: ['id-err-1'] }), { status: 200 })
+        }
+        if (init?.method === 'POST') {
+          return new Response(JSON.stringify({ error: { message: 'expired' } }), { status: 401 })
+        }
+        return new Response(JSON.stringify({ files: [] }), { status: 200 })
+      },
+      retryDelaysMs: []
+    })
+    await expect(cancelDuringFolderRefresh.ensureRepositoryLayout()).rejects.toMatchObject({
+      code: 'backup_cancelled'
+    })
+    expect(onAuthExpiredCalls).toBe(0)
+
+    const reservedBytes: number[] = []
+    let postAttempt = 0
+    const payload = Buffer.from('encrypted-manifest-bytes')
+    const bwTransport = new GoogleDriveTransport({
+      rootFolderId: 'root-folder',
+      getAccessToken: () => 'stale-1',
+      forceRefreshAccessToken: () => 'fresh-1',
+      bandwidthMeter: {
+        reserveUploadBytes: (bytes) => {
+          reservedBytes.push(bytes)
+        }
+      },
+      fetchFn: async (rawUrl, init) => {
+        const url = decodeURIComponent(String(rawUrl).replace(/\+/g, ' '))
+        if (url.includes('generateIds')) {
+          return new Response(JSON.stringify({ ids: ['id-bw-1'] }), { status: 200 })
+        }
+        if (url.includes('uploadType=multipart')) {
+          postAttempt += 1
+          if (postAttempt === 1) {
+            return new Response(JSON.stringify({ error: { message: 'expired' } }), { status: 401 })
+          }
+          return new Response(
+            JSON.stringify({ id: 'id-bw-1', name: 'snapshot.pvenc', size: String(payload.length) }),
+            { status: 200 }
+          )
+        }
+        if (url.includes("name = 'snapshots'")) {
+          return new Response(JSON.stringify({ files: [{ id: 'snaps-dir', name: 'snapshots' }] }), {
+            status: 200
+          })
+        }
+        if (url.includes("name = '2026-12-27T09-00-00-000Z_a5bw'")) {
+          return new Response(
+            JSON.stringify({ files: [{ id: 'snap-dir', name: '2026-12-27T09-00-00-000Z_a5bw' }] }),
+            { status: 200 }
+          )
+        }
+        if (init?.method === 'GET') {
+          return new Response(JSON.stringify({ files: [] }), { status: 200 })
+        }
+        return new Response(JSON.stringify({}), { status: 200 })
+      },
+      retryDelaysMs: []
+    })
+    await bwTransport.writeSnapshotManifest(
+      '2026-12-27T09-00-00-000Z_a5bw',
+      payload,
+      'job-bw',
+      undefined,
+      'snapshot.pvenc'
+    )
+    expect(postAttempt).toBe(2)
+    expect(reservedBytes).toEqual([payload.length])
+  })
 })

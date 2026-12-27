@@ -549,7 +549,26 @@ export class GoogleDriveTransport implements BackupTransport {
               (k) => k.toLowerCase() === 'authorization'
             )
             if (authKey) delete baseHeaders[authKey]
-            const refreshedHeaders = await this.authHeaders(baseHeaders, true)
+            let refreshedHeaders: Record<string, string>
+            try {
+              refreshedHeaders = await this.authHeaders(baseHeaders, true)
+            } catch (refreshErr) {
+              if (signal?.aborted) {
+                throw new BackupSnapshotError('backup_cancelled', 'Backup cancelled')
+              }
+              if (refreshErr instanceof BackupSnapshotError) {
+                if (refreshErr.code === 'destination_access_denied') {
+                  this.onAuthExpired?.(refreshErr.message)
+                }
+                throw refreshErr
+              }
+              const msg = refreshErr instanceof Error ? refreshErr.message : String(refreshErr)
+              this.onAuthExpired?.(`Google Drive authorization refresh failed: ${msg}`)
+              throw new BackupSnapshotError(
+                'destination_access_denied',
+                `Google Drive authorization expired; please reconnect your account (${msg})`
+              )
+            }
             const retryComposed = createComposedRequestSignal(signal, timeoutMs)
             let retryRes: Response
             try {
@@ -808,18 +827,44 @@ export class GoogleDriveTransport implements BackupTransport {
       })
     }
     let attemptedFolderRefresh = false
+    let forceRefreshNextAttempt = false
     for (let attempt = 0; attempt <= this.retryDelaysMs.length; attempt++) {
       this.checkCancelled(signal)
       let res: Response | null = null
       let transientFailure = false
+      let requestHeaders: Record<string, string>
+      try {
+        requestHeaders = await this.authHeaders(
+          { 'Content-Type': 'application/json; charset=UTF-8' },
+          forceRefreshNextAttempt
+        )
+      } catch (refreshErr) {
+        if (signal?.aborted) {
+          throw new BackupSnapshotError('backup_cancelled', 'Backup cancelled')
+        }
+        if (refreshErr instanceof BackupSnapshotError) {
+          if (forceRefreshNextAttempt && refreshErr.code === 'destination_access_denied') {
+            this.onAuthExpired?.(refreshErr.message)
+          }
+          throw refreshErr
+        }
+        if (forceRefreshNextAttempt) {
+          const msg = refreshErr instanceof Error ? refreshErr.message : String(refreshErr)
+          this.onAuthExpired?.(`Google Drive authorization refresh failed: ${msg}`)
+          throw new BackupSnapshotError(
+            'destination_access_denied',
+            `Google Drive authorization expired; please reconnect your account (${msg})`
+          )
+        }
+        throw refreshErr
+      } finally {
+        forceRefreshNextAttempt = false
+      }
       const composed = createComposedRequestSignal(signal, this.requestTimeoutMs)
       try {
         res = await this.fetchFn(`${this.apiBaseUrl}/files`, {
           method: 'POST',
-          headers: await this.authHeaders(
-            { 'Content-Type': 'application/json; charset=UTF-8' },
-            false
-          ),
+          headers: requestHeaders,
           body: JSON.stringify({
             id: pregeneratedId,
             name,
@@ -856,12 +901,12 @@ export class GoogleDriveTransport implements BackupTransport {
       if (res && res.status === 401) {
         if (this.forceRefreshAccessToken && !attemptedFolderRefresh) {
           attemptedFolderRefresh = true
+          forceRefreshNextAttempt = true
           try {
             await res.body?.cancel?.()
           } catch {
             // ignore
           }
-          await this.authHeaders(undefined, true)
           attempt -= 1
           continue
         }
@@ -1143,10 +1188,47 @@ export class GoogleDriveTransport implements BackupTransport {
       : `${this.uploadBaseUrl}/files?uploadType=multipart`
 
     let attemptedMultipartRefresh = false
+    let forceRefreshNextAttempt = false
+    let bandwidthReserved = false
     for (let attempt = 0; attempt <= this.retryDelaysMs.length; attempt++) {
       this.checkCancelled(signal)
-      this.bandwidthMeter?.reserveUploadBytes(data.length)
-      await this.rateLimiter.consume(data.length, signal)
+      if (!bandwidthReserved) {
+        this.bandwidthMeter?.reserveUploadBytes(data.length)
+        await this.rateLimiter.consume(data.length, signal)
+        bandwidthReserved = true
+      }
+
+      let requestHeaders: Record<string, string>
+      try {
+        requestHeaders = await this.authHeaders(
+          {
+            'Content-Type': `multipart/related; boundary=${boundary}`,
+            'Content-Length': String(body.length)
+          },
+          forceRefreshNextAttempt
+        )
+      } catch (refreshErr) {
+        if (signal?.aborted) {
+          throw new BackupSnapshotError('backup_cancelled', 'Backup cancelled')
+        }
+        if (refreshErr instanceof BackupSnapshotError) {
+          if (forceRefreshNextAttempt && refreshErr.code === 'destination_access_denied') {
+            this.onAuthExpired?.(refreshErr.message)
+          }
+          throw refreshErr
+        }
+        if (forceRefreshNextAttempt) {
+          const msg = refreshErr instanceof Error ? refreshErr.message : String(refreshErr)
+          this.onAuthExpired?.(`Google Drive authorization refresh failed: ${msg}`)
+          throw new BackupSnapshotError(
+            'destination_access_denied',
+            `Google Drive authorization expired; please reconnect your account (${msg})`
+          )
+        }
+        throw refreshErr
+      } finally {
+        forceRefreshNextAttempt = false
+      }
 
       let res: Response | null = null
       let networkErr: unknown = null
@@ -1154,13 +1236,7 @@ export class GoogleDriveTransport implements BackupTransport {
       try {
         res = await this.fetchFn(url, {
           method: existingFileId ? 'PATCH' : 'POST',
-          headers: await this.authHeaders(
-            {
-              'Content-Type': `multipart/related; boundary=${boundary}`,
-              'Content-Length': String(body.length)
-            },
-            false
-          ),
+          headers: requestHeaders,
           body: new Uint8Array(body),
           signal: composed.signal
         })
@@ -1178,18 +1254,20 @@ export class GoogleDriveTransport implements BackupTransport {
       if (res && res.status === 401) {
         if (this.forceRefreshAccessToken && !attemptedMultipartRefresh) {
           attemptedMultipartRefresh = true
+          forceRefreshNextAttempt = true
           try {
             await res.body?.cancel?.()
           } catch {
             // ignore
           }
-          await this.authHeaders(undefined, true)
           attempt -= 1
           continue
         }
         this.onAuthExpired?.('Google Drive authorization expired; please reconnect your account.')
         await this.throwHttpError(res, `multipart upload "${name}"`)
       }
+
+      bandwidthReserved = false
 
       if (res && res.ok) {
         this.uploadStateStore.delete(resourceKey)

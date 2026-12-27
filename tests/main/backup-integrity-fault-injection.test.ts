@@ -852,4 +852,73 @@ describe('Workstream 1 — Backup Chunk Preservation on Failed Read / Replacemen
     expect(existsSync(objPath)).toBe(true)
     expect(readFileSync(objPath).equals(originalCorrupt)).toBe(true)
   })
+
+  it('isolates per-job temp ownership across underscore prefixes, foreign files, and restart cleanup (A3)', async () => {
+    const { LocalFsTransport, BACKUP_TEMP_DIR } =
+      await import('../../src/main/services/backup/transport')
+    const transport = new LocalFsTransport({ repositoryDir: fixture.backupDir })
+    await transport.ensureRepositoryLayout()
+
+    const tempDir = join(fixture.backupDir, BACKUP_TEMP_DIR)
+    const uuidA = '11111111-1111-1111-1111-111111111111'
+    const uuidB = '22222222-2222-2222-2222-222222222222'
+    const uuidC = '33333333-3333-3333-3333-333333333333'
+
+    // Legacy flat snap files with ambiguous overlapping underscore identifiers:
+    // cleaning job "a" must NEVER delete job "a_b"'s snapshot temp file!
+    const snapA = join(tempDir, `snap_a_2026-12-27T06-00-00-000Z_aaaa1111_${uuidA}.tmp`)
+    const snapAB = join(tempDir, `snap_a_b_2026-12-27T06-00-00-000Z_bbbb2222_${uuidB}.tmp`)
+    const snapAmbig = join(tempDir, `snap_a_b_c_${uuidC}.tmp`)
+    const foreignFlat = join(tempDir, 'foreign-user-note.txt')
+    writeFileSync(snapA, 'legacy-a')
+    writeFileSync(snapAB, 'legacy-ab')
+    writeFileSync(snapAmbig, 'ambiguous-unknown-owner')
+    writeFileSync(foreignFlat, 'do-not-delete')
+
+    await transport.cleanupJobTempFiles('a')
+    expect(existsSync(snapA)).toBe(false)
+    expect(existsSync(snapAB)).toBe(true)
+    expect(existsSync(snapAmbig)).toBe(true)
+    expect(existsSync(foreignFlat)).toBe(true)
+
+    // New per-job hex-encoded directories with persisted .pv-job-owner.json:
+    const job1Dir = join(tempDir, `job-${Buffer.from('job_1', 'utf8').toString('hex')}`)
+    const job1ADir = join(tempDir, `job-${Buffer.from('job_1_a', 'utf8').toString('hex')}`)
+    mkdirSync(job1Dir, { recursive: true })
+    mkdirSync(job1ADir, { recursive: true })
+    writeFileSync(
+      join(job1Dir, '.pv-job-owner.json'),
+      JSON.stringify({ formatVersion: 1, jobId: 'job_1', createdAtMs: Date.now() })
+    )
+    writeFileSync(
+      join(job1ADir, '.pv-job-owner.json'),
+      JSON.stringify({ formatVersion: 1, jobId: 'job_1_a', createdAtMs: Date.now() })
+    )
+    const j1Snap = join(
+      job1Dir,
+      `snap_${Buffer.from('2026-12-27T06-00-00-000Z_cccc3333', 'utf8').toString('hex')}_${uuidA}.tmp`
+    )
+    const j1AForeign = join(job1ADir, 'active.tmp')
+    const j1ASnap = join(
+      job1ADir,
+      `snap_${Buffer.from('2026-12-27T06-00-00-000Z_dddd4444', 'utf8').toString('hex')}_${uuidB}.tmp`
+    )
+    writeFileSync(j1Snap, 'j1')
+    writeFileSync(j1ASnap, 'j1a')
+    writeFileSync(j1AForeign, 'foreign-inside-dir')
+
+    // Simulate restart by instantiating a fresh LocalFsTransport
+    const restartedTransport = new LocalFsTransport({ repositoryDir: fixture.backupDir })
+    await restartedTransport.cleanupJobTempFiles('job_1')
+    expect(existsSync(j1Snap)).toBe(false)
+    expect(existsSync(job1Dir)).toBe(false)
+    expect(existsSync(j1ASnap)).toBe(true)
+    expect(existsSync(j1AForeign)).toBe(true)
+
+    // Foreign file inside job_1_a prevents deleting its dir or owner marker
+    await restartedTransport.cleanupJobTempFiles('job_1_a')
+    expect(existsSync(j1ASnap)).toBe(false)
+    expect(existsSync(j1AForeign)).toBe(true)
+    expect(existsSync(join(job1ADir, '.pv-job-owner.json'))).toBe(true)
+  })
 })
