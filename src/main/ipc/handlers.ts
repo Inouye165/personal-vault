@@ -14,6 +14,7 @@ import {
   JobActionResponseSchema,
   JobIdRequestSchema,
   NavigationTabSchema,
+  OnboardingSummaryResponseSchema,
   ScanJobProgressSchema,
   SelectRootsResponseSchema,
   StartScanRequestSchema,
@@ -479,6 +480,37 @@ export function registerIpcHandlers({
       isReady: true
     })
     if (!result.success) throw new Error(`Invalid VaultStatus in main process: ${result.error}`)
+    return result.data
+  })
+
+  handle(IPC_CHANNELS.LIBRARY_GET_ONBOARDING_SUMMARY, () => {
+    let photos = 0
+    let videos = 0
+    let documents = 0
+    if (catalog && !catalog.isClosed()) {
+      const rows = catalog
+        .getRawDb()
+        .prepare(
+          `SELECT category, media_kind, COUNT(*) AS cnt
+           FROM file_locations
+           GROUP BY category, media_kind`
+        )
+        .all() as Array<{ category: string; media_kind: string; cnt: number }>
+      for (const r of rows) {
+        const cnt = Number(r.cnt ?? 0)
+        if (r.category === 'document' || r.media_kind === 'document') documents += cnt
+        else if (r.media_kind === 'video') videos += cnt
+        else if (r.category === 'photo') photos += cnt
+      }
+    }
+    const result = validatePayload(OnboardingSummaryResponseSchema, {
+      photos,
+      videos,
+      documents
+    })
+    if (!result.success) {
+      throw new Error(`Invalid OnboardingSummaryResponse in main process: ${result.error}`)
+    }
     return result.data
   })
 

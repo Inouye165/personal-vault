@@ -27,6 +27,8 @@ function HomeMediaTile({
 }): ReactElement {
   const isVideo = item.mediaKind === 'video'
   const [thumb, setThumb] = useState<ThumbnailResult | null>(null)
+  const [failedLocationId, setFailedLocationId] = useState<number | null>(null)
+  const [imgErrorUrl, setImgErrorUrl] = useState<string | null>(null)
 
   useEffect(() => {
     if (isVideo) return
@@ -40,15 +42,41 @@ function HomeMediaTile({
       priority: 'high'
     })
       .then((res) => {
-        if (!cancelled) setThumb(res)
+        if (!cancelled) {
+          setThumb(res)
+          setFailedLocationId(null)
+        }
       })
       .catch(() => {
-        if (!cancelled) setThumb(null)
+        if (!cancelled) {
+          setThumb(null)
+          setFailedLocationId(item.id)
+        }
       })
     return () => {
       cancelled = true
     }
   }, [isVideo, item.id, item.byteSize, item.filesystemMtimeMs])
+
+  const thumbFailed = failedLocationId === item.id
+  const readyDataUrl = thumb?.status === 'ready' ? thumb.dataUrl : null
+  const imgError = Boolean(readyDataUrl && imgErrorUrl === readyDataUrl)
+  const isUnavailable =
+    thumbFailed ||
+    imgError ||
+    thumb?.status === 'missing' ||
+    thumb?.status === 'error' ||
+    thumb?.status === 'unsupported'
+  const thumbReason =
+    thumb?.status === 'missing' || thumb?.status === 'unsupported'
+      ? thumb.reason
+      : thumb?.status === 'error'
+        ? thumb.message
+        : ''
+  const fallbackLabel =
+    thumb?.status === 'missing' || /not found|missing|offline|enoent/i.test(thumbReason)
+      ? 'File unavailable'
+      : 'Preview unavailable'
 
   return (
     <div className="home-media-tile" data-testid={`home-media-card-${item.id}`}>
@@ -65,14 +93,24 @@ function HomeMediaTile({
             fileName={item.fileName}
             durationMs={item.videoDurationMs}
           />
-        ) : thumb?.status === 'ready' && thumb.dataUrl ? (
+        ) : readyDataUrl && !imgError ? (
           <img
-            src={thumb.dataUrl}
+            src={readyDataUrl}
             alt={item.fileName}
             className="home-media-img"
             loading="lazy"
             draggable={false}
+            onError={() => setImgErrorUrl(readyDataUrl)}
           />
+        ) : isUnavailable ? (
+          <div
+            className="home-media-placeholder"
+            data-testid={`home-media-fallback-${item.id}`}
+            style={{ flexDirection: 'column', gap: '4px', fontSize: '12px', padding: '8px' }}
+          >
+            <ImageIcon size={20} aria-hidden="true" />
+            <span>{fallbackLabel}</span>
+          </div>
         ) : (
           <div className="home-media-placeholder" aria-hidden="true">
             <ImageIcon size={24} />

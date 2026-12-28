@@ -42,6 +42,7 @@ describe('preload bridge', () => {
       [
         'getAppInfo',
         'getVaultStatus',
+        'getOnboardingSummary',
         'setTab',
         'selectRoots',
         'startScan',
@@ -210,6 +211,7 @@ describe('preload bridge', () => {
         'getBackupJob',
         'listRecoveryPoints',
         'verifyRecoveryPoint',
+        'testBackupRecoveryPoint',
         'restoreRecoveryPoint',
         'recoverCatalogFromVault',
         'getGoogleDriveAuthStatus',

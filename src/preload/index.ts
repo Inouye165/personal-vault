@@ -105,7 +105,11 @@ import {
   BackupVerifyProgressEventSchema,
   BackupVerifyRecoveryPointRequestSchema,
   BackupVerifyRecoveryPointResponseSchema,
+  BackupSelfTestRequestSchema,
+  BackupSelfTestResultSchema,
   type BackupCheckRecoveryKeyRequest,
+  type BackupSelfTestRequest,
+  type BackupSelfTestResult,
   type BackupCheckRecoveryKeyResponse,
   type BackupConfigureDestinationRequest,
   type BackupDestinationRecordDto,
@@ -180,8 +184,10 @@ import {
 import {
   AppInfoSchema,
   NavigationTabSchema,
+  OnboardingSummaryResponseSchema,
   TabAckSchema,
   VaultStatusSchema,
+  type OnboardingSummaryResponse,
   SelectRootsResponseSchema,
   StartScanRequestSchema,
   JobIdRequestSchema,
@@ -533,6 +539,15 @@ const api: VaultApi = {
     const result = validatePayload(VaultStatusSchema, raw)
     if (!result.success) {
       throw new Error(`Invalid VaultStatus payload from main: ${result.error}`)
+    }
+    return result.data
+  },
+
+  async getOnboardingSummary(): Promise<OnboardingSummaryResponse> {
+    const raw = await ipcRenderer.invoke(IPC_CHANNELS.LIBRARY_GET_ONBOARDING_SUMMARY)
+    const result = validatePayload(OnboardingSummaryResponseSchema, raw)
+    if (!result.success) {
+      throw new Error(`Invalid OnboardingSummary payload from main: ${result.error}`)
     }
     return result.data
   },
@@ -2630,6 +2645,19 @@ const api: VaultApi = {
     const result = validatePayload(BackupVerifyRecoveryPointResponseSchema, raw)
     if (!result.success) {
       throw new Error(`Invalid verifyRecoveryPoint response from main: ${result.error}`)
+    }
+    return result.data
+  },
+
+  async testBackupRecoveryPoint(request: BackupSelfTestRequest): Promise<BackupSelfTestResult> {
+    const parsed = validatePayload(BackupSelfTestRequestSchema, request)
+    if (!parsed.success) {
+      throw new Error(`Invalid testBackupRecoveryPoint request: ${parsed.error}`)
+    }
+    const raw = await ipcRenderer.invoke(IPC_CHANNELS.BACKUP_TEST_RECOVERY_POINT, parsed.data)
+    const result = validatePayload(BackupSelfTestResultSchema, raw)
+    if (!result.success) {
+      throw new Error(`Invalid testBackupRecoveryPoint response from main: ${result.error}`)
     }
     return result.data
   },

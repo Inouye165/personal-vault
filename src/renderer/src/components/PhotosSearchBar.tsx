@@ -266,6 +266,9 @@ export function PhotosSearchBar({
           className="btn btn-primary btn-sm photos-search-submit-btn"
           disabled={disabled || isSearching || !inputValue.trim()}
           aria-label="Search"
+          title={
+            !inputValue.trim() ? 'Type a description, date, or filename to search' : 'Search photos'
+          }
         >
           <span>Search</span>
         </button>
@@ -631,34 +634,54 @@ export function PhotosSearchBar({
         </div>
       )}
 
-      {isModelReady && isIndexingActive && indexingProgress && (
-        <div
-          className="search-onboarding-progress"
-          role="status"
-          data-testid="photo-search-indexing-progress"
-        >
-          <div className="search-onboarding-progress-header">
-            <div className="search-onboarding-status-stack">
-              <span>
-                {indexingProgress.status === 'paused'
-                  ? 'Photo search preparation paused'
-                  : 'Preparing your photos for search…'}{' '}
-                {indexingProgress.processedPhotos} of {indexingProgress.totalPhotos} ({indexingPct}
-                %)
-              </span>
-              <span className="search-onboarding-subtext">
-                You can keep browsing and searching while this finishes.
-              </span>
+      {isModelReady &&
+        isIndexingActive &&
+        indexingProgress &&
+        (() => {
+          const hasCatalogCounts =
+            indexingProgress.totalCatalogPhotos > 0 &&
+            indexingProgress.totalCatalogPhotos > indexingProgress.totalPhotos
+          const readyCount = hasCatalogCounts
+            ? Math.min(
+                indexingProgress.totalCatalogPhotos,
+                Math.max(0, indexingProgress.currentIndexedPhotos)
+              )
+            : indexingProgress.processedPhotos
+          const displayTotal = hasCatalogCounts
+            ? indexingProgress.totalCatalogPhotos
+            : indexingProgress.totalPhotos
+          const remainingCount = Math.max(0, displayTotal - readyCount)
+          const progressPct =
+            displayTotal > 0
+              ? Math.min(100, Math.round((readyCount / displayTotal) * 100))
+              : indexingPct
+          const statusText = hasCatalogCounts
+            ? `${indexingProgress.status === 'paused' ? 'Photo search preparation paused · ' : 'Preparing your photos for search… '}${readyCount.toLocaleString()} of ${displayTotal.toLocaleString()} photos ready to search · ${remainingCount.toLocaleString()} remaining`
+            : `${indexingProgress.status === 'paused' ? 'Photo search preparation paused' : 'Preparing your photos for search…'} ${indexingProgress.processedPhotos} of ${indexingProgress.totalPhotos} (${indexingPct}%)`
+
+          return (
+            <div
+              className="search-onboarding-progress"
+              role="status"
+              data-testid="photo-search-indexing-progress"
+            >
+              <div className="search-onboarding-progress-header">
+                <div className="search-onboarding-status-stack">
+                  <span>{statusText}</span>
+                  <span className="search-onboarding-subtext">
+                    You can keep browsing and searching while this finishes.
+                  </span>
+                </div>
+              </div>
+              <progress
+                className="search-onboarding-meter"
+                max={100}
+                value={progressPct}
+                aria-label="Photo search preparation progress"
+              />
             </div>
-          </div>
-          <progress
-            className="search-onboarding-meter"
-            max={100}
-            value={indexingPct}
-            aria-label="Photo search preparation progress"
-          />
-        </div>
-      )}
+          )
+        })()}
 
       {isIndexingFailed && (
         <div

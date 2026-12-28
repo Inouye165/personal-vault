@@ -20,6 +20,7 @@ function MemoryGalleryTile({
   readonly onToggleFavorite?: () => void
 }): ReactElement {
   const [thumb, setThumb] = useState<ThumbnailResult | null>(null)
+  const [imgErrorUrl, setImgErrorUrl] = useState<string | null>(null)
 
   useEffect(() => {
     if (item.mediaKind === 'video') return
@@ -43,6 +44,9 @@ function MemoryGalleryTile({
     }
   }, [item.id, item.byteSize, item.filesystemMtimeMs, item.mediaKind])
 
+  const readyDataUrl = thumb?.status === 'ready' ? thumb.dataUrl : null
+  const imgError = Boolean(readyDataUrl && imgErrorUrl === readyDataUrl)
+
   return (
     <div className="home-media-tile" data-testid={`memory-photo-card-${item.id}`}>
       <button
@@ -51,18 +55,19 @@ function MemoryGalleryTile({
         onClick={onOpen}
         aria-label={`Open ${item.fileName}`}
       >
-        {thumb?.status === 'ready' && thumb.dataUrl ? (
+        {readyDataUrl && !imgError ? (
           <img
-            src={thumb.dataUrl}
+            src={readyDataUrl}
             alt={item.fileName}
             className="home-media-img"
             loading="lazy"
             draggable={false}
+            onError={() => setImgErrorUrl(readyDataUrl)}
           />
         ) : (
           <div className="home-media-placeholder">
             <ImageIcon size={22} aria-hidden="true" />
-            <span>{item.fileName}</span>
+            <span>{imgError ? 'Preview unavailable' : item.fileName}</span>
           </div>
         )}
       </button>

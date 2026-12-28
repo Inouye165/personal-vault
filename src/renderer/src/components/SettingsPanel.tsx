@@ -65,17 +65,80 @@ interface SettingsBackupSnapshot {
   readonly sourceCount: number
 }
 
+function formatPlainBackupError(
+  raw: string | null | undefined,
+  fallback: string
+): { readonly message: string; readonly technicalDetail: string | null } {
+  const trimmed = (raw ?? '').trim()
+  if (!trimmed) {
+    return { message: fallback, technicalDetail: null }
+  }
+  const hasCode =
+    /\([A-Z][A-Z0-9_]{2,}\)|\[[A-Z][A-Z0-9_]{2,}\]|\b(?:ENOSPC|EACCES|EPERM|ENOENT|EROFS|EIO|ENOTDIR|EBUSY|ETIMEDOUT|ECONNREFUSED|ECONNRESET|ENOTFOUND)\b/.test(
+      trimmed
+    )
+
+  if (/\bENOSPC\b|no space left/i.test(trimmed)) {
+    return {
+      message: 'Your backup drive is full. Free up space or choose another drive.',
+      technicalDetail: trimmed
+    }
+  }
+  if (/\b(EACCES|EPERM)\b|permission denied|access denied/i.test(trimmed)) {
+    return {
+      message:
+        "Personal Vault doesn't have permission to write to that backup folder. Choose another folder or check folder permissions.",
+      technicalDetail: trimmed
+    }
+  }
+  if (/\b(ENOENT|ENOTDIR)\b|no such file|does not exist|not found/i.test(trimmed)) {
+    return {
+      message:
+        "That backup folder couldn't be found. Reconnect the drive or choose another backup location.",
+      technicalDetail: trimmed
+    }
+  }
+  if (/\bEROFS\b|read-only file system/i.test(trimmed)) {
+    return {
+      message: 'Your backup drive is read-only. Choose a writable drive or folder.',
+      technicalDetail: trimmed
+    }
+  }
+  if (/\b(ETIMEDOUT|ENOTFOUND|ECONNREFUSED|ECONNRESET)\b|network|fetch failed/i.test(trimmed)) {
+    return {
+      message: "Couldn't reach your backup destination. Check your connection and try again.",
+      technicalDetail: trimmed
+    }
+  }
+
+  const cleaned = trimmed
+    .replace(/\s*\([A-Z][A-Z0-9_]{2,}\)/g, '')
+    .replace(/\s*\[[A-Z][A-Z0-9_]{2,}\]/g, '')
+    .trim()
+
+  return {
+    message: cleaned || fallback,
+    technicalDetail: hasCode ? trimmed : null
+  }
+}
+
 function describeBackupSnapshot(snap: SettingsBackupSnapshot): {
   readonly tone: 'neutral' | 'warning' | 'danger' | 'success'
   readonly headline: string
   readonly detail: string
+  readonly technicalDetail: string | null
+  readonly primaryActionLabel: string
+  readonly showSecondaryOpenButton: boolean
 } {
   const { summary, destinations, latestJob, activeJob, sourceCount } = snap
   if (activeJob) {
     return {
       tone: 'neutral',
       headline: 'Backup in progress',
-      detail: `${activeJob.completedObjectCount} of ${activeJob.totalObjectCount} items verified so far.`
+      detail: `${activeJob.completedObjectCount} of ${activeJob.totalObjectCount} items verified so far.`,
+      technicalDetail: null,
+      primaryActionLabel: 'Open Backup & Restore',
+      showSecondaryOpenButton: false
     }
   }
   if (
@@ -84,24 +147,34 @@ function describeBackupSnapshot(snap: SettingsBackupSnapshot): {
       latestJob.status === 'interrupted' ||
       latestJob.status === 'cancelled')
   ) {
+    const formattedErr = formatPlainBackupError(
+      latestJob.errorMessage,
+      'Your most recent backup did not finish. Open Backup & Restore to resume or check your destination.'
+    )
     return {
       tone: 'danger',
       headline: 'Your backup needs attention',
-      detail:
-        latestJob.errorMessage ??
-        'Your most recent backup did not finish. Open Backup & Restore to resume or check your destination.'
+      detail: formattedErr.message,
+      technicalDetail: formattedErr.technicalDetail,
+      primaryActionLabel: 'Fix backup',
+      showSecondaryOpenButton: true
     }
   }
   if (
     latestJob &&
     (latestJob.status === 'paused' || latestJob.status === 'queued_destination_unavailable')
   ) {
+    const formattedErr = formatPlainBackupError(
+      latestJob.errorMessage,
+      'Open Backup & Restore to resume or reconnect your backup destination.'
+    )
     return {
       tone: 'warning',
       headline: latestJob.status === 'paused' ? 'Backup paused' : 'Backup waiting for destination',
-      detail:
-        latestJob.errorMessage ??
-        'Open Backup & Restore to resume or reconnect your backup destination.'
+      detail: formattedErr.message,
+      technicalDetail: formattedErr.technicalDetail,
+      primaryActionLabel: 'Review backup',
+      showSecondaryOpenButton: true
     }
   }
   const enabledDests = destinations.filter((d) => d.isEnabled)
@@ -110,14 +183,20 @@ function describeBackupSnapshot(snap: SettingsBackupSnapshot): {
       tone: 'neutral',
       headline: 'Set up a backup',
       detail:
-        'Choose a local folder, external drive, or Google Drive destination to keep an extra verified copy of your library.'
+        'Choose a local folder, external drive, or Google Drive destination to keep an extra verified copy of your library.',
+      technicalDetail: null,
+      primaryActionLabel: 'Set up a backup',
+      showSecondaryOpenButton: true
     }
   }
   if (!summary && sourceCount > 0) {
     return {
       tone: 'neutral',
       headline: 'Check backup status',
-      detail: 'Open Backup & Restore to verify which library files are protected.'
+      detail: 'Open Backup & Restore to verify which library files are protected.',
+      technicalDetail: null,
+      primaryActionLabel: 'Open Backup & Restore',
+      showSecondaryOpenButton: false
     }
   }
   if (summary && summary.catalogedFileCount > 0 && summary.vaultFileCount === 0) {
@@ -125,14 +204,20 @@ function describeBackupSnapshot(snap: SettingsBackupSnapshot): {
       tone: 'warning',
       headline: 'Set up a backup',
       detail:
-        'Your original files stay unchanged and have not been copied into a managed vault or backed up yet.'
+        'Your original files stay unchanged and have not been copied into a managed vault or backed up yet.',
+      technicalDetail: null,
+      primaryActionLabel: 'Set up a backup',
+      showSecondaryOpenButton: true
     }
   }
   if (summary && summary.excludedScannedOnlyCount > 0) {
     return {
       tone: 'warning',
       headline: 'New files are waiting for backup',
-      detail: `${summary.vaultFileCount.toLocaleString()} in vault, ${summary.excludedScannedOnlyCount.toLocaleString()} not backed up yet.`
+      detail: `${summary.vaultFileCount.toLocaleString()} in vault, ${summary.excludedScannedOnlyCount.toLocaleString()} not backed up yet.`,
+      technicalDetail: null,
+      primaryActionLabel: 'Review backup',
+      showSecondaryOpenButton: true
     }
   }
   const latestVerified = enabledDests
@@ -152,13 +237,19 @@ function describeBackupSnapshot(snap: SettingsBackupSnapshot): {
     return {
       tone: 'success',
       headline: `Last backed up ${formatted}`,
-      detail: `Verified across ${formatCount(enabledDests.length, 'destination')}.`
+      detail: `Verified across ${formatCount(enabledDests.length, 'destination')}.`,
+      technicalDetail: null,
+      primaryActionLabel: 'Open Backup & Restore',
+      showSecondaryOpenButton: false
     }
   }
   return {
     tone: 'warning',
     headline: 'Backup destination ready — verification needed',
-    detail: 'Open Backup & Restore to run and verify your backup.'
+    detail: 'Open Backup & Restore to run and verify your backup.',
+    technicalDetail: null,
+    primaryActionLabel: 'Review backup',
+    showSecondaryOpenButton: true
   }
 }
 
@@ -816,21 +907,14 @@ export function SettingsPanel({
                       <span>Backup &amp; Restore</span>
                     </h3>
                     <p className="settings-card-description">
-                      Back up your vault copies, catalog, and annotations or restore from an
-                      existing backup.
+                      Keep an extra verified copy of your saved copies, library details, and tags,
+                      or restore from an existing backup.
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    className="btn btn-primary"
-                    data-testid="settings-open-backup-btn"
-                    onClick={onOpenBackupRestore}
-                  >
-                    Open Backup &amp; Restore
-                  </button>
                 </div>
                 <div
                   className={`settings-backup-status settings-backup-status--${backupState.tone}`}
+                  role={backupState.tone === 'danger' ? 'alert' : 'status'}
                 >
                   {backupState.tone === 'success' ? (
                     <CheckCircle2 size={16} aria-hidden="true" />
@@ -839,9 +923,34 @@ export function SettingsPanel({
                   ) : (
                     <HardDrive size={16} aria-hidden="true" />
                   )}
-                  <div>
+                  <div style={{ flex: 1 }}>
                     <strong>{backupState.headline}</strong>
                     <p>{backupState.detail}</p>
+                    {backupState.technicalDetail && (
+                      <details className="settings-error-details">
+                        <summary>Technical details</summary>
+                        <code>{backupState.technicalDetail}</code>
+                      </details>
+                    )}
+                    <div className="settings-inline-actions" style={{ marginTop: '10px' }}>
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        data-testid="settings-open-backup-btn"
+                        onClick={onOpenBackupRestore}
+                      >
+                        {backupState.primaryActionLabel}
+                      </button>
+                      {backupState.showSecondaryOpenButton && (
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          onClick={onOpenBackupRestore}
+                        >
+                          Open Backup &amp; Restore
+                        </button>
+                      )}
+                    </div>
                   </div>
                 </div>
               </article>

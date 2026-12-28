@@ -66,6 +66,8 @@ import {
   BackupSaveRecoveryKeyFileResponseSchema,
   BackupSelectDirectoryRequestSchema,
   BackupSelectDirectoryResponseSchema,
+  BackupSelfTestRequestSchema,
+  BackupSelfTestResultSchema,
   BackupSetVaultCopyExclusionRequestSchema,
   BackupSetVaultCopyExclusionResponseSchema,
   BackupShowItemInFolderRequestSchema,
@@ -120,6 +122,7 @@ import {
   computeRecommendedCopyFolderPath,
   inspectLocalBackupDestination
 } from '../services/backup/containment'
+import { runIsolatedBackupSelfTest } from '../services/backup/self-test'
 import type { CatalogDatabase } from '../services/catalog'
 import {
   isSameOrDescendantPath,
@@ -1507,6 +1510,49 @@ export function registerBackupIpcHandlers(deps: BackupIpcHandlerDeps): void {
       activeVaultPaths: getAllRegisteredVaultRoots(catalog)
     })
     return BackupRecoverCatalogResponseSchema.parse(result)
+  })
+
+  // Literal channel kept here so parent can wire IPC_CHANNELS, preload bridge, and smoke checks.
+  handle(IPC_CHANNELS.BACKUP_TEST_RECOVERY_POINT, async (rawPayload) => {
+    const req = BackupSelfTestRequestSchema.parse(rawPayload)
+    if (!userDataDir) {
+      throw new Error('App profile directory is not available for running a backup test.')
+    }
+    const expectedRepositoryId = resolveExpectedRepositoryId(req, backupCoordinator)
+    const activeSourceRoots = catalog && !catalog.isClosed() ? catalog.getAllSourceRoots() : []
+    const activeVaultRoots = getAllRegisteredVaultRoots(catalog)
+    if (req.destinationKind === 'google_drive') {
+      if (!req.driveFolderId) {
+        throw new Error('driveFolderId is required when testing a Google Drive recovery point')
+      }
+      const transport = resolveDriveTransport(req.driveFolderId)
+      const result = await runIsolatedBackupSelfTest({
+        userDataDir,
+        snapshotId: req.snapshotId,
+        transport,
+        expectedRepositoryId,
+        activeSourceRoots,
+        activeVaultRoots,
+        recoverySecret: req.recoverySecret
+      })
+      return BackupSelfTestResultSchema.parse(result)
+    }
+    if (!req.backupRepoDir) {
+      throw new Error('backupRepoDir is required for local recovery point self-test')
+    }
+    if (testModeConfig?.enabled) {
+      testModeConfig.assertPathAllowed(req.backupRepoDir, 'backup repository')
+    }
+    const result = await runIsolatedBackupSelfTest({
+      userDataDir,
+      snapshotId: req.snapshotId,
+      backupRepoDir: req.backupRepoDir,
+      expectedRepositoryId,
+      activeSourceRoots,
+      activeVaultRoots,
+      recoverySecret: req.recoverySecret
+    })
+    return BackupSelfTestResultSchema.parse(result)
   })
 
   handle(IPC_CHANNELS.BACKUP_PROGRESS_EVENT, (): never => {

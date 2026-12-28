@@ -57,6 +57,7 @@ export function IdentityCorrectionModal({
   const [previewLoading, setPreviewLoading] = useState(false)
   const [excludedObsIds, setExcludedObsIds] = useState<Set<string>>(() => new Set())
   const [saving, setSaving] = useState(false)
+  const submitInFlightRef = useRef(false)
   const [error, setError] = useState<string | null>(null)
 
   const candidates = useMemo(() => {
@@ -134,6 +135,8 @@ export function IdentityCorrectionModal({
   }
 
   const handleConfirm = async (): Promise<void> => {
+    if (saving || submitInFlightRef.current) return
+    submitInFlightRef.current = true
     setError(null)
     setSaving(true)
     try {
@@ -167,6 +170,7 @@ export function IdentityCorrectionModal({
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Could not save this correction.')
     } finally {
+      submitInFlightRef.current = false
       setSaving(false)
     }
   }

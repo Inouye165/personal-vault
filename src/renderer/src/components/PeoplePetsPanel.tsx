@@ -1287,7 +1287,11 @@ export function PeoplePetsPanel({
                     )}
                   </>
                 ) : (
-                  'No people or pets grouped yet. Click "Look for people & pets" above or tag someone manually inside any photo.'
+                  (() => {
+                    const actionLabel =
+                      modelStatus?.state === 'ready' ? 'Look for people & pets' : 'Get started'
+                    return `No people or pets grouped yet. Click "${actionLabel}" above or tag someone manually inside any photo.`
+                  })()
                 )
               ) : filter === 'unnamed' ? (
                 'Everyone has a name right now. Naming is always optional.'

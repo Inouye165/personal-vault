@@ -1,6 +1,7 @@
 export const IPC_CHANNELS = {
   APP_GET_INFO: 'app:get-info',
   VAULT_GET_STATUS: 'vault:get-status',
+  LIBRARY_GET_ONBOARDING_SUMMARY: 'library:get-onboarding-summary',
   NAVIGATE_SET_TAB: 'navigation:set-tab',
   SCAN_SELECT_ROOTS: 'scan:select-roots',
   SCAN_START_JOB: 'scan:start-job',
@@ -175,6 +176,7 @@ export const IPC_CHANNELS = {
   BACKUP_GET_JOB: 'backup:get-job',
   BACKUP_LIST_RECOVERY_POINTS: 'backup:list-recovery-points',
   BACKUP_VERIFY_RECOVERY_POINT: 'backup:verify-recovery-point',
+  BACKUP_TEST_RECOVERY_POINT: 'backup:test-recovery-point',
   BACKUP_CHECK_RECOVERY_KEY: 'backup:check-recovery-key',
   BACKUP_RESTORE_RECOVERY_POINT: 'backup:restore-recovery-point',
   BACKUP_LIST_RECOVERED_LIBRARIES: 'backup:list-recovered-libraries',

@@ -40,6 +40,13 @@ export const VaultStatusSchema = z.object({
   isReady: z.boolean()
 })
 
+export const OnboardingSummaryResponseSchema = z.object({
+  photos: z.number().int().nonnegative(),
+  videos: z.number().int().nonnegative(),
+  documents: z.number().int().nonnegative()
+})
+export type OnboardingSummaryResponse = z.infer<typeof OnboardingSummaryResponseSchema>
+
 export type VaultStatus = z.infer<typeof VaultStatusSchema>
 
 export const SearchQuerySchema = z.object({

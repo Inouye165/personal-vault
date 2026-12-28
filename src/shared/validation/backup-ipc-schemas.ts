@@ -762,3 +762,36 @@ export const BackupVerifyProgressEventSchema = z
   })
   .strict()
 export type BackupVerifyProgressEvent = z.infer<typeof BackupVerifyProgressEventSchema>
+
+export const BackupSelfTestRequestSchema = z
+  .object({
+    backupRepoDir: z.string().trim().min(1).optional(),
+    snapshotId: z.string().trim().pipe(BackupSnapshotIdSchema),
+    destinationKind: z.enum(['local_fs', 'google_drive']).default('local_fs'),
+    driveFolderId: z.string().trim().min(1).optional(),
+    expectedRepositoryId: z.string().uuid().optional(),
+    recoverySecret: z.string().min(1).optional()
+  })
+  .strict()
+export type BackupSelfTestRequest = z.input<typeof BackupSelfTestRequestSchema>
+
+export const BackupSelfTestResultSchema = z
+  .object({
+    passed: z.boolean(),
+    snapshotId: BackupSnapshotIdSchema,
+    repositoryId: z.string().min(1).nullable(),
+    verifiedFileCount: z.number().int().nonnegative(),
+    catalogOpenedReadOnly: z.boolean(),
+    catalogIntegrityOk: z.boolean(),
+    catalogTableCount: z.number().int().nonnegative(),
+    catalogHashMatched: z.boolean(),
+    hasVault: z.boolean(),
+    hasAnnotations: z.boolean(),
+    durationMs: z.number().int().nonnegative(),
+    cleanupVerified: z.boolean(),
+    cleanupError: z.string().nullable(),
+    failureCode: z.string().nullable(),
+    failureReason: z.string().nullable()
+  })
+  .strict()
+export type BackupSelfTestResult = z.infer<typeof BackupSelfTestResultSchema>

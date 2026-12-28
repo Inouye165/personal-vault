@@ -158,6 +158,7 @@ export function GuidedNamingModal({
             type="button"
             className="btn btn-secondary btn-sm"
             data-testid="people-guided-done-btn"
+            disabled={saving}
             onClick={onClose}
           >
             <X size={14} aria-hidden="true" />

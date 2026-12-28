@@ -13,6 +13,7 @@ export interface ScanCompletionCardProps {
   readonly searchPrep: ScanSearchPreparationState
   readonly onContinueToLibrary: () => void
   readonly onAddFolders: () => void
+  readonly onDismiss?: () => void
 }
 
 function formatCount(n: number, singular: string, plural = `${singular}s`): string {
@@ -76,7 +77,8 @@ export function ScanCompletionCard({
   vaultStatus,
   searchPrep,
   onContinueToLibrary,
-  onAddFolders
+  onAddFolders,
+  onDismiss
 }: ScanCompletionCardProps): ReactElement {
   const hasErrors = job.errorCount > 0
   const totalForPercent = job.totalFilesToHash > 0 ? job.totalFilesToHash : job.discoveredCount
@@ -90,6 +92,7 @@ export function ScanCompletionCard({
   const verifiedItems =
     vaultStatus.sourceCount > 0 ? vaultStatus.itemCount : job.hashedCount || job.discoveredCount
   const verifiedFolders = vaultStatus.sourceCount > 0 ? vaultStatus.sourceCount : job.roots.length
+  const isEmptyLibrary = verifiedItems === 0 && !hasErrors
 
   const summaryCountsText =
     vaultStatus.sourceCount > 0 &&
@@ -114,48 +117,97 @@ export function ScanCompletionCard({
         <div className="backup-summary-status-block">
           <div
             className={`backup-summary-headline ${
-              hasErrors ? 'backup-summary-headline-warn' : 'backup-summary-headline-success'
+              hasErrors || isEmptyLibrary
+                ? 'backup-summary-headline-warn'
+                : 'backup-summary-headline-success'
             }`}
           >
-            {hasErrors ? (
+            {hasErrors || isEmptyLibrary ? (
               <AlertTriangle size={20} aria-hidden="true" />
             ) : (
               <CheckCircle2 size={20} aria-hidden="true" />
             )}
-            <h2 id="scan-completion-heading">Your library is ready to browse</h2>
+            <h2 id="scan-completion-heading">
+              {isEmptyLibrary
+                ? 'No supported photos, videos, or documents were found'
+                : 'Your library is ready to browse'}
+            </h2>
             <span
               className={`backup-status-pill ${
-                hasErrors ? 'backup-status-pill-warn' : 'backup-status-pill-success'
+                hasErrors || isEmptyLibrary
+                  ? 'backup-status-pill-warn'
+                  : 'backup-status-pill-success'
               }`}
               data-testid="scan-completion-status-pill"
             >
-              {hasErrors ? 'Completed with errors' : 'Ready'}
+              {hasErrors
+                ? 'Completed with errors'
+                : isEmptyLibrary
+                  ? 'No supported files'
+                  : 'Ready'}
             </span>
           </div>
           <p className="backup-card-subtitle" data-testid="scan-completion-counts">
-            {summaryCountsText}
+            {isEmptyLibrary
+              ? 'Your original files stay unchanged. Choose another folder or explore Personal Vault.'
+              : summaryCountsText}
           </p>
         </div>
 
         <div className="backup-summary-actions">
-          <button
-            type="button"
-            className="btn btn-primary"
-            data-testid="scan-continue-to-library-btn"
-            onClick={onContinueToLibrary}
-          >
-            <Layers size={16} aria-hidden="true" />
-            <span>Continue to library</span>
-          </button>
-          <button
-            type="button"
-            className="btn btn-secondary"
-            data-testid="scan-add-folders-btn"
-            onClick={onAddFolders}
-          >
-            <FolderPlus size={16} aria-hidden="true" />
-            <span>Add folders</span>
-          </button>
+          {isEmptyLibrary ? (
+            <>
+              <button
+                type="button"
+                className="btn btn-primary"
+                data-testid="scan-add-folders-btn"
+                onClick={onAddFolders}
+              >
+                <FolderPlus size={16} aria-hidden="true" />
+                <span>Choose another folder</span>
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                data-testid="scan-continue-to-library-btn"
+                onClick={onContinueToLibrary}
+              >
+                <Layers size={16} aria-hidden="true" />
+                <span>Explore Personal Vault</span>
+              </button>
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                className="btn btn-primary"
+                data-testid="scan-continue-to-library-btn"
+                onClick={onContinueToLibrary}
+              >
+                <Layers size={16} aria-hidden="true" />
+                <span>Continue to library</span>
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                data-testid="scan-add-folders-btn"
+                onClick={onAddFolders}
+              >
+                <FolderPlus size={16} aria-hidden="true" />
+                <span>Add folders</span>
+              </button>
+            </>
+          )}
+          {onDismiss && (
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              data-testid="scan-completion-dismiss-btn"
+              onClick={onDismiss}
+            >
+              Dismiss
+            </button>
+          )}
         </div>
       </div>
 

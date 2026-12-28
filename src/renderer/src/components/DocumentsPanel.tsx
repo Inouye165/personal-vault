@@ -13,7 +13,8 @@ import type {
   DocumentOriginFilter,
   DocumentOriginLabel,
   DocumentPurposeFilter,
-  DocumentPurposeLabel
+  DocumentPurposeLabel,
+  DocumentSearchExceptionItemDto
 } from '../../../shared/validation/document-schemas'
 import {
   DOC_SEMANTIC_MODEL_TOTAL_BYTES,
@@ -231,6 +232,29 @@ export function DocumentsPanel({ scanJobs }: { readonly scanJobs?: ScanJobsPanel
   const [searchModeChoice, setSearchModeChoice] = useState<'auto' | 'content' | 'filename'>('auto')
   const [showScanPanel, setShowScanPanel] = useState(false)
   const [documentView, setDocumentView] = useState<'gallery' | 'list'>('gallery')
+  const [skippedFiles, setSkippedFiles] = useState<readonly DocumentSearchExceptionItemDto[]>([])
+  const [skippedTotalCount, setSkippedTotalCount] = useState(0)
+  const [skippedLoading, setSkippedLoading] = useState(false)
+  const [skippedError, setSkippedError] = useState<string | null>(null)
+  const [skippedLoadedOnce, setSkippedLoadedOnce] = useState(false)
+
+  const loadSkippedFiles = useCallback(async () => {
+    if (typeof window.api?.getDocumentSearchExceptions !== 'function') return
+    setSkippedLoading(true)
+    setSkippedError(null)
+    try {
+      const res = await window.api.getDocumentSearchExceptions({ limit: 100, offset: 0 })
+      setSkippedFiles(res.items ?? [])
+      setSkippedTotalCount(res.totalCount ?? res.items?.length ?? 0)
+      setSkippedLoadedOnce(true)
+    } catch (err: unknown) {
+      setSkippedError(
+        err instanceof Error ? err.message : 'Could not load the list of skipped files.'
+      )
+    } finally {
+      setSkippedLoading(false)
+    }
+  }, [])
   const canBrowse = docs.totalCount > 0 || docs.items.length > 0 || hasActiveFilter
   const isEmpty = !canBrowse && !docs.isLoading && !docs.error
   const documentScanJob =
@@ -712,9 +736,12 @@ export function DocumentsPanel({ scanJobs }: { readonly scanJobs?: ScanJobsPanel
               data-testid="documents-setup-status"
               role="status"
             >
-              <div className="documents-setup-status-row">
-                <span className="documents-setup-status-text">
-                  Getting your documents ready for search…
+              <div
+                className="documents-setup-status-row"
+                style={{ flexWrap: 'wrap', gap: '8px', alignItems: 'center' }}
+              >
+                <span className="documents-setup-status-text" style={{ minWidth: 0 }}>
+                  Search preparation underway — getting your documents ready for search…
                 </span>
                 <button
                   type="button"
@@ -735,8 +762,11 @@ export function DocumentsPanel({ scanJobs }: { readonly scanJobs?: ScanJobsPanel
             </div>
           ) : hasSetupFailure ? (
             <div className="documents-setup-error" data-testid="documents-setup-error" role="alert">
-              <div className="documents-setup-status-row">
-                <div>
+              <div
+                className="documents-setup-status-row"
+                style={{ flexWrap: 'wrap', gap: '8px', alignItems: 'center' }}
+              >
+                <div style={{ minWidth: 0, flex: '1 1 240px' }}>
                   <p className="documents-setup-error-summary">
                     {setup.failure?.summary ?? classifyFeatureError(rawBackendError).userMessage}{' '}
                     Completed work was saved.
@@ -762,8 +792,16 @@ export function DocumentsPanel({ scanJobs }: { readonly scanJobs?: ScanJobsPanel
               data-testid="documents-setup-interrupted"
               role="status"
             >
-              <div className="documents-setup-status-row">
-                <p className="documents-setup-summary-line">{interruptedSummary}</p>
+              <div
+                className="documents-setup-status-row"
+                style={{ flexWrap: 'wrap', gap: '8px', alignItems: 'center' }}
+              >
+                <p
+                  className="documents-setup-summary-line"
+                  style={{ minWidth: 0, flex: '1 1 240px' }}
+                >
+                  {interruptedSummary}
+                </p>
                 <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
                   <button
                     type="button"
@@ -804,20 +842,22 @@ export function DocumentsPanel({ scanJobs }: { readonly scanJobs?: ScanJobsPanel
               passwordProtectedCount === 0 ? (
                 <>
                   <p className="documents-setup-summary-line">
+                    Your documents are ready to search.
+                  </p>
+                  <p className="documents-subtitle" style={{ marginTop: '2px' }}>
                     {indexedDocs === 1
                       ? "Your document is searchable. You're all set."
                       : `All ${indexedDocs} documents are searchable. You're all set.`}
+                    {isDocSemModelReady ? ' New documents you add are prepared automatically.' : ''}
                   </p>
-                  {isDocSemModelReady && (
-                    <p className="documents-subtitle" style={{ marginTop: '2px' }}>
-                      New documents you add are prepared automatically.
-                    </p>
-                  )}
                 </>
               ) : (
                 <>
-                  <div className="documents-setup-status-row">
-                    <div>
+                  <div
+                    className="documents-setup-status-row"
+                    style={{ flexWrap: 'wrap', gap: '8px', alignItems: 'center' }}
+                  >
+                    <div style={{ minWidth: 0, flex: '1 1 240px' }}>
                       <p className="documents-setup-summary-line">
                         {unpreparedCount > 0
                           ? `${indexedDocs} of ${libraryCount} ${libraryCount === 1 ? 'document is' : 'documents are'} ready.`
@@ -859,6 +899,45 @@ export function DocumentsPanel({ scanJobs }: { readonly scanJobs?: ScanJobsPanel
                       )}
                     </div>
                   </div>
+
+                  <div
+                    className="documents-status-summary-grid"
+                    data-testid="documents-status-breakdown"
+                    style={{
+                      display: 'flex',
+                      flexWrap: 'wrap',
+                      gap: '6px 14px',
+                      marginTop: '8px',
+                      fontSize: '0.85rem'
+                    }}
+                  >
+                    <span>
+                      <strong>Documents found:</strong> {libraryCount}
+                    </span>
+                    <span>
+                      <strong>Text available:</strong> {extCov?.extractedDocuments ?? 0}
+                    </span>
+                    {scannedNoTextCount > 0 && (
+                      <span>
+                        <strong>Scanned documents requiring OCR:</strong> {scannedNoTextCount}
+                      </span>
+                    )}
+                    <span>
+                      <strong>Ready to search:</strong> {indexedDocs}
+                    </span>
+                    {failedCount > 0 && (
+                      <span>
+                        <strong>Files that could not be processed:</strong> {failedCount}
+                      </span>
+                    )}
+                    {unsupportedCount + passwordProtectedCount > 0 && (
+                      <span>
+                        <strong>Unsupported or password-protected files:</strong>{' '}
+                        {unsupportedCount + passwordProtectedCount}
+                      </span>
+                    )}
+                  </div>
+
                   <details
                     className="documents-setup-details"
                     data-testid="documents-setup-details"
@@ -923,6 +1002,108 @@ export function DocumentsPanel({ scanJobs }: { readonly scanJobs?: ScanJobsPanel
                       This searches document text and words read from scans. Pictures and charts
                       without words aren’t analyzed yet.
                     </p>
+                  </details>
+
+                  <details
+                    className="documents-setup-details"
+                    data-testid="documents-review-skipped"
+                    onToggle={(e) => {
+                      if ((e.currentTarget as HTMLDetailsElement).open && !skippedLoadedOnce) {
+                        void loadSkippedFiles()
+                      }
+                    }}
+                  >
+                    <summary>Review skipped files</summary>
+                    <div
+                      className="documents-review-skipped-body"
+                      data-testid="documents-review-skipped-body"
+                      style={{ marginTop: '8px' }}
+                    >
+                      {skippedLoading && (
+                        <p className="documents-subtitle" role="status">
+                          Loading skipped files…
+                        </p>
+                      )}
+                      {skippedError && (
+                        <p className="notice notice-error" role="alert">
+                          {skippedError}
+                        </p>
+                      )}
+                      {!skippedLoading && !skippedError && skippedFiles.length === 0 && (
+                        <p className="documents-subtitle">
+                          No individual skipped file entries were returned.
+                        </p>
+                      )}
+                      {!skippedLoading && skippedFiles.length > 0 && (
+                        <ul
+                          className="documents-setup-reasons"
+                          style={{ listStyle: 'none', paddingLeft: 0 }}
+                        >
+                          {skippedFiles.map((item) => (
+                            <li
+                              key={item.fileLocationId}
+                              data-testid={`documents-skipped-item-${item.fileLocationId}`}
+                              style={{
+                                display: 'flex',
+                                flexWrap: 'wrap',
+                                justifyContent: 'space-between',
+                                alignItems: 'center',
+                                gap: '8px',
+                                padding: '6px 0',
+                                borderBottom: '1px solid var(--border-subtle, rgba(0,0,0,0.08))'
+                              }}
+                            >
+                              <div style={{ minWidth: 0, flex: '1 1 220px' }}>
+                                <strong>{item.fileName}</strong>
+                                <div className="documents-subtitle" style={{ marginTop: '2px' }}>
+                                  {item.plainReason} {item.guidance}
+                                </div>
+                              </div>
+                              {item.reasonCode === 'no_readable_text' ||
+                              item.reasonCode === 'ocr_failed' ? (
+                                <button
+                                  type="button"
+                                  className="btn btn-secondary btn-xs"
+                                  data-testid={`documents-skipped-retry-${item.fileLocationId}`}
+                                  disabled={isOcrRunning}
+                                  onClick={() => {
+                                    if (isOcrModelReady) {
+                                      void docs.ocrDocument(item.fileLocationId, true)
+                                    } else {
+                                      void docs.startOrResumeSetup({
+                                        includeScannedPages: true,
+                                        ocrOnly: true
+                                      })
+                                    }
+                                  }}
+                                >
+                                  {item.reasonCode === 'ocr_failed'
+                                    ? 'Retry OCR'
+                                    : 'Read scanned pages'}
+                                </button>
+                              ) : item.recoverable ? (
+                                <button
+                                  type="button"
+                                  className="btn btn-secondary btn-xs"
+                                  data-testid={`documents-skipped-retry-${item.fileLocationId}`}
+                                  disabled={isJobRunning}
+                                  onClick={() =>
+                                    void docs.extractDocument(item.fileLocationId, true)
+                                  }
+                                >
+                                  Retry
+                                </button>
+                              ) : null}
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                      {skippedTotalCount > skippedFiles.length && (
+                        <p className="documents-subtitle">
+                          Showing {skippedFiles.length} of {skippedTotalCount} skipped files.
+                        </p>
+                      )}
+                    </div>
                   </details>
                 </>
               )}
