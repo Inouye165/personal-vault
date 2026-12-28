@@ -598,8 +598,7 @@ export function useUnifiedSearch({
                           return {
                             ...prev,
                             semanticPhase: 'error',
-                            semanticErrorMessage:
-                              'Photo search did not finish properly. Try again.'
+                            semanticErrorMessage: 'Photo search did not finish properly. Try again.'
                           }
                         }
                         if (res.result.modelStatus !== 'ready') {

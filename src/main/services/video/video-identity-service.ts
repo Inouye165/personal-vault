@@ -80,7 +80,10 @@ export interface VideoIdentitySearchOptions {
   readonly identityNames?: readonly string[]
   readonly excludeIdentityNames?: readonly string[]
   readonly identityIds?: readonly string[]
-  readonly identityIdGroups?: ReadonlyArray<{ readonly label: string; readonly ids: readonly string[] }>
+  readonly identityIdGroups?: ReadonlyArray<{
+    readonly label: string
+    readonly ids: readonly string[]
+  }>
   readonly excludeIdentityIds?: readonly string[]
   readonly requireTogetherInSameFrame?: boolean
   readonly excludeOtherSpecies?: string | null

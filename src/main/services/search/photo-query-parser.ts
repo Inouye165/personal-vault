@@ -869,7 +869,9 @@ function extractPlaceFilter(
         'iu'
       )
       const prepMatch = prepRe.exec(text)
-      const remainingText = prepMatch ? removeMatchSpan(text, prepMatch) : removeMatchSpan(text, match)
+      const remainingText = prepMatch
+        ? removeMatchSpan(text, prepMatch)
+        : removeMatchSpan(text, match)
       if (resolved.status === 'resolved') {
         return {
           remainingText,

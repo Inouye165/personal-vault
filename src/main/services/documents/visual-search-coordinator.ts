@@ -388,10 +388,7 @@ export class DocumentVisualSearchCoordinator {
     try {
       queryVec = await this.embedQuery(trimmed, options.signal)
     } catch (err) {
-      if (
-        options.signal?.aborted ||
-        (err instanceof Error && err.name === 'AbortError')
-      ) {
+      if (options.signal?.aborted || (err instanceof Error && err.name === 'AbortError')) {
         return cancelledResult()
       }
       throw err

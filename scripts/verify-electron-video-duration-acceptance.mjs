@@ -215,7 +215,12 @@ async function launchApp(label) {
       `--test-root=${workRoot}`
     ],
     {
-      env: { ...process.env, PV_TEST_MODE: '1', PV_TEST_ROOT: workRoot, PV_DISABLE_AUTO_UPDATE: '1' },
+      env: {
+        ...process.env,
+        PV_TEST_MODE: '1',
+        PV_TEST_ROOT: workRoot,
+        PV_DISABLE_AUTO_UPDATE: '1'
+      },
       stdio: 'ignore'
     }
   )
@@ -226,7 +231,8 @@ async function launchApp(label) {
   const deadline = Date.now() + 15_000
   while (Date.now() < deadline) {
     const check = await cdp.send('Runtime.evaluate', {
-      expression: 'Boolean(window.api && window.api.startScan && window.api.searchVideos && window.api.checkVideoIntegrity)',
+      expression:
+        'Boolean(window.api && window.api.startScan && window.api.searchVideos && window.api.checkVideoIntegrity)',
       returnByValue: true
     })
     if (check.result?.value) return { child, cdp }
@@ -357,7 +363,8 @@ async function main() {
       }
       if (job === null && res && 'job' in res) {
         const active = await evalJson(session.cdp, 'window.api.getActiveScanJob()')
-        const activeJob = active && typeof active === 'object' && 'job' in active ? active.job : active
+        const activeJob =
+          active && typeof active === 'object' && 'job' in active ? active.job : active
         if (!activeJob) {
           const check = await evalJson(
             session.cdp,
@@ -381,7 +388,9 @@ async function main() {
       `window.api.getPhotosPage({ offset: 0, limit: 50, mediaKindFilter: 'video' })`
     )
     if ((page?.items?.length ?? 0) !== fixtures.length) {
-      throw new Error(`Expected ${fixtures.length} cataloged videos, got ${page?.items?.length ?? 0}`)
+      throw new Error(
+        `Expected ${fixtures.length} cataloged videos, got ${page?.items?.length ?? 0}`
+      )
     }
     for (const item of page.items) {
       await evalJson(session.cdp, `window.api.checkVideoIntegrity(${item.id})`)
@@ -428,7 +437,9 @@ async function main() {
     if (typeof html5Duration !== 'number' || html5Duration < 300) {
       throw new Error(`Expected HTML5 video duration >= 300s, got ${html5Duration}`)
     }
-    console.log(`[verify:video-duration] HTML5 playback verified: clip_04_301s.mp4 duration=${html5Duration.toFixed(2)}s`)
+    console.log(
+      `[verify:video-duration] HTML5 playback verified: clip_04_301s.mp4 duration=${html5Duration.toFixed(2)}s`
+    )
 
     // 5. Re-search immediately after playback
     await verifyDurationQueries(session.cdp, fixturesByName, 'after-playback')
@@ -474,7 +485,9 @@ async function main() {
     )
   )
   rmSync(workRoot, { recursive: true, force: true })
-  console.log('[verify:video-duration] PASSED (20 genuine-duration videos, pagination, playback, restart, 0 errors, 100% source invariance)')
+  console.log(
+    '[verify:video-duration] PASSED (20 genuine-duration videos, pagination, playback, restart, 0 errors, 100% source invariance)'
+  )
 }
 
 main().catch((err) => {
