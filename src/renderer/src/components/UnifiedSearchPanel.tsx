@@ -233,7 +233,15 @@ export function UnifiedSearchPanel({
     readonly matchedIds: ReadonlySet<number>
     readonly searching: boolean
     readonly error: string | null
-  }>({ count: 0, totalCount: null, matchedIds: new Set<number>(), searching: false, error: null })
+    readonly cancelled?: boolean
+  }>({
+    count: 0,
+    totalCount: null,
+    matchedIds: new Set<number>(),
+    searching: false,
+    error: null,
+    cancelled: false
+  })
   const [videoSearchStatus, setVideoSearchStatus] = useState<{
     readonly count: number
     readonly totalCount: number | null
@@ -493,6 +501,7 @@ export function UnifiedSearchPanel({
     !(docsActive && docVisualStatus.searching) &&
     !(photosActive && videoSearchStatus.searching) &&
     !(docsActive && docVisualStatus.error) &&
+    !(docsActive && docVisualStatus.cancelled) &&
     !(photosActive && videoSearchStatus.error) &&
     !(photosActive && videoSearchStatus.cancelled) &&
     !search.photos.semanticErrorMessage &&

@@ -578,7 +578,13 @@ export interface VaultApi extends PeopleApi {
   }) => Promise<VideoIndexPendingResponse>
   searchVideos: (
     query: string,
-    options?: { limit?: number; offset?: number; minScore?: number; requestId?: string }
+    options?: {
+      limit?: number
+      offset?: number
+      minScore?: number
+      requestId?: string
+      selectedIdentityIds?: readonly string[]
+    }
   ) => Promise<VideoSearchResponse>
   prepareDerivedVideoPlayback: (
     locationId: number,
@@ -588,8 +594,9 @@ export interface VaultApi extends PeopleApi {
   indexDocVisualPending: (limit?: number) => Promise<DocVisualIndexPendingResponse>
   searchDocumentsVisual: (
     query: string,
-    options?: { limit?: number; offset?: number; minScore?: number }
+    options?: { limit?: number; offset?: number; minScore?: number; requestId?: string }
   ) => Promise<DocVisualSearchResponse>
+  cancelDocVisualOperation: (jobId: string) => Promise<boolean>
 }
 
 declare global {

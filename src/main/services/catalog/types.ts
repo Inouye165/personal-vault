@@ -73,6 +73,8 @@ export interface CatalogFileRecord {
   readonly videoCodec?: string | null
   readonly audioCodec?: string | null
   readonly videoDurationMs?: number | null
+  readonly videoDurationSource?:
+    'integrity_report' | 'media_metadata' | 'recovered_copy' | 'partial_recovery' | 'unknown'
   readonly videoWidthPx?: number | null
   readonly videoHeightPx?: number | null
   readonly videoStructureError?: string | null

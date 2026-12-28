@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite'
+import { addCalendarMonths } from '../../../shared/date-utils'
 import type {
   InterpretedAgeFilter,
   InterpretedSubjectFilter,
@@ -7,6 +8,7 @@ import type {
   SubjectDisambiguationGroup
 } from '../../../shared/validation/ipc-schemas'
 import type { NormalizedBbox } from '../../../shared/validation/people-ipc-schemas'
+import { currentIdentityObservationSql } from './identity-observation-policy'
 
 export interface SubjectSearch {
   subjectIds: string[]
@@ -84,13 +86,7 @@ function isValidIsoDate(iso: string): boolean {
 }
 
 function addMonths(iso: string, months: number): string {
-  const d = new Date(iso + 'T00:00:00Z')
-  const day = d.getUTCDate()
-  d.setUTCMonth(d.getUTCMonth() + months, 1)
-  const end = new Date(d)
-  end.setUTCMonth(end.getUTCMonth() + 1, 0)
-  d.setUTCDate(Math.min(day, end.getUTCDate()))
-  return d.toISOString().slice(0, 10)
+  return addCalendarMonths(iso, months)
 }
 
 const NUMBER_WORDS: Readonly<Record<string, number>> = {
@@ -301,25 +297,34 @@ function loadVisibleNamedIdentities(db: DatabaseSync): IdentitySearchEntry[] {
         COALESCE(pref_obs.bbox_h, fallback_obs.bbox_h) AS bbox_h,
         (SELECT COUNT(DISTINCT o.file_location_id)
          FROM identity_observations o
+         JOIN discovery_observations d ON d.file_location_id = o.file_location_id AND d.is_current = 1
+         LEFT JOIN hash_observations h ON h.discovery_observation_id = d.id AND h.is_active = 1
          WHERE o.identity_id = i.id AND o.is_active = 1
+           AND ${currentIdentityObservationSql('o', 'h', 'd')}
            AND o.assignment_state IN ('confirmed', 'auto_matched')) AS photo_count,
         (SELECT MIN(CASE WHEN uda.date_precision = 'unreliable_exif' THEN uda.date_from ELSE COALESCE(uda.date_from, tm.capture_calendar_date) END)
          FROM identity_observations o
+         JOIN discovery_observations d ON d.file_location_id = o.file_location_id AND d.is_current = 1
+         LEFT JOIN hash_observations h ON h.discovery_observation_id = d.id AND h.is_active = 1
          LEFT JOIN photo_user_date_annotations uda ON uda.file_location_id = o.file_location_id
          LEFT JOIN photo_technical_metadata tm ON tm.id = (
            SELECT t.id FROM photo_technical_metadata t
            WHERE t.file_location_id = o.file_location_id AND t.is_current = 1
            ORDER BY t.parser_recipe_version DESC, t.id DESC LIMIT 1)
          WHERE o.identity_id = i.id AND o.is_active = 1
+           AND ${currentIdentityObservationSql('o', 'h', 'd')}
            AND o.assignment_state IN ('confirmed', 'auto_matched')) AS earliest_date,
         (SELECT MAX(CASE WHEN uda.date_precision = 'unreliable_exif' THEN uda.date_from ELSE COALESCE(uda.date_from, tm.capture_calendar_date) END)
          FROM identity_observations o
+         JOIN discovery_observations d ON d.file_location_id = o.file_location_id AND d.is_current = 1
+         LEFT JOIN hash_observations h ON h.discovery_observation_id = d.id AND h.is_active = 1
          LEFT JOIN photo_user_date_annotations uda ON uda.file_location_id = o.file_location_id
          LEFT JOIN photo_technical_metadata tm ON tm.id = (
            SELECT t.id FROM photo_technical_metadata t
            WHERE t.file_location_id = o.file_location_id AND t.is_current = 1
            ORDER BY t.parser_recipe_version DESC, t.id DESC LIMIT 1)
          WHERE o.identity_id = i.id AND o.is_active = 1
+           AND ${currentIdentityObservationSql('o', 'h', 'd')}
            AND o.assignment_state IN ('confirmed', 'auto_matched')) AS latest_date,
         (SELECT GROUP_CONCAT(r.relationship_label, '||')
          FROM identity_relationships r
@@ -329,11 +334,22 @@ function loadVisibleNamedIdentities(db: DatabaseSync): IdentitySearchEntry[] {
          WHERE a.identity_id = i.id) AS alias_labels
       FROM identities i
       LEFT JOIN identity_observations pref_obs
-        ON pref_obs.id = i.preferred_observation_id AND pref_obs.is_active = 1
+        ON pref_obs.id = i.preferred_observation_id
+       AND pref_obs.is_active = 1
+       AND EXISTS (
+         SELECT 1 FROM discovery_observations pd
+         LEFT JOIN hash_observations ph ON ph.discovery_observation_id = pd.id AND ph.is_active = 1
+         WHERE pd.file_location_id = pref_obs.file_location_id
+           AND pd.is_current = 1
+           AND ${currentIdentityObservationSql('pref_obs', 'ph', 'pd')}
+       )
       LEFT JOIN identity_observations fallback_obs
         ON fallback_obs.id = (
           SELECT o2.id FROM identity_observations o2
+          JOIN discovery_observations d2 ON d2.file_location_id = o2.file_location_id AND d2.is_current = 1
+          LEFT JOIN hash_observations h2 ON h2.discovery_observation_id = d2.id AND h2.is_active = 1
           WHERE o2.identity_id = i.id AND o2.is_active = 1
+            AND ${currentIdentityObservationSql('o2', 'h2', 'd2')}
             AND o2.assignment_state IN ('confirmed', 'auto_matched')
           ORDER BY CASE WHEN o2.assignment_state = 'confirmed' THEN 0 ELSE 1 END,
                    COALESCE(o2.quality_score, 0) DESC, o2.id ASC
@@ -545,7 +561,12 @@ function findMatchingIdentities(
     }
   }
 
-  return Array.from(matchedById.values()).slice(0, 20)
+  return Array.from(matchedById.values()).sort(
+    (a, b) =>
+      b.entry.row.photo_count - a.entry.row.photo_count ||
+      a.entry.row.display_name.localeCompare(b.entry.row.display_name) ||
+      a.entry.row.id.localeCompare(b.entry.row.id)
+  )
 }
 
 function cleanupResidual(text: string): string {

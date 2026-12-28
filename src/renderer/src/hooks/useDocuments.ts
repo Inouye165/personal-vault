@@ -27,6 +27,7 @@ import {
   getDocumentSearchSetupController,
   type DocumentSetupSnapshot
 } from './document-search-setup'
+import { mapSearchErrorToUserMessage } from '../utils/processing-errors'
 
 export const DOCUMENTS_PAGE_SIZE = 50
 export const DOCUMENT_FACETS_PAGE_SIZE = 50
@@ -461,7 +462,7 @@ export function useDocuments(): UseDocumentsState {
         setIsLoading(false)
       } catch (err) {
         if (!isMountedRef.current || gen !== pageGenRef.current) return
-        setError(err instanceof Error ? err.message : String(err))
+        setError(mapSearchErrorToUserMessage(err, 'document search').userMessage)
         setIsLoading(false)
       }
     },
@@ -499,7 +500,7 @@ export function useDocuments(): UseDocumentsState {
       setIsOcrPreviewLoading(false)
     } catch (err) {
       if (!isMountedRef.current || gen !== detailGenRef.current) return
-      const msg = err instanceof Error ? err.message : String(err)
+      const msg = mapSearchErrorToUserMessage(err, 'document details').userMessage
       setDetailError(msg)
       setPreviewError(msg)
       setOcrPreviewError(msg)
@@ -557,7 +558,7 @@ export function useDocuments(): UseDocumentsState {
       })
       .catch((err) => {
         if (cancelled || !isMountedRef.current || gen !== pageGenRef.current) return
-        setError(err instanceof Error ? err.message : String(err))
+        setError(mapSearchErrorToUserMessage(err, 'document search').userMessage)
         setIsLoading(false)
       })
     return () => {
@@ -1138,7 +1139,7 @@ export function useDocuments(): UseDocumentsState {
           setDocSearchCancelled(true)
           setDocSearchError(null)
         } else {
-          setDocSearchError(msg)
+          setDocSearchError(mapSearchErrorToUserMessage(err, 'document search').userMessage)
         }
         setIsDocSearching(false)
       }

@@ -309,6 +309,7 @@ export function searchDocumentVisualEmbeddingsPaginated(
     readonly limit?: number
     readonly offset?: number
     readonly minScore?: number
+    readonly signal?: AbortSignal
   }
 ): {
   readonly matches: DocumentVisualSearchMatch[]
@@ -316,6 +317,7 @@ export function searchDocumentVisualEmbeddingsPaginated(
   readonly offset: number
   readonly limit: number
   readonly hasMore: boolean
+  readonly cancelled?: boolean
 } {
   const dims = params.modelMeta.dimensions ?? SEMANTIC_EMBEDDING_DIMENSIONS
   validateEmbeddingVector(params.queryVector, dims)
@@ -324,6 +326,17 @@ export function searchDocumentVisualEmbeddingsPaginated(
   const limit = Math.max(1, Math.min(200, Math.floor(params.limit ?? 25)))
   const offset = Math.max(0, Math.floor(params.offset ?? 0))
   const minScore = params.minScore ?? 0.2
+
+  if (params.signal?.aborted) {
+    return {
+      matches: [],
+      totalCount: 0,
+      offset,
+      limit,
+      hasMore: false,
+      cancelled: true
+    }
+  }
 
   const stmt = db.prepare(
     `SELECT
@@ -371,6 +384,16 @@ export function searchDocumentVisualEmbeddingsPaginated(
     embedding_dimensions: number
     embedding_blob: Uint8Array
   }>) {
+    if (params.signal?.aborted) {
+      return {
+        matches: [],
+        totalCount: 0,
+        offset,
+        limit,
+        hasMore: false,
+        cancelled: true
+      }
+    }
     if (row.embedding_dimensions !== dims || row.embedding_blob.byteLength !== expectedBytes) {
       continue
     }

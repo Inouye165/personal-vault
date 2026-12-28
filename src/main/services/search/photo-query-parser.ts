@@ -368,9 +368,10 @@ function isValidIsoCalendarDate(iso: string): boolean {
 }
 
 function maskFilenameTokens(rawText: string): string {
+  // Preserve exact character length so regex match indices on dateParseText map 1:1 to rawText.
   return rawText.replace(
     /\S+\.(?:mp4|mov|m4v|avi|mkv|webm|wmv|flv|mpg|mpeg|3gp|jpg|jpeg|png|heic|heif|webp|gif|bmp|tif|tiff|pdf|docx|doc|txt|md|csv|xlsx)\b/gi,
-    ' '
+    (token) => ' '.repeat(token.length)
   )
 }
 
@@ -394,9 +395,10 @@ function cleanupRemainingText(text: string): string {
   return cleaned
 }
 
-function removeMatchedSpan(text: string, matched: string): string {
-  const re = new RegExp(`(?:^|\\s)${escapeRegex(matched)}(?=\\s|$)`, 'i')
-  return text.replace(re, ' ')
+export function removeMatchSpan(text: string, match: RegExpExecArray): string {
+  const start = match.index
+  const end = start + match[0].length
+  return `${text.slice(0, start)} ${text.slice(end)}`
 }
 
 function extractDateFilter(
@@ -413,8 +415,9 @@ function extractDateFilter(
   const sortedEvents = [...savedEvents].sort((a, b) => b.name.length - a.name.length)
   for (const ev of sortedEvents) {
     const pattern = new RegExp(`(?<![\\p{L}\\p{N}])${escapeRegex(ev.name)}(?![\\p{L}\\p{N}])`, 'iu')
-    if (pattern.test(text)) {
-      const stripped = text.replace(pattern, ' ')
+    const evMatch = pattern.exec(text)
+    if (evMatch) {
+      const stripped = removeMatchSpan(text, evMatch)
       return {
         remainingText: stripped,
         date: {
@@ -460,7 +463,7 @@ function extractDateFilter(
       const day = rawDay ? Number(rawDay) : NaN
       if (month && day >= 1 && day <= (DAYS_IN_MONTH[month - 1] ?? 31)) {
         return {
-          remainingText: text.replace(m[0], ' '),
+          remainingText: removeMatchSpan(text, m),
           date: {
             mode: 'recurring_month_day',
             label: `${MONTH_NAMES[month - 1] ?? 'Month'} ${day} (any year)`,
@@ -484,7 +487,7 @@ function extractDateFilter(
     const to = rangeIsoMatch[2]
     if (!isValidIsoCalendarDate(from) || !isValidIsoCalendarDate(to)) {
       return {
-        remainingText: text.replace(rangeIsoMatch[0], ' '),
+        remainingText: removeMatchSpan(text, rangeIsoMatch),
         date: null,
         clarification: null,
         invalidDate: true
@@ -492,7 +495,7 @@ function extractDateFilter(
     }
     const [captureDateFrom, captureDateTo] = from <= to ? [from, to] : [to, from]
     return {
-      remainingText: text.replace(rangeIsoMatch[0], ' '),
+      remainingText: removeMatchSpan(text, rangeIsoMatch),
       date: {
         mode: 'range',
         label: `${captureDateFrom} to ${captureDateTo}`,
@@ -512,7 +515,7 @@ function extractDateFilter(
     if (!isValidIsoCalendarDate(iso)) {
       // Do NOT fall through to year-only match on invalid ISO/leap dates like 2023-02-29!
       return {
-        remainingText: text.replace(singleIsoMatch[0], ' '),
+        remainingText: removeMatchSpan(text, singleIsoMatch),
         date: null,
         clarification: null,
         invalidDate: true
@@ -538,7 +541,7 @@ function extractDateFilter(
       label = `Since ${iso}`
     }
     return {
-      remainingText: text.replace(singleIsoMatch[0], ' '),
+      remainingText: removeMatchSpan(text, singleIsoMatch),
       date: {
         mode: 'range',
         label,
@@ -562,7 +565,7 @@ function extractDateFilter(
     if (month && day >= 1 && day <= daysInCalendarMonth(year, month)) {
       const iso = `${year}-${pad2(month)}-${pad2(day)}`
       return {
-        remainingText: text.replace(mdyYearMatch[0], ' '),
+        remainingText: removeMatchSpan(text, mdyYearMatch),
         date: {
           mode: 'range',
           label: `${MONTH_NAMES[month - 1] ?? 'Month'} ${day}, ${year}`,
@@ -574,7 +577,7 @@ function extractDateFilter(
     }
     // Invalid calendar date (e.g., Feb 29, 2023) — fail closed instead of matching whole catalog or 2023
     return {
-      remainingText: text.replace(mdyYearMatch[0], ' '),
+      remainingText: removeMatchSpan(text, mdyYearMatch),
       date: null,
       clarification: null,
       invalidDate: true
@@ -594,7 +597,7 @@ function extractDateFilter(
     if (month && day >= 1 && day <= daysInCalendarMonth(year, month)) {
       const iso = `${year}-${pad2(month)}-${pad2(day)}`
       return {
-        remainingText: text.replace(dmyYearMatch[0], ' '),
+        remainingText: removeMatchSpan(text, dmyYearMatch),
         date: {
           mode: 'range',
           label: `${MONTH_NAMES[month - 1] ?? 'Month'} ${day}, ${year}`,
@@ -605,7 +608,7 @@ function extractDateFilter(
       }
     }
     return {
-      remainingText: text.replace(dmyYearMatch[0], ' '),
+      remainingText: removeMatchSpan(text, dmyYearMatch),
       date: null,
       clarification: null,
       invalidDate: true
@@ -641,7 +644,7 @@ function extractDateFilter(
         label = `Since ${label}`
       }
       return {
-        remainingText: text.replace(monthYearMatch[0], ' '),
+        remainingText: removeMatchSpan(text, monthYearMatch),
         date: {
           mode: 'range',
           label,
@@ -663,7 +666,7 @@ function extractDateFilter(
     const y2 = Number(yearRangeMatch[2])
     const [fromYear, toYear] = y1 <= y2 ? [y1, y2] : [y2, y1]
     return {
-      remainingText: text.replace(yearRangeMatch[0], ' '),
+      remainingText: removeMatchSpan(text, yearRangeMatch),
       date: {
         mode: 'range',
         label: `${fromYear}–${toYear}`,
@@ -679,7 +682,7 @@ function extractDateFilter(
   if (lastYearMatch) {
     const year = referenceDate.getFullYear() - 1
     return {
-      remainingText: text.replace(lastYearMatch[0], ' '),
+      remainingText: removeMatchSpan(text, lastYearMatch),
       date: {
         mode: 'year',
         label: String(year),
@@ -694,7 +697,7 @@ function extractDateFilter(
   if (thisYearMatch) {
     const year = referenceDate.getFullYear()
     return {
-      remainingText: text.replace(thisYearMatch[0], ' '),
+      remainingText: removeMatchSpan(text, thisYearMatch),
       date: {
         mode: 'year',
         label: String(year),
@@ -710,7 +713,7 @@ function extractDateFilter(
   if (beforeYearMatch && beforeYearMatch[1]) {
     const y = Number(beforeYearMatch[1])
     return {
-      remainingText: text.replace(beforeYearMatch[0], ' '),
+      remainingText: removeMatchSpan(text, beforeYearMatch),
       date: {
         mode: 'range',
         label: `Before ${y}`,
@@ -726,7 +729,7 @@ function extractDateFilter(
     const y = Number(afterYearMatch[1])
     const fromYear = /^since/i.test(afterYearMatch[0]) ? y : y + 1
     return {
-      remainingText: text.replace(afterYearMatch[0], ' '),
+      remainingText: removeMatchSpan(text, afterYearMatch),
       date: {
         mode: 'range',
         label: /^since/i.test(afterYearMatch[0]) ? `Since ${y}` : `After ${y}`,
@@ -742,7 +745,7 @@ function extractDateFilter(
   if (yearMatch && yearMatch[1]) {
     const year = yearMatch[1]
     return {
-      remainingText: text.replace(yearMatch[0], ' '),
+      remainingText: removeMatchSpan(text, yearMatch),
       date: {
         mode: 'year',
         label: year,
@@ -791,8 +794,9 @@ function extractCameraFilter(
         `(?:\\b(?:shot|taken)\\s+(?:on|with)\\s+|\\b(?:on|with)\\s+)?${escapeRegex(labelRecord.label)}`,
         'i'
       )
+      const withClauseMatch = withClauseRe.exec(text)
       return {
-        remainingText: text.replace(withClauseRe, ' '),
+        remainingText: withClauseMatch ? removeMatchSpan(text, withClauseMatch) : text,
         camera: {
           label: `${labelRecord.label} (${labelRecord.cameraNormalized})`,
           cameraNormalized: labelRecord.cameraNormalized,
@@ -815,8 +819,9 @@ function extractCameraFilter(
           `(?:\\b(?:shot|taken)\\s+(?:on|with)\\s+|\\b(?:on|with)\\s+)?${escapeRegex(candidate)}`,
           'i'
         )
+        const withClauseMatch = withClauseRe.exec(text)
         return {
-          remainingText: text.replace(withClauseRe, ' '),
+          remainingText: withClauseMatch ? removeMatchSpan(text, withClauseMatch) : text,
           camera: {
             label: cam.displayLabel,
             cameraNormalized: cam.normalizedValue,
@@ -854,10 +859,17 @@ function extractPlaceFilter(
             'iu'
           )
         : new RegExp(`(?<![\\p{L}\\p{N}])${escapeRegex(term)}(?![\\p{L}\\p{N}])`, 'iu')
-    if (re.test(text)) {
+    const match = re.exec(text)
+    if (match) {
       const resolved = resolveOfflinePlace(term, savedPlaces)
-      const prepRe = new RegExp(`(?:\\b(?:in|at|near|around|from)\\s+)?${escapeRegex(term)}`, 'i')
-      const remainingText = text.replace(prepRe, ' ')
+      const prepRe = new RegExp(
+        term.length < 3
+          ? `(?<![\\p{L}\\p{N}])(?:in|at|near|around|from)\\s+${escapeRegex(term)}(?![\\p{L}\\p{N}])`
+          : `(?:(?<![\\p{L}\\p{N}])(?:in|at|near|around|from)\\s+)?(?<![\\p{L}\\p{N}])${escapeRegex(term)}(?![\\p{L}\\p{N}])`,
+        'iu'
+      )
+      const prepMatch = prepRe.exec(text)
+      const remainingText = prepMatch ? removeMatchSpan(text, prepMatch) : removeMatchSpan(text, match)
       if (resolved.status === 'resolved') {
         return {
           remainingText,
@@ -893,15 +905,16 @@ function extractPlaceFilter(
   }
 
   // 2. Explicit "in <unknown place>" phrasing when not a visual/environmental word or determiner+visual phrase
+  const trimmedText = text.trim()
   const explicitPrepositionMatch =
-    /(?<![\p{L}\p{N}])(?:in|at|near)\s+(\p{L}[\p{L}\s,'-]{1,48})$/iu.exec(text.trim())
+    /(?<![\p{L}\p{N}])(?:in|at|near)\s+(\p{L}[\p{L}\s,'-]{1,48})$/iu.exec(trimmedText)
   if (explicitPrepositionMatch && explicitPrepositionMatch[1]) {
     const rawCandidate = explicitPrepositionMatch[1].trim()
     const normalizedCandidate = normalizePlaceTerm(rawCandidate)
     if (normalizedCandidate && !isLikelyVisualContextCandidate(rawCandidate, normalizedCandidate)) {
       const resolution = resolveOfflinePlace(rawCandidate, savedPlaces)
       if (resolution.status === 'not_found') {
-        const remainingText = removeMatchedSpan(text, explicitPrepositionMatch[0])
+        const remainingText = removeMatchSpan(trimmedText, explicitPrepositionMatch)
         return {
           remainingText,
           place: null,

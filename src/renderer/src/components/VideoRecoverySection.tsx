@@ -198,7 +198,12 @@ export function VideoRecoverySection({
           data-testid="video-recovery-latest"
         >
           <p style={{ margin: 0 }}>
-            <strong>Latest copy:</strong> {latest.plainSummary}
+            <strong>
+              {latest.status === 'partial_recovery'
+                ? 'Latest copy (Partial recovered copy):'
+                : 'Latest copy:'}
+            </strong>{' '}
+            {latest.plainSummary}
             {latest.comparisonNotes ? ` (${latest.comparisonNotes})` : ''}
           </p>
           {latest.decodeVerified &&

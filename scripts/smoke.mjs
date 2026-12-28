@@ -236,6 +236,7 @@ async function main() {
         'bulkConfirmObservations',
         'cancelBackup',
         'cancelDocSemanticModel',
+        'cancelDocVisualOperation',
         'cancelDocumentClassification',
         'cancelDocumentExtraction',
         'cancelDocumentOcr',

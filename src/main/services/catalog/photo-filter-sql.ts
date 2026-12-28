@@ -9,6 +9,7 @@
 import type { SQLInputValue } from 'node:sqlite'
 import type { QueryFileLocationsOptions } from './types'
 import { METADATA_PARSER_RECIPE_VERSION } from '../metadata/types'
+import { currentIdentityObservationSql } from '../people/identity-observation-policy'
 import { escapeSqlLike } from './document-snapshot-query'
 
 export interface PhotoFilterSqlClauses {
@@ -64,8 +65,7 @@ export function buildPhotoFilterClauses(options: QueryFileLocationsOptions): Pho
     conditions.push(`NOT EXISTS (SELECT 1 FROM identity_observations dog
       LEFT JOIN identities dog_id ON dog_id.id = dog.identity_id
       WHERE dog.file_location_id = f.id AND dog.is_active = 1
-      AND (dog.content_sha256 IS NULL OR h.sha256 IS NULL OR dog.content_sha256 = h.sha256)
-      AND (dog.discovery_observation_id IS NULL OR dog.discovery_observation_id = d.id OR (dog.content_sha256 IS NOT NULL AND h.sha256 IS NOT NULL AND dog.content_sha256 = h.sha256))
+      AND ${currentIdentityObservationSql('dog', 'h', 'd')}
       AND COALESCE(
         CASE WHEN dog.assignment_state IN ('confirmed', 'auto_matched') THEN dog_id.species ELSE NULL END,
         dog.species
@@ -78,8 +78,7 @@ export function buildPhotoFilterClauses(options: QueryFileLocationsOptions): Pho
     needsHashJoin = true
     conditions.push(`NOT EXISTS (SELECT 1 FROM identity_observations other_obs
       WHERE other_obs.file_location_id = f.id AND other_obs.is_active = 1
-      AND (other_obs.content_sha256 IS NULL OR h.sha256 IS NULL OR other_obs.content_sha256 = h.sha256)
-      AND (other_obs.discovery_observation_id IS NULL OR other_obs.discovery_observation_id = d.id OR (other_obs.content_sha256 IS NOT NULL AND h.sha256 IS NOT NULL AND other_obs.content_sha256 = h.sha256))
+      AND ${currentIdentityObservationSql('other_obs', 'h', 'd')}
       AND (other_obs.identity_id IS NULL
         OR other_obs.assignment_state NOT IN ('confirmed', 'auto_matched')
         OR other_obs.identity_id NOT IN (${options.subjectIds.map(() => '?').join(',')})))`)
@@ -90,8 +89,7 @@ export function buildPhotoFilterClauses(options: QueryFileLocationsOptions): Pho
     conditions.push(`NOT EXISTS (SELECT 1 FROM identity_observations ex_obs
       JOIN identities ex_person ON ex_person.id = ex_obs.identity_id
       WHERE ex_obs.file_location_id = f.id AND ex_obs.identity_id = ? AND ex_obs.is_active = 1
-      AND (ex_obs.content_sha256 IS NULL OR h.sha256 IS NULL OR ex_obs.content_sha256 = h.sha256)
-      AND (ex_obs.discovery_observation_id IS NULL OR ex_obs.discovery_observation_id = d.id OR (ex_obs.content_sha256 IS NOT NULL AND h.sha256 IS NOT NULL AND ex_obs.content_sha256 = h.sha256))
+      AND ${currentIdentityObservationSql('ex_obs', 'h', 'd')}
       AND ex_obs.assignment_state IN ('confirmed','auto_matched')
       AND ex_person.is_named = 1 AND ex_person.is_hidden = 0 AND ex_person.is_ignored_unknown = 0
       AND ex_person.merged_into_identity_id IS NULL)`)
@@ -123,8 +121,7 @@ export function buildPhotoFilterClauses(options: QueryFileLocationsOptions): Pho
     conditions.push(`EXISTS (SELECT 1 FROM identity_observations obs
       JOIN identities person ON person.id = obs.identity_id
       WHERE obs.file_location_id = f.id AND obs.identity_id = ? AND obs.is_active = 1
-      AND (obs.content_sha256 IS NULL OR h.sha256 IS NULL OR obs.content_sha256 = h.sha256)
-      AND (obs.discovery_observation_id IS NULL OR obs.discovery_observation_id = d.id OR (obs.content_sha256 IS NOT NULL AND h.sha256 IS NOT NULL AND obs.content_sha256 = h.sha256))
+      AND ${currentIdentityObservationSql('obs', 'h', 'd')}
       AND obs.assignment_state IN ('confirmed','auto_matched')
       AND person.is_named = 1 AND person.is_hidden = 0 AND person.is_ignored_unknown = 0
       AND person.merged_into_identity_id IS NULL)`)

@@ -23,6 +23,13 @@ import { ExportRepository } from './export-repository'
 import { BackupRepository } from './backup-repository'
 import { IdentityRepository } from '../people/identity-repository'
 import {
+  currentVirJoinSql,
+  currentVmmJoinSql,
+  effectiveDurationMsSql,
+  effectiveDurationSourceSql,
+  type VideoDurationSource
+} from '../video/video-metadata-policy'
+import {
   UserPhotoMetadataRepository,
   type SetPhotoUserPlaceInput,
   type UpsertCameraLabelInput,
@@ -162,6 +169,7 @@ interface RawFileRow {
   video_codec?: string | null
   audio_codec?: string | null
   video_duration_ms?: number | null
+  video_duration_source?: VideoDurationSource | null
   video_width_px?: number | null
   video_height_px?: number | null
   video_structure_error?: string | null
@@ -1233,6 +1241,13 @@ export class CatalogDatabase {
         WHERE discovery_observation_id = ? AND is_active = 1;
       `)
 
+      const checkAnyPriorHashStmt = this.db.prepare(`
+        SELECT 1 AS has_prior
+        FROM hash_observations
+        WHERE discovery_observation_id = ?
+        LIMIT 1;
+      `)
+
       const invalidateExistingStmt = this.db.prepare(`
         UPDATE hash_observations
         SET is_active = 0
@@ -1283,6 +1298,9 @@ export class CatalogDatabase {
         const existingHash = checkExistingHashStmt.get(
           fileAndObs.discovery_observation_id
         ) as unknown as RawHashRow | undefined
+        const hadAnyPriorHash = Boolean(
+          checkAnyPriorHashStmt.get(fileAndObs.discovery_observation_id)
+        )
 
         if (existingHash && existingHash.sha256 === normalizedSha256) {
           results.push(this.mapHashRow(existingHash))
@@ -1335,10 +1353,46 @@ export class CatalogDatabase {
              SET is_active = 0, updated_at_ms = ?
              WHERE file_location_id = ?
                AND is_active = 1
-               AND content_sha256 IS NOT NULL
-               AND content_sha256 != ?;`
+               AND (
+                 (content_sha256 IS NOT NULL AND content_sha256 != ?)
+                 OR (content_sha256 IS NULL AND discovery_observation_id IS NULL)
+                 OR (content_sha256 IS NULL AND discovery_observation_id != ?)
+               );`
           )
-          .run(input.hashedAtMs, fileAndObs.file_id, normalizedSha256)
+          .run(
+            input.hashedAtMs,
+            fileAndObs.file_id,
+            normalizedSha256,
+            fileAndObs.discovery_observation_id
+          )
+        if (!hadAnyPriorHash) {
+          this.db
+            .prepare(
+              `UPDATE identity_observations
+               SET content_sha256 = ?, updated_at_ms = ?
+               WHERE file_location_id = ?
+                 AND is_active = 1
+                 AND content_sha256 IS NULL
+                 AND discovery_observation_id = ?;`
+            )
+            .run(
+              normalizedSha256,
+              input.hashedAtMs,
+              fileAndObs.file_id,
+              fileAndObs.discovery_observation_id
+            )
+        } else {
+          this.db
+            .prepare(
+              `UPDATE identity_observations
+               SET is_active = 0, updated_at_ms = ?
+               WHERE file_location_id = ?
+                 AND is_active = 1
+                 AND content_sha256 IS NULL
+                 AND discovery_observation_id = ?;`
+            )
+            .run(input.hashedAtMs, fileAndObs.file_id, fileAndObs.discovery_observation_id)
+        }
         this.db
           .prepare(
             `DELETE FROM photo_thumbnail_state
@@ -1380,7 +1434,8 @@ export class CatalogDatabase {
         vm.container_format as video_container,
         vm.video_codec as video_codec,
         vm.audio_codec as audio_codec,
-        vm.duration_ms as video_duration_ms,
+        ${effectiveDurationMsSql('vir', 'vm', 'f', 'h')} as video_duration_ms,
+        ${effectiveDurationSourceSql('vir', 'vm', 'f', 'h')} as video_duration_source,
         vm.width_px as video_width_px,
         vm.height_px as video_height_px,
         vm.structure_error as video_structure_error,
@@ -1396,9 +1451,8 @@ export class CatalogDatabase {
       FROM file_locations f
       JOIN discovery_observations d ON d.file_location_id = f.id AND d.is_current = 1
       LEFT JOIN hash_observations h ON h.discovery_observation_id = d.id AND h.is_active = 1
-      LEFT JOIN video_media_metadata vm ON vm.file_location_id = f.id
-        AND ((vm.content_sha256 IS NOT NULL AND h.sha256 IS NOT NULL AND vm.content_sha256 = h.sha256)
-          OR (vm.content_sha256 IS NULL AND vm.discovery_observation_id = d.id))
+      ${currentVirJoinSql('vir', 'f', 'h')}
+      ${currentVmmJoinSql('vm', 'f', 'h', 'd')}
       LEFT JOIN photo_annotations a ON a.file_location_id = f.id AND a.is_current = 1
         AND (a.discovery_observation_id = d.id OR (a.content_sha256 IS NOT NULL AND h.sha256 IS NOT NULL AND a.content_sha256 = h.sha256))
       LEFT JOIN photo_favorites pf ON pf.file_location_id = f.id AND pf.is_current = 1
@@ -1421,7 +1475,8 @@ export class CatalogDatabase {
         vm.container_format as video_container,
         vm.video_codec as video_codec,
         vm.audio_codec as audio_codec,
-        vm.duration_ms as video_duration_ms,
+        ${effectiveDurationMsSql('vir', 'vm', 'f', 'h')} as video_duration_ms,
+        ${effectiveDurationSourceSql('vir', 'vm', 'f', 'h')} as video_duration_source,
         vm.width_px as video_width_px,
         vm.height_px as video_height_px,
         vm.structure_error as video_structure_error,
@@ -1437,9 +1492,8 @@ export class CatalogDatabase {
       FROM file_locations f
       JOIN discovery_observations d ON d.file_location_id = f.id AND d.is_current = 1
       LEFT JOIN hash_observations h ON h.discovery_observation_id = d.id AND h.is_active = 1
-      LEFT JOIN video_media_metadata vm ON vm.file_location_id = f.id
-        AND ((vm.content_sha256 IS NOT NULL AND h.sha256 IS NOT NULL AND vm.content_sha256 = h.sha256)
-          OR (vm.content_sha256 IS NULL AND vm.discovery_observation_id = d.id))
+      ${currentVirJoinSql('vir', 'f', 'h')}
+      ${currentVmmJoinSql('vm', 'f', 'h', 'd')}
       LEFT JOIN photo_annotations a ON a.file_location_id = f.id AND a.is_current = 1
         AND (a.discovery_observation_id = d.id OR (a.content_sha256 IS NOT NULL AND h.sha256 IS NOT NULL AND a.content_sha256 = h.sha256))
       LEFT JOIN photo_favorites pf ON pf.file_location_id = f.id AND pf.is_current = 1
@@ -1472,7 +1526,8 @@ export class CatalogDatabase {
             vm.container_format as video_container,
             vm.video_codec as video_codec,
             vm.audio_codec as audio_codec,
-            vm.duration_ms as video_duration_ms,
+            ${effectiveDurationMsSql('vir', 'vm', 'f', 'h')} as video_duration_ms,
+            ${effectiveDurationSourceSql('vir', 'vm', 'f', 'h')} as video_duration_source,
             vm.width_px as video_width_px,
             vm.height_px as video_height_px,
             vm.structure_error as video_structure_error,
@@ -1488,9 +1543,8 @@ export class CatalogDatabase {
           FROM file_locations f
           JOIN discovery_observations d ON d.file_location_id = f.id AND d.is_current = 1
           LEFT JOIN hash_observations h ON h.discovery_observation_id = d.id AND h.is_active = 1
-          LEFT JOIN video_media_metadata vm ON vm.file_location_id = f.id
-            AND ((vm.content_sha256 IS NOT NULL AND h.sha256 IS NOT NULL AND vm.content_sha256 = h.sha256)
-              OR (vm.content_sha256 IS NULL AND vm.discovery_observation_id = d.id))
+          ${currentVirJoinSql('vir', 'f', 'h')}
+          ${currentVmmJoinSql('vm', 'f', 'h', 'd')}
           LEFT JOIN photo_annotations a ON a.file_location_id = f.id AND a.is_current = 1
             AND (a.discovery_observation_id = d.id OR (a.content_sha256 IS NOT NULL AND h.sha256 IS NOT NULL AND a.content_sha256 = h.sha256))
           LEFT JOIN photo_favorites pf ON pf.file_location_id = f.id AND pf.is_current = 1
@@ -1690,7 +1744,8 @@ export class CatalogDatabase {
         vm.container_format as video_container,
         vm.video_codec as video_codec,
         vm.audio_codec as audio_codec,
-        vm.duration_ms as video_duration_ms,
+        ${effectiveDurationMsSql('vir', 'vm', 'f', 'h')} as video_duration_ms,
+        ${effectiveDurationSourceSql('vir', 'vm', 'f', 'h')} as video_duration_source,
         vm.width_px as video_width_px,
         vm.height_px as video_height_px,
         vm.structure_error as video_structure_error,
@@ -1707,9 +1762,8 @@ export class CatalogDatabase {
       JOIN file_locations f ON f.id = p.file_id
       JOIN discovery_observations d ON d.id = p.obs_id
       LEFT JOIN hash_observations h ON h.discovery_observation_id = d.id AND h.is_active = 1
-      LEFT JOIN video_media_metadata vm ON vm.file_location_id = f.id
-        AND ((vm.content_sha256 IS NOT NULL AND h.sha256 IS NOT NULL AND vm.content_sha256 = h.sha256)
-          OR (vm.content_sha256 IS NULL AND vm.discovery_observation_id = d.id))
+      ${currentVirJoinSql('vir', 'f', 'h')}
+      ${currentVmmJoinSql('vm', 'f', 'h', 'd')}
       LEFT JOIN photo_annotations a ON a.file_location_id = f.id AND a.is_current = 1
         AND (a.discovery_observation_id = d.id OR (a.content_sha256 IS NOT NULL AND h.sha256 IS NOT NULL AND a.content_sha256 = h.sha256))
       ${orderClause};
@@ -1721,7 +1775,8 @@ export class CatalogDatabase {
         vm.container_format as video_container,
         vm.video_codec as video_codec,
         vm.audio_codec as audio_codec,
-        vm.duration_ms as video_duration_ms,
+        ${effectiveDurationMsSql('vir', 'vm', 'f', 'h')} as video_duration_ms,
+        ${effectiveDurationSourceSql('vir', 'vm', 'f', 'h')} as video_duration_source,
         vm.width_px as video_width_px,
         vm.height_px as video_height_px,
         vm.structure_error as video_structure_error,
@@ -1737,9 +1792,8 @@ export class CatalogDatabase {
       FROM file_locations f
       JOIN discovery_observations d ON d.file_location_id = f.id AND d.is_current = 1
       LEFT JOIN hash_observations h ON h.discovery_observation_id = d.id AND h.is_active = 1
-      LEFT JOIN video_media_metadata vm ON vm.file_location_id = f.id
-        AND ((vm.content_sha256 IS NOT NULL AND h.sha256 IS NOT NULL AND vm.content_sha256 = h.sha256)
-          OR (vm.content_sha256 IS NULL AND vm.discovery_observation_id = d.id))
+      ${currentVirJoinSql('vir', 'f', 'h')}
+      ${currentVmmJoinSql('vm', 'f', 'h', 'd')}
       LEFT JOIN photo_annotations a ON a.file_location_id = f.id AND a.is_current = 1
         AND (a.discovery_observation_id = d.id OR (a.content_sha256 IS NOT NULL AND h.sha256 IS NOT NULL AND a.content_sha256 = h.sha256))
       ${favoriteJoinClause}
@@ -2387,6 +2441,7 @@ export class CatalogDatabase {
             videoCodec: row.video_codec ?? null,
             audioCodec: row.audio_codec ?? null,
             videoDurationMs: row.video_duration_ms ?? null,
+            videoDurationSource: row.video_duration_source ?? 'unknown',
             videoWidthPx: row.video_width_px ?? null,
             videoHeightPx: row.video_height_px ?? null,
             videoStructureError: row.video_structure_error ?? null

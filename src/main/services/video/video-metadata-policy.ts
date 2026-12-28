@@ -12,51 +12,125 @@ export const VIDEO_EXTENSIONS_SQL =
   "('.mp4', '.mov', '.m4v', '.webm', '.avi', '.mkv', '.mpg', '.mpeg')"
 export const VIDEO_MATCH_SQL = `(fl.media_kind = 'video' OR LOWER(fl.extension) IN ${VIDEO_EXTENSIONS_SQL})`
 
+export function currentVirJoinSql(virAlias = 'vir', fileAlias = 'fl', hashAlias = 'ho'): string {
+  return `LEFT JOIN video_integrity_reports ${virAlias}
+  ON ${virAlias}.file_location_id = ${fileAlias}.id
+  AND ${virAlias}.content_sha256 IS NOT NULL
+  AND ${hashAlias}.sha256 IS NOT NULL
+  AND ${virAlias}.content_sha256 = ${hashAlias}.sha256`
+}
+
 /**
  * Joins `video_integrity_reports` ONLY when bound to the current active SHA-256.
  * Legacy rows with NULL `content_sha256` (e.g., predating a file replacement) are
  * never treated as current facts.
  */
-export const CURRENT_VIR_JOIN_SQL = `LEFT JOIN video_integrity_reports vir
-  ON vir.file_location_id = fl.id
-  AND vir.content_sha256 IS NOT NULL
-  AND vir.content_sha256 = ho.sha256`
+export const CURRENT_VIR_JOIN_SQL = currentVirJoinSql()
+
+export function currentVmmJoinSql(
+  vmmAlias = 'vmm',
+  fileAlias = 'fl',
+  hashAlias = 'ho',
+  obsAlias = 'obs'
+): string {
+  return `LEFT JOIN video_media_metadata ${vmmAlias}
+  ON ${vmmAlias}.file_location_id = ${fileAlias}.id
+  AND (
+    (${vmmAlias}.content_sha256 IS NOT NULL AND ${hashAlias}.sha256 IS NOT NULL AND ${vmmAlias}.content_sha256 = ${hashAlias}.sha256)
+    OR (${vmmAlias}.content_sha256 IS NULL AND ${vmmAlias}.discovery_observation_id = ${obsAlias}.id)
+  )`
+}
 
 /**
  * Joins `video_media_metadata` ONLY when bound to the current active SHA-256
  * (or current `discovery_observation_id` when the row was just discovered before hashing).
  */
-export const CURRENT_VMM_JOIN_SQL = `LEFT JOIN video_media_metadata vmm
-  ON vmm.file_location_id = fl.id
-  AND (
-    (vmm.content_sha256 IS NOT NULL AND vmm.content_sha256 = ho.sha256)
-    OR (vmm.content_sha256 IS NULL AND vmm.discovery_observation_id = obs.id)
-  )`
+export const CURRENT_VMM_JOIN_SQL = currentVmmJoinSql()
+
+export function effectiveDurationMsSql(
+  virAlias = 'vir',
+  vmmAlias = 'vmm',
+  fileAlias = 'fl',
+  hashAlias = 'ho'
+): string {
+  return `COALESCE(
+  CASE WHEN ${virAlias}.container_readable = 1 AND ${virAlias}.duration_ms > 0 THEN ${virAlias}.duration_ms ELSE NULL END,
+  CASE WHEN ${vmmAlias}.duration_ms > 0 THEN ${vmmAlias}.duration_ms ELSE NULL END,
+  (SELECT vrr.duration_ms
+     FROM video_recovery_records vrr
+    WHERE vrr.source_location_id = ${fileAlias}.id
+      AND vrr.source_content_sha256 IS NOT NULL
+      AND ${hashAlias}.sha256 IS NOT NULL
+      AND vrr.source_content_sha256 = ${hashAlias}.sha256
+      AND vrr.decode_verified = 1
+      AND vrr.status IN ('recovered', 'playable_copy_created')
+      AND vrr.duration_ms > 0
+    ORDER BY vrr.created_at_ms DESC, vrr.id DESC
+    LIMIT 1),
+  (SELECT vrr.duration_ms
+     FROM video_recovery_records vrr
+    WHERE vrr.source_location_id = ${fileAlias}.id
+      AND vrr.source_content_sha256 IS NOT NULL
+      AND ${hashAlias}.sha256 IS NOT NULL
+      AND vrr.source_content_sha256 = ${hashAlias}.sha256
+      AND vrr.decode_verified = 1
+      AND vrr.status = 'partial_recovery'
+      AND vrr.duration_ms > 0
+    ORDER BY vrr.created_at_ms DESC, vrr.id DESC
+    LIMIT 1)
+)`
+}
+
+export function effectiveDurationSourceSql(
+  virAlias = 'vir',
+  vmmAlias = 'vmm',
+  fileAlias = 'fl',
+  hashAlias = 'ho'
+): string {
+  return `CASE
+  WHEN ${virAlias}.container_readable = 1 AND ${virAlias}.duration_ms > 0 THEN 'integrity_report'
+  WHEN ${vmmAlias}.duration_ms > 0 THEN 'media_metadata'
+  WHEN EXISTS (
+    SELECT 1
+      FROM video_recovery_records vrr
+     WHERE vrr.source_location_id = ${fileAlias}.id
+       AND vrr.source_content_sha256 IS NOT NULL
+       AND ${hashAlias}.sha256 IS NOT NULL
+       AND vrr.source_content_sha256 = ${hashAlias}.sha256
+       AND vrr.decode_verified = 1
+       AND vrr.status IN ('recovered', 'playable_copy_created')
+       AND vrr.duration_ms > 0
+  ) THEN 'recovered_copy'
+  WHEN EXISTS (
+    SELECT 1
+      FROM video_recovery_records vrr
+     WHERE vrr.source_location_id = ${fileAlias}.id
+       AND vrr.source_content_sha256 IS NOT NULL
+       AND ${hashAlias}.sha256 IS NOT NULL
+       AND vrr.source_content_sha256 = ${hashAlias}.sha256
+       AND vrr.decode_verified = 1
+       AND vrr.status = 'partial_recovery'
+       AND vrr.duration_ms > 0
+  ) THEN 'partial_recovery'
+  ELSE 'unknown'
+END`
+}
 
 /**
  * Deterministic effective duration precedence (strictly > 0; NULL = Unknown):
  * 1. Current hash-bound `video_integrity_reports.duration_ms` (container_readable = 1)
  * 2. Current hash/observation-bound `video_media_metadata.duration_ms`
  * 3. Latest current hash-bound verified `video_recovery_records.duration_ms`
- *    (covers recovered videos whose original is unavailable or unprobed).
+ *    with complete status (`recovered`, `playable_copy_created`)
+ * 4. Latest current hash-bound verified `video_recovery_records.duration_ms`
+ *    with `partial_recovery` status
  */
-export const EFFECTIVE_DURATION_MS_SQL = `COALESCE(
-  CASE WHEN vir.container_readable = 1 AND vir.duration_ms > 0 THEN vir.duration_ms ELSE NULL END,
-  CASE WHEN vmm.duration_ms > 0 THEN vmm.duration_ms ELSE NULL END,
-  (SELECT vrr.duration_ms
-     FROM video_recovery_records vrr
-    WHERE vrr.source_location_id = fl.id
-      AND vrr.source_content_sha256 IS NOT NULL
-      AND vrr.source_content_sha256 = ho.sha256
-      AND vrr.decode_verified = 1
-      AND vrr.status IN ('recovered', 'playable_copy_created', 'partial_recovery')
-      AND vrr.duration_ms > 0
-    ORDER BY vrr.created_at_ms DESC, vrr.id DESC
-    LIMIT 1)
-)`
+export const EFFECTIVE_DURATION_MS_SQL = effectiveDurationMsSql()
+
+export const EFFECTIVE_DURATION_SOURCE_SQL = effectiveDurationSourceSql()
 
 export type VideoDurationSource =
-  'integrity_report' | 'media_metadata' | 'recovery_record' | 'unknown'
+  'integrity_report' | 'media_metadata' | 'recovered_copy' | 'partial_recovery' | 'unknown'
 
 export type VideoInspectionState =
   'not_checked' | 'healthy' | 'needs_attention' | 'damaged' | 'unsupported'
@@ -66,6 +140,7 @@ export function resolveEffectiveVideoDuration(sources: {
   readonly integrityDurationMs?: number | null
   readonly mediaMetadataDurationMs?: number | null
   readonly recoveryDurationMs?: number | null
+  readonly recoveryStatus?: string | null
 }): { readonly durationMs: number | null; readonly source: VideoDurationSource } {
   if (
     sources.integrityReadable === true &&
@@ -87,7 +162,9 @@ export function resolveEffectiveVideoDuration(sources: {
     Number.isFinite(sources.recoveryDurationMs) &&
     sources.recoveryDurationMs > 0
   ) {
-    return { durationMs: Math.round(sources.recoveryDurationMs), source: 'recovery_record' }
+    const source: VideoDurationSource =
+      sources.recoveryStatus === 'partial_recovery' ? 'partial_recovery' : 'recovered_copy'
+    return { durationMs: Math.round(sources.recoveryDurationMs), source }
   }
   return { durationMs: null, source: 'unknown' }
 }

@@ -119,3 +119,121 @@ export function consumerPhaseClass(phase: ConsumerJobPhase): string {
       return 'pv-phase-pill pv-phase-idle'
   }
 }
+
+export interface SearchErrorMessageResult {
+  readonly userMessage: string
+  readonly diagnosticDetail: string
+}
+
+/**
+ * Strips stack frames, local filesystem paths, and secret/token assignments
+ * so diagnostic strings stay safe to show inside an expandable Details panel.
+ */
+export function sanitizeDiagnosticDetail(raw: string): string {
+  if (!raw) return ''
+  // Drop stack trace lines
+  const lines = raw
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l.length > 0 && !/^at\s+/.test(l))
+  let cleaned = lines[0] ?? ''
+  // Strip Electron IPC remote-method wrapper prefix
+  cleaned = cleaned.replace(/^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/i, '')
+  // Strip Bearer tokens and common key/token/password assignments
+  cleaned = cleaned.replace(/Bearer\s+[A-Za-z0-9\-._~+/]+=*/gi, 'Bearer [redacted]')
+  cleaned = cleaned.replace(
+    /\b(token|api[_-]?key|secret|password|authorization)\s*[:=]\s*['"]?[^\s'",;]+/gi,
+    '$1=[redacted]'
+  )
+  // Strip quoted Windows paths first (may contain spaces, e.g. "C:\Users\Ron Doe\file.jpg")
+  cleaned = cleaned.replace(/(["'])[A-Za-z]:[\\/][^"']+\1/g, '$1[local path]$1')
+  // Strip unquoted Windows absolute paths ending in a file extension (allows spaces in dirs/names)
+  cleaned = cleaned.replace(
+    /[A-Za-z]:[\\/](?:[^\r\n'":;,)|]*[\\/])?[^\r\n'":;,)|\\/]+\.[A-Za-z0-9]{1,10}(?=$|[\s'":;,)|])/g,
+    '[local path]'
+  )
+  // Strip remaining unquoted Windows absolute paths (no extension)
+  cleaned = cleaned.replace(/[A-Za-z]:[\\/][^\s'":;,)]+/g, '[local path]')
+  // Strip UNC paths (e.g., \\server\share\...)
+  cleaned = cleaned.replace(/\\\\[^\s'":;,)]+/g, '[local path]')
+  // Strip POSIX absolute paths (at least two segments, or known roots)
+  cleaned = cleaned.replace(
+    /(?:^|[\s(['"])\/(?:Users|home|tmp|var|opt|etc|mnt|srv|root|Volumes)\/[^\s'":;,)]*/g,
+    (m) => `${m.startsWith('/') ? '' : m[0]}[local path]`
+  )
+  cleaned = cleaned.replace(
+    /(?:^|[\s(['"])\/(?:[A-Za-z0-9._-]+\/){2,}[^\s'":;,)]*/g,
+    (m) => `${m.startsWith('/') ? '' : m[0]}[local path]`
+  )
+  cleaned = cleaned.replace(/\s+/g, ' ').trim()
+  if (cleaned.length > 240) {
+    cleaned = `${cleaned.slice(0, 237)}...`
+  }
+  return cleaned
+}
+
+/**
+ * Converts an arbitrary thrown search error into a calm, plain-language message
+ * with a clear next action, plus a sanitized diagnostic string safe for Details.
+ */
+export function mapSearchErrorToUserMessage(
+  err: unknown,
+  sourceLabel = 'search'
+): SearchErrorMessageResult {
+  const rawMessage = err instanceof Error ? err.message : String(err ?? '')
+  const diagnosticDetail = sanitizeDiagnosticDetail(rawMessage)
+  const lower = rawMessage.toLowerCase()
+  const label = sourceLabel.trim() || 'search'
+  const sentenceLabel = label.charAt(0).toUpperCase() + label.slice(1)
+
+  if (/cancel|aborted|superseded/.test(lower)) {
+    return {
+      userMessage: `${sentenceLabel} stopped. You can run it again anytime.`,
+      diagnosticDetail
+    }
+  }
+  if (/timed?\s*out|timeout/.test(lower)) {
+    return {
+      userMessage: `${sentenceLabel} took too long right now. Wait a moment and try again.`,
+      diagnosticDetail
+    }
+  }
+  if (/overload|queue\s*full|busy|too many requests|429/.test(lower)) {
+    return {
+      userMessage: `${sentenceLabel} is busy right now. Wait a moment and try again.`,
+      diagnosticDetail
+    }
+  }
+  if (
+    /model_missing|not provisioned|unprovisioned|missing required|model directory|onnx|not installed/.test(
+      lower
+    )
+  ) {
+    return {
+      userMessage: `${sentenceLabel} is not turned on yet. Filename matches remain available.`,
+      diagnosticDetail
+    }
+  }
+  if (/corrupt|checksum|sha-?256|integrity|digest mismatch/.test(lower)) {
+    return {
+      userMessage: `${sentenceLabel} needs to be set up again before it can run. Try again from setup.`,
+      diagnosticDetail
+    }
+  }
+  if (/eacces|eperm|permission denied|access denied|enoent|offline|not found/.test(lower)) {
+    return {
+      userMessage: `Personal Vault could not read part of your library during ${label}. Check that your folders are connected and try again.`,
+      diagnosticDetail
+    }
+  }
+  if (/sqlite|database is locked|sqlcipher|schema|migration/.test(lower)) {
+    return {
+      userMessage: `${sentenceLabel} could not read your library index right now. Wait a moment and try again.`,
+      diagnosticDetail
+    }
+  }
+  return {
+    userMessage: `Could not finish ${label} right now. Try again in a moment.`,
+    diagnosticDetail
+  }
+}

@@ -1052,6 +1052,7 @@ function MediaViewerItemContent({
               {(readyVideo?.videoCodec ?? item.videoCodec)
                 ? ` · ${String(readyVideo?.videoCodec ?? item.videoCodec).toUpperCase()}`
                 : ''}
+              {item.videoDurationSource === 'partial_recovery' ? ' · Partial recovered copy' : ''}
             </span>
           )}
         </div>

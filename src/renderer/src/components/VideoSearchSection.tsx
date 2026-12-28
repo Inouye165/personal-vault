@@ -1,10 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type {
+  VideoAmbiguousIdentityGroup,
   VideoSearchMatchDto,
   VideoVisualCoverageDto
 } from '../../../shared/validation/video-doc-visual-schemas'
 
 const PAGE_SIZE = 12
+const EMPTY_IDENTITY_IDS: readonly string[] = []
 
 export interface VideoSearchStatus {
   readonly count: number
@@ -54,13 +56,21 @@ export function VideoSearchSection({
     readonly totalCount: number | null
     readonly hasMore: boolean
     readonly dateBasisNotice: string | null
+    readonly pendingHashNotice: string | null
+    readonly ambiguousIdentities: readonly VideoAmbiguousIdentityGroup[]
   }>({
     query: '',
     items: [],
     totalCount: null,
     hasMore: false,
-    dateBasisNotice: null
+    dateBasisNotice: null,
+    pendingHashNotice: null,
+    ambiguousIdentities: []
   })
+  const [selectedIdentityState, setSelectedIdentityState] = useState<{
+    readonly query: string
+    readonly ids: readonly string[]
+  }>({ query: '', ids: [] })
   const [modelReady, setModelReady] = useState(true)
   const [indexing, setIndexing] = useState(false)
   const [loadingQuery, setLoadingQuery] = useState<string | null>(null)
@@ -142,6 +152,11 @@ export function VideoSearchSection({
   }, [hasApi, libraryRefreshTick])
 
   const trimmedQuery = query.trim()
+  const activeSelectedIds = useMemo(
+    () =>
+      selectedIdentityState.query === trimmedQuery ? selectedIdentityState.ids : EMPTY_IDENTITY_IDS,
+    [selectedIdentityState, trimmedQuery]
+  )
 
   useEffect(() => {
     latestQueryRef.current = trimmedQuery
@@ -187,7 +202,12 @@ export function VideoSearchSection({
       setErrorState(null)
       setCancelledQuery(null)
       void window.api
-        .searchVideos(trimmedQuery, { limit: PAGE_SIZE, offset: 0, requestId })
+        .searchVideos(trimmedQuery, {
+          limit: PAGE_SIZE,
+          offset: 0,
+          requestId,
+          ...(activeSelectedIds.length > 0 ? { selectedIdentityIds: activeSelectedIds } : {})
+        })
         .then((res) => {
           if (requestSeqRef.current !== seq) return
           activeRequestIdRef.current = null
@@ -200,7 +220,9 @@ export function VideoSearchSection({
               items: [],
               totalCount: null,
               hasMore: false,
-              dateBasisNotice: null
+              dateBasisNotice: null,
+              pendingHashNotice: null,
+              ambiguousIdentities: []
             })
             emitStatus([], null, false, null, true)
             return
@@ -213,7 +235,9 @@ export function VideoSearchSection({
             items: deduped,
             totalCount: total,
             hasMore,
-            dateBasisNotice: res.dateBasisNotice ?? null
+            dateBasisNotice: res.dateBasisNotice ?? null,
+            pendingHashNotice: res.pendingHashNotice ?? null,
+            ambiguousIdentities: res.ambiguousIdentities ?? []
           })
           emitStatus(deduped, total, false, null, false)
         })
@@ -225,7 +249,9 @@ export function VideoSearchSection({
             items: [],
             totalCount: null,
             hasMore: false,
-            dateBasisNotice: null
+            dateBasisNotice: null,
+            pendingHashNotice: null,
+            ambiguousIdentities: []
           })
           const msg = 'Could not search videos right now.'
           setErrorState({ query: trimmedQuery, message: msg })
@@ -240,7 +266,15 @@ export function VideoSearchSection({
     return () => {
       clearTimeout(timer)
     }
-  }, [hasApi, trimmedQuery, libraryRefreshTick, retryTick, cancelActiveSearch, emitStatus])
+  }, [
+    hasApi,
+    trimmedQuery,
+    activeSelectedIds,
+    libraryRefreshTick,
+    retryTick,
+    cancelActiveSearch,
+    emitStatus
+  ])
 
   const loading = Boolean(trimmedQuery) && loadingQuery === trimmedQuery
   const loadingMore = Boolean(trimmedQuery) && loadingMoreQuery === trimmedQuery
@@ -284,7 +318,12 @@ export function VideoSearchSection({
     setCancelledQuery(null)
 
     void window.api
-      .searchVideos(trimmedQuery, { limit: PAGE_SIZE, offset: nextOffset, requestId })
+      .searchVideos(trimmedQuery, {
+        limit: PAGE_SIZE,
+        offset: nextOffset,
+        requestId,
+        ...(activeSelectedIds.length > 0 ? { selectedIdentityIds: activeSelectedIds } : {})
+      })
       .then((res) => {
         if (requestSeqRef.current !== seq || latestQueryRef.current !== trimmedQuery) return
         activeRequestIdRef.current = null
@@ -306,7 +345,12 @@ export function VideoSearchSection({
           items: merged,
           totalCount: total,
           hasMore: more,
-          dateBasisNotice: res.dateBasisNotice ?? matchesState.dateBasisNotice
+          dateBasisNotice: res.dateBasisNotice ?? matchesState.dateBasisNotice,
+          pendingHashNotice:
+            res.pendingHashNotice !== undefined
+              ? res.pendingHashNotice
+              : matchesState.pendingHashNotice,
+          ambiguousIdentities: res.ambiguousIdentities ?? matchesState.ambiguousIdentities
         })
         emitStatus(merged, total, false, null, false)
       })
@@ -323,7 +367,7 @@ export function VideoSearchSection({
           setLoadingMoreQuery((prev) => (prev === trimmedQuery ? null : prev))
         }
       })
-  }, [hasApi, trimmedQuery, loadingMore, loading, matchesState, emitStatus])
+  }, [hasApi, trimmedQuery, activeSelectedIds, loadingMore, loading, matchesState, emitStatus])
 
   const visibleMatches = useMemo(
     () => (trimmedQuery && matchesState.query === trimmedQuery ? matchesState.items : []),
@@ -334,6 +378,8 @@ export function VideoSearchSection({
   const hasMore = trimmedQuery && matchesState.query === trimmedQuery && matchesState.hasMore
   const dateBasisNotice =
     trimmedQuery && matchesState.query === trimmedQuery ? matchesState.dateBasisNotice : null
+  const pendingHashNotice =
+    trimmedQuery && matchesState.query === trimmedQuery ? matchesState.pendingHashNotice : null
 
   useEffect(() => {
     const idx = pendingFocusIndexRef.current
@@ -390,7 +436,9 @@ export function VideoSearchSection({
               items: [],
               totalCount: null,
               hasMore: false,
-              dateBasisNotice: null
+              dateBasisNotice: null,
+              pendingHashNotice: null,
+              ambiguousIdentities: []
             })
             emitStatus([], null, false, null, true)
             return
@@ -405,7 +453,9 @@ export function VideoSearchSection({
             items: deduped,
             totalCount: total,
             hasMore: more,
-            dateBasisNotice: searchRes.dateBasisNotice ?? null
+            dateBasisNotice: searchRes.dateBasisNotice ?? null,
+            pendingHashNotice: searchRes.pendingHashNotice ?? null,
+            ambiguousIdentities: searchRes.ambiguousIdentities ?? []
           })
           emitStatus(deduped, total, false, null, false)
         }
@@ -582,6 +632,83 @@ export function VideoSearchSection({
         </p>
       )}
 
+      {pendingHashNotice && (
+        <p
+          role="status"
+          style={{ margin: '6px 0 0', fontSize: 12, opacity: 0.85 }}
+          data-testid="video-search-pending-hash-notice"
+        >
+          {pendingHashNotice}
+        </p>
+      )}
+
+      {matchesState.query === trimmedQuery &&
+        (matchesState.ambiguousIdentities.length > 0 || activeSelectedIds.length > 0) && (
+          <div
+            role="region"
+            aria-label="Choose who you meant"
+            data-testid="video-search-disambiguation"
+            style={{
+              margin: '6px 0 0',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 6,
+              fontSize: 12
+            }}
+          >
+            {activeSelectedIds.length > 0 && (
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <span style={{ opacity: 0.85 }}>Filtered to your selected person or pet.</span>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => setSelectedIdentityState({ query: trimmedQuery, ids: [] })}
+                  data-testid="video-search-disambiguation-reset"
+                >
+                  Show all matching
+                </button>
+              </div>
+            )}
+            {matchesState.ambiguousIdentities.map((group) => (
+              <div
+                key={group.term}
+                style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}
+              >
+                <span style={{ opacity: 0.85 }}>
+                  More than one profile is named &ldquo;{group.term}&rdquo; — choose who you meant:
+                </span>
+                {group.candidates.map((cand) => {
+                  const isSelected = activeSelectedIds.includes(cand.identityId)
+                  return (
+                    <button
+                      key={cand.identityId}
+                      type="button"
+                      className={`btn btn-sm ${isSelected ? 'btn-primary' : 'btn-secondary'}`}
+                      aria-pressed={isSelected}
+                      onClick={() =>
+                        setSelectedIdentityState({
+                          query: trimmedQuery,
+                          ids: isSelected
+                            ? activeSelectedIds.filter((id) => id !== cand.identityId)
+                            : [
+                                ...activeSelectedIds.filter(
+                                  (id) => !group.candidates.some((c) => c.identityId === id)
+                                ),
+                                cand.identityId
+                              ]
+                        })
+                      }
+                      data-testid={`video-search-disambiguation-${cand.identityId}`}
+                    >
+                      {cand.displayName} ({cand.distinguishingHint})
+                    </button>
+                  )
+                })}
+              </div>
+            ))}
+          </div>
+        )}
+
       {cancelled && (
         <div
           role="status"
@@ -666,7 +793,10 @@ export function VideoSearchSection({
                   <span style={{ minWidth: 0, overflowWrap: 'anywhere' }}>
                     {m.originalFilename}
                   </span>
-                  <span style={{ opacity: 0.78 }}>{m.matchReason}</span>
+                  <span style={{ opacity: 0.78 }}>
+                    {m.matchReason}
+                    {m.durationSource === 'partial_recovery' ? ' · Partial recovered copy' : ''}
+                  </span>
                 </button>
               </li>
             ))}

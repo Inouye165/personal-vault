@@ -36,6 +36,7 @@ import {
   float32ToBuffer,
   l2NormalizeFloat32
 } from '../people/math'
+import { CURRENT_IDENTITY_OBSERVATION_IO_SQL } from '../people/identity-observation-policy'
 import type { NormalizedBbox } from '../people/types'
 import { chunkIds } from './video-metadata-policy'
 
@@ -79,6 +80,7 @@ export interface VideoIdentitySearchOptions {
   readonly identityNames?: readonly string[]
   readonly excludeIdentityNames?: readonly string[]
   readonly identityIds?: readonly string[]
+  readonly identityIdGroups?: ReadonlyArray<{ readonly label: string; readonly ids: readonly string[] }>
   readonly excludeIdentityIds?: readonly string[]
   readonly requireTogetherInSameFrame?: boolean
   readonly excludeOtherSpecies?: string | null
@@ -254,9 +256,7 @@ export class VideoIdentityService {
            AND io.assignment_state = 'confirmed'
            AND io.subject_kind = ?
            AND io.identity_id IS NOT NULL
-           AND (io.content_sha256 IS NULL OR ho.sha256 IS NULL OR io.content_sha256 = ho.sha256)
-           AND (io.discovery_observation_id IS NULL OR io.discovery_observation_id = obs.id
-                OR (io.content_sha256 IS NOT NULL AND ho.sha256 IS NOT NULL AND io.content_sha256 = ho.sha256))
+           AND ${CURRENT_IDENTITY_OBSERVATION_IO_SQL}
            AND i.is_hidden = 0
            AND i.is_ignored_unknown = 0
            AND i.recognition_enabled = 1`
@@ -411,17 +411,20 @@ export class VideoIdentityService {
 
     db.exec('BEGIN IMMEDIATE;')
     try {
-      // Deactivate any active observations from a DIFFERENT content hash (even confirmed ones!)
-      // because the video bytes at this path have changed.
+      // Deactivate any active observations from a DIFFERENT content hash or unproven dual-NULL
+      // rows (even confirmed ones!) because the video bytes at this path have changed.
       db.prepare(
         `UPDATE identity_observations
          SET is_active = 0, updated_at_ms = ?
          WHERE file_location_id = ?
            AND media_kind = 'video'
            AND is_active = 1
-           AND content_sha256 IS NOT NULL
-           AND content_sha256 != ?`
-      ).run(nowMs, fileLocationId, contentSha256)
+           AND (
+             (content_sha256 IS NOT NULL AND content_sha256 != ?)
+             OR (content_sha256 IS NULL AND discovery_observation_id IS NULL)
+             OR (content_sha256 IS NULL AND discovery_observation_id != ?)
+           )`
+      ).run(nowMs, fileLocationId, contentSha256, discoveryObservationId)
 
       // Deactivate stale auto-detected video observations for the modality(ies)
       // being replaced; never touch confirmed user labels on the same content hash.
@@ -596,6 +599,7 @@ export class VideoIdentityService {
 
   /**
    * Invalidates stale video observations when a video's active content hash changes.
+   * Also deactivates unproven dual-NULL rows while preserving identity profiles.
    */
   public invalidateStaleObservations(fileLocationId: number, currentSha256: string | null): number {
     const db = this.catalog.getRawDb()
@@ -607,10 +611,19 @@ export class VideoIdentityService {
              WHERE file_location_id = ?
                AND media_kind = 'video'
                AND is_active = 1
-               AND content_sha256 IS NOT NULL
-               AND content_sha256 != ?`
+               AND (
+                 (content_sha256 IS NOT NULL AND content_sha256 != ?)
+                 OR (content_sha256 IS NULL AND discovery_observation_id IS NULL)
+                 OR (
+                   content_sha256 IS NULL
+                   AND discovery_observation_id NOT IN (
+                     SELECT id FROM discovery_observations
+                      WHERE file_location_id = ? AND is_current = 1
+                   )
+                 )
+               )`
           )
-          .run(Date.now(), fileLocationId, currentSha256)
+          .run(Date.now(), fileLocationId, currentSha256, fileLocationId)
       : db
           .prepare(
             `UPDATE identity_observations
@@ -640,7 +653,13 @@ export class VideoIdentityService {
     }
 
     const resolvedSets: Array<{ name: string; ids: Set<string> }> = []
-    if (options.identityIds && options.identityIds.length > 0) {
+    if (options.identityIdGroups && options.identityIdGroups.length > 0) {
+      for (const group of options.identityIdGroups) {
+        const cleanIds = group.ids.filter(Boolean)
+        if (cleanIds.length === 0) return []
+        resolvedSets.push({ name: group.label, ids: new Set(cleanIds) })
+      }
+    } else if (options.identityIds && options.identityIds.length > 0) {
       const lookupName = db.prepare(`SELECT display_name FROM identities WHERE id = ? LIMIT 1`)
       for (const directId of options.identityIds) {
         const row = lookupName.get(directId) as { display_name: string | null } | undefined
@@ -665,7 +684,7 @@ export class VideoIdentityService {
     const baseWhere: string[] = [
       `io.media_kind = 'video'`,
       `io.is_active = 1`,
-      `io.content_sha256 = ho.sha256`
+      CURRENT_IDENTITY_OBSERVATION_IO_SQL
     ]
     const baseParams: (string | number)[] = []
 

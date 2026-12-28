@@ -4,6 +4,10 @@ import type { DatabaseSync, SQLInputValue } from 'node:sqlite'
 import { evaluatePreBirthConflict } from '../../../shared/people/matching-core.mjs'
 import recognitionThresholds from '../../../shared/people/recognition-thresholds.json'
 import { bufferToFloat32, computeAgeBucket, computeBboxIoU, float32ToBuffer } from './math'
+import {
+  CURRENT_IDENTITY_OBSERVATION_O_SQL,
+  currentIdentityObservationSql
+} from './identity-observation-policy'
 import type {
   AssignObservationInput,
   BirthdaySpec,
@@ -274,11 +278,21 @@ export class IdentityRepository {
         ON pref.id = i.preferred_observation_id
        AND pref.is_active = 1
        AND (pref.identity_id = i.id OR pref.suggested_identity_id = i.id)
+       AND EXISTS (
+         SELECT 1 FROM discovery_observations pd
+         LEFT JOIN hash_observations ph ON ph.discovery_observation_id = pd.id AND ph.is_active = 1
+         WHERE pd.file_location_id = pref.file_location_id
+           AND pd.is_current = 1
+           AND ${currentIdentityObservationSql('pref', 'ph', 'pd')}
+       )
       LEFT JOIN identity_observations rep
         ON rep.id = (
           SELECT o2.id
           FROM identity_observations o2
+          JOIN discovery_observations d2 ON d2.file_location_id = o2.file_location_id AND d2.is_current = 1
+          LEFT JOIN hash_observations h2 ON h2.discovery_observation_id = d2.id AND h2.is_active = 1
           WHERE o2.identity_id = i.id AND o2.is_active = 1
+            AND ${currentIdentityObservationSql('o2', 'h2', 'd2')}
           ORDER BY
             CASE o2.assignment_state WHEN 'confirmed' THEN 0 WHEN 'auto_matched' THEN 1 ELSE 2 END,
             COALESCE(o2.quality_score, 0) DESC,
@@ -293,9 +307,13 @@ export class IdentityRepository {
           MIN(${EFFECTIVE_DATE_EXPR}) AS earliest_capture_date,
           MAX(${EFFECTIVE_DATE_EXPR}) AS latest_capture_date
         FROM identity_observations o
+        JOIN discovery_observations d ON d.file_location_id = o.file_location_id AND d.is_current = 1
+        LEFT JOIN hash_observations h ON h.discovery_observation_id = d.id AND h.is_active = 1
         LEFT JOIN photo_user_date_annotations uda ON uda.file_location_id = o.file_location_id
         ${currentTechMetaJoin('o.file_location_id')}
-        WHERE o.is_active = 1 AND o.identity_id IS NOT NULL
+        WHERE o.is_active = 1
+          AND o.identity_id IS NOT NULL
+          AND ${CURRENT_IDENTITY_OBSERVATION_O_SQL}
         GROUP BY o.identity_id
       ) stats ON stats.identity_id = i.id
       LEFT JOIN (
@@ -303,7 +321,12 @@ export class IdentityRepository {
           o.suggested_identity_id AS identity_id,
           COUNT(*) AS needs_review_count
         FROM identity_observations o
-        WHERE o.is_active = 1 AND o.assignment_state = 'needs_review' AND o.suggested_identity_id IS NOT NULL
+        JOIN discovery_observations d ON d.file_location_id = o.file_location_id AND d.is_current = 1
+        LEFT JOIN hash_observations h ON h.discovery_observation_id = d.id AND h.is_active = 1
+        WHERE o.is_active = 1
+          AND o.assignment_state = 'needs_review'
+          AND o.suggested_identity_id IS NOT NULL
+          AND ${CURRENT_IDENTITY_OBSERVATION_O_SQL}
         GROUP BY o.suggested_identity_id
       ) rev_stats ON rev_stats.identity_id = i.id
     `
@@ -1006,9 +1029,11 @@ export class IdentityRepository {
           i.kind AS identity_kind,
           si.display_name AS suggested_identity_name
         FROM identity_observations o
+        JOIN discovery_observations d ON d.file_location_id = o.file_location_id AND d.is_current = 1
+        LEFT JOIN hash_observations h ON h.discovery_observation_id = d.id AND h.is_active = 1
         LEFT JOIN identities i ON i.id = o.identity_id
         LEFT JOIN identities si ON si.id = o.suggested_identity_id
-        WHERE o.id = ? AND o.is_active = 1;
+        WHERE o.id = ? AND o.is_active = 1 AND ${CURRENT_IDENTITY_OBSERVATION_O_SQL};
       `
       )
       .get(observationId) as RawObservationRow | undefined
@@ -1076,8 +1101,7 @@ export class IdentityRepository {
         LEFT JOIN identities i ON i.id = o.identity_id
         LEFT JOIN identities si ON si.id = o.suggested_identity_id
         WHERE o.file_location_id IN (${placeholders}) AND o.is_active = 1
-          AND (o.content_sha256 IS NULL OR h.sha256 IS NULL OR o.content_sha256 = h.sha256)
-          AND (o.discovery_observation_id IS NULL OR o.discovery_observation_id = d.id OR (o.content_sha256 IS NOT NULL AND h.sha256 IS NOT NULL AND o.content_sha256 = h.sha256))
+          AND ${CURRENT_IDENTITY_OBSERVATION_O_SQL}
         ORDER BY
           o.file_location_id ASC,
           CASE o.assignment_state
@@ -1174,9 +1198,11 @@ export class IdentityRepository {
           si.is_ignored_unknown AS sugg_is_ignored,
           si.merged_into_identity_id AS sugg_merged
         FROM identity_observations o
+        JOIN discovery_observations d ON d.file_location_id = o.file_location_id AND d.is_current = 1
+        LEFT JOIN hash_observations h ON h.discovery_observation_id = d.id AND h.is_active = 1
         LEFT JOIN identities i ON i.id = o.identity_id
         LEFT JOIN identities si ON si.id = o.suggested_identity_id
-        WHERE o.file_location_id = ? AND o.is_active = 1
+        WHERE o.file_location_id = ? AND o.is_active = 1 AND ${CURRENT_IDENTITY_OBSERVATION_O_SQL}
         ORDER BY o.bbox_x ASC, o.bbox_y ASC;
       `
       )
@@ -2654,6 +2680,7 @@ export class IdentityRepository {
       ${currentTechMetaJoin('f.id')}
       LEFT JOIN identities si ON si.id = o.suggested_identity_id
       WHERE o.is_active = 1
+        AND ${CURRENT_IDENTITY_OBSERVATION_O_SQL}
         AND o.media_kind = 'photo'
         AND (o.identity_id = ? OR o.suggested_identity_id = ?)
         ${confirmedFilter}
@@ -2765,6 +2792,7 @@ export class IdentityRepository {
     const limit = Math.min(100, Math.max(1, params?.limit ?? 50))
     const conditions: string[] = [
       "o.is_active = 1 AND o.assignment_state = 'needs_review'",
+      CURRENT_IDENTITY_OBSERVATION_O_SQL,
       '(o.identity_id IS NULL OR (i.is_hidden = 0 AND i.is_ignored_unknown = 0 AND i.merged_into_identity_id IS NULL))',
       '(o.suggested_identity_id IS NULL OR (si.is_hidden = 0 AND si.is_ignored_unknown = 0 AND si.merged_into_identity_id IS NULL))'
     ]
@@ -2785,6 +2813,8 @@ export class IdentityRepository {
       .prepare(
         `SELECT COUNT(*) AS cnt
          FROM identity_observations o
+         JOIN discovery_observations d ON d.file_location_id = o.file_location_id AND d.is_current = 1
+         LEFT JOIN hash_observations h ON h.discovery_observation_id = d.id AND h.is_active = 1
          LEFT JOIN identities i ON i.id = o.identity_id
          LEFT JOIN identities si ON si.id = o.suggested_identity_id
          WHERE ${whereSql};`
@@ -2804,6 +2834,8 @@ export class IdentityRepository {
           ${EFFECTIVE_DISPLAY_EXPR} AS capture_date_display
         FROM identity_observations o
         JOIN file_locations f ON f.id = o.file_location_id
+        JOIN discovery_observations d ON d.file_location_id = f.id AND d.is_current = 1
+        LEFT JOIN hash_observations h ON h.discovery_observation_id = d.id AND h.is_active = 1
         LEFT JOIN identities i ON i.id = o.identity_id
         LEFT JOIN identities si ON si.id = o.suggested_identity_id
         LEFT JOIN photo_user_date_annotations uda ON uda.file_location_id = f.id
@@ -3308,6 +3340,7 @@ export class IdentityRepository {
     const conditions = [
       'o.is_active = 1',
       "o.assignment_state = 'confirmed'",
+      CURRENT_IDENTITY_OBSERVATION_O_SQL,
       'i.merged_into_identity_id IS NULL',
       'i.recognition_enabled = 1',
       'i.is_hidden = 0',
@@ -3350,6 +3383,8 @@ export class IdentityRepository {
            END AS date_reliable
          FROM identity_references r
          JOIN identity_observations o ON o.id = r.observation_id
+         JOIN discovery_observations d ON d.file_location_id = o.file_location_id AND d.is_current = 1
+         LEFT JOIN hash_observations h ON h.discovery_observation_id = d.id AND h.is_active = 1
          JOIN identities i ON i.id = r.identity_id
          JOIN identity_embeddings e ON e.observation_id = o.id
          LEFT JOIN photo_user_date_annotations uda ON uda.file_location_id = o.file_location_id
@@ -3388,7 +3423,8 @@ export class IdentityRepository {
   }): readonly PendingMatchObservation[] {
     const conditions = [
       'o.is_active = 1',
-      "o.assignment_state IN ('unknown', 'needs_review', 'auto_matched')"
+      "o.assignment_state IN ('unknown', 'needs_review', 'auto_matched')",
+      CURRENT_IDENTITY_OBSERVATION_O_SQL
     ]
     const args: SQLInputValue[] = []
     if (params?.subjectKind) {
@@ -3421,6 +3457,8 @@ export class IdentityRepository {
              ELSE 0
            END AS date_reliable
          FROM identity_observations o
+         JOIN discovery_observations d ON d.file_location_id = o.file_location_id AND d.is_current = 1
+         LEFT JOIN hash_observations h ON h.discovery_observation_id = d.id AND h.is_active = 1
          JOIN identity_embeddings e ON e.observation_id = o.id
          LEFT JOIN photo_user_date_annotations uda ON uda.file_location_id = o.file_location_id
          ${currentTechMetaJoin('o.file_location_id')}
@@ -3435,6 +3473,8 @@ export class IdentityRepository {
           `SELECT DISTINCT r.observation_id, r.identity_id
            FROM identity_observation_rejections r
            JOIN identity_observations o ON o.id = r.observation_id
+           JOIN discovery_observations d ON d.file_location_id = o.file_location_id AND d.is_current = 1
+           LEFT JOIN hash_observations h ON h.discovery_observation_id = d.id AND h.is_active = 1
            JOIN identity_embeddings e ON e.observation_id = o.id
            WHERE ${conditions.join(' AND ')}
            ORDER BY r.observation_id ASC, r.identity_id ASC;`

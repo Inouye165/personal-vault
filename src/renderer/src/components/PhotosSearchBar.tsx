@@ -10,6 +10,7 @@
 import { useState, type FormEvent, type ReactElement } from 'react'
 import { Search, X, Loader2, AlertCircle, Info, Sparkles, CheckCircle2 } from 'lucide-react'
 import { classifyFeatureError } from '../utils/feature-status'
+import { sanitizeDiagnosticDetail } from '../utils/processing-errors'
 import type {
   InterpretedSearchFilters,
   ResolvedSubjectSelection,
@@ -613,7 +614,7 @@ export function PhotosSearchBar({
           {setupError && (
             <details className="search-error-details">
               <summary>Details</summary>
-              <span>{setupError}</span>
+              <span>{sanitizeDiagnosticDetail(setupError)}</span>
             </details>
           )}
           {onEnablePhotoSearch && (
@@ -673,7 +674,7 @@ export function PhotosSearchBar({
           {setupError && (
             <details className="search-error-details">
               <summary>Details</summary>
-              <span>{setupError}</span>
+              <span>{sanitizeDiagnosticDetail(setupError)}</span>
             </details>
           )}
           {(onRetryIndexing ?? onEnablePhotoSearch) && (

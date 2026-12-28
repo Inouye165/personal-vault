@@ -25,6 +25,7 @@ import {
 } from '../components/search/SearchFilterChips'
 import { getDocumentSearchSetupController } from './document-search-setup'
 import { allocateSearchOwnerGen } from './search-owner'
+import { mapSearchErrorToUserMessage } from '../utils/processing-errors'
 import {
   computeInitialDisplayCounts,
   mergeDocumentMatches,
@@ -126,13 +127,18 @@ function buildDocumentFiltersPayload(
   }
 }
 
-function mapRejectedErrorToPhase(err: unknown): {
+function mapRejectedErrorToPhase(
+  err: unknown,
+  sourceLabel: string
+): {
   phase: 'timed_out' | 'error'
   errorMessage: string
+  diagnosticDetail: string
 } {
-  const errorMessage = err instanceof Error ? err.message : String(err)
-  const phase = /timed?\s*out|timeout/i.test(errorMessage) ? 'timed_out' : 'error'
-  return { phase, errorMessage }
+  const raw = err instanceof Error ? err.message : String(err)
+  const phase = /timed?\s*out|timeout/i.test(raw) ? 'timed_out' : 'error'
+  const mapped = mapSearchErrorToUserMessage(err, sourceLabel)
+  return { phase, errorMessage: mapped.userMessage, diagnosticDetail: mapped.diagnosticDetail }
 }
 
 interface InternalPhotosState {
@@ -560,7 +566,7 @@ export function useUnifiedSearch({
                 ...prev,
                 semanticPhase: 'error',
                 namePhase: 'error',
-                nameErrorMessage: err instanceof Error ? err.message : String(err)
+                nameErrorMessage: mapSearchErrorToUserMessage(err, 'photo search').userMessage
               }))
             })
           return
@@ -592,7 +598,8 @@ export function useUnifiedSearch({
                           return {
                             ...prev,
                             semanticPhase: 'error',
-                            semanticErrorMessage: 'Photo search returned an empty payload.'
+                            semanticErrorMessage:
+                              'Photo search did not finish properly. Try again.'
                           }
                         }
                         if (res.result.modelStatus !== 'ready') {
@@ -601,6 +608,9 @@ export function useUnifiedSearch({
                             semanticPhase: res.result.modelStatus,
                             semanticResponse: res,
                             semanticErrorMessage: res.errorMessage
+                              ? mapSearchErrorToUserMessage(res.errorMessage, 'photo search')
+                                  .userMessage
+                              : null
                           }
                         }
                         const nextSemItems =
@@ -632,6 +642,9 @@ export function useUnifiedSearch({
                         semanticPhase: res.status,
                         semanticResponse: res,
                         semanticErrorMessage: res.errorMessage
+                          ? mapSearchErrorToUserMessage(res.errorMessage, 'photo search')
+                              .userMessage
+                          : null
                       }
                     })
                   })
@@ -643,7 +656,7 @@ export function useUnifiedSearch({
                     ) {
                       return
                     }
-                    const mapped = mapRejectedErrorToPhase(err)
+                    const mapped = mapRejectedErrorToPhase(err, 'photo search')
                     setPhotosState((prev) =>
                       prev.matchedSubjects
                         ? prev
@@ -767,7 +780,10 @@ export function useUnifiedSearch({
                         : {
                             ...prev,
                             namePhase: 'error',
-                            nameErrorMessage: err instanceof Error ? err.message : String(err)
+                            nameErrorMessage: mapSearchErrorToUserMessage(
+                              err,
+                              'photo filename search'
+                            ).userMessage
                           }
                     )
                   })
@@ -816,7 +832,7 @@ export function useUnifiedSearch({
             ...base,
             semanticPhase: semMissing ? 'error' : fetchSemantic ? 'loading' : base.semanticPhase,
             semanticErrorMessage: semMissing
-              ? 'Unified photo search API is unavailable.'
+              ? 'Photo content search is not available right now. Filename matches still work.'
               : fetchSemantic
                 ? null
                 : base.semanticErrorMessage,
@@ -925,7 +941,7 @@ export function useUnifiedSearch({
             ...base,
             semanticPhase: semMissing ? 'error' : fetchSemantic ? 'loading' : base.semanticPhase,
             semanticErrorMessage: semMissing
-              ? 'Unified document search API is unavailable.'
+              ? 'Document content search is not available right now. Filename matches still work.'
               : fetchSemantic
                 ? null
                 : base.semanticErrorMessage,
@@ -959,7 +975,8 @@ export function useUnifiedSearch({
                         return {
                           ...prev,
                           semanticPhase: 'error',
-                          semanticErrorMessage: 'Document search returned an empty payload.'
+                          semanticErrorMessage:
+                            'Document search did not finish properly. Try again.'
                         }
                       }
                       const nextSemItems =
@@ -991,6 +1008,9 @@ export function useUnifiedSearch({
                       semanticPhase: res.status,
                       semanticResponse: res,
                       semanticErrorMessage: res.errorMessage
+                        ? mapSearchErrorToUserMessage(res.errorMessage, 'document search')
+                            .userMessage
+                        : null
                     }
                   })
                 })
@@ -1002,7 +1022,7 @@ export function useUnifiedSearch({
                   ) {
                     return
                   }
-                  const mapped = mapRejectedErrorToPhase(err)
+                  const mapped = mapRejectedErrorToPhase(err, 'document search')
                   setDocsState((prev) => ({
                     ...prev,
                     semanticPhase: mapped.phase,
@@ -1062,7 +1082,8 @@ export function useUnifiedSearch({
                 setDocsState((prev) => ({
                   ...prev,
                   namePhase: 'error',
-                  nameErrorMessage: err instanceof Error ? err.message : String(err)
+                  nameErrorMessage: mapSearchErrorToUserMessage(err, 'document filename search')
+                    .userMessage
                 }))
               })
           : Promise.resolve()
@@ -1792,7 +1813,7 @@ export function useUnifiedSearch({
             ...prev,
             semanticPhase: 'error',
             namePhase: 'error',
-            nameErrorMessage: err instanceof Error ? err.message : String(err),
+            nameErrorMessage: mapSearchErrorToUserMessage(err, 'photo search').userMessage,
             isLoadingMore: false
           }))
         })

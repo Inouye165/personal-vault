@@ -13,6 +13,7 @@ export interface DocVisualSearchStatus {
   readonly matchedIds: ReadonlySet<number>
   readonly searching: boolean
   readonly error: string | null
+  readonly cancelled?: boolean
 }
 
 export interface DocVisualSearchSectionProps {
@@ -65,9 +66,11 @@ export function DocVisualSearchSection({
   } | null>(null)
   const [loadingQuery, setLoadingQuery] = useState<string | null>(null)
   const [loadingMoreQuery, setLoadingMoreQuery] = useState<string | null>(null)
+  const [cancelledQuery, setCancelledQuery] = useState<string | null>(null)
   const [retryTick, setRetryTick] = useState(0)
 
   const requestSeqRef = useRef(0)
+  const activeRequestIdRef = useRef<string | null>(null)
   const cancelIndexRef = useRef(false)
   const listRef = useRef<HTMLUListElement | null>(null)
   const showMoreBtnRef = useRef<HTMLButtonElement | null>(null)
@@ -84,11 +87,24 @@ export function DocVisualSearchSection({
     latestQueryRef.current = trimmedQuery
   }, [trimmedQuery])
 
+  const cancelActiveSearch = useCallback(() => {
+    const reqId = activeRequestIdRef.current
+    if (!reqId) return
+    activeRequestIdRef.current = null
+    const cancelFn = (
+      window.api as { cancelDocVisualOperation?: (jobId: string) => Promise<boolean> } | undefined
+    )?.cancelDocVisualOperation
+    if (typeof cancelFn === 'function') {
+      void cancelFn(reqId).catch(() => {})
+    }
+  }, [])
+
   useEffect(() => {
     return () => {
       cancelIndexRef.current = true
+      cancelActiveSearch()
     }
-  }, [])
+  }, [cancelActiveSearch])
 
   const hasApi =
     typeof (window.api as { getDocVisualCoverage?: unknown } | undefined)?.getDocVisualCoverage ===
@@ -120,34 +136,61 @@ export function DocVisualSearchSection({
   useEffect(() => {
     if (!hasApi || !trimmedQuery) {
       requestSeqRef.current += 1
+      cancelActiveSearch()
       onStatusRef.current?.({
         count: 0,
         totalCount: null,
         matchedIds: new Set<number>(),
         searching: false,
-        error: null
+        error: null,
+        cancelled: false
       })
       return
     }
     const seq = ++requestSeqRef.current
+    const requestId = `doc-visual-search-${seq}`
+    cancelActiveSearch()
     onStatusRef.current?.({
       count: 0,
       totalCount: null,
       matchedIds: new Set<number>(),
       searching: true,
-      error: null
+      error: null,
+      cancelled: false
     })
     const timer = setTimeout(() => {
       if (requestSeqRef.current !== seq) return
+      activeRequestIdRef.current = requestId
       setLoadingQuery(trimmedQuery)
       setLoadingMoreQuery(null)
+      setCancelledQuery(null)
       setErrorState(null)
+      const hasCancelApi =
+        typeof (window.api as { cancelDocVisualOperation?: unknown } | undefined)
+          ?.cancelDocVisualOperation === 'function'
+      const searchOpts = hasCancelApi
+        ? { limit: SEARCH_PAGE_SIZE, offset: 0, requestId }
+        : { limit: SEARCH_PAGE_SIZE, offset: 0 }
       void window.api
-        .searchDocumentsVisual(trimmedQuery, { limit: SEARCH_PAGE_SIZE, offset: 0 })
+        .searchDocumentsVisual(trimmedQuery, searchOpts)
         .then((res) => {
           if (requestSeqRef.current !== seq) return
+          activeRequestIdRef.current = null
           setModelReady(res.modelReady)
           setCoverage(res.coverage)
+          if (res.cancelled) {
+            setCancelledQuery(trimmedQuery)
+            setMatchesState({ query: trimmedQuery, items: [], totalCount: null, hasMore: false })
+            onStatusRef.current?.({
+              count: 0,
+              totalCount: null,
+              matchedIds: new Set<number>(),
+              searching: false,
+              error: null,
+              cancelled: true
+            })
+            return
+          }
           const deduped = deduplicateDocVisualMatches([], res.matches)
           const total = typeof res.totalCount === 'number' ? res.totalCount : deduped.length
           const hasMore = typeof res.hasMore === 'boolean' ? res.hasMore : deduped.length < total
@@ -162,11 +205,13 @@ export function DocVisualSearchSection({
             totalCount: total,
             matchedIds: new Set<number>(deduped.map((m) => m.fileLocationId)),
             searching: false,
-            error: null
+            error: null,
+            cancelled: false
           })
         })
         .catch(() => {
           if (requestSeqRef.current !== seq) return
+          activeRequestIdRef.current = null
           setMatchesState({ query: trimmedQuery, items: [], totalCount: null, hasMore: false })
           const msg = 'Could not search pictures inside documents right now. Please try again.'
           setErrorState({ query: trimmedQuery, message: msg })
@@ -175,7 +220,8 @@ export function DocVisualSearchSection({
             totalCount: null,
             matchedIds: new Set<number>(),
             searching: false,
-            error: msg
+            error: msg,
+            cancelled: false
           })
         })
         .finally(() => {
@@ -187,12 +233,38 @@ export function DocVisualSearchSection({
     return () => {
       clearTimeout(timer)
     }
-  }, [hasApi, trimmedQuery, retryTick])
+  }, [hasApi, trimmedQuery, retryTick, cancelActiveSearch])
 
   const loading = Boolean(trimmedQuery) && loadingQuery === trimmedQuery
   const loadingMore = Boolean(trimmedQuery) && loadingMoreQuery === trimmedQuery
+  const cancelled = Boolean(trimmedQuery) && cancelledQuery === trimmedQuery
   const error =
     errorState && (!trimmedQuery || errorState.query === trimmedQuery) ? errorState.message : null
+
+  const handleCancelSearch = useCallback(() => {
+    requestSeqRef.current += 1
+    cancelActiveSearch()
+    setLoadingQuery(null)
+    setLoadingMoreQuery(null)
+    setCancelledQuery(trimmedQuery)
+    setErrorState(null)
+    const currentItems = matchesState.query === trimmedQuery ? matchesState.items : []
+    const currentTotal = matchesState.query === trimmedQuery ? matchesState.totalCount : null
+    onStatusRef.current?.({
+      count: currentItems.length,
+      totalCount: currentTotal,
+      matchedIds: new Set<number>(currentItems.map((m) => m.fileLocationId)),
+      searching: false,
+      error: null,
+      cancelled: true
+    })
+  }, [cancelActiveSearch, matchesState, trimmedQuery])
+
+  const handleSearchAgain = useCallback(() => {
+    setErrorState(null)
+    setCancelledQuery(null)
+    setRetryTick((t) => t + 1)
+  }, [])
 
   const visibleMatches = useMemo(
     () => (trimmedQuery && matchesState.query === trimmedQuery ? matchesState.items : []),
@@ -206,18 +278,37 @@ export function DocVisualSearchSection({
     if (!hasApi || !trimmedQuery || loadingMore || loading || !hasMore) return
     const currentItems = matchesState.query === trimmedQuery ? matchesState.items : []
     const seq = ++requestSeqRef.current
+    const requestId = `doc-visual-search-more-${seq}`
+    activeRequestIdRef.current = requestId
     pendingFocusIndexRef.current = currentItems.length
     setLoadingMoreQuery(trimmedQuery)
+    setCancelledQuery(null)
     setErrorState(null)
+    const hasCancelApi =
+      typeof (window.api as { cancelDocVisualOperation?: unknown } | undefined)
+        ?.cancelDocVisualOperation === 'function'
+    const searchOpts = hasCancelApi
+      ? { limit: SEARCH_PAGE_SIZE, offset: currentItems.length, requestId }
+      : { limit: SEARCH_PAGE_SIZE, offset: currentItems.length }
     void window.api
-      .searchDocumentsVisual(trimmedQuery, {
-        limit: SEARCH_PAGE_SIZE,
-        offset: currentItems.length
-      })
+      .searchDocumentsVisual(trimmedQuery, searchOpts)
       .then((res) => {
         if (requestSeqRef.current !== seq || latestQueryRef.current !== trimmedQuery) return
+        activeRequestIdRef.current = null
         setModelReady(res.modelReady)
         setCoverage(res.coverage)
+        if (res.cancelled) {
+          setCancelledQuery(trimmedQuery)
+          onStatusRef.current?.({
+            count: currentItems.length,
+            totalCount: matchesState.totalCount,
+            matchedIds: new Set<number>(currentItems.map((m) => m.fileLocationId)),
+            searching: false,
+            error: null,
+            cancelled: true
+          })
+          return
+        }
         const merged = deduplicateDocVisualMatches(currentItems, res.matches)
         const total = typeof res.totalCount === 'number' ? res.totalCount : merged.length
         const more =
@@ -235,11 +326,13 @@ export function DocVisualSearchSection({
           totalCount: total,
           matchedIds: new Set<number>(merged.map((m) => m.fileLocationId)),
           searching: false,
-          error: null
+          error: null,
+          cancelled: false
         })
       })
       .catch(() => {
         if (requestSeqRef.current !== seq || latestQueryRef.current !== trimmedQuery) return
+        activeRequestIdRef.current = null
         pendingFocusIndexRef.current = null
         const msg =
           'Could not load more document picture matches right now. Shown results are still available.'
@@ -249,7 +342,8 @@ export function DocVisualSearchSection({
           totalCount: matchesState.totalCount,
           matchedIds: new Set<number>(currentItems.map((m) => m.fileLocationId)),
           searching: false,
-          error: msg
+          error: msg,
+          cancelled: false
         })
       })
       .finally(() => {
@@ -353,14 +447,21 @@ export function DocVisualSearchSection({
     cancelIndexRef.current = true
   }, [])
 
-  if (!hasApi) return null
-  if (!trimmedQuery && (!coverage || coverage.pendingDocuments === 0) && !indexStatus && !error) {
+  if (
+    !hasApi ||
+    (!trimmedQuery &&
+      (!coverage || coverage.pendingDocuments === 0) &&
+      !indexStatus &&
+      !error &&
+      !cancelled)
+  ) {
     return null
   }
   if (
     hideWhenIdleNoMatches &&
     !indexing &&
     !loading &&
+    !cancelled &&
     !indexStatus &&
     !error &&
     visibleMatches.length === 0 &&
@@ -402,6 +503,16 @@ export function DocVisualSearchSection({
           )}
         </div>
         <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+          {(loading || loadingMore) && (
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={handleCancelSearch}
+              data-testid="doc-visual-cancel-btn"
+            >
+              Cancel
+            </button>
+          )}
           {indexing ? (
             <button
               type="button"
@@ -436,6 +547,32 @@ export function DocVisualSearchSection({
         >
           {indexStatus}
         </p>
+      )}
+
+      {cancelled && (
+        <div
+          role="status"
+          style={{
+            margin: '6px 0 0',
+            fontSize: 13,
+            opacity: 0.9,
+            display: 'flex',
+            alignItems: 'center',
+            gap: 8,
+            flexWrap: 'wrap'
+          }}
+          data-testid="doc-visual-cancelled"
+        >
+          <span>Document picture search stopped.</span>
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            onClick={handleSearchAgain}
+            data-testid="doc-visual-search-again-btn"
+          >
+            Search again
+          </button>
+        </div>
       )}
 
       {error && (

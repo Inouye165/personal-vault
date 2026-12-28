@@ -33,6 +33,8 @@ import {
   validateAndSerializeEmbeddingVector
 } from '../semantic/vector'
 import { HUMAN_RECOGNITION_VERSION, PET_RECOGNITION_VERSION } from '../people/manifest'
+import { addCalendarMonthsLocal } from '../../../shared/date-utils'
+import { removeMatchSpan } from '../search/photo-query-parser'
 import { probeVideoWithFfprobe, resolveLocalFfmpeg } from './ffmpeg-manager'
 import { cleanupKeyframeJobDir, extractVideoKeyframes } from './keyframe-extractor'
 import type {
@@ -46,8 +48,10 @@ import {
   CURRENT_VIR_JOIN_SQL,
   CURRENT_VMM_JOIN_SQL,
   EFFECTIVE_DURATION_MS_SQL,
+  EFFECTIVE_DURATION_SOURCE_SQL,
   normalizeVideoContainerFormat,
   VIDEO_MATCH_SQL,
+  type VideoDurationSource,
   type VideoInspectionState
 } from './video-metadata-policy'
 
@@ -61,7 +65,7 @@ export interface VideoVisualIndexServiceOptions {
   readonly getModelInstallDir: () => string | null
   readonly onnxClient?: OnnxMediaWorkerClient
   readonly embedImage?: (imageBytes: Buffer) => Promise<Float32Array | null>
-  readonly embedText?: (query: string) => Promise<Float32Array | null>
+  readonly embedText?: (query: string, signal?: AbortSignal) => Promise<Float32Array | null>
   readonly detectFrameIdentities?: (
     imageBytes: Buffer,
     timestampMs: number
@@ -88,6 +92,7 @@ export interface VideoVisualCoverage {
   readonly failedIdentityVideos: number
   readonly pendingHumanVideos: number
   readonly pendingPetVideos: number
+  readonly unhashedVideoCount?: number
 }
 
 export interface VideoVisualIndexSummary {
@@ -101,11 +106,25 @@ export interface VideoVisualIndexSummary {
   readonly coverage: VideoVisualCoverage
 }
 
+export interface VideoAmbiguousIdentityCandidate {
+  readonly identityId: string
+  readonly displayName: string
+  readonly species: string
+  readonly videoCount: number
+  readonly distinguishingHint: string
+}
+
+export interface VideoAmbiguousIdentityGroup {
+  readonly term: string
+  readonly candidates: readonly VideoAmbiguousIdentityCandidate[]
+}
+
 export interface VideoSearchMatch {
   readonly fileLocationId: number
   readonly originalFilename: string
   readonly originalPath: string
   readonly durationMs: number | null
+  readonly durationSource?: VideoDurationSource
   readonly bestTimestampMs: number | null
   readonly matchReason: string
   readonly score: number
@@ -125,6 +144,9 @@ export interface ParsedVideoQuery {
   readonly requireCaptureDateOnly?: boolean
   readonly invalidDate?: boolean
   readonly needsAttention: boolean
+  readonly filenameQuery?: string | null
+  readonly formatExtensions?: readonly string[] | null
+  readonly formatContainers?: readonly string[] | null
 }
 
 const NUMBER_WORDS: Record<string, number> = {
@@ -229,7 +251,7 @@ export function parseVideoSearchQuery(rawQuery: string): ParsedVideoQuery {
       minDurationOp = '>='
       maxDurationMs = Math.max(d1, d2)
       maxDurationOp = '<='
-      remaining = remaining.replace(betweenMatch[0], ' ').trim()
+      remaining = removeMatchSpan(remaining, betweenMatch).replace(/\s+/g, ' ').trim()
     }
   }
 
@@ -242,7 +264,7 @@ export function parseVideoSearchQuery(rawQuery: string): ParsedVideoQuery {
       minDurationOp = '>='
       maxDurationMs = ms
       maxDurationOp = '<='
-      remaining = remaining.replace(exactMatch[0], ' ').trim()
+      remaining = removeMatchSpan(remaining, exactMatch).replace(/\s+/g, ' ').trim()
     }
   }
 
@@ -256,7 +278,7 @@ export function parseVideoSearchQuery(rawQuery: string): ParsedVideoQuery {
     if (ms !== null) {
       minDurationMs = ms
       minDurationOp = '>='
-      remaining = remaining.replace(atLeastMatch[0], ' ').trim()
+      remaining = removeMatchSpan(remaining, atLeastMatch).replace(/\s+/g, ' ').trim()
     }
   }
 
@@ -270,7 +292,7 @@ export function parseVideoSearchQuery(rawQuery: string): ParsedVideoQuery {
     if (ms !== null) {
       minDurationMs = ms
       minDurationOp = '>'
-      remaining = remaining.replace(longerMatch[0], ' ').trim()
+      remaining = removeMatchSpan(remaining, longerMatch).replace(/\s+/g, ' ').trim()
     }
   }
 
@@ -284,7 +306,7 @@ export function parseVideoSearchQuery(rawQuery: string): ParsedVideoQuery {
     if (ms !== null) {
       maxDurationMs = ms
       maxDurationOp = '<='
-      remaining = remaining.replace(atMostMatch[0], ' ').trim()
+      remaining = removeMatchSpan(remaining, atMostMatch).replace(/\s+/g, ' ').trim()
     }
   }
 
@@ -298,7 +320,7 @@ export function parseVideoSearchQuery(rawQuery: string): ParsedVideoQuery {
     if (ms !== null) {
       maxDurationMs = ms
       maxDurationOp = '<'
-      remaining = remaining.replace(shorterMatch[0], ' ').trim()
+      remaining = removeMatchSpan(remaining, shorterMatch).replace(/\s+/g, ' ').trim()
     }
   }
 
@@ -317,12 +339,14 @@ export function parseVideoSearchQuery(rawQuery: string): ParsedVideoQuery {
       .trim()
   }
 
-  // Mask only genuine media/document filename tokens so abbreviations ("St.Louis") or mixed
-  // queries ("IMG_001.jpg from 2024") still parse valid date constraints cleanly.
-  const dateParseText = remaining.replace(
-    /\S+\.(?:mp4|mov|m4v|avi|mkv|webm|wmv|flv|mpg|mpeg|3gp|jpg|jpeg|png|heic|heif|webp|gif|bmp|tif|tiff|pdf|docx|doc|txt|md|csv|xlsx)\b/gi,
-    ' '
-  )
+  // Mask genuine media/document filename tokens with equal-length spaces so match indices
+  // on `dateParseText` map 1:1 back to `remaining`.
+  const maskMediaFilenames = (text: string): string =>
+    text.replace(
+      /\S+\.(?:mp4|mov|m4v|avi|mkv|webm|wmv|flv|mpg|mpeg|3gp|jpg|jpeg|png|heic|heif|webp|gif|bmp|tif|tiff|pdf|docx|doc|txt|md|csv|xlsx)\b/gi,
+      (tok) => ' '.repeat(tok.length)
+    )
+  let dateParseText = maskMediaFilenames(remaining)
   {
     const isoRangeMatch =
       /\b(\d{4}-\d{2}-\d{2})\s*(?:to|through|-|–)\s*(\d{4}-\d{2}-\d{2})\b/i.exec(dateParseText)
@@ -337,7 +361,8 @@ export function parseVideoSearchQuery(rawQuery: string): ParsedVideoQuery {
       } else {
         invalidDate = true
       }
-      remaining = remaining.replace(isoRangeMatch[0], ' ').trim()
+      remaining = removeMatchSpan(remaining, isoRangeMatch).replace(/\s+/g, ' ').trim()
+      dateParseText = maskMediaFilenames(remaining)
     } else {
       const isoMatch = /\b(before|after|since|on|in|from)?\s*(\d{4})-(\d{2})-(\d{2})\b/i.exec(
         dateParseText
@@ -364,7 +389,8 @@ export function parseVideoSearchQuery(rawQuery: string): ParsedVideoQuery {
         } else {
           invalidDate = true
         }
-        remaining = remaining.replace(isoMatch[0], ' ').trim()
+        remaining = removeMatchSpan(remaining, isoMatch).replace(/\s+/g, ' ').trim()
+        dateParseText = maskMediaFilenames(remaining)
       }
     }
 
@@ -380,7 +406,7 @@ export function parseVideoSearchQuery(rawQuery: string): ParsedVideoQuery {
         const hi = Math.max(y1, y2)
         dateFromIso = `${lo}-01-01`
         dateToIso = `${hi}-12-31`
-        remaining = remaining.replace(yearRangeMatch[0], ' ').trim()
+        remaining = removeMatchSpan(remaining, yearRangeMatch).replace(/\s+/g, ' ').trim()
       } else {
         const beforeMatch = /\bbefore\s+((?:19|20)\d{2})\b/i.exec(dateParseText)
         const afterMatch = /\b(?:after|since)\s+((?:19|20)\d{2})\b/i.exec(dateParseText)
@@ -389,19 +415,56 @@ export function parseVideoSearchQuery(rawQuery: string): ParsedVideoQuery {
           /\b((?:19|20)\d{2})\b/.exec(dateParseText)
         if (beforeMatch) {
           dateToIso = `${Number(beforeMatch[1]) - 1}-12-31`
-          remaining = remaining.replace(beforeMatch[0], ' ').trim()
+          remaining = removeMatchSpan(remaining, beforeMatch).replace(/\s+/g, ' ').trim()
         } else if (afterMatch) {
           const y = Number(afterMatch[1])
           dateFromIso = `${/^since/i.test(afterMatch[0]) ? y : y + 1}-01-01`
-          remaining = remaining.replace(afterMatch[0], ' ').trim()
+          remaining = removeMatchSpan(remaining, afterMatch).replace(/\s+/g, ' ').trim()
         } else if (yearMatch) {
           year = Number(yearMatch[1])
           dateFromIso = `${year}-01-01`
           dateToIso = `${year}-12-31`
-          remaining = remaining.replace(yearMatch[0], ' ').trim()
+          remaining = removeMatchSpan(remaining, yearMatch).replace(/\s+/g, ' ').trim()
         }
       }
     }
+  }
+
+  // Extract explicit video filename tokens (e.g., "family_beach.mkv") and standalone
+  // format/extension tokens (e.g., ".mp4", "mov", "webm") so structured searches work
+  // cleanly for both hashed and unhashed videos without hitting CLIP.
+  let filenameQuery: string | null = null
+  const formatExtSet = new Set<string>()
+  const formatContainerSet = new Set<string>()
+  const FORMAT_MAP: Readonly<Record<string, { ext: string[]; container: string[] }>> = {
+    mp4: { ext: ['.mp4', '.m4v'], container: ['mp4'] },
+    m4v: { ext: ['.m4v'], container: ['mp4'] },
+    mov: { ext: ['.mov'], container: ['quicktime'] },
+    quicktime: { ext: ['.mov'], container: ['quicktime'] },
+    webm: { ext: ['.webm'], container: ['webm'] },
+    mkv: { ext: ['.mkv'], container: ['mkv'] },
+    avi: { ext: ['.avi'], container: ['avi'] },
+    mpg: { ext: ['.mpg', '.mpeg'], container: ['mpeg'] },
+    mpeg: { ext: ['.mpg', '.mpeg'], container: ['mpeg'] }
+  }
+
+  const filenameTokenMatch = /([^\s"']+\.(?:mp4|mov|m4v|avi|mkv|webm|mpg|mpeg))\b/i.exec(remaining)
+  if (filenameTokenMatch && filenameTokenMatch[1] && !filenameTokenMatch[1].startsWith('.')) {
+    filenameQuery = filenameTokenMatch[1]
+    remaining = removeMatchSpan(remaining, filenameTokenMatch).replace(/\s+/g, ' ').trim()
+  }
+
+  const dotExtRe = /(?<!\S)\.?(mp4|m4v|mov|quicktime|webm|mkv|avi|mpg|mpeg)(?!\S)/gi
+  const formatMatches = remaining.match(dotExtRe)
+  if (formatMatches) {
+    for (const rawFmt of formatMatches) {
+      const key = rawFmt.replace(/^\./, '').toLowerCase()
+      const spec = FORMAT_MAP[key]
+      if (!spec) continue
+      for (const e of spec.ext) formatExtSet.add(e)
+      for (const c of spec.container) formatContainerSet.add(c)
+    }
+    remaining = remaining.replace(dotExtRe, ' ').replace(/\s+/g, ' ').trim()
   }
 
   // Strip leading filler like "videos of", "video of", "videos at the", "videos"
@@ -422,7 +485,10 @@ export function parseVideoSearchQuery(rawQuery: string): ParsedVideoQuery {
     dateToIso,
     requireCaptureDateOnly,
     invalidDate,
-    needsAttention
+    needsAttention,
+    filenameQuery,
+    formatExtensions: formatExtSet.size > 0 ? Array.from(formatExtSet) : null,
+    formatContainers: formatContainerSet.size > 0 ? Array.from(formatContainerSet) : null
   }
 }
 
@@ -434,7 +500,10 @@ export class VideoVisualIndexService {
   private readonly getModelInstallDir: () => string | null
   private readonly onnxClient?: OnnxMediaWorkerClient
   private readonly customEmbedImage?: (bytes: Buffer) => Promise<Float32Array | null>
-  private readonly customEmbedText?: (query: string) => Promise<Float32Array | null>
+  private readonly customEmbedText?: (
+    query: string,
+    signal?: AbortSignal
+  ) => Promise<Float32Array | null>
   private readonly detectFrameIdentities?: (
     bytes: Buffer,
     timestampMs: number
@@ -675,6 +744,19 @@ export class VideoVisualIndexService {
       pendingIdentityVideos = r?.cnt ?? 0
     }
 
+    const unhashedRow = db
+      .prepare(
+        `SELECT COUNT(*) AS cnt
+         FROM file_locations fl
+         INNER JOIN discovery_observations obs
+           ON obs.file_location_id = fl.id AND obs.is_current = 1
+         LEFT JOIN hash_observations ho
+           ON ho.discovery_observation_id = obs.id AND ho.is_active = 1
+         WHERE ${VIDEO_MATCH_SQL}
+           AND ho.sha256 IS NULL`
+      )
+      .get() as { cnt: number }
+
     const totalVideos = totalRow?.cnt ?? 0
     const indexedVideos = indexedRow?.vids ?? 0
     return {
@@ -685,7 +767,8 @@ export class VideoVisualIndexService {
       pendingIdentityVideos,
       failedIdentityVideos,
       pendingHumanVideos,
-      pendingPetVideos
+      pendingPetVideos,
+      unhashedVideoCount: unhashedRow?.cnt ?? 0
     }
   }
 
@@ -785,14 +868,27 @@ export class VideoVisualIndexService {
     }
   }
 
-  private async embedQuery(text: string): Promise<Float32Array | null> {
-    if (this.customEmbedText) return this.customEmbedText(text)
+  private async embedQuery(text: string, signal?: AbortSignal): Promise<Float32Array | null> {
+    if (signal?.aborted) return null
+    if (this.customEmbedText) {
+      const vec = await this.customEmbedText(text, signal)
+      return signal?.aborted ? null : vec
+    }
     const modelDir = this.getModelInstallDir()
     if (!modelDir) return null
     if (this.onnxClient) {
-      return this.onnxClient.embedClipText(modelDir, text)
+      try {
+        const vec = await this.onnxClient.embedClipText(modelDir, text, signal)
+        return signal?.aborted ? null : vec
+      } catch (err) {
+        if (signal?.aborted || (err instanceof Error && err.name === 'AbortError')) {
+          return null
+        }
+        throw err
+      }
     }
     const res = await embedQueryText({ modelDir, queryText: text })
+    if (signal?.aborted) return null
     return res.status === 'ready' ? res.vector : null
   }
 
@@ -1538,6 +1634,7 @@ export class VideoVisualIndexService {
       readonly offset?: number
       readonly minScore?: number
       readonly signal?: AbortSignal
+      readonly selectedIdentityIds?: readonly string[]
     } = {}
   ): Promise<{
     readonly parsed: ParsedVideoQuery
@@ -1548,6 +1645,8 @@ export class VideoVisualIndexService {
     readonly hasMore: boolean
     readonly cancelled?: boolean
     readonly dateBasisNotice?: string | null
+    readonly pendingHashNotice?: string | null
+    readonly ambiguousIdentities?: readonly VideoAmbiguousIdentityGroup[]
     readonly modelReady: boolean
   }> {
     const db = this.catalog.getRawDb()
@@ -1555,6 +1654,28 @@ export class VideoVisualIndexService {
     const limit = Math.max(1, Math.min(100, Math.floor(options.limit ?? 20)))
     const offset = Math.max(0, Math.floor(options.offset ?? 0))
     const minScore = options.minScore ?? 0.26
+
+    const getPendingHashNotice = (): string | null => {
+      const cnt =
+        (
+          db
+            .prepare(
+              `SELECT COUNT(*) AS cnt
+             FROM file_locations fl
+             INNER JOIN discovery_observations obs
+               ON obs.file_location_id = fl.id AND obs.is_current = 1
+             LEFT JOIN hash_observations ho
+               ON ho.discovery_observation_id = obs.id AND ho.is_active = 1
+             WHERE ${VIDEO_MATCH_SQL}
+               AND ho.sha256 IS NULL`
+            )
+            .get() as { cnt: number }
+        )?.cnt ?? 0
+      if (cnt <= 0) return null
+      return cnt === 1
+        ? '1 video is still being checked, so scene and people search will include it once finishing.'
+        : `${cnt} videos are still being checked, so scene and people search will include them once finishing.`
+    }
 
     if (options.signal?.aborted) {
       return {
@@ -1588,6 +1709,23 @@ export class VideoVisualIndexService {
       whereClauses.push(
         `vir.review_category IN ('needs_attention', 'possibly_damaged', 'unsupported_format', 'recovery_available')`
       )
+    }
+    if (parsed.filenameQuery) {
+      const escaped = parsed.filenameQuery.toLowerCase().replace(/[\\%_]/g, '\\$&')
+      whereClauses.push(`LOWER(fl.file_name) LIKE ? ESCAPE '\\'`)
+      params.push(`%${escaped}%`)
+    }
+    if (parsed.formatExtensions && parsed.formatExtensions.length > 0) {
+      const extPh = parsed.formatExtensions.map(() => '?').join(', ')
+      const formatParts = [`LOWER(fl.extension) IN (${extPh})`]
+      params.push(...parsed.formatExtensions)
+      if (parsed.formatContainers && parsed.formatContainers.length > 0) {
+        const contPh = parsed.formatContainers.map(() => '?').join(', ')
+        formatParts.push(`LOWER(vmm.container_format) IN (${contPh})`)
+        formatParts.push(`LOWER(vir.detected_format) IN (${contPh})`)
+        params.push(...parsed.formatContainers, ...parsed.formatContainers)
+      }
+      whereClauses.push(`(${formatParts.join(' OR ')})`)
     }
     if (parsed.minDurationMs !== null) {
       const op = parsed.minDurationOp ?? '>='
@@ -1657,7 +1795,7 @@ export class VideoVisualIndexService {
       FROM file_locations fl
       INNER JOIN discovery_observations obs
         ON obs.file_location_id = fl.id AND obs.is_current = 1
-      INNER JOIN hash_observations ho
+      LEFT JOIN hash_observations ho
         ON ho.discovery_observation_id = obs.id AND ho.is_active = 1
       ${CURRENT_VIR_JOIN_SQL}
       ${CURRENT_VMM_JOIN_SQL}
@@ -1666,6 +1804,8 @@ export class VideoVisualIndexService {
 
     const formatDurationReason = (): string => {
       if (parsed.needsAttention) return 'Needs attention'
+      if (parsed.filenameQuery) return 'Matches filename'
+      if (parsed.formatExtensions && parsed.formatExtensions.length > 0) return 'Matches format'
       if (parsed.minDurationMs !== null && parsed.maxDurationMs !== null) {
         if (parsed.minDurationMs === parsed.maxDurationMs) {
           return `Exactly ${Math.round(parsed.minDurationMs / 60_000)} minutes`
@@ -1704,6 +1844,7 @@ export class VideoVisualIndexService {
              fl.file_name,
              fl.original_path,
              ${EFFECTIVE_DURATION_MS_SQL} AS duration_ms,
+             ${EFFECTIVE_DURATION_SOURCE_SQL} AS duration_source,
              vir.review_category,
              vmm.capture_calendar_date,
              obs.filesystem_mtime_ms
@@ -1716,6 +1857,7 @@ export class VideoVisualIndexService {
         file_name: string
         original_path: string
         duration_ms: number | null
+        duration_source: VideoDurationSource
         review_category: string | null
         capture_calendar_date: string | null
         filesystem_mtime_ms: number | null
@@ -1735,6 +1877,7 @@ export class VideoVisualIndexService {
           originalFilename: r.file_name,
           originalPath: r.original_path,
           durationMs: r.duration_ms,
+          durationSource: r.duration_source ?? 'unknown',
           bestTimestampMs: null,
           matchReason:
             dateSource === 'filesystem_mtime_fallback'
@@ -1760,6 +1903,8 @@ export class VideoVisualIndexService {
       }
     }
 
+    const pendingHashNotice = getPendingHashNotice()
+
     const baseRows = db
       .prepare(
         `SELECT
@@ -1768,6 +1913,7 @@ export class VideoVisualIndexService {
            fl.original_path,
            ho.sha256 AS content_sha256,
            ${EFFECTIVE_DURATION_MS_SQL} AS duration_ms,
+           ${EFFECTIVE_DURATION_SOURCE_SQL} AS duration_source,
            vir.review_category,
            vmm.capture_date_ms,
            vmm.capture_calendar_date,
@@ -1779,8 +1925,9 @@ export class VideoVisualIndexService {
       file_location_id: number
       file_name: string
       original_path: string
-      content_sha256: string
+      content_sha256: string | null
       duration_ms: number | null
+      duration_source: VideoDurationSource
       review_category: string | null
       capture_date_ms: number | null
       capture_calendar_date: string | null
@@ -1795,7 +1942,8 @@ export class VideoVisualIndexService {
         totalCount: 0,
         offset,
         limit,
-        hasMore: false
+        hasMore: false,
+        pendingHashNotice
       }
     }
 
@@ -1835,7 +1983,7 @@ export class VideoVisualIndexService {
         for (const row of rows) {
           scanned += 1
           const meta = allowedIds.get(row.file_location_id)
-          if (!meta || meta.content_sha256 !== row.content_sha256) continue
+          if (!meta || !meta.content_sha256 || meta.content_sha256 !== row.content_sha256) continue
           const vec = tryDeserializeEmbeddingVector(
             row.embedding_blob,
             SEMANTIC_EMBEDDING_DIMENSIONS
@@ -1862,7 +2010,12 @@ export class VideoVisualIndexService {
 
     // Check shared People & Pets identity graph first with ALL structured filters pre-applied
     // and NO premature limit truncation (B3!).
-    const identityEval = this.searchIdentityClauses(parsed, allowedIdList, allowedIds)
+    const identityEval = this.searchIdentityClauses(
+      parsed,
+      allowedIdList,
+      allowedIds,
+      options.selectedIdentityIds
+    )
     const bestByVideo = new Map<number, VideoSearchMatch>()
 
     if (identityEval.isIdentityQuery) {
@@ -1870,18 +2023,7 @@ export class VideoVisualIndexService {
       const candidateIdList = filteredIdentity.map((m) => m.fileLocationId)
 
       if (identityEval.sceneActivityText && candidateIdList.length > 0) {
-        const sceneVec = await this.embedQuery(identityEval.sceneActivityText)
-        if (!sceneVec) {
-          return {
-            parsed,
-            modelReady: false,
-            matches: [],
-            totalCount: 0,
-            offset,
-            limit,
-            hasMore: false
-          }
-        }
+        const sceneVec = await this.embedQuery(identityEval.sceneActivityText, options.signal)
         if (options.signal?.aborted) {
           return {
             parsed,
@@ -1892,6 +2034,19 @@ export class VideoVisualIndexService {
             limit,
             hasMore: false,
             cancelled: true
+          }
+        }
+        if (!sceneVec) {
+          return {
+            parsed,
+            modelReady: false,
+            matches: [],
+            totalCount: 0,
+            offset,
+            limit,
+            hasMore: false,
+            pendingHashNotice,
+            ambiguousIdentities: identityEval.ambiguousIdentities
           }
         }
         const scanRes = await scanKeyframesForCandidates(sceneVec, candidateIdList)
@@ -1922,6 +2077,7 @@ export class VideoVisualIndexService {
             originalFilename: m.originalFilename,
             originalPath: m.originalPath,
             durationMs: meta.duration_ms,
+            durationSource: meta.duration_source ?? 'unknown',
             bestTimestampMs: m.bestTimestampMs,
             matchReason:
               dateSource === 'filesystem_mtime_fallback'
@@ -1945,6 +2101,7 @@ export class VideoVisualIndexService {
             originalFilename: m.originalFilename,
             originalPath: m.originalPath,
             durationMs: meta.duration_ms,
+            durationSource: meta.duration_source ?? 'unknown',
             bestTimestampMs: m.bestTimestampMs,
             matchReason:
               dateSource === 'filesystem_mtime_fallback'
@@ -1973,22 +2130,13 @@ export class VideoVisualIndexService {
         hasMore: offset + page.length < sortedAll.length,
         dateBasisNotice: usedMtimeFallback
           ? 'Some videos do not have an embedded capture date, so their file date was used.'
-          : null
+          : null,
+        pendingHashNotice,
+        ambiguousIdentities: identityEval.ambiguousIdentities
       }
     }
 
-    const queryVec = await this.embedQuery(parsed.visualText)
-    if (!queryVec) {
-      return {
-        parsed,
-        modelReady: false,
-        matches: [],
-        totalCount: 0,
-        offset,
-        limit,
-        hasMore: false
-      }
-    }
+    const queryVec = await this.embedQuery(parsed.visualText, options.signal)
     if (options.signal?.aborted) {
       return {
         parsed,
@@ -1999,6 +2147,18 @@ export class VideoVisualIndexService {
         limit,
         hasMore: false,
         cancelled: true
+      }
+    }
+    if (!queryVec) {
+      return {
+        parsed,
+        modelReady: false,
+        matches: [],
+        totalCount: 0,
+        offset,
+        limit,
+        hasMore: false,
+        pendingHashNotice
       }
     }
 
@@ -2031,6 +2191,7 @@ export class VideoVisualIndexService {
         originalFilename: meta.file_name,
         originalPath: meta.original_path,
         durationMs: meta.duration_ms,
+        durationSource: meta.duration_source ?? 'unknown',
         bestTimestampMs: hit.timestampMs,
         matchReason:
           dateSource === 'filesystem_mtime_fallback'
@@ -2058,7 +2219,8 @@ export class VideoVisualIndexService {
       hasMore: offset + page.length < sortedAll.length,
       dateBasisNotice: usedMtimeFallback
         ? 'Some videos do not have an embedded capture date, so their file date was used.'
-        : null
+        : null,
+      pendingHashNotice
     }
   }
 
@@ -2071,11 +2233,13 @@ export class VideoVisualIndexService {
         capture_date_ms: number | null
         filesystem_mtime_ms: number | null
       }
-    >
+    >,
+    selectedIdentityIds?: readonly string[]
   ): {
     readonly isIdentityQuery: boolean
     readonly matches: ReturnType<VideoIdentityService['searchVideosByIdentity']>
     readonly sceneActivityText: string
+    readonly ambiguousIdentities?: readonly VideoAmbiguousIdentityGroup[]
   } {
     const text = parsed.visualText.trim()
     if (!text) return { isIdentityQuery: false, matches: [], sceneActivityText: '' }
@@ -2145,21 +2309,105 @@ export class VideoVisualIndexService {
       .replace(/\s+/g, ' ')
       .trim()
 
-    // Longest-match extraction of ANY known identity/alias anywhere in the query FIRST
-    // (supports multi-word names, non-leading names, distinct duplicate names, and multi-identity + scene!).
-    const includedIds: string[] = []
-    const matchedIds = new Set<string>()
-    let remainder = working
-    for (const { term, entry } of termEntries) {
-      const re = new RegExp(`(?<![\\p{L}\\p{N}])(${escapeRe(term)})(?![\\p{L}\\p{N}])`, 'giu')
-      if (re.test(remainder)) {
-        if (!matchedIds.has(entry.id)) {
-          matchedIds.add(entry.id)
-          includedIds.push(entry.id)
+    // Group visible identities by normalized term BEFORE consuming from `remainder`
+    // so duplicate display names (e.g. two dogs named "Bella", or a person & pet both named "Max")
+    // match ANY candidate in that group instead of silently picking one or requiring both together,
+    // and surface structured disambiguation metadata.
+    const entriesByTerm = new Map<string, typeof visibleIdentities>()
+    for (const entry of visibleIdentities) {
+      for (const term of entry.terms) {
+        const key = term.toLowerCase()
+        const list = entriesByTerm.get(key)
+        if (list) {
+          if (!list.some((e) => e.id === entry.id)) list.push(entry)
+        } else {
+          entriesByTerm.set(key, [entry])
         }
-        remainder = remainder.replace(re, ' ').replace(/\s+/g, ' ').trim()
       }
     }
+    const uniqueTerms = Array.from(entriesByTerm.keys()).sort((a, b) => b.length - a.length)
+    const selectedIdFilter =
+      selectedIdentityIds && selectedIdentityIds.length > 0 ? new Set(selectedIdentityIds) : null
+
+    const includedGroups: Array<{ label: string; ids: string[] }> = []
+    const matchedIds = new Set<string>()
+    const ambiguousIdentities: VideoAmbiguousIdentityGroup[] = []
+    let remainder = working
+    for (const term of uniqueTerms) {
+      const re = new RegExp(`(?<![\\p{L}\\p{N}])(${escapeRe(term)})(?![\\p{L}\\p{N}])`, 'giu')
+      if (!re.test(remainder)) continue
+      const groupEntries = entriesByTerm.get(term) ?? []
+      if (groupEntries.length === 0) continue
+
+      const narrowed = selectedIdFilter
+        ? groupEntries.filter((e) => selectedIdFilter.has(e.id))
+        : []
+      const effectiveEntries = narrowed.length > 0 ? narrowed : groupEntries
+
+      const newEntries = effectiveEntries.filter((e) => !matchedIds.has(e.id))
+      if (newEntries.length > 0) {
+        const groupIds = newEntries.map((e) => e.id)
+        for (const id of groupIds) matchedIds.add(id)
+        includedGroups.push({
+          label: newEntries[0]!.displayName,
+          ids: groupIds
+        })
+      }
+
+      if (groupEntries.length > 1 && narrowed.length === 0) {
+        const db = this.catalog.getRawDb()
+        const candidates: VideoAmbiguousIdentityCandidate[] = groupEntries.map((e) => {
+          let videoCount = 0
+          for (const chunk of chunkIds(allowedFileLocationIds)) {
+            const ph = chunk.map(() => '?').join(', ')
+            const r = db
+              .prepare(
+                `SELECT COUNT(DISTINCT io.file_location_id) AS cnt
+                 FROM identity_observations io
+                 INNER JOIN discovery_observations obs ON obs.file_location_id = io.file_location_id AND obs.is_current = 1
+                 INNER JOIN hash_observations ho ON ho.discovery_observation_id = obs.id AND ho.is_active = 1
+                 WHERE io.media_kind = 'video'
+                   AND io.is_active = 1
+                   AND io.content_sha256 IS NOT NULL
+                   AND ho.sha256 IS NOT NULL
+                   AND io.content_sha256 = ho.sha256
+                   AND io.assignment_state IN ('confirmed', 'auto_matched')
+                   AND io.identity_id = ?
+                   AND io.file_location_id IN (${ph})`
+              )
+              .get(e.id, ...chunk) as { cnt: number } | undefined
+            videoCount += r?.cnt ?? 0
+          }
+          const speciesLabel = e.species.charAt(0).toUpperCase() + e.species.slice(1).toLowerCase()
+          const birthLabel = e.birthDateIso
+            ? `born ${e.birthDateIso.slice(0, 4)}`
+            : e.birthYear
+              ? `born ${e.birthYear}`
+              : null
+          const hintParts = [
+            speciesLabel,
+            `${videoCount} ${videoCount === 1 ? 'video' : 'videos'}`,
+            ...(birthLabel ? [birthLabel] : [])
+          ]
+          return {
+            identityId: e.id,
+            displayName: e.displayName,
+            species: e.species,
+            videoCount,
+            distinguishingHint: hintParts.join(' · ')
+          }
+        })
+        ambiguousIdentities.push({
+          term: groupEntries[0]!.displayName,
+          candidates
+        })
+      }
+
+      // Remove ALL occurrences of the matched term so repeated names ("Dobby and Dobby")
+      // cleanly deduplicate instead of leaving leftover text for CLIP.
+      remainder = remainder.replace(re, ' ').replace(/\s+/g, ' ').trim()
+    }
+    const includedIds = Array.from(matchedIds)
 
     // Guard against "without rabbits" / "without other rabbits" reversing negation
     const withoutOtherRabbits =
@@ -2229,6 +2477,8 @@ export class VideoVisualIndexService {
                INNER JOIN hash_observations ho ON ho.discovery_observation_id = obs.id AND ho.is_active = 1
                WHERE io.media_kind = 'video'
                  AND io.is_active = 1
+                 AND io.content_sha256 IS NOT NULL
+                 AND ho.sha256 IS NOT NULL
                  AND io.content_sha256 = ho.sha256
                  AND io.assignment_state IN ('confirmed', 'auto_matched')
                  AND io.identity_id IN (${exPh})
@@ -2249,6 +2499,8 @@ export class VideoVisualIndexService {
                INNER JOIN hash_observations ho ON ho.discovery_observation_id = obs.id AND ho.is_active = 1
                WHERE io.media_kind = 'video'
                  AND io.is_active = 1
+                 AND io.content_sha256 IS NOT NULL
+                 AND ho.sha256 IS NOT NULL
                  AND io.content_sha256 = ho.sha256
                  AND LOWER(io.species) = 'dog'
                  AND io.file_location_id IN (${locPh})`
@@ -2282,9 +2534,9 @@ export class VideoVisualIndexService {
         })
     } else {
       matches = this.identityService.searchVideosByIdentity({
-        identityIds: includedIds,
+        identityIdGroups: includedGroups,
         excludeIdentityIds: excludedIds,
-        requireTogetherInSameFrame: together && includedIds.length >= 2,
+        requireTogetherInSameFrame: together && includedGroups.length >= 2,
         excludeOtherSpecies: withoutDogs ? 'dog' : null,
         allowedFileLocationIds,
         applyLimit: false
@@ -2311,6 +2563,8 @@ export class VideoVisualIndexService {
              INNER JOIN hash_observations ho ON ho.discovery_observation_id = obs.id AND ho.is_active = 1
              WHERE io.media_kind = 'video'
                AND io.is_active = 1
+               AND io.content_sha256 IS NOT NULL
+               AND ho.sha256 IS NOT NULL
                AND io.content_sha256 = ho.sha256
                AND LOWER(COALESCE(
                  CASE WHEN io.assignment_state IN ('confirmed', 'auto_matched') THEN i.species ELSE NULL END,
@@ -2343,9 +2597,18 @@ export class VideoVisualIndexService {
             const by = Number(bm[1])
             const bmo = Number(bm[2])
             const bd = Number(bm[3])
+            const oneYearLater = addCalendarMonthsLocal(by, bmo, bd, 12)
             dogBirthBounds.push({
               fromMs: new Date(by, bmo - 1, bd, 0, 0, 0, 0).getTime(),
-              untilMs: new Date(by + 1, bmo - 1, bd, 0, 0, 0, 0).getTime()
+              untilMs: new Date(
+                oneYearLater.year,
+                oneYearLater.month1 - 1,
+                oneYearLater.day,
+                0,
+                0,
+                0,
+                0
+              ).getTime()
             })
           }
         } else if (entry.birthYear) {
@@ -2367,7 +2630,8 @@ export class VideoVisualIndexService {
     return {
       isIdentityQuery: true,
       matches,
-      sceneActivityText: combinedSceneActivityText
+      sceneActivityText: combinedSceneActivityText,
+      ...(ambiguousIdentities.length > 0 ? { ambiguousIdentities } : {})
     }
   }
 
