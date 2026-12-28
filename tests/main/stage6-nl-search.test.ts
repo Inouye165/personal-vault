@@ -621,7 +621,8 @@ describe('Stage 6 — Composable Natural-Language & Combined Identity Search', (
       expect.objectContaining({
         queryText: 'beach',
         subjectIds: [dobby.id]
-      })
+      }),
+      'photos-tab'
     )
   })
 })

@@ -24,6 +24,7 @@ function seedVideoWithKeyframe(
     sha: string
     mtimeMs: number
     durationMs: number
+    captureDateMs?: number
     vec: Float32Array
     timestampMs?: number
   }
@@ -57,6 +58,17 @@ function seedVideoWithKeyframe(
        integrity_level, review_category, plain_summary, duration_ms, checked_at_ms
      ) VALUES (?, 'mp4', 0, 1, 1, 1, 1, 1, 'structure_only', 'ready_to_play', 'OK', ?, ?)`
   ).run(locId, opts.durationMs, opts.mtimeMs)
+
+  if (typeof opts.captureDateMs === 'number') {
+    const cal = new Date(opts.captureDateMs).toISOString().slice(0, 10)
+    db.prepare(
+      `INSERT INTO video_media_metadata (
+         file_location_id, discovery_observation_id, content_sha256, container_format,
+         duration_ms, capture_date_ms, capture_calendar_date, capture_date_source,
+         is_playable_structure, inspected_at_ms
+       ) VALUES (?, ?, ?, 'mp4', ?, ?, ?, 'embedded_creation_time', 1, ?)`
+    ).run(locId, obsId, opts.sha, opts.durationMs, opts.captureDateMs, cal, opts.mtimeMs)
+  }
 
   db.prepare(
     `INSERT INTO video_keyframes (
@@ -142,6 +154,7 @@ describe('Video Search Constraint Enforcement & Adaptive Sampling', () => {
         name: 'v1.mp4',
         sha: '1'.repeat(64),
         mtimeMs: Date.UTC(2021, 5, 1),
+        captureDateMs: Date.UTC(2021, 5, 1),
         durationMs: 10_000,
         vec: outsideVec
       })
@@ -161,6 +174,7 @@ describe('Video Search Constraint Enforcement & Adaptive Sampling', () => {
         name: 'v2.mp4',
         sha: '2'.repeat(64),
         mtimeMs: Date.UTC(2024, 5, 1),
+        captureDateMs: Date.UTC(2024, 5, 1),
         durationMs: 360_000,
         vec: indoorVec
       })

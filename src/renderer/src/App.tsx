@@ -45,6 +45,7 @@ export function App() {
     readonly id: string
     readonly seq: number
     readonly origin: 'home' | 'search' | 'photos'
+    readonly returnTab?: 'home' | 'all' | 'photos'
   } | null>(null)
   const [peopleDataVersion, setPeopleDataVersion] = useState(0)
   const [requestedPhotoIdentityFilter, setRequestedPhotoIdentityFilter] = useState<{
@@ -146,12 +147,17 @@ export function App() {
   )
 
   const handleOpenIdentityGallery = useCallback(
-    (identityId?: string, origin: 'home' | 'search' | 'photos' = 'home') => {
+    (
+      identityId?: string,
+      origin: 'home' | 'search' | 'photos' = 'home',
+      returnTab?: 'home' | 'all' | 'photos'
+    ) => {
       if (identityId) {
         setRequestedIdentity((prev) => ({
           id: identityId,
           seq: (prev?.seq ?? 0) + 1,
-          origin
+          origin,
+          ...(returnTab ? { returnTab } : {})
         }))
       } else {
         setRequestedIdentity(null)
@@ -476,11 +482,12 @@ export function App() {
                 requestedIdentity
                   ? () => {
                       const backTab =
-                        requestedIdentity.origin === 'photos'
+                        requestedIdentity.returnTab ??
+                        (requestedIdentity.origin === 'photos'
                           ? 'photos'
                           : requestedIdentity.origin === 'search'
                             ? 'all'
-                            : 'home'
+                            : 'home')
                       setRequestedIdentity(null)
                       selectTab(backTab)
                     }
@@ -603,7 +610,13 @@ export function App() {
                       isMobileViewport={isMobileViewport}
                       isBackgroundHidden={isDuplicateReviewOpen}
                       onNavigateTab={(tab) => selectTab(tab)}
-                      onSelectIdentity={(id) => handleOpenIdentityGallery(id, 'search')}
+                      onSelectIdentity={(id) =>
+                        handleOpenIdentityGallery(
+                          id,
+                          'search',
+                          currentTab === 'home' ? 'home' : 'all'
+                        )
+                      }
                       onFindSimilarPhoto={handleFindSimilarPhoto}
                       onEnablePhotoSearch={() => scanJobs.enableSearchPreparation({ photos: true })}
                       onEnableDocumentSearch={() =>

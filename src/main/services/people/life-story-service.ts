@@ -21,6 +21,7 @@ import type {
   PeopleUpdateLifeStoryPrefsRequest
 } from '../../../shared/validation/people-ipc-schemas'
 import { computeBirthdayWindow, MS_PER_DAY } from './math'
+import { CURRENT_IDENTITY_OBSERVATION_O_SQL } from './identity-observation-policy'
 import { getRecognitionCoverageNotice } from './subject-search'
 import {
   selectWatchThemGrowMilestones,
@@ -426,6 +427,7 @@ export class LifeStoryService {
          LEFT JOIN photo_perceptual_hashes ph ON ph.file_location_id = f.id AND ph.is_current = 1
          WHERE o.identity_id = ?
            AND o.is_active = 1
+           AND ${CURRENT_IDENTITY_OBSERVATION_O_SQL}
            AND ${stateClause}
          ORDER BY f.id ASC, CASE WHEN o.assignment_state = 'confirmed' THEN 0 ELSE 1 END, COALESCE(o.quality_score, 0) DESC;`
       )

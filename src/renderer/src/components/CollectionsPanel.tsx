@@ -105,6 +105,7 @@ function CollectionPhotoCard({
             locationId={item.id}
             fileName={item.fileName}
             durationMs={item.videoDurationMs}
+            contentRevision={item.activeHash ?? String(item.discoveryObservationId)}
           />
         ) : src ? (
           <img

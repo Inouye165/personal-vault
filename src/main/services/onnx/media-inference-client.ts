@@ -269,6 +269,9 @@ export class OnnxMediaWorkerClient {
       signal,
       [copy.buffer]
     )
+    if (signal?.aborted) {
+      throw createAbortError()
+    }
     return raw ? new Float32Array(raw) : null
   }
 
@@ -286,6 +289,9 @@ export class OnnxMediaWorkerClient {
       }),
       signal
     )
+    if (signal?.aborted) {
+      throw createAbortError()
+    }
     return raw ? new Float32Array(raw) : null
   }
 

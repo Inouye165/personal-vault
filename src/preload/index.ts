@@ -1,4 +1,5 @@
 import {
+  DocVisualCancelOperationRequestSchema,
   DocVisualCoverageDtoSchema,
   DocVisualIndexPendingRequestSchema,
   DocVisualIndexPendingResponseSchema,
@@ -3172,12 +3173,21 @@ const api: VaultApi = {
 
   async searchVideos(
     query: string,
-    options?: { limit?: number; minScore?: number }
+    options?: {
+      limit?: number
+      offset?: number
+      minScore?: number
+      requestId?: string
+      selectedIdentityIds?: readonly string[]
+    }
   ): Promise<VideoSearchResponse> {
     const parsed = validatePayload(VideoSearchRequestSchema, {
       query,
       limit: options?.limit,
-      minScore: options?.minScore
+      offset: options?.offset,
+      minScore: options?.minScore,
+      requestId: options?.requestId,
+      selectedIdentityIds: options?.selectedIdentityIds
     })
     if (!parsed.success) throw new Error(`Invalid searchVideos request: ${parsed.error}`)
     const raw = await ipcRenderer.invoke(IPC_CHANNELS.VIDEO_SEARCH, parsed.data)
@@ -3228,12 +3238,14 @@ const api: VaultApi = {
 
   async searchDocumentsVisual(
     query: string,
-    options?: { limit?: number; minScore?: number }
+    options?: { limit?: number; offset?: number; minScore?: number; requestId?: string }
   ): Promise<DocVisualSearchResponse> {
     const parsed = validatePayload(DocVisualSearchRequestSchema, {
       query,
       limit: options?.limit,
-      minScore: options?.minScore
+      offset: options?.offset,
+      minScore: options?.minScore,
+      requestId: options?.requestId
     })
     if (!parsed.success) throw new Error(`Invalid searchDocumentsVisual request: ${parsed.error}`)
     const raw = await ipcRenderer.invoke(IPC_CHANNELS.DOC_VISUAL_SEARCH, parsed.data)
@@ -3242,6 +3254,18 @@ const api: VaultApi = {
       throw new Error(`Invalid searchDocumentsVisual response from main: ${result.error}`)
     }
     return result.data
+  },
+
+  async cancelDocVisualOperation(jobId: string): Promise<boolean> {
+    const parsed = validatePayload(DocVisualCancelOperationRequestSchema, { jobId })
+    if (!parsed.success) {
+      throw new Error(`Invalid cancelDocVisualOperation request: ${parsed.error}`)
+    }
+    const raw = await ipcRenderer.invoke(IPC_CHANNELS.DOC_VISUAL_CANCEL_OPERATION, parsed.data)
+    if (typeof raw !== 'boolean') {
+      throw new Error('Invalid cancelDocVisualOperation response from main: expected boolean')
+    }
+    return raw
   }
 }
 

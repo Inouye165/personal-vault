@@ -59,17 +59,21 @@ describe('Phase 2 & 3 Regression: VideoSearchSection & DocVisualSearchSection', 
 
     fireEvent.click(match1)
     expect(onPlayVideoAt).toHaveBeenCalledWith(
-      expect.objectContaining({ fileLocationId: 101, bestTimestampMs: 3000 })
+      expect.objectContaining({ fileLocationId: 101, bestTimestampMs: 3000 }),
+      match1
     )
 
     // Timestamp 0ms must be preserved cleanly (never dropped as falsy)
     fireEvent.click(match2)
     expect(onPlayVideoAt).toHaveBeenCalledWith(
-      expect.objectContaining({ fileLocationId: 102, bestTimestampMs: 0 })
+      expect.objectContaining({ fileLocationId: 102, bestTimestampMs: 0 }),
+      match2
     )
 
     await waitFor(() => {
-      expect(onStatusChange).toHaveBeenCalledWith({ count: 2, searching: false, error: null })
+      expect(onStatusChange).toHaveBeenCalledWith(
+        expect.objectContaining({ count: 2, searching: false, error: null })
+      )
     })
   })
 
@@ -121,7 +125,9 @@ describe('Phase 2 & 3 Regression: VideoSearchSection & DocVisualSearchSection', 
     expect(onSelectDocument).toHaveBeenCalledWith(201)
 
     await waitFor(() => {
-      expect(onStatusChange).toHaveBeenCalledWith({ count: 1, searching: false, error: null })
+      expect(onStatusChange).toHaveBeenCalledWith(
+        expect.objectContaining({ count: 1, searching: false, error: null })
+      )
     })
   })
 
@@ -146,7 +152,9 @@ describe('Phase 2 & 3 Regression: VideoSearchSection & DocVisualSearchSection', 
     )
 
     await waitFor(() => {
-      expect(onStatusChange).toHaveBeenCalledWith({ count: 0, searching: false, error: null })
+      expect(onStatusChange).toHaveBeenCalledWith(
+        expect.objectContaining({ count: 0, searching: false, error: null, cancelled: false })
+      )
     })
   })
 })

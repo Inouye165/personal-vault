@@ -11,9 +11,11 @@
  * - Same-scene co-occurrence: "Dobby and Molly together" requires observations
  *   at the same video timestamp (within CO_OCCURRENCE_WINDOW_MS), never merely
  *   appearing at different times in the same recording.
- * - Conservative matching: reuses `HUMAN_THRESHOLDS` / `PET_THRESHOLDS` from
- *   the People & Pets clustering module. Generic detections never become named
- *   identities without embedding evidence.
+ * - Filter before limiting: callers running combined duration/date/age/scene
+ *   queries pass `applyLimit: false` and `allowedFileLocationIds` so premature
+ *   limits never hide eligible matches.
+ * - Chunked SQLite parameter binding (`chunkIds`) prevents bind-limit failures
+ *   with large candidate sets (>999 videos).
  * - Never overwrites confirmed user assignments (`assignment_state = 'confirmed'`).
  */
 
@@ -34,7 +36,9 @@ import {
   float32ToBuffer,
   l2NormalizeFloat32
 } from '../people/math'
+import { CURRENT_IDENTITY_OBSERVATION_IO_SQL } from '../people/identity-observation-policy'
 import type { NormalizedBbox } from '../people/types'
+import { chunkIds } from './video-metadata-policy'
 
 export const VIDEO_CO_OCCURRENCE_WINDOW_MS = 250
 
@@ -74,11 +78,41 @@ export interface VideoIdentitySearchMatch {
 
 export interface VideoIdentitySearchOptions {
   readonly identityNames?: readonly string[]
+  readonly excludeIdentityNames?: readonly string[]
+  readonly identityIds?: readonly string[]
+  readonly identityIdGroups?: ReadonlyArray<{
+    readonly label: string
+    readonly ids: readonly string[]
+  }>
+  readonly excludeIdentityIds?: readonly string[]
   readonly requireTogetherInSameFrame?: boolean
   readonly excludeOtherSpecies?: string | null
   readonly species?: string | null
   readonly year?: number | null
+  readonly allowedFileLocationIds?: readonly number[] | null
+  readonly applyLimit?: boolean
   readonly limit?: number
+}
+
+export interface VisibleIdentityEntry {
+  readonly id: string
+  readonly displayName: string
+  readonly normalizedName: string
+  readonly species: string
+  readonly birthPrecision: string
+  readonly birthDateIso: string | null
+  readonly birthYear: number | null
+  readonly terms: readonly string[]
+}
+
+function normalizeIdentityText(raw: string): string {
+  return raw
+    .normalize('NFKC')
+    .replace(/[\u2018\u2019\u2032]/g, "'")
+    .replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase()
 }
 
 function formatTimestamp(ms: number): string {
@@ -96,28 +130,113 @@ export class VideoIdentityService {
   }
 
   /**
-   * Resolves a human-readable name or alias to matching active identity IDs.
+   * Loads visible named identities with their aliases and birth metadata in two queries
+   * (zero N+1) for longest-match query parsing and puppy/age filtering.
+   */
+  public loadVisibleIdentities(): VisibleIdentityEntry[] {
+    const db = this.catalog.getRawDb()
+    const idRows = db
+      .prepare(
+        `SELECT id, display_name, normalized_name, species, birth_precision, birth_date_iso, birth_year
+         FROM identities
+         WHERE is_hidden = 0
+           AND is_ignored_unknown = 0
+           AND merged_into_identity_id IS NULL
+           AND display_name IS NOT NULL
+           AND TRIM(display_name) != ''`
+      )
+      .all() as Array<{
+      id: string
+      display_name: string
+      normalized_name: string | null
+      species: string
+      birth_precision: string
+      birth_date_iso: string | null
+      birth_year: number | null
+    }>
+    if (idRows.length === 0) return []
+
+    const aliasRows = db
+      .prepare(
+        `SELECT a.identity_id, a.alias, a.normalized_alias
+         FROM identity_aliases a
+         INNER JOIN identities i ON i.id = a.identity_id
+         WHERE i.is_hidden = 0
+           AND i.is_ignored_unknown = 0
+           AND i.merged_into_identity_id IS NULL`
+      )
+      .all() as Array<{
+      identity_id: string
+      alias: string
+      normalized_alias: string | null
+    }>
+
+    const aliasesByIdentity = new Map<string, string[]>()
+    for (const a of aliasRows) {
+      const norm = normalizeIdentityText(a.normalized_alias ?? a.alias)
+      if (!norm) continue
+      const list = aliasesByIdentity.get(a.identity_id)
+      if (list) list.push(norm)
+      else aliasesByIdentity.set(a.identity_id, [norm])
+    }
+
+    return idRows.map((r) => {
+      const normName = normalizeIdentityText(r.normalized_name ?? r.display_name)
+      const aliases = aliasesByIdentity.get(r.id) ?? []
+      const terms = Array.from(new Set([normName, ...aliases].filter(Boolean)))
+      return {
+        id: r.id,
+        displayName: r.display_name,
+        normalizedName: normName,
+        species: r.species,
+        birthPrecision: r.birth_precision,
+        birthDateIso: r.birth_date_iso,
+        birthYear: r.birth_year,
+        terms
+      }
+    })
+  }
+
+  /**
+   * Resolves a human-readable name or alias to matching active identity IDs
+   * using NFKC & curly-apostrophe normalization.
    */
   public resolveIdentityIdsByName(rawName: string): string[] {
-    const normalized = rawName.trim().toLowerCase()
+    const normalized = normalizeIdentityText(rawName)
     if (!normalized) return []
     const db = this.catalog.getRawDb()
     const rows = db
       .prepare(
-        `SELECT DISTINCT i.id
+        `SELECT DISTINCT i.id, i.display_name, i.normalized_name, a.alias, a.normalized_alias
          FROM identities i
          LEFT JOIN identity_aliases a ON a.identity_id = i.id
          WHERE i.is_hidden = 0
            AND i.is_ignored_unknown = 0
-           AND i.merged_into_identity_id IS NULL
-           AND (LOWER(COALESCE(i.display_name, '')) = ? OR LOWER(COALESCE(a.normalized_alias, '')) = ?)`
+           AND i.merged_into_identity_id IS NULL`
       )
-      .all(normalized, normalized) as Array<{ id: string }>
-    return rows.map((r) => r.id)
+      .all() as Array<{
+      id: string
+      display_name: string | null
+      normalized_name: string | null
+      alias: string | null
+      normalized_alias: string | null
+    }>
+    const matched = new Set<string>()
+    for (const r of rows) {
+      const dn = r.display_name ? normalizeIdentityText(r.display_name) : ''
+      const nn = r.normalized_name ? normalizeIdentityText(r.normalized_name) : ''
+      const al = r.alias ? normalizeIdentityText(r.alias) : ''
+      const nal = r.normalized_alias ? normalizeIdentityText(r.normalized_alias) : ''
+      if (dn === normalized || nn === normalized || al === normalized || nal === normalized) {
+        matched.add(r.id)
+      }
+    }
+    return Array.from(matched)
   }
 
   /**
    * Loads active confirmed reference vectors grouped by identity for matching.
+   * Strictly rejects stale observations whose hash does not match current active content.
    */
   private loadReferenceVectors(subjectKind: 'human_face' | 'pet'): Array<{
     identityId: string
@@ -132,10 +251,15 @@ export class VideoIdentityService {
          FROM identity_observations io
          INNER JOIN identity_embeddings ie ON ie.observation_id = io.id
          INNER JOIN identities i ON i.id = io.identity_id
+         INNER JOIN discovery_observations obs
+           ON obs.file_location_id = io.file_location_id AND obs.is_current = 1
+         LEFT JOIN hash_observations ho
+           ON ho.discovery_observation_id = obs.id AND ho.is_active = 1
          WHERE io.is_active = 1
            AND io.assignment_state = 'confirmed'
            AND io.subject_kind = ?
            AND io.identity_id IS NOT NULL
+           AND ${CURRENT_IDENTITY_OBSERVATION_IO_SQL}
            AND i.is_hidden = 0
            AND i.is_ignored_unknown = 0
            AND i.recognition_enabled = 1`
@@ -264,7 +388,7 @@ export class VideoIdentityService {
   /**
    * Atomically replaces stale automatic video observations for a file location
    * and inserts new timestamped detections with shared-identity matching.
-   * Confirmed user assignments on this video are preserved.
+   * Confirmed user assignments matching the current content hash are preserved.
    */
   public recordFrameIdentities(
     fileLocationId: number,
@@ -274,12 +398,14 @@ export class VideoIdentityService {
     options: { readonly modalities?: readonly ('human' | 'pet')[] } = {}
   ): VideoIdentityRecordSummary {
     const db = this.catalog.getRawDb()
-    const humanRefs = this.loadReferenceVectors('human_face')
-    const petRefs = this.loadReferenceVectors('pet')
-    const nowMs = Date.now()
     const targetModalities = options.modalities
     const replaceHuman = !targetModalities || targetModalities.includes('human')
     const replacePet = !targetModalities || targetModalities.includes('pet')
+    const hasHumanDetections = detections.some((d) => d.subjectKind === 'human_face' && d.embedding)
+    const hasPetDetections = detections.some((d) => d.subjectKind === 'pet' && d.embedding)
+    const humanRefs = hasHumanDetections ? this.loadReferenceVectors('human_face') : []
+    const petRefs = hasPetDetections ? this.loadReferenceVectors('pet') : []
+    const nowMs = Date.now()
 
     let observationsInserted = 0
     let autoMatched = 0
@@ -288,8 +414,23 @@ export class VideoIdentityService {
 
     db.exec('BEGIN IMMEDIATE;')
     try {
-      // Deactivate only stale auto-detected video observations for the modality(ies)
-      // being replaced; never touch confirmed user labels or the other modality.
+      // Deactivate any active observations from a DIFFERENT content hash or unproven dual-NULL
+      // rows (even confirmed ones!) because the video bytes at this path have changed.
+      db.prepare(
+        `UPDATE identity_observations
+         SET is_active = 0, updated_at_ms = ?
+         WHERE file_location_id = ?
+           AND media_kind = 'video'
+           AND is_active = 1
+           AND (
+             (content_sha256 IS NOT NULL AND content_sha256 != ?)
+             OR (content_sha256 IS NULL AND discovery_observation_id IS NULL)
+             OR (content_sha256 IS NULL AND discovery_observation_id != ?)
+           )`
+      ).run(nowMs, fileLocationId, contentSha256, discoveryObservationId)
+
+      // Deactivate stale auto-detected video observations for the modality(ies)
+      // being replaced; never touch confirmed user labels on the same content hash.
       if (replaceHuman && replacePet) {
         db.prepare(
           `UPDATE identity_observations
@@ -461,6 +602,7 @@ export class VideoIdentityService {
 
   /**
    * Invalidates stale video observations when a video's active content hash changes.
+   * Also deactivates unproven dual-NULL rows while preserving identity profiles.
    */
   public invalidateStaleObservations(fileLocationId: number, currentSha256: string | null): number {
     const db = this.catalog.getRawDb()
@@ -472,10 +614,19 @@ export class VideoIdentityService {
              WHERE file_location_id = ?
                AND media_kind = 'video'
                AND is_active = 1
-               AND content_sha256 IS NOT NULL
-               AND content_sha256 != ?`
+               AND (
+                 (content_sha256 IS NOT NULL AND content_sha256 != ?)
+                 OR (content_sha256 IS NULL AND discovery_observation_id IS NULL)
+                 OR (
+                   content_sha256 IS NULL
+                   AND discovery_observation_id NOT IN (
+                     SELECT id FROM discovery_observations
+                      WHERE file_location_id = ? AND is_current = 1
+                   )
+                 )
+               )`
           )
-          .run(Date.now(), fileLocationId, currentSha256)
+          .run(Date.now(), fileLocationId, currentSha256, fileLocationId)
       : db
           .prepare(
             `UPDATE identity_observations
@@ -490,61 +641,75 @@ export class VideoIdentityService {
 
   /**
    * Searches indexed videos by shared People & Pets identities, aliases,
-   * species, optional year, exclusion ("without other dogs"), and same-scene
-   * co-occurrence ("Dobby and Molly together").
+   * species, optional year, exclusions ("without other dogs", "without Molly"),
+   * and same-scene co-occurrence ("Dobby and Molly together").
    */
   public searchVideosByIdentity(options: VideoIdentitySearchOptions): VideoIdentitySearchMatch[] {
     const db = this.catalog.getRawDb()
+    const applyLimit = options.applyLimit !== false
     const limit = Math.max(1, Math.min(100, Math.floor(options.limit ?? 20)))
     const requestedNames = (options.identityNames ?? []).map((n) => n.trim()).filter(Boolean)
+    const excludedNames = (options.excludeIdentityNames ?? []).map((n) => n.trim()).filter(Boolean)
+
+    if (options.allowedFileLocationIds && options.allowedFileLocationIds.length === 0) {
+      return []
+    }
 
     const resolvedSets: Array<{ name: string; ids: Set<string> }> = []
-    for (const name of requestedNames) {
-      const ids = this.resolveIdentityIdsByName(name)
-      if (ids.length === 0) return []
-      resolvedSets.push({ name, ids: new Set(ids) })
+    if (options.identityIdGroups && options.identityIdGroups.length > 0) {
+      for (const group of options.identityIdGroups) {
+        const cleanIds = group.ids.filter(Boolean)
+        if (cleanIds.length === 0) return []
+        resolvedSets.push({ name: group.label, ids: new Set(cleanIds) })
+      }
+    } else if (options.identityIds && options.identityIds.length > 0) {
+      const lookupName = db.prepare(`SELECT display_name FROM identities WHERE id = ? LIMIT 1`)
+      for (const directId of options.identityIds) {
+        const row = lookupName.get(directId) as { display_name: string | null } | undefined
+        const label = row?.display_name?.trim() || 'Recognized person or pet'
+        resolvedSets.push({ name: label, ids: new Set([directId]) })
+      }
+    } else {
+      for (const name of requestedNames) {
+        const ids = this.resolveIdentityIdsByName(name)
+        if (ids.length === 0) return []
+        resolvedSets.push({ name, ids: new Set(ids) })
+      }
     }
 
-    const params: (string | number)[] = []
-    const where: string[] = [
+    const excludedIds = new Set<string>(options.excludeIdentityIds ?? [])
+    for (const name of excludedNames) {
+      for (const id of this.resolveIdentityIdsByName(name)) {
+        excludedIds.add(id)
+      }
+    }
+
+    const baseWhere: string[] = [
       `io.media_kind = 'video'`,
       `io.is_active = 1`,
-      `io.content_sha256 = ho.sha256`
+      CURRENT_IDENTITY_OBSERVATION_IO_SQL
     ]
-    if (options.species) {
-      where.push(`LOWER(io.species) = ?`)
-      params.push(options.species.trim().toLowerCase())
+    const baseParams: (string | number)[] = []
+
+    if (options.species && resolvedSets.length === 0) {
+      baseWhere.push(`LOWER(io.species) = ?`)
+      baseWhere.push(
+        `(i.id IS NULL OR (i.is_hidden = 0 AND i.is_ignored_unknown = 0 AND i.merged_into_identity_id IS NULL))`
+      )
+      baseParams.push(options.species.trim().toLowerCase())
     }
     if (options.year !== null && options.year !== undefined) {
-      where.push(
-        `COALESCE(obs.filesystem_mtime_ms, fl.created_at_ms) >= ? AND COALESCE(obs.filesystem_mtime_ms, fl.created_at_ms) < ?`
+      const localStart = new Date(options.year, 0, 1, 0, 0, 0, 0).getTime()
+      const localEnd = new Date(options.year + 1, 0, 1, 0, 0, 0, 0).getTime()
+      const yFrom = `${options.year}-01-01`
+      const yTo = `${options.year}-12-31`
+      baseWhere.push(
+        `((vmm.capture_calendar_date IS NOT NULL AND vmm.capture_calendar_date >= ? AND vmm.capture_calendar_date <= ?) OR (vmm.capture_calendar_date IS NULL AND obs.filesystem_mtime_ms IS NOT NULL AND obs.filesystem_mtime_ms >= ? AND obs.filesystem_mtime_ms < ?))`
       )
-      params.push(Date.UTC(options.year, 0, 1), Date.UTC(options.year + 1, 0, 1))
+      baseParams.push(yFrom, yTo, localStart, localEnd)
     }
 
-    const rows = db
-      .prepare(
-        `SELECT
-           io.file_location_id,
-           fl.file_name,
-           fl.original_path,
-           io.video_timestamp_ms,
-           io.identity_id,
-           i.display_name,
-           io.species,
-           io.assignment_state,
-           COALESCE(io.suggestion_score, 1.0) AS score
-         FROM identity_observations io
-         INNER JOIN file_locations fl ON fl.id = io.file_location_id
-         INNER JOIN discovery_observations obs
-           ON obs.file_location_id = fl.id AND obs.is_current = 1
-         INNER JOIN hash_observations ho
-           ON ho.discovery_observation_id = obs.id AND ho.is_active = 1
-         LEFT JOIN identities i ON i.id = io.identity_id
-         WHERE ${where.join(' AND ')}
-         ORDER BY io.file_location_id ASC, COALESCE(io.video_timestamp_ms, 0) ASC`
-      )
-      .all(...params) as Array<{
+    type ObsRow = {
       file_location_id: number
       file_name: string
       original_path: string
@@ -554,9 +719,129 @@ export class VideoIdentityService {
       species: string
       assignment_state: 'confirmed' | 'auto_matched' | 'needs_review' | 'unknown'
       score: number
-    }>
+    }
 
-    const byVideo = new Map<number, typeof rows>()
+    const selectCols = `
+      SELECT
+        io.file_location_id,
+        fl.file_name,
+        fl.original_path,
+        io.video_timestamp_ms,
+        io.identity_id,
+        i.display_name,
+        io.species,
+        io.assignment_state,
+        COALESCE(io.suggestion_score, 1.0) AS score
+      FROM identity_observations io
+      INNER JOIN file_locations fl ON fl.id = io.file_location_id
+      INNER JOIN discovery_observations obs
+        ON obs.file_location_id = fl.id AND obs.is_current = 1
+      INNER JOIN hash_observations ho
+        ON ho.discovery_observation_id = obs.id AND ho.is_active = 1
+      LEFT JOIN video_media_metadata vmm
+        ON vmm.file_location_id = fl.id
+       AND vmm.discovery_observation_id = obs.id
+       AND (vmm.content_sha256 IS NULL OR vmm.content_sha256 = ho.sha256)
+      LEFT JOIN identities i ON i.id = io.identity_id
+    `
+
+    // Narrow to candidate video IDs via SQL first when identityNames/identityIds or allowedFileLocationIds are provided.
+    let candidateVideoIds: number[] | null = options.allowedFileLocationIds
+      ? Array.from(new Set(options.allowedFileLocationIds))
+      : null
+
+    if (resolvedSets.length > 0) {
+      const matchedIdSets: Set<number>[] = []
+      const allowedSet = candidateVideoIds ? new Set(candidateVideoIds) : null
+
+      for (const idSet of resolvedSets) {
+        const idsArr = Array.from(idSet.ids)
+        const found = new Set<number>()
+        for (const idChunk of chunkIds(idsArr)) {
+          const idPlaceholders = idChunk.map(() => '?').join(', ')
+          if (allowedSet) {
+            for (const chunk of chunkIds(candidateVideoIds!)) {
+              const locPlaceholders = chunk.map(() => '?').join(', ')
+              const qRows = db
+                .prepare(
+                  `SELECT DISTINCT io.file_location_id
+                   FROM identity_observations io
+                   INNER JOIN file_locations fl ON fl.id = io.file_location_id
+                   INNER JOIN discovery_observations obs ON obs.file_location_id = fl.id AND obs.is_current = 1
+                   INNER JOIN hash_observations ho ON ho.discovery_observation_id = obs.id AND ho.is_active = 1
+                   LEFT JOIN video_media_metadata vmm
+                     ON vmm.file_location_id = fl.id
+                    AND vmm.discovery_observation_id = obs.id
+                    AND (vmm.content_sha256 IS NULL OR vmm.content_sha256 = ho.sha256)
+                   LEFT JOIN identities i ON i.id = io.identity_id
+                   WHERE ${baseWhere.join(' AND ')}
+                     AND io.assignment_state IN ('confirmed', 'auto_matched')
+                     AND io.identity_id IN (${idPlaceholders})
+                     AND io.file_location_id IN (${locPlaceholders})`
+                )
+                .all(...baseParams, ...idChunk, ...chunk) as Array<{ file_location_id: number }>
+              for (const r of qRows) found.add(r.file_location_id)
+            }
+          } else {
+            const qRows = db
+              .prepare(
+                `SELECT DISTINCT io.file_location_id
+                 FROM identity_observations io
+                 INNER JOIN file_locations fl ON fl.id = io.file_location_id
+                 INNER JOIN discovery_observations obs ON obs.file_location_id = fl.id AND obs.is_current = 1
+                 INNER JOIN hash_observations ho ON ho.discovery_observation_id = obs.id AND ho.is_active = 1
+                 LEFT JOIN video_media_metadata vmm
+                   ON vmm.file_location_id = fl.id
+                  AND vmm.discovery_observation_id = obs.id
+                  AND (vmm.content_sha256 IS NULL OR vmm.content_sha256 = ho.sha256)
+                 LEFT JOIN identities i ON i.id = io.identity_id
+                 WHERE ${baseWhere.join(' AND ')}
+                   AND io.assignment_state IN ('confirmed', 'auto_matched')
+                   AND io.identity_id IN (${idPlaceholders})`
+              )
+              .all(...baseParams, ...idChunk) as Array<{ file_location_id: number }>
+            for (const r of qRows) found.add(r.file_location_id)
+          }
+        }
+        matchedIdSets.push(found)
+        if (found.size === 0) return []
+      }
+
+      // Intersect across all required identities
+      const [firstSet, ...restSets] = matchedIdSets
+      candidateVideoIds = Array.from(firstSet!).filter((vidId) =>
+        restSets.every((s) => s.has(vidId))
+      )
+      if (candidateVideoIds.length === 0) return []
+    }
+
+    // Load observations ONLY for matching candidate videos (chunked <= 500 to stay well under SQLite limits).
+    const rows: ObsRow[] = []
+    if (candidateVideoIds !== null) {
+      for (const chunk of chunkIds(candidateVideoIds)) {
+        const locPlaceholders = chunk.map(() => '?').join(', ')
+        const chunkRows = db
+          .prepare(
+            `${selectCols}
+             WHERE ${baseWhere.join(' AND ')}
+               AND io.file_location_id IN (${locPlaceholders})
+             ORDER BY io.file_location_id ASC, COALESCE(io.video_timestamp_ms, 0) ASC`
+          )
+          .all(...baseParams, ...chunk) as ObsRow[]
+        for (const r of chunkRows) rows.push(r)
+      }
+    } else {
+      const allRows = db
+        .prepare(
+          `${selectCols}
+           WHERE ${baseWhere.join(' AND ')}
+           ORDER BY io.file_location_id ASC, COALESCE(io.video_timestamp_ms, 0) ASC`
+        )
+        .all(...baseParams) as ObsRow[]
+      for (const r of allRows) rows.push(r)
+    }
+
+    const byVideo = new Map<number, ObsRow[]>()
     for (const row of rows) {
       const list = byVideo.get(row.file_location_id)
       if (list) list.push(row)
@@ -566,6 +851,17 @@ export class VideoIdentityService {
     const matches: VideoIdentitySearchMatch[] = []
     for (const [fileLocationId, obsRows] of byVideo.entries()) {
       const first = obsRows[0]!
+
+      // Exclude videos containing explicitly excluded named identities
+      if (excludedIds.size > 0) {
+        const hasExcludedIdentity = obsRows.some(
+          (r) =>
+            r.identity_id !== null &&
+            (r.assignment_state === 'confirmed' || r.assignment_state === 'auto_matched') &&
+            excludedIds.has(r.identity_id)
+        )
+        if (hasExcludedIdentity) continue
+      }
 
       // Species-only query (e.g. "Videos containing rabbits")
       if (resolvedSets.length === 0) {
@@ -610,7 +906,6 @@ export class VideoIdentityService {
 
       if (options.requireTogetherInSameFrame && resolvedSets.length >= 2) {
         let foundCoTimestamp: number | null = null
-        // Check if there exists a frame timestamp where every requested identity is present
         for (const anchor of matchedBySet[0]!) {
           const t0 = anchor.video_timestamp_ms ?? 0
           const allPresent = matchedBySet.every((list) =>
@@ -644,8 +939,7 @@ export class VideoIdentityService {
       })
     }
 
-    return matches
-      .sort((a, b) => b.score - a.score || a.fileLocationId - b.fileLocationId)
-      .slice(0, limit)
+    const sorted = matches.sort((a, b) => b.score - a.score || a.fileLocationId - b.fileLocationId)
+    return applyLimit ? sorted.slice(0, limit) : sorted
   }
 }

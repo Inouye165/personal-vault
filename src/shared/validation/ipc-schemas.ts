@@ -459,6 +459,15 @@ export const PhotoRecognizedSubjectSchema = z.object({
 })
 export type PhotoRecognizedSubject = z.infer<typeof PhotoRecognizedSubjectSchema>
 
+export const VideoDurationSourceSchema = z.enum([
+  'integrity_report',
+  'media_metadata',
+  'recovered_copy',
+  'partial_recovery',
+  'unknown'
+])
+export type VideoDurationSourceDto = z.infer<typeof VideoDurationSourceSchema>
+
 export const PhotoItemSchema = z.object({
   id: z.number().int().positive(),
   sourceId: z.number().int().positive(),
@@ -471,6 +480,7 @@ export const PhotoItemSchema = z.object({
   videoCodec: z.string().nullable().optional(),
   audioCodec: z.string().nullable().optional(),
   videoDurationMs: z.number().int().nonnegative().nullable().optional(),
+  videoDurationSource: VideoDurationSourceSchema.optional(),
   videoWidthPx: z.number().int().positive().nullable().optional(),
   videoHeightPx: z.number().int().positive().nullable().optional(),
   videoStructureError: z.string().nullable().optional(),
@@ -2070,6 +2080,8 @@ export const MetadataAwarePhotoSearchRequestSchema = z
     fileTypeBasis: PhotoFileTypeBasisSchema.default('detected_format'),
     fileTypeValue: z.string().max(32).nullable().default(null),
     onlyUnknownDetectedFormat: z.boolean().default(false),
+    ownerSurface: z.enum(['photos-tab', 'unified']).optional(),
+    onlyIfStructuredOrSubject: z.boolean().optional(),
     ownerGen: z.number().int().nonnegative().optional()
   })
   .strict()

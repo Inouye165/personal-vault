@@ -575,10 +575,25 @@ export class VideoPlaybackCoordinator {
   private async createReadOnlyTempCopy(
     sourcePath: string,
     originalFileName: string,
-    recommendedExtension: '.mp4' | '.mov' | '.webm'
+    recommendedExtension: '.mp4' | '.mov' | '.webm',
+    expectedSha256?: string | null
   ): Promise<string> {
     mkdirSync(this.tempPlaybackDir, { recursive: true })
-    const hashPrefix = createHash('sha256').update(sourcePath).digest('hex').slice(0, 8)
+    let versionKey: string
+    if (expectedSha256) {
+      versionKey = `sha256:${expectedSha256.toLowerCase()}`
+    } else {
+      try {
+        const st = statSync(sourcePath)
+        versionKey = `${st.size}:${st.mtimeMs}`
+      } catch {
+        versionKey = String(Date.now())
+      }
+    }
+    const hashPrefix = createHash('sha256')
+      .update(`${sourcePath}|${versionKey}`)
+      .digest('hex')
+      .slice(0, 12)
     const targetName = `${hashPrefix}-${sanitizeStem(originalFileName)}${recommendedExtension}`
     const targetPath = join(this.tempPlaybackDir, targetName)
 
@@ -722,7 +737,8 @@ export class VideoPlaybackCoordinator {
         launchPath = await this.createReadOnlyTempCopy(
           canonicalPath,
           record.fileName,
-          recommendedExt
+          recommendedExt,
+          resolved.expectedSha256 ?? record.activeHash ?? null
         )
       } catch (err: unknown) {
         return {

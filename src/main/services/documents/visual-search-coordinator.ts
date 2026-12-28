@@ -18,7 +18,7 @@ import {
   getDocumentVisualCoverage,
   listDocumentsNeedingVisualIndex,
   replaceDocumentVisualEmbeddings,
-  searchDocumentVisualEmbeddings,
+  searchDocumentVisualEmbeddingsPaginated,
   type DocumentVisualCoverage,
   type DocumentVisualModelMeta,
   type DocumentVisualSearchMatch
@@ -49,7 +49,7 @@ export interface DocumentVisualSearchCoordinatorOptions {
   readonly extractionLimits?: Partial<DocumentVisualExtractionLimits>
   readonly modelMeta?: DocumentVisualModelMeta
   readonly embedImage?: (imageBytes: Buffer) => Promise<Float32Array | null>
-  readonly embedText?: (query: string) => Promise<Float32Array | null>
+  readonly embedText?: (query: string, signal?: AbortSignal) => Promise<Float32Array | null>
 }
 
 export interface DocumentVisualIndexSummary {
@@ -69,7 +69,10 @@ export class DocumentVisualSearchCoordinator {
   private readonly extractionLimits: Partial<DocumentVisualExtractionLimits>
   private readonly modelMeta: DocumentVisualModelMeta
   private readonly customEmbedImage?: (imageBytes: Buffer) => Promise<Float32Array | null>
-  private readonly customEmbedText?: (query: string) => Promise<Float32Array | null>
+  private readonly customEmbedText?: (
+    query: string,
+    signal?: AbortSignal
+  ) => Promise<Float32Array | null>
 
   private ortModule: typeof OrtType | null = null
   private visionSession: OrtType.InferenceSession | null = null
@@ -190,16 +193,26 @@ export class DocumentVisualSearchCoordinator {
     }
   }
 
-  private async embedQuery(query: string): Promise<Float32Array | null> {
+  private async embedQuery(query: string, signal?: AbortSignal): Promise<Float32Array | null> {
+    if (signal?.aborted) {
+      const err = new Error('Document visual search aborted')
+      err.name = 'AbortError'
+      throw err
+    }
     if (this.customEmbedText) {
-      return this.customEmbedText(query)
+      return this.customEmbedText(query, signal)
     }
     const modelDir = this.getModelInstallDir()
     if (!modelDir) return null
     if (this.onnxClient) {
-      return this.onnxClient.embedClipText(modelDir, query)
+      return this.onnxClient.embedClipText(modelDir, query, signal)
     }
     const res = await embedQueryText({ modelDir, queryText: query })
+    if (signal?.aborted) {
+      const err = new Error('Document visual search aborted')
+      err.name = 'AbortError'
+      throw err
+    }
     if (res.status !== 'ready') return null
     return res.vector
   }
@@ -319,13 +332,40 @@ export class DocumentVisualSearchCoordinator {
 
   public async searchByText(
     query: string,
-    options: { readonly limit?: number; readonly minScore?: number } = {}
+    options: {
+      readonly limit?: number
+      readonly offset?: number
+      readonly minScore?: number
+      readonly signal?: AbortSignal
+    } = {}
   ): Promise<{
     readonly modelReady: boolean
+    readonly cancelled?: boolean
     readonly matches: readonly DocumentVisualSearchMatch[]
+    readonly totalCount: number
+    readonly offset: number
+    readonly limit: number
+    readonly hasMore: boolean
     readonly coverage: DocumentVisualCoverage
   }> {
     const db = this.catalog.getRawDb()
+    const safeOffset = Math.max(0, Math.floor(options.offset ?? 0))
+    const safeLimit = Math.max(1, Math.min(200, Math.floor(options.limit ?? 25)))
+    const cancelledResult = () => ({
+      modelReady: true,
+      cancelled: true,
+      matches: [] as readonly DocumentVisualSearchMatch[],
+      totalCount: 0,
+      offset: safeOffset,
+      limit: safeLimit,
+      hasMore: false,
+      coverage: getDocumentVisualCoverage(db, this.modelMeta)
+    })
+
+    if (options.signal?.aborted) {
+      return cancelledResult()
+    }
+
     const trimmed = query.trim()
     if (!trimmed) {
       const modelDir = this.getModelInstallDir()
@@ -336,29 +376,60 @@ export class DocumentVisualSearchCoordinator {
       return {
         modelReady: hasVision,
         matches: [],
+        totalCount: 0,
+        offset: safeOffset,
+        limit: safeLimit,
+        hasMore: false,
         coverage: getDocumentVisualCoverage(db, this.modelMeta)
       }
     }
 
-    const queryVec = await this.embedQuery(trimmed)
+    let queryVec: Float32Array | null
+    try {
+      queryVec = await this.embedQuery(trimmed, options.signal)
+    } catch (err) {
+      if (options.signal?.aborted || (err instanceof Error && err.name === 'AbortError')) {
+        return cancelledResult()
+      }
+      throw err
+    }
+
+    if (options.signal?.aborted) {
+      return cancelledResult()
+    }
+
     if (!queryVec) {
       return {
         modelReady: false,
         matches: [],
+        totalCount: 0,
+        offset: safeOffset,
+        limit: safeLimit,
+        hasMore: false,
         coverage: getDocumentVisualCoverage(db, this.modelMeta)
       }
     }
 
-    const matches = searchDocumentVisualEmbeddings(db, {
+    const paginated = searchDocumentVisualEmbeddingsPaginated(db, {
       queryVector: queryVec,
       modelMeta: this.modelMeta,
-      limit: options.limit ?? 25,
-      minScore: options.minScore ?? 0.2
+      limit: safeLimit,
+      offset: safeOffset,
+      minScore: options.minScore ?? 0.2,
+      signal: options.signal
     })
+
+    if (paginated.cancelled || options.signal?.aborted) {
+      return cancelledResult()
+    }
 
     return {
       modelReady: true,
-      matches,
+      matches: paginated.matches,
+      totalCount: paginated.totalCount,
+      offset: paginated.offset,
+      limit: paginated.limit,
+      hasMore: paginated.hasMore,
       coverage: getDocumentVisualCoverage(db, this.modelMeta)
     }
   }
