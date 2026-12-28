@@ -78,8 +78,15 @@ function redactSecretsAndPaths(text: string, recoverySecret?: string): string {
     const escaped = trimmedSecret.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
     out = out.replace(new RegExp(escaped, 'gi'), '[redacted]')
   }
-  // Redact Windows drive paths (e.g., C:\Users\..., D:/foo/bar) and UNC paths
-  out = out.replace(/\\\\[^\s"'<>|]+/g, '[path]')
+  // Redact quoted Windows paths (may contain spaces) first
+  out = out.replace(/(["'])[A-Za-z]:[\\/][^"']+\1/g, '$1[path]$1')
+  // Redact Windows file paths with extensions containing spaces
+  out = out.replace(
+    /[A-Za-z]:[\\/](?:[^\r\n'":;,)|]*[\\/])?[^\r\n'":;,)|\\/]+\.[A-Za-z0-9]{1,10}(?=$|[\s'":;,)|])/g,
+    '[path]'
+  )
+  // Redact remaining Windows drive paths and UNC paths
+  out = out.replace(/\\\\[^\r\n"'<>|;]+/g, '[path]')
   out = out.replace(/[A-Za-z]:[\\/][^\s"'<>|]+/g, '[path]')
   // Redact Unix absolute paths with at least two segments
   out = out.replace(/(^|[\s"'(=])(\/(?:[^\s"'/()<>|]+\/)+[^\s"'()<>|]*)/g, '$1[path]')

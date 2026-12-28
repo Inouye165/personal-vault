@@ -236,7 +236,6 @@ export function DocumentsPanel({ scanJobs }: { readonly scanJobs?: ScanJobsPanel
   const [skippedTotalCount, setSkippedTotalCount] = useState(0)
   const [skippedLoading, setSkippedLoading] = useState(false)
   const [skippedError, setSkippedError] = useState<string | null>(null)
-  const [skippedLoadedOnce, setSkippedLoadedOnce] = useState(false)
 
   const loadSkippedFiles = useCallback(async () => {
     if (typeof window.api?.getDocumentSearchExceptions !== 'function') return
@@ -246,11 +245,8 @@ export function DocumentsPanel({ scanJobs }: { readonly scanJobs?: ScanJobsPanel
       const res = await window.api.getDocumentSearchExceptions({ limit: 100, offset: 0 })
       setSkippedFiles(res.items ?? [])
       setSkippedTotalCount(res.totalCount ?? res.items?.length ?? 0)
-      setSkippedLoadedOnce(true)
-    } catch (err: unknown) {
-      setSkippedError(
-        err instanceof Error ? err.message : 'Could not load the list of skipped files.'
-      )
+    } catch {
+      setSkippedError('Could not load the list of skipped files. Please try again.')
     } finally {
       setSkippedLoading(false)
     }
@@ -465,7 +461,7 @@ export function DocumentsPanel({ scanJobs }: { readonly scanJobs?: ScanJobsPanel
                   type="search"
                   className="documents-search-input"
                   data-testid="doc-semantic-search-input"
-                  placeholder="Search words inside documents, e.g. ‘my lease’"
+                  placeholder="Search documents…"
                   aria-label="Search your documents"
                   maxLength={500}
                   value={docSearchDraft}
@@ -919,7 +915,7 @@ export function DocumentsPanel({ scanJobs }: { readonly scanJobs?: ScanJobsPanel
                     </span>
                     {scannedNoTextCount > 0 && (
                       <span>
-                        <strong>Scanned documents requiring OCR:</strong> {scannedNoTextCount}
+                        <strong>Scanned pages needing text reading:</strong> {scannedNoTextCount}
                       </span>
                     )}
                     <span>
@@ -1008,7 +1004,7 @@ export function DocumentsPanel({ scanJobs }: { readonly scanJobs?: ScanJobsPanel
                     className="documents-setup-details"
                     data-testid="documents-review-skipped"
                     onToggle={(e) => {
-                      if ((e.currentTarget as HTMLDetailsElement).open && !skippedLoadedOnce) {
+                      if ((e.currentTarget as HTMLDetailsElement).open) {
                         void loadSkippedFiles()
                       }
                     }}
@@ -1068,7 +1064,9 @@ export function DocumentsPanel({ scanJobs }: { readonly scanJobs?: ScanJobsPanel
                                   disabled={isOcrRunning}
                                   onClick={() => {
                                     if (isOcrModelReady) {
-                                      void docs.ocrDocument(item.fileLocationId, true)
+                                      void Promise.resolve(
+                                        docs.ocrDocument(item.fileLocationId, true)
+                                      ).finally(() => void loadSkippedFiles())
                                     } else {
                                       void docs.startOrResumeSetup({
                                         includeScannedPages: true,
@@ -1078,7 +1076,7 @@ export function DocumentsPanel({ scanJobs }: { readonly scanJobs?: ScanJobsPanel
                                   }}
                                 >
                                   {item.reasonCode === 'ocr_failed'
-                                    ? 'Retry OCR'
+                                    ? 'Retry reading pages'
                                     : 'Read scanned pages'}
                                 </button>
                               ) : item.recoverable ? (
@@ -1088,7 +1086,9 @@ export function DocumentsPanel({ scanJobs }: { readonly scanJobs?: ScanJobsPanel
                                   data-testid={`documents-skipped-retry-${item.fileLocationId}`}
                                   disabled={isJobRunning}
                                   onClick={() =>
-                                    void docs.extractDocument(item.fileLocationId, true)
+                                    void Promise.resolve(
+                                      docs.extractDocument(item.fileLocationId, true)
+                                    ).finally(() => void loadSkippedFiles())
                                   }
                                 >
                                   Retry

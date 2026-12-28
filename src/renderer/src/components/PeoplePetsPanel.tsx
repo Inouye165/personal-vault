@@ -906,30 +906,33 @@ export function PeoplePetsPanel({
             )}
 
             <div className="people-intro-actions">
-              <button
-                type="button"
-                className="btn btn-primary"
-                data-testid="people-get-started-btn"
-                onClick={() => void handleGetStarted()}
-              >
-                Get started
-              </button>
-              {sourceCount === 0 && onSelectFolders && (
-                <button type="button" className="btn btn-secondary" onClick={onSelectFolders}>
+              {sourceCount === 0 && onSelectFolders ? (
+                <button type="button" className="btn btn-primary" onClick={onSelectFolders}>
                   Choose photo folders
                 </button>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    data-testid="people-get-started-btn"
+                    onClick={() => void handleGetStarted()}
+                  >
+                    Get started
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    data-testid="people-manual-create-intro-btn"
+                    onClick={() => {
+                      setEnteredWorkspace(true)
+                      setShowCreateForm(true)
+                    }}
+                  >
+                    Create a new profile
+                  </button>
+                </>
               )}
-              <button
-                type="button"
-                className="btn btn-secondary"
-                data-testid="people-manual-create-intro-btn"
-                onClick={() => {
-                  setEnteredWorkspace(true)
-                  setShowCreateForm(true)
-                }}
-              >
-                Create a new profile
-              </button>
             </div>
 
             {renderAdvancedDetails()}

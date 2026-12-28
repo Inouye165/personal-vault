@@ -167,8 +167,8 @@ describe('BackupRestorePanel consumer UX & safe "Test my backup"', () => {
     expect(summaryCard.textContent).toMatch(/Needs attention/i)
     expect(visibleText).toMatch(/Your backup drive is full/i)
 
-    // Review a problem action is visible when needs attention
-    expect(screen.getByTestId('backup-review-problem-btn')).toHaveTextContent(/Review a problem/i)
+    // Review issue action is visible when needs attention
+    expect(screen.getByTestId('backup-review-problem-btn')).toHaveTextContent(/Review issue/i)
   })
 
   it('hides "Test my backup" when bridge does not expose testBackupRecoveryPoint', async () => {

@@ -4514,15 +4514,20 @@ select:focus-visible {
 .documents-disclosure,
 .documents-filters {
   border: 1px solid var(--border-subtle);
-  border-radius: 12px;
+  border-radius: 8px;
   background: var(--bg-surface);
   min-width: 0;
 }
 
 .documents-disclosure > summary,
 .documents-filters > summary {
-  padding: 0.75rem 1rem;
+  padding: 0.45rem 0.85rem;
+  min-height: 36px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   color: var(--text-main);
+  font-size: 0.875rem;
   font-weight: 600;
   cursor: pointer;
 }
@@ -10290,6 +10295,23 @@ button.viewer-recognized-chip-name:hover {
   color: var(--text-muted);
   line-height: 1.4;
   overflow-wrap: break-word;
+}
+
+.btn-xs {
+  padding: 3px 9px;
+  font-size: 12px;
+  min-height: 26px;
+  line-height: 1.25;
+}
+
+.activity-task-item.is-needs_attention .activity-task-progress-bar::-webkit-progress-value,
+.activity-task-item.is-needs_attention progress::-webkit-progress-value {
+  background: var(--warning-text, #d97706);
+}
+
+.activity-task-item.is-needs_attention .activity-task-progress-bar::-moz-progress-bar,
+.activity-task-item.is-needs_attention progress::-moz-progress-bar {
+  background: var(--warning-text, #d97706);
 }
 
 .activity-task-progress-row {

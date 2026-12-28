@@ -52,6 +52,25 @@ describe('StagePerfProfiler (B12 privacy-preserving observability)', () => {
     expect(profiler.getSamples()).toEqual([])
   })
 
+  it('flags 0-tick fully synchronous stages and ranks them in getWorstStage', async () => {
+    const profiler = new StagePerfProfiler({ resolutionMs: 10 })
+    await profiler.measure('small_async', async () => {
+      await new Promise((resolve) => setTimeout(resolve, 25))
+    })
+    await profiler.measure('full_sync_block', () => {
+      const end = Date.now() + 55
+      while (Date.now() < end) {
+        // intentional synchronous block with zero event-loop ticks
+      }
+    })
+
+    const syncSample = profiler.getSamples().find((s) => s.stage === 'full_sync_block')!
+    expect(syncSample.eventLoopDelayMs.sampleCount).toBe(0)
+    expect(syncSample.syncBlockedFullStage).toBe(true)
+    expect(syncSample.effectiveMaxBlockMs).toBeGreaterThanOrEqual(45)
+    expect(profiler.getWorstStage()?.stage).toBe('full_sync_block')
+  })
+
   it('records a sample even when the measured stage throws', async () => {
     const profiler = new StagePerfProfiler({ resolutionMs: 10 })
     await expect(

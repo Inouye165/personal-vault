@@ -9,6 +9,10 @@ export interface StagePerfSample {
   readonly durationMs: number
   readonly itemCount?: number
   readonly byteCount?: number
+  /** True when the stage blocked synchronously for its entire duration (0 event-loop ticks). */
+  readonly syncBlockedFullStage: boolean
+  /** Worst observed event-loop block in ms (uses durationMs when syncBlockedFullStage is true). */
+  readonly effectiveMaxBlockMs: number
   readonly eventLoopDelayMs: {
     readonly p50: number
     readonly p95: number
@@ -91,6 +95,9 @@ export class StagePerfProfiler {
       const durationMs = Math.max(0, Math.round(performance.now() - startMs))
       hist.disable()
       const memEnd = process.memoryUsage()
+      const eld = readHistogram(hist)
+      const syncBlockedFullStage = eld.sampleCount === 0 && durationMs >= this.resolutionMs
+      const effectiveMaxBlockMs = Math.max(eld.max, syncBlockedFullStage ? durationMs : 0)
       const sample: StagePerfSample = {
         stage: safeStage,
         durationMs,
@@ -100,7 +107,9 @@ export class StagePerfProfiler {
         ...(typeof metadata?.byteCount === 'number' && Number.isFinite(metadata.byteCount)
           ? { byteCount: Math.max(0, Math.floor(metadata.byteCount)) }
           : {}),
-        eventLoopDelayMs: readHistogram(hist),
+        syncBlockedFullStage,
+        effectiveMaxBlockMs,
+        eventLoopDelayMs: eld,
         memoryMB: {
           rssStart: toMB(memStart.rss),
           rssEnd: toMB(memEnd.rss),
@@ -119,7 +128,7 @@ export class StagePerfProfiler {
   public getWorstStage(): StagePerfSample | null {
     let worst: StagePerfSample | null = null
     for (const s of this.samples) {
-      if (!worst || s.eventLoopDelayMs.max > worst.eventLoopDelayMs.max) {
+      if (!worst || s.effectiveMaxBlockMs > worst.effectiveMaxBlockMs) {
         worst = s
       }
     }
@@ -138,7 +147,7 @@ export class StagePerfProfiler {
       stageCount: this.samples.length,
       totalDurationMs: this.samples.reduce((sum, s) => sum + s.durationMs, 0),
       worstStage: worst?.stage ?? null,
-      worstEventLoopDelayMaxMs: worst?.eventLoopDelayMs.max ?? 0,
+      worstEventLoopDelayMaxMs: worst?.effectiveMaxBlockMs ?? 0,
       stages: this.getSamples()
     }
   }

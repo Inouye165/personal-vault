@@ -20,7 +20,7 @@ import type {
 } from '../../../shared/validation/ipc-schemas'
 import type { PeopleRecognitionProgressDto } from '../../../shared/validation/people-ipc-schemas'
 import type { VideoVisualCoverageDto } from '../../../shared/validation/video-doc-visual-schemas'
-import { formatBackupError, stripPosixErrorCodeTags } from '../components/backup/backup-utils'
+import { formatBackupError } from '../components/backup/backup-utils'
 
 export type UnifiedActivityTaskStatus =
   | 'waiting'
@@ -734,7 +734,7 @@ function mapBackupJob(job: BackupJobRecordDto, api: ExtendedVaultApi): UnifiedAc
     detail = 'Interrupted when the app closed. Open Backup & Restore to resume.'
   } else {
     detail = job.errorMessage
-      ? formatBackupError(stripPosixErrorCodeTags(job.errorMessage)).message
+      ? formatBackupError(job.errorMessage).message
       : 'Backup needs attention.'
   }
 
@@ -896,7 +896,7 @@ export function useUnifiedActivity(
 
       const tasks: Promise<void>[] = []
 
-      if (typeof api.getActiveScanJob === 'function') {
+      if (subscribeScanProgress && typeof api.getActiveScanJob === 'function') {
         const getActiveScanJob = api.getActiveScanJob
         tasks.push(
           Promise.resolve()
@@ -1079,7 +1079,7 @@ export function useUnifiedActivity(
     })
     inFlightRef.current = promise
     return promise
-  }, [])
+  }, [subscribeScanProgress])
 
   // Subscribe to push events (primary driver) and perform one initial refresh.
   useEffect(() => {

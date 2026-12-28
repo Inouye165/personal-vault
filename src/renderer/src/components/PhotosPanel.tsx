@@ -305,18 +305,25 @@ function PhotoCardCell({
               className="photo-thumbnail-img"
               loading="lazy"
             />
-            {thumb.originalUnavailable && (
+            {thumb.sourceKind === 'vault_copy' ? (
               <span
                 className="thumbnail-status-badge"
                 title={
-                  thumb.sourceKind === 'vault_copy'
+                  thumb.originalUnavailable
                     ? "Showing your protected vault copy — original folder isn't connected."
-                    : "Cached preview only — original folder isn't connected right now."
+                    : 'Protected vault copy available.'
                 }
               >
-                {thumb.sourceKind === 'vault_copy' ? 'Vault copy' : 'Original unavailable'}
+                Vault copy
               </span>
-            )}
+            ) : thumb.originalUnavailable ? (
+              <span
+                className="thumbnail-status-badge"
+                title="Cached preview only — original folder isn't connected right now."
+              >
+                Original unavailable
+              </span>
+            ) : null}
           </>
         ) : thumb?.status === 'unsupported' ? (
           <div className="thumbnail-placeholder unsupported" title={thumb.reason}>

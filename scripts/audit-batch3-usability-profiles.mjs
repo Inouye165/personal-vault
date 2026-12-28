@@ -1699,8 +1699,11 @@ async function runAudit() {
           const inp = document.querySelector('input[type="search"], input[placeholder*="Search" i]');
           if (inp) {
             inp.focus();
-            inp.value = 'sunset';
+            const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
+            if (setter) setter.call(inp, 'sunset'); else inp.value = 'sunset';
             inp.dispatchEvent(new Event('input', { bubbles: true }));
+            inp.dispatchEvent(new Event('change', { bubbles: true }));
+            inp.closest('form')?.requestSubmit?.();
             inp.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
             return true;
           }

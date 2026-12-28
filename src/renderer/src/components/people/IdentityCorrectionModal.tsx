@@ -112,9 +112,9 @@ export function IdentityCorrectionModal({
         if (res.target.kind === 'pet') {
           setSpecies(res.target.species || 'dog')
         }
-      } catch (err: unknown) {
+      } catch {
         if (cancelled) return
-        setError(err instanceof Error ? err.message : 'Unable to load merge preview.')
+        setError('Unable to load merge preview. Please try again.')
       } finally {
         if (!cancelled) setPreviewLoading(false)
       }
@@ -167,8 +167,8 @@ export function IdentityCorrectionModal({
       if (res?.success) {
         onClose()
       }
-    } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Could not save this correction.')
+    } catch {
+      setError('Could not save this correction. Please try again.')
     } finally {
       submitInFlightRef.current = false
       setSaving(false)

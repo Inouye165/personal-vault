@@ -330,6 +330,7 @@ export function formatBackupError(rawErr: unknown): FormattedBackupError {
   if (
     lower.includes('enospc') ||
     lower.includes('no space left') ||
+    lower.includes('ran out of space') ||
     lower.includes('disk full') ||
     lower.includes('not enough free space')
   ) {

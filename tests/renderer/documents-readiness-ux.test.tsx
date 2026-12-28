@@ -351,7 +351,7 @@ describe('DocumentsPanel readiness & skipped-files UX (B7)', () => {
     const breakdown = await screen.findByTestId('documents-status-breakdown')
     expect(breakdown).toHaveTextContent('Documents found: 6')
     expect(breakdown).toHaveTextContent('Text available: 3')
-    expect(breakdown).toHaveTextContent('Scanned documents requiring OCR: 1')
+    expect(breakdown).toHaveTextContent('Scanned pages needing text reading: 1')
     expect(breakdown).toHaveTextContent('Ready to search: 3')
     expect(breakdown).toHaveTextContent('Files that could not be processed: 1')
     expect(breakdown).toHaveTextContent('Unsupported or password-protected files: 1')

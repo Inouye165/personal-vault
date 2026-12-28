@@ -2346,7 +2346,16 @@ export function BackupRestorePanel({
             <article className="backup-card backup-summary-card" aria-label="Latest backup summary">
               <div className="backup-card-header">
                 <div className="backup-summary-status-block">
-                  {latestJob ? (
+                  {isLatestCompleted && isDestinationDisconnected ? (
+                    <div
+                      className="backup-summary-headline backup-summary-headline-warn"
+                      role="alert"
+                      data-testid="backup-disconnected-warning"
+                    >
+                      <AlertTriangle size={20} aria-hidden="true" />
+                      <span>Reconnect your backup drive to verify or test this backup</span>
+                    </div>
+                  ) : latestJob ? (
                     <div
                       className={`backup-summary-headline backup-job-notice${
                         isLatestFailed
@@ -2499,11 +2508,11 @@ export function BackupRestorePanel({
                   {needsAttention && selectedDestination && !isLatestRunning && (
                     <button
                       type="button"
-                      className="btn btn-secondary"
+                      className={`btn ${isLatestFailed ? 'btn-primary' : 'btn-secondary'}`}
                       data-testid="backup-review-problem-btn"
                       onClick={handleReviewProblem}
                     >
-                      <AlertTriangle size={14} aria-hidden="true" /> Review a problem
+                      <AlertTriangle size={14} aria-hidden="true" /> Review issue
                     </button>
                   )}
 
@@ -2572,7 +2581,8 @@ export function BackupRestorePanel({
 
                   {selectedDestination && !isLatestRunning && !isLatestResumable && (
                     <>
-                      {backupSummary &&
+                      {!isLatestFailed &&
+                      backupSummary &&
                       backupSummary.vaultFileCount === 0 &&
                       backupSummary.excludedScannedOnlyCount > 0 ? (
                         <>
@@ -2592,11 +2602,20 @@ export function BackupRestorePanel({
                             className="btn btn-secondary"
                             disabled={isBusy || !selectedDestId || Boolean(activeJob)}
                             onClick={() => void handleStartBackup()}
-                            title="Saves your catalog and annotations only (0 library files)"
+                            title="Saves your library details and notes only (0 saved photo or document copies)"
                           >
-                            <Play size={14} aria-hidden="true" /> Back up catalog only
+                            <Play size={14} aria-hidden="true" /> Back up library details only
                           </button>
                         </>
+                      ) : isLatestFailed ? (
+                        <button
+                          type="button"
+                          className="btn btn-secondary"
+                          disabled={isBusy || !selectedDestId || Boolean(activeJob)}
+                          onClick={() => void handleStartBackup()}
+                        >
+                          <RefreshCw size={14} aria-hidden="true" /> Retry backup
+                        </button>
                       ) : (
                         <>
                           <button
@@ -2631,6 +2650,13 @@ export function BackupRestorePanel({
                           !latestSnapshotId ||
                           !currentTargetKey ||
                           isDestinationDisconnected
+                        }
+                        title={
+                          !latestSnapshotId
+                            ? 'Run a backup first before verifying it.'
+                            : isDestinationDisconnected
+                              ? 'Reconnect your backup drive to verify this backup.'
+                              : 'Check every saved file against its recorded fingerprint.'
                         }
                         onClick={() =>
                           latestSnapshotId && void handleVerifyRecoveryPoint(latestSnapshotId)

@@ -491,9 +491,10 @@ export function registerIpcHandlers({
       const rows = catalog
         .getRawDb()
         .prepare(
-          `SELECT category, media_kind, COUNT(*) AS cnt
-           FROM file_locations
-           GROUP BY category, media_kind`
+          `SELECT f.category, f.media_kind, COUNT(*) AS cnt
+           FROM file_locations f
+           JOIN discovery_observations d ON d.file_location_id = f.id AND d.is_current = 1
+           GROUP BY f.category, f.media_kind`
         )
         .all() as Array<{ category: string; media_kind: string; cnt: number }>
       for (const r of rows) {

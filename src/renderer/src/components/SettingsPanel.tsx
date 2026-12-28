@@ -941,15 +941,6 @@ export function SettingsPanel({
                       >
                         {backupState.primaryActionLabel}
                       </button>
-                      {backupState.showSecondaryOpenButton && (
-                        <button
-                          type="button"
-                          className="btn btn-secondary btn-sm"
-                          onClick={onOpenBackupRestore}
-                        >
-                          Open Backup &amp; Restore
-                        </button>
-                      )}
                     </div>
                   </div>
                 </div>

@@ -167,6 +167,8 @@ export function IdentityDetailView({
   const [splitMode, setSplitMode] = useState(false)
   const [splitObsIds, setSplitObsIds] = useState<readonly string[]>([])
   const [splitNewName, setSplitNewName] = useState('')
+  const [splitSaving, setSplitSaving] = useState(false)
+  const splitInFlightRef = useRef(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [mergeIntoId, setMergeIntoId] = useState('')
   const [showCorrectionModal, setShowCorrectionModal] = useState(false)
@@ -216,7 +218,10 @@ export function IdentityDetailView({
     [allIdentities, detail.id]
   )
 
-  const nameLabel = getIdentityHeading(detail)
+  const rawHeading = getIdentityHeading(detail)
+  const isSuggestionOnly =
+    detail.isNamed && detail.confirmedCount === 0 && detail.needsReviewCount > 0
+  const nameLabel = isSuggestionOnly ? `Might be ${rawHeading}?` : rawHeading
   const shortTargetName = detail.isNamed && detail.displayName ? detail.displayName : 'this profile'
   const subjectNoun = getSubjectNoun(detail.kind, detail.species)
   const birthdaySummary = formatBirthdaySummary(detail.birthday)
@@ -1434,7 +1439,11 @@ export function IdentityDetailView({
                   type="button"
                   className="btn btn-primary btn-sm"
                   data-testid="people-split-submit-btn"
+                  disabled={splitSaving}
                   onClick={() => {
+                    if (splitSaving || splitInFlightRef.current) return
+                    splitInFlightRef.current = true
+                    setSplitSaving(true)
                     const cleanName = splitNewName.trim().replace(/\s+/g, ' ')
                     const runSplit = async (): Promise<void> => {
                       const res = await onSplitObservations({
@@ -1500,7 +1509,10 @@ export function IdentityDetailView({
                         }
                       }
                       await runSplit()
-                    })()
+                    })().finally(() => {
+                      splitInFlightRef.current = false
+                      setSplitSaving(false)
+                    })
                   }}
                 >
                   Move {splitObsIds.length} to new profile
