@@ -19,6 +19,9 @@ import {
   VideoVisualIndexService
 } from '../../src/main/services/video'
 
+import { restoreIdentityFixtures } from './restore-identity-fixtures'
+
+const RESTORED = process.env.PV_ACCEPT_RESTORED_IDENTITIES === '1'
 const FRESH_MODELS = join(process.cwd(), 'temp', 'fresh-verified-models', 'people-models', 'active')
 const LEGACY_MODELS = join(process.cwd(), 'temp', 'people-models-eval')
 const MODELS_ROOT = existsSync(join(FRESH_MODELS, 'dinov2_small', 'model.onnx'))
@@ -217,16 +220,32 @@ describe('Acceptance 2: Independent Real-Model Identity Recognition (Disjoint En
     for (const d of tempDirs.splice(0)) rmSync(d, { recursive: true, force: true })
   })
 
-  it.skipIf(!CAN_RUN)(
-    'evaluates YuNet + SFace + RT-DETR + DINOv2 on completely disjoint public-domain enrollment & evaluation photos, multi-scene videos, co-occurrence, separate scenes, and negative controls',
+  it.skipIf(!RESTORED && !CAN_RUN)(
+    (RESTORED ? 'Restored vault / ' : '') +
+      'evaluates YuNet + SFace + RT-DETR + DINOv2 on completely disjoint public-domain enrollment & evaluation photos, multi-scene videos, co-occurrence, separate scenes, and negative controls',
     async () => {
+      let fixture = (file: string): string => join(FIXTURES_ROOT, file)
+
+      if (RESTORED) {
+        expect(CAN_RUN).toBe(true)
+        expect(CLIP_MODEL_DIR).toBeTruthy()
+        expect(existsSync(REAL_ELENA_VIDEO)).toBe(true)
+        const root = mkdtempSync(join(tmpdir(), 'pv-identity-roundtrip-'))
+        tempDirs.push(root)
+        fixture = await restoreIdentityFixtures(root, FIXTURES_ROOT, [
+          ...ALL_FIXTURE_FILES,
+          'elena_real_video.mp4'
+        ])
+        expect(fixture(FIXTURES.elenaEval[0]!)).toContain('restored-vault')
+      }
+      const realVideo = fixture('elena_real_video.mp4')
       // 0. Programmatically verify ZERO SHA-256 overlap between enrollment & evaluation images
       const enrollFiles = [
         ...FIXTURES.elenaEnroll,
         ...FIXTURES.marcusEnroll,
         ...FIXTURES.boEnroll,
         ...FIXTURES.sunnyEnroll
-      ].map((f) => join(FIXTURES_ROOT, f))
+      ].map((f) => fixture(f))
       const evalFiles = [
         ...FIXTURES.elenaEval,
         ...FIXTURES.marcusEval,
@@ -235,7 +254,7 @@ describe('Acceptance 2: Independent Real-Model Identity Recognition (Disjoint En
         ...FIXTURES.sunnyEval,
         ...FIXTURES.unknownDogEval,
         ...FIXTURES.catEval
-      ].map((f) => join(FIXTURES_ROOT, f))
+      ].map((f) => fixture(f))
 
       const enrollHashes = new Set(enrollFiles.map(sha256File))
       for (const ef of evalFiles) {
@@ -254,31 +273,31 @@ describe('Acceptance 2: Independent Real-Model Identity Recognition (Disjoint En
       const evalClipUnknown = join(workDir, 'eval_clip_06.mp4') // Unknown person (0-3s) + Unknown dog (3-6s)
       const evalClipCat = join(workDir, 'eval_clip_07.mp4') // Cat species negative control
 
-      makeStillVideo(join(FIXTURES_ROOT, FIXTURES.boEval[0]!), evalClipBo, 2)
-      makeStillVideo(join(FIXTURES_ROOT, FIXTURES.sunnyEval[0]!), evalClipSunny, 2)
+      makeStillVideo(fixture(FIXTURES.boEval[0]!), evalClipBo, 2)
+      makeStillVideo(fixture(FIXTURES.sunnyEval[0]!), evalClipSunny, 2)
       makeCoOccurrenceVideo(
-        join(FIXTURES_ROOT, FIXTURES.elenaEval[0]!),
-        join(FIXTURES_ROOT, FIXTURES.sunnyEval[0]!),
+        fixture(FIXTURES.elenaEval[0]!),
+        fixture(FIXTURES.sunnyEval[0]!),
         evalClipTogether,
         3,
         3
       )
       makeTwoSceneVideo(
-        join(FIXTURES_ROOT, FIXTURES.elenaEval[0]!),
-        join(FIXTURES_ROOT, FIXTURES.boEval[1]!),
+        fixture(FIXTURES.elenaEval[0]!),
+        fixture(FIXTURES.boEval[1]!),
         evalClipSeparate,
         3,
         3
       )
-      makeStillVideo(join(FIXTURES_ROOT, FIXTURES.elenaEval[1]!), evalClipElena, 2)
+      makeStillVideo(fixture(FIXTURES.elenaEval[1]!), evalClipElena, 2)
       makeTwoSceneVideo(
-        join(FIXTURES_ROOT, FIXTURES.unknownPersonEval[0]!),
-        join(FIXTURES_ROOT, FIXTURES.unknownDogEval[0]!),
+        fixture(FIXTURES.unknownPersonEval[0]!),
+        fixture(FIXTURES.unknownDogEval[0]!),
         evalClipUnknown,
         3,
         3
       )
-      makeStillVideo(join(FIXTURES_ROOT, FIXTURES.catEval[0]!), evalClipCat, 2)
+      makeStillVideo(fixture(FIXTURES.catEval[0]!), evalClipCat, 2)
 
       const detector = new VideoFrameIdentityDetector({
         modelManager: {
@@ -339,7 +358,7 @@ describe('Acceptance 2: Independent Real-Model Identity Recognition (Disjoint En
           )
           let enrolled = 0
           for (const rel of opts.files) {
-            const full = join(FIXTURES_ROOT, rel)
+            const full = fixture(rel)
             const bytes = readFileSync(full)
             const res = await detector.detectDetailed(bytes, 0, {
               runHuman: opts.kind === 'person',
@@ -491,7 +510,7 @@ describe('Acceptance 2: Independent Real-Model Identity Recognition (Disjoint En
 
         const evalPhotoLocs = new Map<string, number>()
         for (const ep of evalPhotoSpecs) {
-          const full = join(FIXTURES_ROOT, ep.file)
+          const full = fixture(ep.file)
           const bytes = readFileSync(full)
           const detRes = await detector.detectDetailed(bytes, 0, {
             runHuman: ep.kind === 'person',
@@ -543,6 +562,8 @@ describe('Acceptance 2: Independent Real-Model Identity Recognition (Disjoint En
         }
         recalculateMatchesAndClusters(repo)
 
+        const knownMatches = { person: 0, pet: 0 }
+        let controlsPassed = 0
         let photoCorrect = 0
         let photoReview = 0
         let photoIncorrect = 0
@@ -565,6 +586,13 @@ describe('Acceptance 2: Independent Real-Model Identity Recognition (Disjoint En
             suggestion_score: number | null
             species: string
           }>
+          if (RESTORED) {
+            for (const row of rows) {
+              if (row.assignment_state === 'auto_matched' && row.display_name) {
+                expect(row.display_name, ep.file).toBe(ep.expected)
+              }
+            }
+          }
           const top = rows[0]
           const matchedName = top?.display_name ?? null
           const suggestedName = top?.suggested_name ?? null
@@ -585,11 +613,13 @@ describe('Acceptance 2: Independent Real-Model Identity Recognition (Disjoint En
             ) {
               photoIncorrect += 1
             } else {
-              photoCorrect += 1
+              controlsPassed += 1
             }
           } else {
-            if (matchedName === ep.expected && state === 'auto_matched') photoCorrect += 1
-            else if (state === 'needs_review') photoReview += 1
+            if (matchedName === ep.expected && state === 'auto_matched') {
+              photoCorrect += 1
+              knownMatches[ep.kind]++
+            } else if (state === 'needs_review') photoReview += 1
             else if (matchedName && matchedName !== ep.expected && state === 'auto_matched')
               photoIncorrect += 1
             else photoMissed += 1
@@ -633,8 +663,8 @@ describe('Acceptance 2: Independent Real-Model Identity Recognition (Disjoint En
           'video'
         )
         const vCat = seedMediaRow(catalog, workDir, evalClipCat, 'eval_clip_07.mp4', now, 'video')
-        const vRealElena = existsSync(REAL_ELENA_VIDEO)
-          ? seedMediaRow(catalog, workDir, REAL_ELENA_VIDEO, 'eval_clip_08.mp4', now, 'video')
+        const vRealElena = existsSync(realVideo)
+          ? seedMediaRow(catalog, workDir, realVideo, 'eval_clip_08.mp4', now, 'video')
           : null
 
         const dummyVec = normalizeEmbeddingVector(new Float32Array(512).fill(0.05), 512)
@@ -713,7 +743,9 @@ describe('Acceptance 2: Independent Real-Model Identity Recognition (Disjoint En
               realLiveActionVideoIncluded: Boolean(vRealElena),
               realClipModelUsed: Boolean(CLIP_MODEL_DIR),
               photoStats: {
-                correct: photoCorrect,
+                correct: photoCorrect + controlsPassed,
+                namedMatches: knownMatches,
+                negativeControlsPassed: controlsPassed,
                 needsReview: photoReview,
                 incorrect: photoIncorrect,
                 missed: photoMissed
@@ -797,6 +829,13 @@ describe('Acceptance 2: Independent Real-Model Identity Recognition (Disjoint En
 
         // Zero false auto-matches on negative controls in photos
         expect(photoIncorrect).toBe(0)
+        if (RESTORED) {
+          expect(knownMatches.person).toBeGreaterThan(0)
+          expect(knownMatches.pet).toBeGreaterThan(0)
+          expect(controlsPassed).toBe(4)
+          expect(vRealElena).not.toBeNull()
+          expect(elenaHits.map((h) => h.fileLocationId)).toContain(vRealElena!.locId)
+        }
       } finally {
         await detector.dispose()
         catalog.close()

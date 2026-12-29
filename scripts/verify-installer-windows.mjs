@@ -9,7 +9,7 @@
  *    OCR (offline tessdata_fast), semantic search (offline CLIP + BGE), photo annotations,
  *    and verified vault import using disposable fixtures.
  * 3. Case A (Older Profile Upgrade): Creates a genuine v1 `vault-catalog.db` with sample
- *    rows and verifies the installed app migrates it cleanly to schema v19 without data loss.
+ *    rows and verifies the installed app migrates it cleanly to the current schema without data loss.
  * 4. Case B (Build Upgrade, Uninstall, Reinstall):
  *    - Upgrades the installed build in-place via the NSIS installer and verifies catalog,
  *      annotations, and vault files (SHA-256) survive.
@@ -486,6 +486,15 @@ function buildOlderInstaller(oldVersion, outputDir) {
       '--win',
       'nsis',
       '--x64',
+      '--publish',
+      'never',
+      ...(process.env.PV_BUILD_TEST_MODE === '1'
+        ? [
+            '-c.appId=com.personalvault.acceptance',
+            '-c.nsis.createDesktopShortcut=false',
+            '-c.nsis.createStartMenuShortcut=false'
+          ]
+        : []),
       `-c.extraMetadata.version=${oldVersion}`,
       `-c.directories.output=${outputDir}`
     ],
@@ -504,6 +513,20 @@ function buildOlderInstaller(oldVersion, outputDir) {
   const oldInstaller = join(outputDir, `Personal Vault Setup ${oldVersion}.exe`)
   assert(existsSync(oldInstaller), `Expected older installer at ${oldInstaller}`)
   return oldInstaller
+}
+
+// The verifier runs under plain Node, outside the TypeScript app bundle.
+// Resolve the target from the checked-out release source, never from the installed DB.
+export function verifyInstalledSchema(actual) {
+  const source = readFileSync(join(rootDir, 'src/main/services/catalog/migrations.ts'), 'utf8')
+  const declarations = [...source.matchAll(/^export const CURRENT_SCHEMA_VERSION = (\d+);?\s*$/gm)]
+  assert(declarations.length === 1, 'Cannot determine the expected catalog schema version')
+  const expected = Number(declarations[0][1])
+  assert(
+    Number.isSafeInteger(expected) && expected > 0 && actual === expected,
+    `Expected migrated schema version ${expected}, got ${actual}`
+  )
+  return expected
 }
 
 async function main() {
@@ -836,18 +859,20 @@ async function main() {
     } finally {
       await session.shutdown()
     }
-    const migratedDb = new DatabaseSync(join(olderProfileDir, 'vault-catalog.db'))
-    const versionRow = migratedDb
-      .prepare('SELECT MAX(version) as max_version FROM schema_migrations;')
-      .get()
-    migratedDb.close()
-    assert(
-      versionRow.max_version === 19,
-      `Expected migrated schema version 19, got ${versionRow.max_version}`
-    )
-    console.log(
-      '[PASS] 3A. Schema migration (v1 -> v19) on older profile preserved existing catalog row'
-    )
+    const migratedDb = new DatabaseSync(join(olderProfileDir, 'vault-catalog.db'), {
+      readOnly: true
+    })
+    try {
+      const versionRow = migratedDb
+        .prepare('SELECT MAX(version) as max_version FROM schema_migrations;')
+        .get()
+      const expected = verifyInstalledSchema(versionRow.max_version)
+      console.log(
+        `[PASS] 3A. Schema migration (v1 -> v${expected}) on older profile preserved existing catalog row`
+      )
+    } finally {
+      migratedDb.close()
+    }
 
     // 5. Case B (Uninstall & Same-Version Reinstall — separate):
     await runNsisUninstaller(uninstallerExe, installedExe)
