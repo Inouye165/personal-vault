@@ -143,6 +143,21 @@ export function stripRawIpcPrefix(raw: string): string {
   return msg
 }
 
+export function stripPosixErrorCodeTags(msg: string): string {
+  return msg
+    .replace(
+      /\s*\((?:ENOSPC|EACCES|EPERM|ENOENT|EROFS|EBUSY|EIO|ENAMETOOLONG|EMFILE|ENFILE|ECONNRESET|ETIMEDOUT|ENETUNREACH|EHOSTUNREACH|EEXIST)\)\s*/gi,
+      ' '
+    )
+    .replace(
+      /\b(?:ENOSPC|EACCES|EPERM|ENOENT|EROFS|EBUSY|EIO|ENAMETOOLONG|EMFILE|ENFILE):\s*/gi,
+      ''
+    )
+    .replace(/\s+([.,;!?])/g, '$1')
+    .replace(/\s{2,}/g, ' ')
+    .trim()
+}
+
 export function formatBackupError(
   rawErr: unknown,
   context?: FormatBackupErrorContext
@@ -226,6 +241,58 @@ export function formatBackupError(
       retryable: false
     }
   }
+  if (lower.includes('test mode')) {
+    return {
+      message:
+        'This action is not allowed in TEST MODE. Choose a folder inside the test sandbox instead.',
+      technicalDetail: raw !== cleaned ? raw : null,
+      retryable: false
+    }
+  }
+  if (
+    lower.includes('restore_cancelled') ||
+    lower.includes('restore operation cancelled') ||
+    lower.includes('restore was cancelled')
+  ) {
+    return {
+      message:
+        'The restore was cancelled. Your current library and original files were not changed.',
+      technicalDetail: raw !== cleaned ? raw : null,
+      retryable: true
+    }
+  }
+  if (
+    lower.includes('oauth client id is not configured') ||
+    lower.includes('google drive sign-in is not configured') ||
+    lower.includes('google drive auth service is not initialized') ||
+    lower.includes('google drive backup is disabled')
+  ) {
+    return {
+      message:
+        'Google Drive is unavailable in this copy of Personal Vault. You can still back up to a USB drive or another folder.',
+      technicalDetail: raw,
+      retryable: false
+    }
+  }
+  if (
+    lower.includes('google drive permission was not granted') ||
+    lower.includes('google drive permission is missing')
+  ) {
+    return {
+      message:
+        'Google Drive permission was not granted during sign-in. Click Connect or Reconnect Google Drive and check the box allowing Personal Vault to manage its own backup files.',
+      technicalDetail: raw,
+      retryable: true
+    }
+  }
+  if (lower.includes('google drive api is not enabled')) {
+    return {
+      message:
+        'Google Drive backup is not enabled for this Google Cloud OAuth client. Enable the Google Drive API in Google Cloud Console and try again.',
+      technicalDetail: raw,
+      retryable: false
+    }
+  }
   if (
     lower.includes('oauth client id is not configured') ||
     lower.includes('google drive sign-in is not configured') ||
@@ -299,11 +366,17 @@ export function formatBackupError(
   if (
     lower.includes('wrong_recovery_secret') ||
     lower.includes('incorrect recovery') ||
+    lower.includes('invalid recovery secret') ||
+    lower.includes('failed to decrypt') ||
+    lower.includes('unable to authenticate data') ||
     lower.includes('does not decrypt') ||
     lower.includes("doesn't match") ||
     lower.includes('doesn’t match') ||
     lower.includes('failed to decrypt') ||
     lower.includes('unable to authenticate data')
+    ||
+    lower.includes("doesn't match") ||
+    lower.includes('did not match this backup')
   ) {
     return {
       message:
@@ -360,6 +433,8 @@ export function formatBackupError(
   if (
     lower.includes('insufficient_space') ||
     lower.includes('enospc') ||
+    lower.includes('no space left') ||
+    lower.includes('ran out of space') ||
     lower.includes('disk full') ||
     lower.includes('not enough free space') ||
     lower.includes('storage quota exceeded')
@@ -414,7 +489,23 @@ export function formatBackupError(
   ) {
     return {
       message:
-        'Choose a separate folder outside your scanned photos, vault, and app profile folders.',
+        'Choose a separate folder outside your scanned photos, saved copies, and app profile folders.',
+      technicalDetail: raw,
+      retryable: false
+    }
+  }
+  if (lower.includes('erofs') || lower.includes('read-only')) {
+    return {
+      message:
+        'This backup drive is read-only. Unlock the drive or choose another writable folder.',
+      technicalDetail: raw,
+      retryable: false
+    }
+  }
+  if (lower.includes('eacces') || lower.includes('eperm') || lower.includes('permission denied')) {
+    return {
+      message:
+        'Personal Vault does not have permission to write to this folder. Choose a folder you can save files into.',
       technicalDetail: raw,
       retryable: false
     }
@@ -786,7 +877,7 @@ export function getSnapshotCountLabel(rp: BackupRecoveryPointSummary): string {
   if (rp.vaultCopyCount === null || rp.vaultCopyCount === undefined) {
     return 'Encrypted backup (unlock to see file count)'
   }
-  if (rp.vaultCopyCount === 0) return 'Catalog info only'
+  if (rp.vaultCopyCount === 0) return 'Library details only'
   return formatCount(rp.vaultCopyCount, 'file')
 }
 

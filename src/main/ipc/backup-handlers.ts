@@ -74,6 +74,11 @@ import {
   BackupSaveRecoveryKeyFileResponseSchema,
   BackupSelectDirectoryRequestSchema,
   BackupSelectDirectoryResponseSchema,
+  BackupCancelSelfTestRequestSchema,
+  BackupCancelSelfTestResponseSchema,
+  BackupSelfTestProgressEventSchema,
+  BackupSelfTestRequestSchema,
+  BackupSelfTestResultSchema,
   BackupSetVaultCopyExclusionRequestSchema,
   BackupSetVaultCopyExclusionResponseSchema,
   BackupShowItemInFolderRequestSchema,
@@ -135,6 +140,7 @@ import {
   computeRecommendedCopyFolderPath,
   inspectLocalBackupDestination
 } from '../services/backup/containment'
+import { BackupSelfTestCoordinator } from '../services/backup/self-test-coordinator'
 import type { CatalogDatabase } from '../services/catalog'
 import {
   isSameOrDescendantPath,
@@ -201,6 +207,7 @@ export interface BackupIpcHandlerDeps {
   readonly handle: RegisterHandleFn
   readonly backupCoordinator?: BackupCoordinator
   readonly backupOperationsCoordinator?: BackupOperationsCoordinator
+  readonly backupSelfTestCoordinator?: BackupSelfTestCoordinator
   readonly googleDriveAuth?: GoogleDriveAuthService
   readonly simulatedGoogleDrive?: SimulatedGoogleDriveService
   readonly createGoogleDriveTransport?: (
@@ -634,6 +641,20 @@ export function registerBackupIpcHandlers(deps: BackupIpcHandlerDeps): void {
     detectDriveInfo
   } = deps
 
+  const effectiveSelfTestCoordinator =
+    deps.backupSelfTestCoordinator ??
+    new BackupSelfTestCoordinator({
+      isConflictingBackupActive: (expectedRepositoryId) => {
+        const active = backupCoordinator?.getActiveBackupJob() ?? null
+        if (!active) return false
+        if (!expectedRepositoryId) return true
+        return (
+          !active.repositoryId ||
+          active.repositoryId.toLowerCase() === expectedRepositoryId.toLowerCase()
+        )
+      }
+    })
+
   const activeSimDrive = testModeConfig?.enabled ? simulatedGoogleDrive : undefined
   const activeDriveService = activeSimDrive ?? googleDriveAuth
 
@@ -854,6 +875,11 @@ export function registerBackupIpcHandlers(deps: BackupIpcHandlerDeps): void {
       throw new Error('BackupCoordinator is not initialized')
     }
     const req = BackupConfigureDestinationRequestSchema.parse(rawPayload)
+    if (effectiveSelfTestCoordinator.isActive()) {
+      throw new Error(
+        'Cannot change backup destination settings while a backup test is running. Wait for it to finish or cancel it first.'
+      )
+    }
     if (testModeConfig?.enabled && req.kind === 'google_drive' && !createGoogleDriveTransport) {
       assertGoogleDriveAllowed(req.targetPath)
     }
@@ -1672,6 +1698,70 @@ export function registerBackupIpcHandlers(deps: BackupIpcHandlerDeps): void {
     const result = await backupOperationsCoordinator.cancelCatalogRecovery(req.id)
     return BackupCancelOperationResponseSchema.parse(result)
   })
+
+  handle(IPC_CHANNELS.BACKUP_TEST_RECOVERY_POINT, async (rawPayload) => {
+    const req = BackupSelfTestRequestSchema.parse(rawPayload)
+    if (!userDataDir) {
+      throw new Error('App profile directory is not available for running a backup test.')
+    }
+    const expectedRepositoryId = resolveExpectedRepositoryId(req, backupCoordinator)
+    const activeSourceRoots = catalog && !catalog.isClosed() ? catalog.getAllSourceRoots() : []
+    const activeVaultRoots = getAllRegisteredVaultRoots(catalog)
+    if (req.destinationKind === 'google_drive') {
+      if (!req.driveFolderId) {
+        throw new Error('driveFolderId is required when testing a Google Drive recovery point')
+      }
+      const transport = resolveDriveTransport(req.driveFolderId)
+      const result = await effectiveSelfTestCoordinator.runSelfTest({
+        userDataDir,
+        snapshotId: req.snapshotId,
+        transport,
+        expectedRepositoryId,
+        activeSourceRoots,
+        activeVaultRoots,
+        recoverySecret: req.recoverySecret
+      })
+      return BackupSelfTestResultSchema.parse(result)
+    }
+    if (!req.backupRepoDir) {
+      throw new Error('backupRepoDir is required for local recovery point self-test')
+    }
+    if (testModeConfig?.enabled) {
+      testModeConfig.assertPathAllowed(req.backupRepoDir, 'backup repository')
+    }
+    const result = await effectiveSelfTestCoordinator.runSelfTest({
+      userDataDir,
+      snapshotId: req.snapshotId,
+      backupRepoDir: req.backupRepoDir,
+      expectedRepositoryId,
+      activeSourceRoots,
+      activeVaultRoots,
+      recoverySecret: req.recoverySecret
+    })
+    return BackupSelfTestResultSchema.parse(result)
+  })
+
+  handle(IPC_CHANNELS.BACKUP_CANCEL_SELF_TEST, (rawPayload) => {
+    const req = rawPayload === undefined ? {} : BackupCancelSelfTestRequestSchema.parse(rawPayload)
+    const res = effectiveSelfTestCoordinator.cancelSelfTest(req.runId)
+    return BackupCancelSelfTestResponseSchema.parse(res)
+  })
+
+  handle(IPC_CHANNELS.BACKUP_SELF_TEST_PROGRESS_EVENT, (): never => {
+    throw new Error('Event-only channel cannot be invoked')
+  })
+
+  if (getMainWindow) {
+    effectiveSelfTestCoordinator.onProgress((event) => {
+      const win = getMainWindow()
+      if (win && !win.isDestroyed()) {
+        const parsed = BackupSelfTestProgressEventSchema.safeParse(event)
+        if (parsed.success) {
+          win.webContents.send(IPC_CHANNELS.BACKUP_SELF_TEST_PROGRESS_EVENT, parsed.data)
+        }
+      }
+    })
+  }
 
   handle(IPC_CHANNELS.BACKUP_PROGRESS_EVENT, (): never => {
     throw new Error('Event-only channel cannot be invoked')

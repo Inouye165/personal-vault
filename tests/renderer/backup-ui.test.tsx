@@ -191,7 +191,7 @@ describe('BackupRestorePanel — Redesigned everyday view', () => {
       })
       return { ...runningJob, status: 'capturing' }
     })
-    fireEvent.click(screen.getByRole('button', { name: /Back up now/i }))
+    fireEvent.click(screen.getByRole('button', { name: /Retry backup|Back up now/i }))
     expect(await screen.findByText('Backup completed successfully')).toBeInTheDocument()
     expect(screen.getByText('2 vault files')).toBeInTheDocument()
     expect(screen.queryByText(/Verified on/i)).not.toBeInTheDocument()
@@ -1209,7 +1209,7 @@ describe('BackupRestorePanel — Redesigned everyday view', () => {
       /Open Review/i
     )
     expect(screen.getByRole('button', { name: /Add files to backup/i })).toHaveClass('btn-primary')
-    expect(screen.getByRole('button', { name: /Back up catalog only/i })).toHaveClass(
+    expect(screen.getByRole('button', { name: /Back up library details only/i })).toHaveClass(
       'btn-secondary'
     )
 
@@ -1553,7 +1553,7 @@ describe('BackupRestorePanel — Redesigned everyday view', () => {
     // 75 browsable files, 0 in vault -> Add files to backup is primary, Back up catalog only is secondary
     const addBtn = await screen.findByRole('button', { name: /Add files to backup/i })
     expect(addBtn).toHaveClass('btn-primary')
-    expect(screen.getByRole('button', { name: /Back up catalog only/i })).toHaveClass(
+    expect(screen.getByRole('button', { name: /Back up library details only/i })).toHaveClass(
       'btn-secondary'
     )
     expect(screen.getByTestId('backup-prestart-files')).toHaveTextContent(

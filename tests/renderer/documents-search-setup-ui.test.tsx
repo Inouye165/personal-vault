@@ -556,7 +556,7 @@ describe('Documents simplified search setup and primary search box', () => {
     expect(screen.queryByTestId('documents-make-searchable-btn')).not.toBeInTheDocument()
     expect(screen.getByTestId('doc-semantic-search-input')).toHaveAttribute(
       'placeholder',
-      expect.stringContaining('my lease')
+      'Search documents…'
     )
   })
 
@@ -904,7 +904,7 @@ describe('Documents simplified search setup and primary search box', () => {
     expect(screen.getAllByRole('searchbox')).toHaveLength(1)
     expect(screen.getByTestId('doc-semantic-search-input')).toHaveAttribute(
       'placeholder',
-      expect.stringContaining('my lease')
+      'Search documents…'
     )
 
     // Submit content search

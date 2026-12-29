@@ -445,8 +445,8 @@ export function GuidedRestoreWizard({
         <div>
           <h3 id="guided-restore-heading">Restore from a backup</h3>
           <p className="backup-card-subtitle">
-            Personal Vault restores into a separate safe folder so your current library and original
-            files are never overwritten.
+            Personal Vault restores your saved copies and library details into a separate safe
+            folder so your current library and original files are never overwritten.
           </p>
         </div>
         <button

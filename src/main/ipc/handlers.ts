@@ -14,6 +14,7 @@ import {
   JobActionResponseSchema,
   JobIdRequestSchema,
   NavigationTabSchema,
+  OnboardingSummaryResponseSchema,
   ScanJobProgressSchema,
   SelectRootsResponseSchema,
   StartScanRequestSchema,
@@ -231,6 +232,7 @@ import { PhotoSearchCoordinator } from '../services/search'
 import type { ExportCoordinator } from '../services/export/coordinator'
 import type { BackupCoordinator } from '../services/backup/coordinator'
 import type { BackupOperationsCoordinator } from '../services/backup/operations-coordinator'
+import type { BackupSelfTestCoordinator } from '../services/backup/self-test-coordinator'
 import type { VideoPlaybackCoordinator } from '../services/video'
 import type { GoogleDriveAuthService } from '../services/backup/google-drive-auth'
 import type { SimulatedGoogleDriveService } from '../services/backup/simulated-google-drive'
@@ -287,6 +289,7 @@ export interface IpcHandlerOptions {
   readonly exportCoordinator?: ExportCoordinator
   readonly backupCoordinator?: BackupCoordinator
   readonly backupOperationsCoordinator?: BackupOperationsCoordinator
+  readonly backupSelfTestCoordinator?: BackupSelfTestCoordinator
   readonly videoPlaybackCoordinator?: VideoPlaybackCoordinator
   readonly googleDriveAuth?: GoogleDriveAuthService
   readonly simulatedGoogleDrive?: SimulatedGoogleDriveService
@@ -338,6 +341,7 @@ export function registerIpcHandlers({
   exportCoordinator,
   backupCoordinator,
   backupOperationsCoordinator,
+  backupSelfTestCoordinator,
   videoPlaybackCoordinator,
   googleDriveAuth,
   simulatedGoogleDrive,
@@ -482,6 +486,38 @@ export function registerIpcHandlers({
       isReady: true
     })
     if (!result.success) throw new Error(`Invalid VaultStatus in main process: ${result.error}`)
+    return result.data
+  })
+
+  handle(IPC_CHANNELS.LIBRARY_GET_ONBOARDING_SUMMARY, () => {
+    let photos = 0
+    let videos = 0
+    let documents = 0
+    if (catalog && !catalog.isClosed()) {
+      const rows = catalog
+        .getRawDb()
+        .prepare(
+          `SELECT f.category, f.media_kind, COUNT(*) AS cnt
+           FROM file_locations f
+           JOIN discovery_observations d ON d.file_location_id = f.id AND d.is_current = 1
+           GROUP BY f.category, f.media_kind`
+        )
+        .all() as Array<{ category: string; media_kind: string; cnt: number }>
+      for (const r of rows) {
+        const cnt = Number(r.cnt ?? 0)
+        if (r.category === 'document' || r.media_kind === 'document') documents += cnt
+        else if (r.media_kind === 'video') videos += cnt
+        else if (r.category === 'photo') photos += cnt
+      }
+    }
+    const result = validatePayload(OnboardingSummaryResponseSchema, {
+      photos,
+      videos,
+      documents
+    })
+    if (!result.success) {
+      throw new Error(`Invalid OnboardingSummaryResponse in main process: ${result.error}`)
+    }
     return result.data
   })
 
@@ -2809,6 +2845,7 @@ export function registerIpcHandlers({
     handle,
     backupCoordinator,
     backupOperationsCoordinator,
+    backupSelfTestCoordinator,
     googleDriveAuth,
     simulatedGoogleDrive,
     catalog,

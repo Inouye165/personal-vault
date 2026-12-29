@@ -26,6 +26,7 @@ import { useMediaQuery } from './hooks/useMediaQuery'
 import { useScanJobs } from './hooks/useScanJobs'
 import { useScanSearchPreparation } from './hooks/useScanSearchPreparation'
 import { useTheme } from './hooks/useTheme'
+import { useUnifiedActivity } from './hooks/useUnifiedActivity'
 import { useUnifiedSearch } from './hooks/useUnifiedSearch'
 import { useVaultApi } from './hooks/useVaultApi'
 import type { NavigationTab, PhotoItem } from '../../shared/validation/ipc-schemas'
@@ -93,6 +94,10 @@ export function App() {
     (currentTab === 'all' || currentTab === 'home') &&
     !isDuplicateReviewOpen
   const unifiedSearch = useUnifiedSearch({ isSurfaceActive: isUnifiedSurfaceActive })
+  const activity = useUnifiedActivity(undefined, {
+    externalScanJob: scanJobs.job,
+    subscribeScanProgress: false
+  })
   const isTestMode = state.phase === 'ready' && Boolean(state.appInfo.testMode?.enabled)
 
   useEffect(() => {
@@ -299,10 +304,22 @@ export function App() {
     }
   }, [showUnifiedSearchView])
 
+  const hasRecoverablePendingOnboardingScan =
+    state.phase === 'ready' &&
+    featureReadiness.preferences.onboardingStatus === 'pending' &&
+    state.vaultStatus.itemCount === 0 &&
+    scanJobs.job !== null &&
+    (scanJobs.job.status === 'cancelled' ||
+      scanJobs.job.status === 'interrupted' ||
+      scanJobs.job.status === 'failed' ||
+      scanJobs.job.status === 'paused' ||
+      scanJobs.job.status === 'running')
+
   const showGuidedOnboarding =
     state.phase === 'ready' &&
     currentTab !== 'backup' &&
     (onboardingSessionActive ||
+      hasRecoverablePendingOnboardingScan ||
       (state.vaultStatus.sourceCount === 0 &&
         scanJobs.job === null &&
         featureReadiness.preferences.onboardingStatus === 'pending'))
@@ -315,6 +332,7 @@ export function App() {
           <div className="content-area content-area--onboarding">
             <OnboardingFlow
               isTestMode={isTestMode}
+              initialStep={hasRecoverablePendingOnboardingScan ? 'preparing' : 'welcome'}
               sampleFolderPath={state.appInfo.testMode?.sampleFolderPath ?? null}
               selectedRoots={scanJobs.selectedRoots}
               scanJob={scanJobs.job}
@@ -334,6 +352,10 @@ export function App() {
               onPauseScan={() => void scanJobs.pauseScan()}
               onResumeScan={() => void scanJobs.resumeScan()}
               onCancelScan={() => void scanJobs.cancelScan()}
+              onRetryScan={() => {
+                setOnboardingSessionActive(true)
+                void scanJobs.startOnboardingScan()
+              }}
               onRestoreBackup={() => {
                 setOnboardingSessionActive(false)
                 handleOpenBackupRestore('home', 'restore')
@@ -411,6 +433,8 @@ export function App() {
           theme={theme}
           onSelectTheme={setTheme}
           onSelectIdentity={(id) => handleOpenIdentityGallery(id, 'home')}
+          activity={activity}
+          onOpenActivityDetails={(tab) => selectTab(tab)}
         />
         <UpdateBanner
           state={updater.updateState}
@@ -566,6 +590,7 @@ export function App() {
                   }}
                   onPeopleUpdated={handlePeopleUpdated}
                   onFavoriteUpdated={handleFavoriteUpdated}
+                  onOpenSettings={() => selectTab('settings')}
                   onSelectIdentity={(id) => handleOpenIdentityGallery(id, 'photos')}
                 />
               </div>
@@ -626,13 +651,23 @@ export function App() {
                       onFavoriteUpdated={handleFavoriteUpdated}
                     />
                   </>
-                ) : scanJobs.job?.status === 'completed' ? (
+                ) : scanJobs.job?.status === 'completed' &&
+                  !(
+                    currentTab === 'home' &&
+                    state.vaultStatus.itemCount > 0 &&
+                    featureReadiness.preferences.onboardingStatus === 'completed'
+                  ) ? (
                   <div className="scan-handoff-stage">
                     <ScanCompletionCard
                       job={scanJobs.job}
                       vaultStatus={state.vaultStatus}
                       searchPrep={searchPrep}
                       onContinueToLibrary={() => {
+                        if (scanJobs.job) {
+                          void scanJobs.dismissJob(scanJobs.job.jobId)
+                        }
+                      }}
+                      onDismiss={() => {
                         if (scanJobs.job) {
                           void scanJobs.dismissJob(scanJobs.job.jobId)
                         }

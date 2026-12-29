@@ -569,14 +569,20 @@ describe('Full-size Photo Viewer, Video Playback, and Grid Interactions', () => 
     fireEvent.click(screen.getByTestId('photo-open-btn-21'))
     await waitFor(() => {
       const notice = screen.getByTestId('media-viewer-source-notice')
-      expect(notice).toHaveTextContent('Showing your verified vault copy.')
-      expect(notice).not.toHaveTextContent(/unavailable/i)
+      expect(notice).toHaveTextContent(
+        "Showing your protected vault copy — original folder isn't connected."
+      )
+      expect(screen.queryByTestId('media-viewer-copy-legend')?.textContent).toContain(
+        'Protected vault copy'
+      )
     })
 
     fireEvent.click(screen.getByTestId('media-viewer-next-btn'))
     await waitFor(() => {
       const notice = screen.getByTestId('media-viewer-source-notice')
-      expect(notice).toHaveTextContent('Playing your verified vault copy.')
+      expect(notice).toHaveTextContent(
+        "Showing your protected vault copy — original folder isn't connected."
+      )
       expect(notice).not.toHaveTextContent(/unavailable/i)
     })
   })

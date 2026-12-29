@@ -213,15 +213,49 @@ export class HomeService {
         interrupted: 'Review backup',
         failed: 'Review backup'
       }
+      const rawErr = latestJob.errorMessage?.trim() ?? ''
+      const plainDetail = (() => {
+        if (latestJob.status === 'paused') {
+          return 'This backup is paused. Open Backup & Restore to resume when you are ready.'
+        }
+        if (latestJob.status === 'queued_destination_unavailable') {
+          return 'Your backup destination is unavailable right now. Reconnect it and open Backup & Restore.'
+        }
+        if (latestJob.status === 'cancelled') {
+          return 'The most recent backup was cancelled before it finished. Open Backup & Restore to start a new backup.'
+        }
+        if (/ENOSPC|no space left|disk full/i.test(rawErr)) {
+          return 'Your backup drive is full. Free up space or choose another destination in Backup & Restore.'
+        }
+        if (/EACCES|EPERM|permission denied|access denied/i.test(rawErr)) {
+          return 'Personal Vault does not have permission to write to your backup destination. Check folder permissions in Backup & Restore.'
+        }
+        if (/EROFS|read-only/i.test(rawErr)) {
+          return 'Your backup destination is read-only. Choose a writable folder or drive in Backup & Restore.'
+        }
+        if (/ENOENT|no such file|not found|unavailable|disconnected/i.test(rawErr)) {
+          return 'Your backup destination could not be reached. Reconnect it and open Backup & Restore.'
+        }
+        if (/EBUSY|SQLITE_BUSY|database is locked/i.test(rawErr)) {
+          return 'Your library or backup drive was busy. Wait a moment and try again in Backup & Restore.'
+        }
+        if (
+          rawErr &&
+          !/[A-Za-z]:[\\/]|\\\\|\/[a-z0-9_.-]+\/|\b(SQLITE_[A-Z_]+|E[A-Z]{3,}|Error:|TypeError|ReferenceError)\b/i.test(
+            rawErr
+          )
+        ) {
+          return rawErr
+        }
+        return 'The most recent backup did not finish cleanly. Open Backup & Restore to resume or check your destination.'
+      })()
       return {
         state: 'needs_attention',
         headline:
           latestJob.status === 'failed' || latestJob.status === 'interrupted'
             ? 'Your backup needs attention'
             : (headlineByStatus[latestJob.status] ?? 'Your backup needs attention'),
-        detail:
-          latestJob.errorMessage ||
-          'The most recent backup did not finish cleanly. Open Backup & Restore to resume or check your destination.',
+        detail: plainDetail,
         actionLabel: actionByStatus[latestJob.status] ?? 'Review backup',
         catalogedItemCount,
         verifiedVaultCopyCount,
