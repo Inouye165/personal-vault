@@ -57,14 +57,41 @@ function HomeMediaTile({
         className="home-media-open-btn"
         data-testid={`home-media-open-${item.id}`}
         onClick={onOpen}
-        aria-label={isVideo ? `Play video ${item.fileName}` : `Open ${item.fileName}`}
+        aria-label={
+          isVideo
+            ? `Play video ${item.fileName}${item.videoDurationSource === 'partial_recovery' ? ' (partial recovered copy)' : ''}`
+            : `Open ${item.fileName}`
+        }
       >
         {isVideo ? (
-          <VideoThumbnail
-            locationId={item.id}
-            fileName={item.fileName}
-            durationMs={item.videoDurationMs}
-          />
+          <>
+            <VideoThumbnail
+              locationId={item.id}
+              fileName={item.fileName}
+              durationMs={item.videoDurationMs}
+              contentRevision={item.activeHash ?? String(item.discoveryObservationId)}
+            />
+            {item.videoDurationSource === 'partial_recovery' && (
+              <span
+                className="home-media-partial-badge"
+                data-testid={`home-media-partial-${item.id}`}
+                style={{
+                  position: 'absolute',
+                  left: 6,
+                  bottom: 6,
+                  padding: '2px 6px',
+                  borderRadius: 4,
+                  fontSize: 10,
+                  fontWeight: 600,
+                  background: 'rgba(15, 23, 42, 0.85)',
+                  color: '#fef3c7',
+                  pointerEvents: 'none'
+                }}
+              >
+                Partial recovered copy
+              </span>
+            )}
+          </>
         ) : thumb?.status === 'ready' && thumb.dataUrl ? (
           <img
             src={thumb.dataUrl}

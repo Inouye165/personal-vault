@@ -532,7 +532,9 @@ describe('Stage 7A — DocumentsPanel UI', () => {
     )
 
     await waitFor(() => {
-      expect(screen.getByRole('alert')).toHaveTextContent('Catalog read failed')
+      const alert = screen.getByRole('alert')
+      expect(alert).toHaveTextContent('Could not finish document search right now.')
+      expect(alert).not.toHaveTextContent('Catalog read failed')
     })
 
     fireEvent.click(screen.getByRole('button', { name: /Retry/i }))

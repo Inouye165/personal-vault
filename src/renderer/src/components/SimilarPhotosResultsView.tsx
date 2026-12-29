@@ -10,6 +10,7 @@ import type {
 import type { PhotoSimilarityTarget } from '../types/photo-similarity'
 import { MediaViewerModal } from './MediaViewerModal'
 import { PhotoCardActionsMenu } from './PhotoCardActionsMenu'
+import { mapSearchErrorToUserMessage } from '../utils/processing-errors'
 
 export interface SimilarPhotosResultsViewProps {
   readonly target: PhotoSimilarityTarget
@@ -165,7 +166,7 @@ export function SimilarPhotosResultsView({
         void loadThumbnailsForPhotos(res.items.map((item) => item.photo))
       } catch (err) {
         if (gen !== generationRef.current) return
-        setErrorMessage(err instanceof Error ? err.message : 'Could not search with that photo.')
+        setErrorMessage(mapSearchErrorToUserMessage(err, 'similar photo search').userMessage)
       } finally {
         if (gen === generationRef.current) {
           setIsLoading(false)

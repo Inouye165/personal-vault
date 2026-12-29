@@ -10,7 +10,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { MigrationError, UnsupportedSchemaVersionError } from './errors'
 
-export const CURRENT_SCHEMA_VERSION = 32
+export const CURRENT_SCHEMA_VERSION = 34
 
 export interface Migration {
   readonly version: number
@@ -2446,6 +2446,423 @@ export const MIGRATIONS: readonly Migration[] = [
         CREATE INDEX IF NOT EXISTS idx_video_id_proc_modality_status
           ON video_identity_processing(modality, status);
       `)
+    }
+  },
+  {
+    version: 33,
+    name: 'video_metadata_hash_binding_and_search_indexes',
+    up: (db) => {
+      // 1. Rebuild video_media_metadata with content_sha256, confirmed container capture date
+      //    columns, and widened container_format check (preserving existing rows & discovery links).
+      const vmmCols = getTableColumns(db, 'video_media_metadata')
+      if (!vmmCols.includes('content_sha256')) {
+        db.exec(`
+          CREATE TABLE video_media_metadata_v33 (
+            file_location_id INTEGER PRIMARY KEY REFERENCES file_locations(id) ON DELETE CASCADE,
+            discovery_observation_id INTEGER NOT NULL REFERENCES discovery_observations(id) ON DELETE CASCADE,
+            content_sha256 TEXT,
+            container_format TEXT NOT NULL CHECK (container_format IN ('mp4', 'quicktime', 'webm', 'avi', 'mkv', 'mpeg', 'other')),
+            video_codec TEXT,
+            audio_codec TEXT,
+            duration_ms INTEGER,
+            width_px INTEGER,
+            height_px INTEGER,
+            capture_date_ms INTEGER,
+            capture_calendar_date TEXT,
+            capture_date_source TEXT,
+            is_playable_structure INTEGER NOT NULL DEFAULT 1 CHECK (is_playable_structure IN (0, 1)),
+            structure_error TEXT,
+            inspected_at_ms INTEGER NOT NULL
+          );
+
+          INSERT INTO video_media_metadata_v33 (
+            file_location_id, discovery_observation_id, content_sha256, container_format,
+            video_codec, audio_codec, duration_ms, width_px, height_px,
+            capture_date_ms, capture_calendar_date, capture_date_source,
+            is_playable_structure, structure_error, inspected_at_ms
+          )
+          SELECT
+            vm.file_location_id,
+            vm.discovery_observation_id,
+            (SELECT ho.sha256
+               FROM hash_observations ho
+              WHERE ho.discovery_observation_id = vm.discovery_observation_id
+                AND ho.is_active = 1
+              ORDER BY ho.id DESC
+              LIMIT 1),
+            CASE
+              WHEN vm.container_format IN ('mp4', 'quicktime', 'webm', 'avi', 'mkv', 'mpeg', 'other')
+                THEN vm.container_format
+              ELSE 'other'
+            END,
+            vm.video_codec,
+            vm.audio_codec,
+            vm.duration_ms,
+            vm.width_px,
+            vm.height_px,
+            NULL,
+            NULL,
+            NULL,
+            vm.is_playable_structure,
+            vm.structure_error,
+            vm.inspected_at_ms
+          FROM video_media_metadata vm;
+
+          DROP TABLE video_media_metadata;
+          ALTER TABLE video_media_metadata_v33 RENAME TO video_media_metadata;
+        `)
+      }
+
+      // 2. Bind video_integrity_reports to content_sha256 & discovery_observation_id.
+      //    Backfill ONLY when the current observation was already observed at or before checked_at_ms
+      //    so reports predating a file replacement remain NULL (treated as stale/historical).
+      const virCols = getTableColumns(db, 'video_integrity_reports')
+      const addedVirHashCol = !virCols.includes('content_sha256')
+      if (addedVirHashCol) {
+        db.exec(`ALTER TABLE video_integrity_reports ADD COLUMN content_sha256 TEXT;`)
+      }
+      if (!virCols.includes('discovery_observation_id')) {
+        db.exec(`ALTER TABLE video_integrity_reports ADD COLUMN discovery_observation_id INTEGER;`)
+      }
+      if (addedVirHashCol) {
+        db.exec(`
+          UPDATE video_integrity_reports
+          SET
+            discovery_observation_id = (
+              SELECT obs.id
+                FROM discovery_observations obs
+               WHERE obs.file_location_id = video_integrity_reports.file_location_id
+                 AND obs.is_current = 1
+                 AND obs.observed_at_ms <= video_integrity_reports.checked_at_ms
+                 AND NOT EXISTS (
+                   SELECT 1 FROM hash_observations prev_ho
+                    WHERE prev_ho.discovery_observation_id = obs.id
+                      AND prev_ho.is_active = 0
+                      AND prev_ho.hashed_at_ms <= video_integrity_reports.checked_at_ms
+                 )
+               ORDER BY obs.id DESC
+               LIMIT 1
+            ),
+            content_sha256 = (
+              SELECT ho.sha256
+                FROM discovery_observations obs
+                INNER JOIN hash_observations ho
+                  ON ho.discovery_observation_id = obs.id AND ho.is_active = 1
+               WHERE obs.file_location_id = video_integrity_reports.file_location_id
+                 AND obs.is_current = 1
+                 AND obs.observed_at_ms <= video_integrity_reports.checked_at_ms
+                 AND ho.hashed_at_ms <= video_integrity_reports.checked_at_ms
+                 AND NOT EXISTS (
+                   SELECT 1 FROM hash_observations prev_ho
+                    WHERE prev_ho.discovery_observation_id = obs.id
+                      AND prev_ho.is_active = 0
+                      AND prev_ho.hashed_at_ms <= video_integrity_reports.checked_at_ms
+                 )
+               ORDER BY ho.id DESC
+               LIMIT 1
+            )
+          WHERE content_sha256 IS NULL;
+        `)
+      }
+
+      // 3. Bind video_recovery_records to source_content_sha256 & source_discovery_observation_id.
+      //    Never delete historical recovery provenance rows.
+      const vrrCols = getTableColumns(db, 'video_recovery_records')
+      const addedVrrHashCol = !vrrCols.includes('source_content_sha256')
+      if (addedVrrHashCol) {
+        db.exec(`ALTER TABLE video_recovery_records ADD COLUMN source_content_sha256 TEXT;`)
+      }
+      if (!vrrCols.includes('source_discovery_observation_id')) {
+        db.exec(
+          `ALTER TABLE video_recovery_records ADD COLUMN source_discovery_observation_id INTEGER;`
+        )
+      }
+      if (addedVrrHashCol) {
+        db.exec(`
+          UPDATE video_recovery_records
+          SET
+            source_discovery_observation_id = (
+              SELECT obs.id
+                FROM discovery_observations obs
+               WHERE obs.file_location_id = video_recovery_records.source_location_id
+                 AND obs.is_current = 1
+                 AND obs.observed_at_ms <= video_recovery_records.created_at_ms
+                 AND NOT EXISTS (
+                   SELECT 1 FROM hash_observations prev_ho
+                    WHERE prev_ho.discovery_observation_id = obs.id
+                      AND prev_ho.is_active = 0
+                      AND prev_ho.hashed_at_ms <= video_recovery_records.created_at_ms
+                 )
+               ORDER BY obs.id DESC
+               LIMIT 1
+            ),
+            source_content_sha256 = (
+              SELECT ho.sha256
+                FROM discovery_observations obs
+                INNER JOIN hash_observations ho
+                  ON ho.discovery_observation_id = obs.id AND ho.is_active = 1
+               WHERE obs.file_location_id = video_recovery_records.source_location_id
+                 AND obs.is_current = 1
+                 AND obs.observed_at_ms <= video_recovery_records.created_at_ms
+                 AND ho.hashed_at_ms <= video_recovery_records.created_at_ms
+                 AND NOT EXISTS (
+                   SELECT 1 FROM hash_observations prev_ho
+                    WHERE prev_ho.discovery_observation_id = obs.id
+                      AND prev_ho.is_active = 0
+                      AND prev_ho.hashed_at_ms <= video_recovery_records.created_at_ms
+                 )
+               ORDER BY ho.id DESC
+               LIMIT 1
+            )
+          WHERE source_content_sha256 IS NULL;
+        `)
+      }
+
+      // 4. B8 search & hash-binding indexes
+      db.exec(`
+        CREATE INDEX IF NOT EXISTS idx_video_keyframes_model_current_file
+          ON video_keyframes(is_current, model_id, file_location_id, content_sha256);
+        CREATE INDEX IF NOT EXISTS idx_video_keyframes_file_hash_model
+          ON video_keyframes(file_location_id, content_sha256, model_id, is_current);
+        CREATE INDEX IF NOT EXISTS idx_id_obs_media_active_identity
+          ON identity_observations(media_kind, is_active, identity_id, assignment_state, file_location_id);
+        CREATE INDEX IF NOT EXISTS idx_id_obs_media_active_file_hash
+          ON identity_observations(media_kind, is_active, file_location_id, content_sha256);
+        CREATE INDEX IF NOT EXISTS idx_id_obs_ref_lookup
+          ON identity_observations(subject_kind, assignment_state, is_active);
+        CREATE INDEX IF NOT EXISTS idx_video_integrity_file_hash
+          ON video_integrity_reports(file_location_id, content_sha256);
+        CREATE INDEX IF NOT EXISTS idx_video_media_file_hash
+          ON video_media_metadata(file_location_id, content_sha256);
+        CREATE INDEX IF NOT EXISTS idx_video_recovery_source_hash
+          ON video_recovery_records(source_location_id, source_content_sha256, decode_verified, created_at_ms DESC);
+        CREATE INDEX IF NOT EXISTS idx_file_locations_media_kind_only
+          ON file_locations(media_kind);
+      `)
+    }
+  },
+  {
+    version: 34,
+    name: 'video_fk_integrity_and_legacy_identity_reconciliation',
+    up: (db) => {
+      // 1. Rebuild video_integrity_reports with FK ON DELETE SET NULL on discovery_observation_id.
+      //    Clean any dangling observation references first so PRAGMA foreign_key_check is clean.
+      const virCols = getTableColumns(db, 'video_integrity_reports')
+      if (virCols.includes('discovery_observation_id')) {
+        db.exec(`
+          UPDATE video_integrity_reports
+          SET discovery_observation_id = NULL
+          WHERE discovery_observation_id IS NOT NULL
+            AND discovery_observation_id NOT IN (SELECT id FROM discovery_observations);
+
+          CREATE TABLE video_integrity_reports_v34 (
+            file_location_id INTEGER PRIMARY KEY REFERENCES file_locations(id) ON DELETE CASCADE,
+            detected_format TEXT NOT NULL,
+            extension_mismatch INTEGER NOT NULL DEFAULT 0 CHECK (extension_mismatch IN (0, 1)),
+            copy_verified INTEGER NOT NULL DEFAULT 0 CHECK (copy_verified IN (0, 1)),
+            container_readable INTEGER NOT NULL DEFAULT 0 CHECK (container_readable IN (0, 1)),
+            video_stream_detected INTEGER NOT NULL DEFAULT 0 CHECK (video_stream_detected IN (0, 1)),
+            audio_stream_detected INTEGER NOT NULL DEFAULT 0 CHECK (audio_stream_detected IN (0, 1)),
+            playback_supported INTEGER NOT NULL DEFAULT 0 CHECK (playback_supported IN (0, 1)),
+            integrity_level TEXT NOT NULL CHECK (integrity_level IN ('not_checked', 'structure_only', 'full_decode')),
+            review_category TEXT NOT NULL CHECK (review_category IN ('ready_to_play', 'needs_attention', 'unsupported_format', 'possibly_damaged', 'recovery_available', 'recovered_copy')),
+            plain_summary TEXT NOT NULL,
+            technical_detail TEXT,
+            duration_ms INTEGER,
+            width_px INTEGER,
+            height_px INTEGER,
+            rotation_deg REAL,
+            codec_label TEXT,
+            checked_at_ms INTEGER NOT NULL,
+            content_sha256 TEXT,
+            discovery_observation_id INTEGER REFERENCES discovery_observations(id) ON DELETE SET NULL
+          );
+
+          INSERT INTO video_integrity_reports_v34 (
+            file_location_id, detected_format, extension_mismatch, copy_verified,
+            container_readable, video_stream_detected, audio_stream_detected, playback_supported,
+            integrity_level, review_category, plain_summary, technical_detail,
+            duration_ms, width_px, height_px, rotation_deg, codec_label,
+            checked_at_ms, content_sha256, discovery_observation_id
+          )
+          SELECT
+            file_location_id, detected_format, extension_mismatch, copy_verified,
+            container_readable, video_stream_detected, audio_stream_detected, playback_supported,
+            integrity_level, review_category, plain_summary, technical_detail,
+            duration_ms, width_px, height_px, rotation_deg, codec_label,
+            checked_at_ms, content_sha256, discovery_observation_id
+          FROM video_integrity_reports;
+
+          DROP TABLE video_integrity_reports;
+          ALTER TABLE video_integrity_reports_v34 RENAME TO video_integrity_reports;
+
+          CREATE INDEX IF NOT EXISTS idx_video_integrity_file_hash
+            ON video_integrity_reports(file_location_id, content_sha256);
+        `)
+      }
+
+      // 2. Rebuild video_recovery_records with FK ON DELETE SET NULL on source_discovery_observation_id.
+      //    Preserve all historical recovery provenance rows and explicit IDs.
+      const vrrCols = getTableColumns(db, 'video_recovery_records')
+      if (vrrCols.includes('source_discovery_observation_id')) {
+        db.exec(`
+          UPDATE video_recovery_records
+          SET source_discovery_observation_id = NULL
+          WHERE source_discovery_observation_id IS NOT NULL
+            AND source_discovery_observation_id NOT IN (SELECT id FROM discovery_observations);
+
+          CREATE TABLE video_recovery_records_v34 (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            source_location_id INTEGER NOT NULL REFERENCES file_locations(id) ON DELETE CASCADE,
+            mode TEXT NOT NULL CHECK (mode IN ('remux', 'playable_copy', 'partial_recovery')),
+            status TEXT NOT NULL CHECK (status IN ('recovered', 'playable_copy_created', 'partial_recovery', 'unsupported_format', 'unable_to_recover', 'ffmpeg_unavailable', 'cancelled')),
+            derived_path TEXT,
+            derived_sha256 TEXT,
+            derived_byte_size INTEGER,
+            duration_ms INTEGER,
+            width_px INTEGER,
+            height_px INTEGER,
+            video_stream_preserved INTEGER CHECK (video_stream_preserved IS NULL OR video_stream_preserved IN (0, 1)),
+            audio_stream_preserved INTEGER CHECK (audio_stream_preserved IS NULL OR audio_stream_preserved IN (0, 1)),
+            decode_verified INTEGER NOT NULL DEFAULT 0 CHECK (decode_verified IN (0, 1)),
+            comparison_notes TEXT,
+            plain_summary TEXT NOT NULL,
+            technical_detail TEXT,
+            created_at_ms INTEGER NOT NULL,
+            source_content_sha256 TEXT,
+            source_discovery_observation_id INTEGER REFERENCES discovery_observations(id) ON DELETE SET NULL
+          );
+
+          INSERT INTO video_recovery_records_v34 (
+            id, source_location_id, mode, status, derived_path, derived_sha256, derived_byte_size,
+            duration_ms, width_px, height_px, video_stream_preserved, audio_stream_preserved,
+            decode_verified, comparison_notes, plain_summary, technical_detail, created_at_ms,
+            source_content_sha256, source_discovery_observation_id
+          )
+          SELECT
+            id, source_location_id, mode, status, derived_path, derived_sha256, derived_byte_size,
+            duration_ms, width_px, height_px, video_stream_preserved, audio_stream_preserved,
+            decode_verified, comparison_notes, plain_summary, technical_detail, created_at_ms,
+            source_content_sha256, source_discovery_observation_id
+          FROM video_recovery_records;
+
+          DROP TABLE video_recovery_records;
+          ALTER TABLE video_recovery_records_v34 RENAME TO video_recovery_records;
+
+          CREATE INDEX IF NOT EXISTS idx_video_recovery_source
+            ON video_recovery_records(source_location_id, created_at_ms DESC);
+          CREATE INDEX IF NOT EXISTS idx_video_recovery_source_hash
+            ON video_recovery_records(source_location_id, source_content_sha256, decode_verified, created_at_ms DESC);
+        `)
+      }
+
+      // 3. Ensure video_media_metadata has no dangling observation links (FK is ON DELETE CASCADE from v33).
+      db.exec(`
+        CREATE INDEX IF NOT EXISTS idx_video_media_file_hash
+          ON video_media_metadata(file_location_id, content_sha256);
+      `)
+
+      // 4. Safe legacy identity_observations reconciliation (A1):
+      //    - Bind discovery_observation_id ONLY when the file has a single discovery_observations
+      //      row ever (COUNT(*) = 1), it is current, observed_at_ms <= io.created_at_ms + 60000, AND
+      //      either the file has no active hash observation OR the active hash observation also
+      //      satisfies the hash-binding rule (hashed_at_ms <= io.created_at_ms + 60000 or no prior
+      //      inactive hash row for that observation).
+      //    - Otherwise leave BOTH columns NULL, preserve the row & confirmed identity/name, set
+      //      is_active = 0, and add a non-destructive re-confirmation note if suggestion_reason is empty/null.
+      const idObsCols = getTableColumns(db, 'identity_observations')
+      if (
+        idObsCols.includes('content_sha256') &&
+        idObsCols.includes('discovery_observation_id') &&
+        idObsCols.includes('suggestion_reason')
+      ) {
+        db.exec(`
+          UPDATE identity_observations
+          SET
+            discovery_observation_id = (
+              SELECT obs.id
+                FROM discovery_observations obs
+               WHERE obs.file_location_id = identity_observations.file_location_id
+                 AND obs.is_current = 1
+                 AND obs.observed_at_ms <= identity_observations.created_at_ms + 60000
+                 AND (
+                   SELECT COUNT(*)
+                     FROM discovery_observations all_obs
+                    WHERE all_obs.file_location_id = identity_observations.file_location_id
+                 ) = 1
+               LIMIT 1
+            ),
+            content_sha256 = (
+              SELECT ho.sha256
+                FROM discovery_observations obs
+                INNER JOIN hash_observations ho
+                  ON ho.discovery_observation_id = obs.id AND ho.is_active = 1
+               WHERE obs.file_location_id = identity_observations.file_location_id
+                 AND obs.is_current = 1
+                 AND obs.observed_at_ms <= identity_observations.created_at_ms + 60000
+                 AND (
+                   SELECT COUNT(*)
+                     FROM discovery_observations all_obs
+                    WHERE all_obs.file_location_id = identity_observations.file_location_id
+                 ) = 1
+                 AND (
+                   ho.hashed_at_ms <= identity_observations.created_at_ms + 60000
+                   OR NOT EXISTS (
+                     SELECT 1 FROM hash_observations prev_ho
+                      WHERE prev_ho.discovery_observation_id = obs.id
+                        AND prev_ho.is_active = 0
+                   )
+                 )
+               ORDER BY ho.id DESC
+               LIMIT 1
+            )
+          WHERE content_sha256 IS NULL
+            AND discovery_observation_id IS NULL
+            AND EXISTS (
+              SELECT 1
+                FROM discovery_observations obs
+               WHERE obs.file_location_id = identity_observations.file_location_id
+                 AND obs.is_current = 1
+                 AND obs.observed_at_ms <= identity_observations.created_at_ms + 60000
+                 AND (
+                   SELECT COUNT(*)
+                     FROM discovery_observations all_obs
+                    WHERE all_obs.file_location_id = identity_observations.file_location_id
+                 ) = 1
+                 AND (
+                   NOT EXISTS (
+                     SELECT 1 FROM hash_observations active_ho
+                      WHERE active_ho.discovery_observation_id = obs.id
+                        AND active_ho.is_active = 1
+                   )
+                   OR EXISTS (
+                     SELECT 1 FROM hash_observations active_ho
+                      WHERE active_ho.discovery_observation_id = obs.id
+                        AND active_ho.is_active = 1
+                        AND (
+                          active_ho.hashed_at_ms <= identity_observations.created_at_ms + 60000
+                          OR NOT EXISTS (
+                            SELECT 1 FROM hash_observations prev_ho
+                             WHERE prev_ho.discovery_observation_id = obs.id
+                               AND prev_ho.is_active = 0
+                          )
+                        )
+                   )
+                 )
+            );
+
+          UPDATE identity_observations
+          SET
+            is_active = 0,
+            suggestion_reason = CASE
+              WHEN suggestion_reason IS NULL OR TRIM(suggestion_reason) = ''
+                THEN 'Legacy observation requires re-confirmation after file change'
+              ELSE suggestion_reason
+            END
+          WHERE content_sha256 IS NULL
+            AND discovery_observation_id IS NULL;
+        `)
+      }
     }
   }
 ]

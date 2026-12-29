@@ -14,6 +14,12 @@ This roadmap documents the staged implementation plan for Personal Vault (`perso
 > - [x] **A1–A7 Follow-Up Closeout**: Fixed `PV_TEST_ROOT` launcher generator & verifier, hex-encoded per-job temp dir ownership (`transport.ts`), catalog recovery progress/cancel UI (`BackupRestorePanel.tsx`), stateless 401 refresh & single bandwidth reservation (`google-drive-transport.ts`), deterministic synthetic fixture for `verify:restored-media:unpacked` (in PR CI), and permanent opt-in `npm run benchmark:integrity` (`2,048` unique copies / `1,080 MiB` acceptance run).
 > - [ ] **Batches 2–5**: Deferred (Batch 2: video metadata/search/People & Pets/pagination; Batch 3: broad UX overhaul; Batch 4: performance/cloud redesign; Batch 5: live USB/NAS/Google Drive & production-readiness acceptance).
 
+> **Audit Remediation Batch 2 — Search Accuracy, Video Metadata, Migration 33 & Pagination** (`fix/audit-batch2-search-correctness`, independent of Batch 1 PR `#37`):
+>
+> - [x] **B1/B2**: Unified `video-metadata-policy.ts`, **Migration 33 (`CURRENT_SCHEMA_VERSION = 33`)** hash/observation binding + embedded capture dates + 9 indexes, stale metadata invalidation on file replacement, historical recovery `matchesCurrentFile`, `VideoThumbnail` `contentRevision`, and `photo-filter-sql.ts` `needsHashJoin`.
+> - [x] **B3–B7**: Filter-before-limit People & Pets search (chunked SQL-first, UUID-free `matchReason`, genuine capture-date puppy check), paginated `VideoSearchSection` & `DocVisualSearchSection` (`Show more`, counts, dedup, cancel, focus restore), Unified Search `ownerSurface`/`onlyIfStructuredOrSubject`/`invalidDate`/healthy-source isolation, Unicode/filename/date query parser hardening, and calm status/error notices.
+> - [x] **B8/B9**: Bounded `.all()` keyframe scans with abort checks (`5.6× / 13.9× / 12.0× p50` filtered embedding speedup, `-39%` heap at 30k), reproducible `scripts/benchmark-search-performance.mjs`, 4 new permanent regression suites, and full `npm test` green (`272 passed | 7 skipped`, `2,873 passed | 30 skipped`, `0 failed`). See `docs/audit-remediation-tracker.md` for deferred Batch 3/4/5 items.
+
 > **PR #35 — Operational Video Recovery, Video Intelligence, Document Visual Search & Batch 1B Closeout** (`feat/final-desktop-completion`):
 >
 > - Bundled FFmpeg/FFprobe 9.1 into `resources/bin/` via `scripts/fetch-ffmpeg-win-x64.mjs` (`fflate` + SHA-256 verification), verified standalone with `PATH=""`.

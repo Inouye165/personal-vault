@@ -304,7 +304,8 @@ describe('preload bridge', () => {
         'prepareDerivedVideoPlayback',
         'getDocVisualCoverage',
         'indexDocVisualPending',
-        'searchDocumentsVisual'
+        'searchDocumentsVisual',
+        'cancelDocVisualOperation'
       ].sort()
     )
   })

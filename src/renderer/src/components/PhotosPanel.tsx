@@ -280,6 +280,7 @@ function PhotoCardCell({
               locationId={photo.id}
               fileName={photo.fileName}
               durationMs={photo.videoDurationMs}
+              contentRevision={photo.activeHash ?? String(photo.discoveryObservationId)}
             />
             {photo.videoStructureError && (
               <span className="thumbnail-status-badge" title={photo.videoStructureError}>
@@ -2005,7 +2006,12 @@ export function PhotosPanel({
                     {formatMediaDuration(selectedPhoto.videoDurationMs) && (
                       <>
                         <dt>Duration</dt>
-                        <dd>{formatMediaDuration(selectedPhoto.videoDurationMs)}</dd>
+                        <dd>
+                          {formatMediaDuration(selectedPhoto.videoDurationMs)}
+                          {selectedPhoto.videoDurationSource === 'partial_recovery'
+                            ? ' · Partial recovered copy'
+                            : ''}
+                        </dd>
                       </>
                     )}
                     {selectedPhoto.videoWidthPx && selectedPhoto.videoHeightPx && (

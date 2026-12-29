@@ -150,14 +150,38 @@ function ModalitySetupOrErrorNotice({
   }
 
   const label = kind === 'photos' ? 'Photo' : 'Document'
+  if (phase === 'cancelled') {
+    return (
+      <div
+        className="notice unified-modality-notice"
+        role="status"
+        data-testid={kind === 'photos' ? 'unified-photos-cancelled' : 'unified-documents-cancelled'}
+      >
+        <AlertCircle size={15} aria-hidden="true" />
+        <div>
+          <strong>{label} search paused</strong>
+          <p>Filename matches remain available. You can resume content search anytime.</p>
+        </div>
+        <button
+          type="button"
+          className="btn btn-secondary btn-sm"
+          data-testid={
+            kind === 'photos' ? 'unified-photos-retry-btn' : 'unified-documents-retry-btn'
+          }
+          onClick={onRetry}
+        >
+          {kind === 'photos' ? 'Resume Photos' : 'Resume Documents'}
+        </button>
+      </div>
+    )
+  }
+
   const heading =
     phase === 'timed_out'
       ? `${label} content search timed out`
       : phase === 'overloaded'
         ? `${label} search is busy`
-        : phase === 'cancelled'
-          ? `${label} search paused`
-          : `${label} content search failed`
+        : `${label} content search failed`
 
   return (
     <div className="notice notice-error unified-modality-notice" role="alert">
@@ -205,19 +229,40 @@ export function UnifiedSearchPanel({
   } | null>(null)
   const [docVisualStatus, setDocVisualStatus] = useState<{
     readonly count: number
+    readonly totalCount: number | null
+    readonly matchedIds: ReadonlySet<number>
     readonly searching: boolean
     readonly error: string | null
-  }>({ count: 0, searching: false, error: null })
+    readonly cancelled?: boolean
+  }>({
+    count: 0,
+    totalCount: null,
+    matchedIds: new Set<number>(),
+    searching: false,
+    error: null,
+    cancelled: false
+  })
   const [videoSearchStatus, setVideoSearchStatus] = useState<{
     readonly count: number
+    readonly totalCount: number | null
+    readonly matchedIds: ReadonlySet<number>
     readonly searching: boolean
     readonly error: string | null
-  }>({ count: 0, searching: false, error: null })
+    readonly cancelled: boolean
+  }>({
+    count: 0,
+    totalCount: null,
+    matchedIds: new Set<number>(),
+    searching: false,
+    error: null,
+    cancelled: false
+  })
   const [standaloneVideo, setStandaloneVideo] = useState<{
     readonly item: PhotoItem
     readonly seekMs: number | null
   } | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
+  const [peopleLookupError, setPeopleLookupError] = useState<string | null>(null)
   const [lookupResult, setLookupResult] = useState<{
     readonly query: string
     readonly items: readonly PeopleLookupMatchDto[]
@@ -233,6 +278,7 @@ export function UnifiedSearchPanel({
 
   const detailsDrawerRef = useRef<HTMLElement>(null)
   const lastDetailTriggerRef = useRef<HTMLButtonElement | null>(null)
+  const lastViewerTriggerRef = useRef<HTMLElement | null>(null)
   const photosGridRef = useRef<HTMLUListElement | null>(null)
   const docsGridRef = useRef<HTMLUListElement | null>(null)
   const pendingPhotoAppendFocusRef = useRef<number | null>(null)
@@ -311,10 +357,16 @@ export function UnifiedSearchPanel({
     void window.api
       .lookupNamedIdentities({ query: q, limit: 8 })
       .then((res) => {
-        if (active) setLookupResult({ query: q, items: res.items })
+        if (active) {
+          setPeopleLookupError(null)
+          setLookupResult({ query: q, items: res.items })
+        }
       })
       .catch(() => {
-        if (active) setLookupResult({ query: q, items: [] })
+        if (active) {
+          setLookupResult({ query: q, items: [] })
+          setPeopleLookupError('Could not check matching People & Pets right now.')
+        }
       })
     return () => {
       active = false
@@ -374,12 +426,47 @@ export function UnifiedSearchPanel({
     search.showMoreDocuments()
   }
 
-  const extraVisualCount = docVisualStatus.count + videoSearchStatus.count
+  const displayedPhotoIdSet = useMemo(
+    () => new Set(displayedPhotos.map((p) => p.id)),
+    [displayedPhotos]
+  )
+  const displayedDocIdSet = useMemo(
+    () => new Set(displayedDocs.map((d) => d.fileLocationId)),
+    [displayedDocs]
+  )
+  const extraDocVisualDisplayedCount = useMemo(() => {
+    if (!docsActive) return 0
+    let count = 0
+    for (const id of docVisualStatus.matchedIds) {
+      if (!displayedDocIdSet.has(id)) count += 1
+    }
+    return count
+  }, [displayedDocIdSet, docVisualStatus.matchedIds, docsActive])
+  const extraVideoDisplayedCount = useMemo(() => {
+    if (!photosActive) return 0
+    let count = 0
+    for (const id of videoSearchStatus.matchedIds) {
+      if (!displayedPhotoIdSet.has(id)) count += 1
+    }
+    return count
+  }, [displayedPhotoIdSet, photosActive, videoSearchStatus.matchedIds])
   const headingIsLoading =
-    search.combined.isLoadingInitial || docVisualStatus.searching || videoSearchStatus.searching
-  const headingDisplayedCount = search.combined.displayedCount + extraVisualCount
+    search.combined.isLoadingInitial ||
+    (docsActive && docVisualStatus.searching) ||
+    (photosActive && videoSearchStatus.searching)
+  const headingDisplayedCount =
+    search.combined.displayedCount + extraDocVisualDisplayedCount + extraVideoDisplayedCount
+  // Only report an exact combined sum when no separate visual-doc / video sections have
+  // additional matches beyond the already deduplicated photo+doc streams (prevents cross-page
+  // overlap from falsely inflating or shrinking totals on Show more).
   const headingExactTotal =
-    search.combined.exactTotal !== null ? search.combined.exactTotal + extraVisualCount : null
+    search.combined.exactTotal !== null &&
+    extraDocVisualDisplayedCount === 0 &&
+    extraVideoDisplayedCount === 0 &&
+    (!docsActive || (docVisualStatus.totalCount ?? 0) <= docVisualStatus.matchedIds.size) &&
+    (!photosActive || (videoSearchStatus.totalCount ?? 0) <= videoSearchStatus.matchedIds.size)
+      ? search.combined.exactTotal
+      : null
 
   const headingText = formatResultsHeading({
     query: search.submittedQuery,
@@ -390,6 +477,8 @@ export function UnifiedSearchPanel({
 
   const photoResult = search.photos.semanticResponse?.result ?? null
   const docResult = search.documents.semanticResponse?.result ?? null
+  const photoUnindexedCount = photosActive ? (photoResult?.unindexedCount ?? 0) : 0
+  const docUnindexedTracks = docsActive ? (docResult?.coverage.unindexedTracks ?? 0) : 0
   const selectedPhotoFormatValue = search.photoFilters.onlyUnknownDetectedFormat
     ? '__unknown__'
     : (search.photoFilters.fileTypeValue ?? '')
@@ -409,16 +498,20 @@ export function UnifiedSearchPanel({
 
   const showEmptyResults =
     !search.isSearchingAny &&
-    !docVisualStatus.searching &&
-    !videoSearchStatus.searching &&
-    !docVisualStatus.error &&
-    !videoSearchStatus.error &&
+    !(docsActive && docVisualStatus.searching) &&
+    !(photosActive && videoSearchStatus.searching) &&
+    !(docsActive && docVisualStatus.error) &&
+    !(docsActive && docVisualStatus.cancelled) &&
+    !(photosActive && videoSearchStatus.error) &&
+    !(photosActive && videoSearchStatus.cancelled) &&
     !search.photos.semanticErrorMessage &&
     !search.documents.semanticErrorMessage &&
+    !search.photos.nameErrorMessage &&
+    !search.documents.nameErrorMessage &&
     displayedPhotos.length === 0 &&
     displayedDocs.length === 0 &&
-    docVisualStatus.count === 0 &&
-    videoSearchStatus.count === 0
+    (!docsActive || docVisualStatus.count === 0) &&
+    (!photosActive || videoSearchStatus.count === 0)
 
   const detailDocText = selectedDocItem
     ? (selectedDocItem.excerpt ??
@@ -453,7 +546,12 @@ export function UnifiedSearchPanel({
                 ? () => onFindSimilarPhoto(item.photo)
                 : undefined
             }
-            onOpenViewer={() => setViewerPhotoId(item.id)}
+            onOpenViewer={() => {
+              if (document.activeElement instanceof HTMLElement) {
+                lastViewerTriggerRef.current = document.activeElement
+              }
+              setViewerPhotoId(item.id)
+            }}
             onOpenDetails={(btn) => {
               lastDetailTriggerRef.current = btn
               setSelectedDetail({ kind: 'photo', id: item.id })
@@ -883,7 +981,7 @@ export function UnifiedSearchPanel({
 
       <div className={`unified-workspace${isDetailVisible ? ' has-drawer' : ''}`}>
         <div className="unified-results-main">
-          {matchedPeople.length > 0 && onSelectIdentity && (
+          {photosActive && matchedPeople.length > 0 && onSelectIdentity && (
             <div className="unified-people-strip" data-testid="unified-people-strip">
               <span className="unified-people-strip-label">People &amp; Pets:</span>
               {matchedPeople.map((person) => {
@@ -917,6 +1015,25 @@ export function UnifiedSearchPanel({
               })}
             </div>
           )}
+          {photosActive && peopleLookupError && (
+            <div className="notice" role="status" data-testid="unified-people-lookup-error">
+              <p>{peopleLookupError}</p>
+            </div>
+          )}
+          {photosActive && search.photos.nameErrorMessage && (
+            <div
+              className="notice notice-error"
+              role="alert"
+              data-testid="unified-photos-name-error"
+            >
+              <p>{search.photos.nameErrorMessage}</p>
+            </div>
+          )}
+          {docsActive && search.documents.nameErrorMessage && (
+            <div className="notice notice-error" role="alert" data-testid="unified-docs-name-error">
+              <p>{search.documents.nameErrorMessage}</p>
+            </div>
+          )}
           {actionError && (
             <div className="empty-state-card" role="alert" data-testid="unified-action-error">
               <p>{actionError}</p>
@@ -924,38 +1041,58 @@ export function UnifiedSearchPanel({
           )}
           {search.hasActiveSearch && (
             <>
-              <DocVisualSearchSection
-                query={search.submittedQuery}
-                hideWhenIdleNoMatches
-                onSelectDocument={(fileLocationId) => {
-                  setActionError(null)
-                  void window.api?.openDocument({ fileLocationId }).catch(() => {
-                    setActionError(
-                      'Could not open that document. It may have been moved or removed.'
-                    )
-                  })
-                }}
-                onStatusChange={setDocVisualStatus}
-              />
-              <VideoSearchSection
-                query={search.submittedQuery}
-                onStatusChange={setVideoSearchStatus}
-                onPlayVideoAt={(match) => {
-                  setActionError(null)
-                  const existing = displayedPhotos.find((p) => p.id === match.fileLocationId)
-                  const realItem = match.mediaItem ?? existing?.photo
-                  if (!realItem) {
-                    setActionError(
-                      'Could not load video details from your catalog. Please refresh search.'
-                    )
-                    return
-                  }
-                  setStandaloneVideo({ item: realItem, seekMs: match.bestTimestampMs })
-                }}
-              />
+              {docsActive && (
+                <DocVisualSearchSection
+                  query={search.submittedQuery}
+                  hideWhenIdleNoMatches
+                  onSelectDocument={(fileLocationId) => {
+                    setActionError(null)
+                    void window.api?.openDocument({ fileLocationId }).catch(() => {
+                      setActionError(
+                        'Could not open that document. It may have been moved or removed.'
+                      )
+                    })
+                  }}
+                  onStatusChange={setDocVisualStatus}
+                />
+              )}
+              {photosActive && (
+                <VideoSearchSection
+                  query={search.submittedQuery}
+                  onStatusChange={setVideoSearchStatus}
+                  onPlayVideoAt={(match, triggerEl) => {
+                    setActionError(null)
+                    lastViewerTriggerRef.current =
+                      triggerEl ??
+                      (document.activeElement instanceof HTMLElement
+                        ? document.activeElement
+                        : null)
+                    const existing = displayedPhotos.find((p) => p.id === match.fileLocationId)
+                    const realItem = match.mediaItem ?? existing?.photo
+                    if (!realItem) {
+                      setActionError(
+                        'Could not load video details from your catalog. Please refresh search.'
+                      )
+                      return
+                    }
+                    setStandaloneVideo({ item: realItem, seekMs: match.bestTimestampMs })
+                  }}
+                />
+              )}
             </>
           )}
-          {showEmptyResults && matchedPeople.length === 0 ? (
+          {(photoUnindexedCount > 0 || docUnindexedTracks > 0) && (
+            <div className="notice" role="status" data-testid="unified-preparing-coverage-notice">
+              <AlertCircle size={15} aria-hidden="true" />
+              <p>
+                Some files are still being prepared for content search
+                {photoUnindexedCount > 0 ? ` (${photoUnindexedCount} photos waiting)` : ''}
+                {docUnindexedTracks > 0 ? ` (${docUnindexedTracks} documents waiting)` : ''}.
+                Matches by filename and saved details are already shown.
+              </p>
+            </div>
+          )}
+          {showEmptyResults && (!photosActive || matchedPeople.length === 0) ? (
             <>
               <div className="empty-state-card" data-testid="unified-empty-results">
                 <h3 className="empty-title">No matching items</h3>
@@ -1126,7 +1263,10 @@ export function UnifiedSearchPanel({
                       <button
                         type="button"
                         className="btn btn-primary btn-sm"
-                        onClick={() => setViewerPhotoId(selectedPhotoItem.id)}
+                        onClick={(e) => {
+                          lastViewerTriggerRef.current = e.currentTarget
+                          setViewerPhotoId(selectedPhotoItem.id)
+                        }}
                       >
                         Open viewer
                       </button>
@@ -1284,7 +1424,12 @@ export function UnifiedSearchPanel({
         onClose={() => {
           setStandaloneVideo(null)
           setViewerPhotoId(null)
+          const trigger = lastViewerTriggerRef.current
+          if (trigger && trigger.isConnected) {
+            requestAnimationFrame(() => trigger.focus())
+          }
         }}
+        restoreFocusTo={() => lastViewerTriggerRef.current}
         onOpenDetails={(photo) => {
           setViewerPhotoId(null)
           setSelectedDetail({ kind: 'photo', id: photo.id })

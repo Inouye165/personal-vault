@@ -263,7 +263,8 @@ export const IPC_CHANNELS = {
   VIDEO_PREPARE_DERIVED_PLAYBACK: 'video:prepare-derived-playback',
   DOC_VISUAL_GET_COVERAGE: 'doc-visual:get-coverage',
   DOC_VISUAL_INDEX_PENDING: 'doc-visual:index-pending',
-  DOC_VISUAL_SEARCH: 'doc-visual:search'
+  DOC_VISUAL_SEARCH: 'doc-visual:search',
+  DOC_VISUAL_CANCEL_OPERATION: 'docVisual:cancel-operation'
 } as const
 
 export type IpcChannel = (typeof IPC_CHANNELS)[keyof typeof IPC_CHANNELS]

@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs'
 import type { CatalogDatabase } from '../catalog/database'
 import type { PhotoItem } from '../../../shared/validation/ipc-schemas'
+import { CURRENT_IDENTITY_OBSERVATION_O_SQL } from '../people/identity-observation-policy'
 import {
   buildHomeTechMetaJoin,
   generateDeterministicMemories,
@@ -552,9 +553,12 @@ export class HomeService {
         `
         SELECT COUNT(*) as cnt
         FROM identity_observations o
+        JOIN discovery_observations d ON d.file_location_id = o.file_location_id AND d.is_current = 1
+        LEFT JOIN hash_observations h ON h.discovery_observation_id = d.id AND h.is_active = 1
         LEFT JOIN identities i ON i.id = o.identity_id
         LEFT JOIN identities si ON si.id = o.suggested_identity_id
         WHERE o.is_active = 1
+          AND ${CURRENT_IDENTITY_OBSERVATION_O_SQL}
           AND o.assignment_state = 'needs_review'
           AND (o.identity_id IS NULL OR (i.is_hidden = 0 AND i.is_ignored_unknown = 0 AND i.merged_into_identity_id IS NULL))
           AND (o.suggested_identity_id IS NULL OR (si.is_hidden = 0 AND si.is_ignored_unknown = 0 AND si.merged_into_identity_id IS NULL));

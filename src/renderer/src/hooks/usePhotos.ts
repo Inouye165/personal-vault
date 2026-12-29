@@ -33,6 +33,7 @@ import type {
   PhotosSearchModelStatus
 } from '../components/PhotosSearchBar'
 import { allocateSearchOwnerGen } from './search-owner'
+import { sanitizeDiagnosticDetail } from '../utils/processing-errors'
 
 export const PHOTO_BOUNDS = {
   PAGE_SIZE: 50,
@@ -825,7 +826,7 @@ export function usePhotos(): UsePhotosResult {
           ) {
             const isSearchLoad = Boolean(query || hasFilterOverrides)
             setError(formatPhotoLoadError(rawMsg, isSearchLoad))
-            setErrorDetails(rawMsg)
+            setErrorDetails(sanitizeDiagnosticDetail(rawMsg))
             if (pageIndex === 0) {
               const lastGood = lastGoodViewRef.current
               if (lastGood && lastGood.pages.size > 0) {

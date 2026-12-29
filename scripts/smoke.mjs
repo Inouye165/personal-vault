@@ -238,6 +238,7 @@ async function main() {
         'cancelBackupVerify',
         'cancelCatalogRecovery',
         'cancelDocSemanticModel',
+        'cancelDocVisualOperation',
         'cancelDocumentClassification',
         'cancelDocumentExtraction',
         'cancelDocumentOcr',
