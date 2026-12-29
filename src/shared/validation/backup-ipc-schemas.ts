@@ -775,9 +775,59 @@ export const BackupSelfTestRequestSchema = z
   .strict()
 export type BackupSelfTestRequest = z.input<typeof BackupSelfTestRequestSchema>
 
+export const BackupSelfTestOutcomeSchema = z.enum([
+  'full_restore_test',
+  'sample_restore_test',
+  'incomplete',
+  'failed',
+  'cancelled'
+])
+export type BackupSelfTestOutcome = z.infer<typeof BackupSelfTestOutcomeSchema>
+
+export const BackupSelfTestProgressEventSchema = z
+  .object({
+    runId: z.string().min(1),
+    snapshotId: BackupSnapshotIdSchema,
+    phase: z.enum([
+      'checking_space',
+      'restoring_files',
+      'restoring_catalog',
+      'restoring_annotations',
+      'publishing',
+      'verifying',
+      'cleaning_up'
+    ]),
+    statusText: z.string().min(1),
+    completedCount: z.number().int().nonnegative(),
+    totalCount: z.number().int().nonnegative().nullable(),
+    restoredBytes: z.number().int().nonnegative(),
+    totalBytes: z.number().int().nonnegative()
+  })
+  .strict()
+export type BackupSelfTestProgressEvent = z.infer<typeof BackupSelfTestProgressEventSchema>
+
+export const BackupCancelSelfTestRequestSchema = z
+  .object({
+    runId: z.string().min(1).optional()
+  })
+  .strict()
+export type BackupCancelSelfTestRequest = z.input<typeof BackupCancelSelfTestRequestSchema>
+
+export const BackupCancelSelfTestResponseSchema = z
+  .object({
+    cancelled: z.boolean(),
+    runId: z.string().min(1).nullable(),
+    message: z.string().min(1)
+  })
+  .strict()
+export type BackupCancelSelfTestResponse = z.infer<typeof BackupCancelSelfTestResponseSchema>
+
 export const BackupSelfTestResultSchema = z
   .object({
     passed: z.boolean(),
+    cancelled: z.boolean().optional(),
+    outcome: BackupSelfTestOutcomeSchema.optional(),
+    verificationScope: BackupSelfTestOutcomeSchema.optional(),
     snapshotId: BackupSnapshotIdSchema,
     repositoryId: z.string().min(1).nullable(),
     verifiedFileCount: z.number().int().nonnegative(),

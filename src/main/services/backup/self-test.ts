@@ -13,10 +13,26 @@
  */
 
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync } from 'node:fs'
+import {
+  closeSync,
+  createReadStream,
+  existsSync,
+  fsyncSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  writeSync
+} from 'node:fs'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import type { BackupSelfTestResult } from '../../../shared/validation/backup-ipc-schemas'
+import type {
+  BackupSelfTestOutcome,
+  BackupSelfTestProgressEvent,
+  BackupSelfTestResult
+} from '../../../shared/validation/backup-ipc-schemas'
 import { isValidBackupSnapshotId } from '../../../shared/validation/backup-schemas'
 import { isSameOrDescendantPath, normalizePathForLookup } from '../catalog/path-normalization'
 import { BackupContainmentError, BackupRestoreError } from './errors'
@@ -29,8 +45,17 @@ import { findSymlinkOrJunctionInChain, safeRemoveDirectoryTreeBottomUp } from '.
 import type { BackupTransport } from './transport'
 
 export const BACKUP_SELF_TEST_DIR_NAME = 'backup-self-test'
+export const BACKUP_SELF_TEST_OWNER_FILE = '.pv-self-test-owner.json'
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+export interface BackupSelfTestOwnerMarker {
+  readonly schema: 'pv_self_test_owner_v1'
+  readonly runId: string
+  readonly snapshotId: string
+  readonly startedAtMs: number
+  readonly pid: number
+}
 
 const ACTIVE_PROFILE_PROTECTED_NAMES = [
   'vault-catalog.db',
@@ -44,6 +69,7 @@ const ACTIVE_PROFILE_PROTECTED_NAMES = [
 export interface RunIsolatedBackupSelfTestOptions {
   readonly userDataDir: string
   readonly snapshotId: string
+  readonly runId?: string
   readonly backupRepoDir?: string
   readonly transport?: BackupTransport
   readonly expectedRepositoryId?: string
@@ -51,6 +77,7 @@ export interface RunIsolatedBackupSelfTestOptions {
   readonly activeVaultRoots?: readonly string[]
   readonly recoverySecret?: string
   readonly signal?: AbortSignal
+  readonly onProgress?: (event: BackupSelfTestProgressEvent) => void
   /**
    * Optional explicit target directory (primarily for containment validation/testing).
    * If provided, it MUST be a direct UUID child strictly inside `<userDataDir>/backup-self-test/`.
@@ -63,15 +90,146 @@ export interface RunIsolatedBackupSelfTestOptions {
   readonly __cleanupOverride?: (targetDir: string) => void
 }
 
-function sha256Hex(data: Buffer): string {
-  return createHash('sha256').update(data).digest('hex')
+function writeOwnerMarkerSync(testRootDir: string, marker: BackupSelfTestOwnerMarker): void {
+  const markerPath = join(testRootDir, BACKUP_SELF_TEST_OWNER_FILE)
+  const payload = Buffer.from(JSON.stringify(marker, null, 2), 'utf8')
+  const fd = openSync(markerPath, 'wx')
+  try {
+    let offset = 0
+    while (offset < payload.length) {
+      offset += writeSync(fd, payload, offset, payload.length - offset)
+    }
+    fsyncSync(fd)
+  } finally {
+    closeSync(fd)
+  }
+}
+
+export interface OrphanSelfTestSweepResult {
+  readonly removed: readonly string[]
+  readonly skipped: readonly { readonly name: string; readonly reason: string }[]
+}
+
+/**
+ * Removes ONLY orphaned self-test UUID folders strictly inside `<userDataDir>/backup-self-test/`
+ * that carry a valid regular `.pv-self-test-owner.json` marker matching the folder name and contain
+ * no symlinks or junctions anywhere in the path chain.
+ */
+export function sweepOrphanSelfTestDirs(userDataDir: string): OrphanSelfTestSweepResult {
+  const removed: string[] = []
+  const skipped: Array<{ name: string; reason: string }> = []
+
+  if (!userDataDir || typeof userDataDir !== 'string' || userDataDir.includes('\0')) {
+    return { removed, skipped }
+  }
+  const resolvedUserData = resolve(userDataDir)
+  if (findSymlinkOrJunctionInChain(resolvedUserData)) {
+    return { removed, skipped: [{ name: BACKUP_SELF_TEST_DIR_NAME, reason: 'symlink_in_chain' }] }
+  }
+  const userDataStat = lstatSync(resolvedUserData, { throwIfNoEntry: false })
+  if (!userDataStat || userDataStat.isSymbolicLink() || !userDataStat.isDirectory()) {
+    return { removed, skipped }
+  }
+  const canonicalUserDataDir = realpathSync(resolvedUserData)
+  const baseDir = join(canonicalUserDataDir, BACKUP_SELF_TEST_DIR_NAME)
+  const baseStat = lstatSync(baseDir, { throwIfNoEntry: false })
+  if (!baseStat) return { removed, skipped }
+  if (baseStat.isSymbolicLink() || !baseStat.isDirectory()) {
+    return {
+      removed,
+      skipped: [{ name: BACKUP_SELF_TEST_DIR_NAME, reason: 'base_not_regular_directory' }]
+    }
+  }
+  const canonicalBaseDir = realpathSync(baseDir)
+  if (
+    normalizePathForLookup(dirname(canonicalBaseDir)) !==
+    normalizePathForLookup(canonicalUserDataDir)
+  ) {
+    return {
+      removed,
+      skipped: [{ name: BACKUP_SELF_TEST_DIR_NAME, reason: 'base_escaped_profile' }]
+    }
+  }
+
+  let entries: string[]
+  try {
+    entries = readdirSync(canonicalBaseDir)
+  } catch {
+    return { removed, skipped: [{ name: BACKUP_SELF_TEST_DIR_NAME, reason: 'unreadable' }] }
+  }
+
+  for (const name of entries) {
+    if (!UUID_REGEX.test(name)) {
+      skipped.push({ name, reason: 'not_uuid_dir' })
+      continue
+    }
+    const candidate = join(canonicalBaseDir, name)
+    const candStat = lstatSync(candidate, { throwIfNoEntry: false })
+    if (!candStat || candStat.isSymbolicLink() || !candStat.isDirectory()) {
+      skipped.push({ name, reason: 'symlink_or_not_directory' })
+      continue
+    }
+    if (findSymlinkOrJunctionInChain(candidate)) {
+      skipped.push({ name, reason: 'symlink_in_chain' })
+      continue
+    }
+    const markerPath = join(candidate, BACKUP_SELF_TEST_OWNER_FILE)
+    const markerStat = lstatSync(markerPath, { throwIfNoEntry: false })
+    if (!markerStat || markerStat.isSymbolicLink() || !markerStat.isFile()) {
+      skipped.push({ name, reason: 'missing_or_invalid_owner_marker' })
+      continue
+    }
+    let parsed: Partial<BackupSelfTestOwnerMarker> | null
+    try {
+      parsed = JSON.parse(readFileSync(markerPath, 'utf8')) as Partial<BackupSelfTestOwnerMarker>
+    } catch {
+      skipped.push({ name, reason: 'corrupt_owner_marker' })
+      continue
+    }
+    if (
+      !parsed ||
+      parsed.schema !== 'pv_self_test_owner_v1' ||
+      typeof parsed.runId !== 'string' ||
+      parsed.runId.toLowerCase() !== name.toLowerCase()
+    ) {
+      skipped.push({ name, reason: 'owner_marker_mismatch' })
+      continue
+    }
+    const rmResult = safeRemoveDirectoryTreeBottomUp({
+      targetDir: candidate,
+      expectedCanonicalParent: canonicalBaseDir,
+      jobId: name
+    })
+    if (rmResult.status === 'cleaned' || rmResult.status === 'missing') {
+      removed.push(name)
+    } else {
+      skipped.push({ name, reason: rmResult.reason })
+    }
+  }
+  return { removed, skipped }
+}
+
+async function sha256FileStreaming(filePath: string, signal?: AbortSignal): Promise<string> {
+  const hash = createHash('sha256')
+  const stream = createReadStream(filePath, { highWaterMark: 1024 * 1024 })
+  try {
+    for await (const chunk of stream) {
+      if (signal?.aborted) {
+        throw new BackupRestoreError('restore_cancelled', 'Restore operation cancelled')
+      }
+      hash.update(chunk as Buffer)
+    }
+  } finally {
+    stream.destroy()
+  }
+  return hash.digest('hex')
 }
 
 function containsTraversalSegment(rawPath: string): boolean {
   return rawPath.split(/[\\/]+/).some((seg) => seg === '..')
 }
 
-function redactSecretsAndPaths(text: string, recoverySecret?: string): string {
+export function redactSecretsAndPaths(text: string, recoverySecret?: string): string {
   let out = text
   const trimmedSecret = recoverySecret?.trim()
   if (trimmedSecret && trimmedSecret.length >= 3) {
@@ -83,6 +241,12 @@ function redactSecretsAndPaths(text: string, recoverySecret?: string): string {
   // Redact Windows file paths with extensions containing spaces
   out = out.replace(
     /[A-Za-z]:[\\/](?:[^\r\n'":;,)|]*[\\/])?[^\r\n'":;,)|\\/]+\.[A-Za-z0-9]{1,10}(?=$|[\s'":;,)|])/g,
+    '[path]'
+  )
+  // Redact unquoted extensionless Windows directory paths that may contain spaces
+  // Stops at common English clause delimiters or punctuation, or end of line.
+  out = out.replace(
+    /[A-Za-z]:[\\/](?:[^\r\n'":;,)|<>]+?)(?=\s+(?:during|while|because|failed|when|for|with|from|into|is|was|are|were|does|did|could|cannot|can't|not|no|after|before|at|on|in|to|and|or)\b|[.,;:!?)'"<>|\r\n]|$)/gi,
     '[path]'
   )
   // Redact remaining Windows drive paths and UNC paths
@@ -287,7 +451,7 @@ function validateSelfTestTarget(options: RunIsolatedBackupSelfTestOptions): Vali
     runId = leafName
     testRootDir = resolvedTarget
   } else {
-    runId = randomUUID()
+    runId = options.runId && UUID_REGEX.test(options.runId) ? options.runId : randomUUID()
     testRootDir = join(canonicalSelfTestBase, runId)
   }
 
@@ -320,15 +484,16 @@ function validateSelfTestTarget(options: RunIsolatedBackupSelfTestOptions): Vali
   }
 }
 
-function verifyRestoredCatalogReadOnly(
+async function verifyRestoredCatalogReadOnly(
   restoredProfilePath: string,
-  expectedCatalogSha256: string
-): {
+  expectedCatalogSha256: string,
+  signal?: AbortSignal
+): Promise<{
   readonly openedReadOnly: boolean
   readonly integrityOk: boolean
   readonly tableCount: number
   readonly hashMatched: boolean
-} {
+}> {
   const catalogPath = join(restoredProfilePath, 'vault-catalog.db')
   if (!existsSync(catalogPath)) {
     return {
@@ -339,8 +504,12 @@ function verifyRestoredCatalogReadOnly(
     }
   }
 
-  const actualSha = sha256Hex(readFileSync(catalogPath))
+  const actualSha = await sha256FileStreaming(catalogPath, signal)
   const hashMatched = actualSha.toLowerCase() === expectedCatalogSha256.toLowerCase()
+
+  if (signal?.aborted) {
+    throw new BackupRestoreError('restore_cancelled', 'Restore operation cancelled')
+  }
 
   let db: DatabaseSync | null = null
   try {
@@ -452,6 +621,8 @@ export async function runIsolatedBackupSelfTest(
 
   let createdTestRoot = false
   let passed: boolean
+  let cancelled = false
+  let outcome: BackupSelfTestOutcome
   let repositoryId: string | null = null
   let verifiedFileCount = 0
   let catalogOpenedReadOnly = false
@@ -465,7 +636,33 @@ export async function runIsolatedBackupSelfTest(
   let cleanupVerified = true
   let cleanupError: string | null = null
 
+  const emitPhase = (
+    phase: BackupSelfTestProgressEvent['phase'],
+    statusText: string,
+    completedCount = 0
+  ): void => {
+    options.onProgress?.({
+      runId: validated.runId,
+      snapshotId: options.snapshotId,
+      phase,
+      statusText,
+      completedCount,
+      totalCount: null,
+      restoredBytes: 0,
+      totalBytes: 0
+    })
+  }
+
+  const checkNotCancelled = (): void => {
+    if (options.signal?.aborted) {
+      throw new BackupRestoreError('restore_cancelled', 'Restore operation cancelled')
+    }
+  }
+
   try {
+    emitPhase('checking_space', 'Checking temporary space for backup test…')
+    checkNotCancelled()
+
     if (!validated.baseExisted) {
       mkdirSync(validated.canonicalSelfTestBase, { recursive: true })
     }
@@ -475,6 +672,16 @@ export async function runIsolatedBackupSelfTest(
     }
     mkdirSync(validated.testRootDir, { recursive: false })
     createdTestRoot = true
+    writeOwnerMarkerSync(validated.testRootDir, {
+      schema: 'pv_self_test_owner_v1',
+      runId: validated.runId,
+      snapshotId: options.snapshotId,
+      startedAtMs: startMs,
+      pid: process.pid
+    })
+
+    emitPhase('restoring_files', 'Restoring backup into a temporary test folder…')
+    checkNotCancelled()
 
     // Note: `restoreRecoveryPointToIsolatedProfile` rejects targetProfileDir if it is inside
     // `activeUserDataDir`. We already strictly verified that `testRootDir` is an isolated UUID
@@ -518,9 +725,13 @@ export async function runIsolatedBackupSelfTest(
       join(restoreResult.restoredProfilePath, 'annotations', 'review-journal.jsonl')
     )
 
-    const catalogCheck = verifyRestoredCatalogReadOnly(
+    emitPhase('verifying', 'Verifying restored library database…', verifiedFileCount)
+    checkNotCancelled()
+
+    const catalogCheck = await verifyRestoredCatalogReadOnly(
       restoreResult.restoredProfilePath,
-      restoreResult.catalogSha256
+      restoreResult.catalogSha256,
+      options.signal
     )
     catalogOpenedReadOnly = catalogCheck.openedReadOnly
     catalogIntegrityOk = catalogCheck.integrityOk
@@ -529,8 +740,10 @@ export async function runIsolatedBackupSelfTest(
 
     if (catalogOpenedReadOnly && catalogIntegrityOk && catalogHashMatched) {
       passed = true
+      outcome = 'full_restore_test'
     } else {
       passed = false
+      outcome = 'failed'
       failureCode = 'catalog_corrupt'
       failureReason = !catalogOpenedReadOnly
         ? 'The restored library database could not be opened.'
@@ -543,8 +756,26 @@ export async function runIsolatedBackupSelfTest(
     const sanitized = sanitizeFailureReason(err, options.recoverySecret)
     failureCode = sanitized.code
     failureReason = sanitized.reason
+    if (sanitized.code === 'restore_cancelled') {
+      cancelled = true
+      outcome = 'cancelled'
+    } else if (sanitized.code === 'recovery_point_incomplete') {
+      outcome = 'incomplete'
+    } else {
+      outcome = 'failed'
+    }
   } finally {
     if (createdTestRoot) {
+      options.onProgress?.({
+        runId: validated.runId,
+        snapshotId: options.snapshotId,
+        phase: 'cleaning_up',
+        statusText: 'Cleaning up temporary backup test files…',
+        completedCount: verifiedFileCount,
+        totalCount: null,
+        restoredBytes: 0,
+        totalBytes: 0
+      })
       const cleanup = verifyAndCleanupTestRoot({
         testRootDir: validated.testRootDir,
         canonicalSelfTestBase: validated.canonicalSelfTestBase,
@@ -559,6 +790,9 @@ export async function runIsolatedBackupSelfTest(
 
   return {
     passed,
+    cancelled,
+    outcome,
+    verificationScope: outcome,
     snapshotId: options.snapshotId,
     repositoryId,
     verifiedFileCount,

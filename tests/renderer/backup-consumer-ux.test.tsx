@@ -331,6 +331,72 @@ describe('BackupRestorePanel consumer UX & safe "Test my backup"', () => {
     ).toBeInTheDocument()
   })
 
+  it('distinguishes empty reachable destination from genuine disconnected destination', async () => {
+    const completedJob = {
+      id: 'job-ok-empty-rp',
+      destinationId: 'dest-1',
+      snapshotId: baseRp.snapshotId,
+      repositoryId: baseDest.repositoryId,
+      status: 'completed' as const,
+      pauseReason: null,
+      stagingDir: null,
+      verificationScope: 'full_readback' as const,
+      totalObjectCount: 5,
+      completedObjectCount: 5,
+      writtenChunkCount: 5,
+      reusedChunkCount: 0,
+      totalLogicalBytes: 4096,
+      totalStoredBytes: 4096,
+      transferredBytes: 4096,
+      manifestSha256: null,
+      abandonedFromJobId: null,
+      errorCode: null,
+      errorMessage: null,
+      createdAtMs: 1_700_000_000_000,
+      startedAtMs: 1_700_000_000_000,
+      updatedAtMs: 1_700_000_060_000,
+      completedAtMs: 1_700_000_060_000
+    }
+
+    // 1. Reachable repo (loaded) with empty recoveryPoints -> still shows completed, NOT disconnected warning
+    setApi({
+      listBackupDestinations: vi.fn().mockResolvedValue([baseDest]),
+      listBackupJobs: vi
+        .fn()
+        .mockResolvedValue({ items: [completedJob], total: 1, limit: 25, offset: 0 }),
+      getActiveBackupJob: vi.fn().mockResolvedValue(null),
+      getBackupSummary: vi.fn().mockResolvedValue(baseSummary),
+      listRecoveryPoints: vi.fn().mockResolvedValue({
+        backupRepoDir: baseDest.targetPath,
+        repositoryId: baseDest.repositoryId,
+        recoveryPoints: []
+      }),
+      onBackupProgress: vi.fn().mockReturnValue(() => {})
+    })
+
+    render(<BackupRestorePanel />)
+    expect(await screen.findByText('Backup completed successfully')).toBeInTheDocument()
+    expect(screen.queryByTestId('backup-disconnected-warning')).not.toBeInTheDocument()
+
+    // 2. Genuinely unreachable repo (error) -> shows reconnect warning
+    cleanup()
+    setApi({
+      listBackupDestinations: vi.fn().mockResolvedValue([baseDest]),
+      listBackupJobs: vi
+        .fn()
+        .mockResolvedValue({ items: [completedJob], total: 1, limit: 25, offset: 0 }),
+      getActiveBackupJob: vi.fn().mockResolvedValue(null),
+      getBackupSummary: vi.fn().mockResolvedValue(baseSummary),
+      listRecoveryPoints: vi.fn().mockRejectedValue(new Error('ENOENT: drive disconnected')),
+      onBackupProgress: vi.fn().mockReturnValue(() => {})
+    })
+
+    render(<BackupRestorePanel />)
+    expect(await screen.findByTestId('backup-disconnected-warning')).toHaveTextContent(
+      /Reconnect your backup drive/i
+    )
+  })
+
   it('shows clear one-click setup actions when no backup destination is configured', async () => {
     setApi({
       listBackupDestinations: vi.fn().mockResolvedValue([]),

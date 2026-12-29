@@ -29,8 +29,12 @@ import { runLocalBackup } from '../../src/main/services/backup/engine'
 import { BackupContainmentError, BackupRestoreError } from '../../src/main/services/backup/errors'
 import {
   BACKUP_SELF_TEST_DIR_NAME,
-  runIsolatedBackupSelfTest
+  BACKUP_SELF_TEST_OWNER_FILE,
+  redactSecretsAndPaths,
+  runIsolatedBackupSelfTest,
+  sweepOrphanSelfTestDirs
 } from '../../src/main/services/backup/self-test'
+import { BackupSelfTestCoordinator } from '../../src/main/services/backup/self-test-coordinator'
 import { CatalogDatabase } from '../../src/main/services/catalog/database'
 import { initializeVault } from '../../src/main/services/vault/identity'
 import { writeVaultManifest } from '../../src/main/services/vault/manifest'
@@ -569,6 +573,176 @@ describe('runIsolatedBackupSelfTest', () => {
       expect(res.passed).toBe(true)
       expect(res.cleanupVerified).toBe(true)
       expect(res.catalogOpenedReadOnly).toBe(true)
+    } finally {
+      fx.catalog.close()
+    }
+  })
+
+  it('redacts unquoted extensionless Windows directory paths containing spaces', () => {
+    const out = redactSecretsAndPaths(
+      'Failed at C:\\Users\\Ron Inouye\\My Backups\\Folder Name during write',
+      'my-secret-key-123'
+    )
+    expect(out).not.toContain('Ron Inouye')
+    expect(out).not.toContain('My Backups')
+    expect(out).not.toContain('Folder Name')
+    expect(out).toContain('[path]')
+
+    const quoted = redactSecretsAndPaths(
+      'Cannot open "D:\\Photos Archive\\Backup Folder" because it is missing'
+    )
+    expect(quoted).not.toContain('Photos Archive')
+    expect(quoted).toContain('"[path]"')
+  })
+
+  it('sweeps only owned UUID orphan self-test directories and preserves foreign, markerless, and symlinked entries', () => {
+    const fxRoot = mkdtempSync(join(tmpdir(), 'pv-self-test-sweep-'))
+    try {
+      const userDataDir = join(fxRoot, 'profile')
+      const baseDir = join(userDataDir, BACKUP_SELF_TEST_DIR_NAME)
+      const foreignOutside = join(fxRoot, 'foreign-outside')
+      mkdirSync(baseDir, { recursive: true })
+      mkdirSync(foreignOutside, { recursive: true })
+      writeFileSync(join(foreignOutside, 'precious.txt'), 'keep-me', 'utf8')
+
+      // 1. Owned UUID orphan -> MUST be removed
+      const ownedId = randomUUID()
+      const ownedDir = join(baseDir, ownedId)
+      mkdirSync(ownedDir, { recursive: true })
+      writeFileSync(
+        join(ownedDir, BACKUP_SELF_TEST_OWNER_FILE),
+        JSON.stringify({
+          schema: 'pv_self_test_owner_v1',
+          runId: ownedId,
+          snapshotId: 'snap-orphan',
+          startedAtMs: Date.now(),
+          pid: 99999
+        }),
+        'utf8'
+      )
+      writeFileSync(join(ownedDir, 'temp.db'), 'orphan-bytes', 'utf8')
+
+      // 2. Non-UUID foreign dir -> MUST be preserved
+      const nonUuidDir = join(baseDir, 'not-a-uuid')
+      mkdirSync(nonUuidDir, { recursive: true })
+      writeFileSync(join(nonUuidDir, 'keep.txt'), 'keep', 'utf8')
+
+      // 3. UUID dir without owner marker -> MUST be preserved
+      const markerlessId = randomUUID()
+      const markerlessDir = join(baseDir, markerlessId)
+      mkdirSync(markerlessDir, { recursive: true })
+      writeFileSync(join(markerlessDir, 'keep.txt'), 'keep', 'utf8')
+
+      // 4. UUID dir with mismatched owner marker -> MUST be preserved
+      const mismatchId = randomUUID()
+      const mismatchDir = join(baseDir, mismatchId)
+      mkdirSync(mismatchDir, { recursive: true })
+      writeFileSync(
+        join(mismatchDir, BACKUP_SELF_TEST_OWNER_FILE),
+        JSON.stringify({
+          schema: 'pv_self_test_owner_v1',
+          runId: randomUUID(),
+          snapshotId: 'snap-other',
+          startedAtMs: Date.now(),
+          pid: 1234
+        }),
+        'utf8'
+      )
+
+      // 5. UUID symlink/junction pointing outside -> MUST be refused & target untouched
+      const linkId = randomUUID()
+      const linkPath = join(baseDir, linkId)
+      symlinkSync(foreignOutside, linkPath, process.platform === 'win32' ? 'junction' : 'dir')
+
+      const res = sweepOrphanSelfTestDirs(userDataDir)
+      expect(res.removed).toEqual([ownedId])
+      expect(existsSync(ownedDir)).toBe(false)
+      expect(existsSync(nonUuidDir)).toBe(true)
+      expect(existsSync(markerlessDir)).toBe(true)
+      expect(existsSync(mismatchDir)).toBe(true)
+      expect(existsSync(join(foreignOutside, 'precious.txt'))).toBe(true)
+    } finally {
+      rmSync(fxRoot, { recursive: true, force: true })
+    }
+  })
+
+  it('tracks active self-tests, enforces update/conflict/shutdown guards, emits progress, and cancels cleanly', async () => {
+    const fx = await createFixture({ encrypted: false })
+    try {
+      const progressEvents: string[] = []
+      let conflictFlag = false
+      const selfTestCoord = new BackupSelfTestCoordinator({
+        onProgress: (ev) => progressEvents.push(ev.phase),
+        isConflictingBackupActive: () => conflictFlag
+      })
+
+      // Conflict guard blocks when backup active
+      conflictFlag = true
+      await expect(
+        selfTestCoord.runSelfTest({
+          userDataDir: fx.userDataDir,
+          backupRepoDir: fx.backupDir,
+          snapshotId: fx.snapshotId,
+          expectedRepositoryId: fx.repositoryId
+        })
+      ).rejects.toThrow(/currently running/i)
+      conflictFlag = false
+
+      // Update-install guard blocks when update pending
+      selfTestCoord.setUpdateInstallPending(true)
+      await expect(
+        selfTestCoord.runSelfTest({
+          userDataDir: fx.userDataDir,
+          backupRepoDir: fx.backupDir,
+          snapshotId: fx.snapshotId,
+          expectedRepositoryId: fx.repositoryId
+        })
+      ).rejects.toThrow(/update is installing/i)
+      selfTestCoord.setUpdateInstallPending(false)
+
+      // Happy path emits progress and sets full_restore_test outcome
+      const ok = await selfTestCoord.runSelfTest({
+        userDataDir: fx.userDataDir,
+        backupRepoDir: fx.backupDir,
+        snapshotId: fx.snapshotId,
+        expectedRepositoryId: fx.repositoryId
+      })
+      expect(ok.passed).toBe(true)
+      expect(ok.outcome).toBe('full_restore_test')
+      expect(ok.cancelled).toBe(false)
+      expect(ok.cleanupVerified).toBe(true)
+      expect(progressEvents.length).toBeGreaterThan(0)
+      expect(progressEvents).toContain('cleaning_up')
+      expect(selfTestCoord.isActive()).toBe(false)
+
+      // Cancellation via coordinator during progress produces cancelled outcome + verified cleanup
+      const cancelPromise = selfTestCoord.runSelfTest({
+        userDataDir: fx.userDataDir,
+        backupRepoDir: fx.backupDir,
+        snapshotId: fx.snapshotId,
+        expectedRepositoryId: fx.repositoryId,
+        onProgress: (ev) => {
+          if (ev.phase === 'checking_space' || ev.phase === 'restoring_files') {
+            selfTestCoord.cancelSelfTest(ev.runId)
+          }
+        }
+      })
+      const cancelledRes = await cancelPromise
+      expect(cancelledRes.passed).toBe(false)
+      expect(cancelledRes.cancelled).toBe(true)
+      expect(cancelledRes.outcome).toBe('cancelled')
+      expect(cancelledRes.cleanupVerified).toBe(true)
+      expect(selfTestCoord.isActive()).toBe(false)
+
+      // Shutdown prevents new tests cleanly
+      await selfTestCoord.shutdown()
+      await expect(
+        selfTestCoord.runSelfTest({
+          userDataDir: fx.userDataDir,
+          backupRepoDir: fx.backupDir,
+          snapshotId: fx.snapshotId
+        })
+      ).rejects.toThrow(/closing/i)
     } finally {
       fx.catalog.close()
     }

@@ -71,6 +71,8 @@ describe('Stage 7C Slice 2 — Migration 13 & DocumentOcrRepository', () => {
     const rawV12 = new DatabaseSync(v12Path)
     try {
       rawV12.exec('PRAGMA foreign_keys = ON;')
+      rawV12.exec('PRAGMA journal_mode = WAL;')
+      rawV12.exec('PRAGMA synchronous = NORMAL;')
       rawV12.exec(`
         CREATE TABLE IF NOT EXISTS schema_migrations (
           version INTEGER PRIMARY KEY NOT NULL,
@@ -78,14 +80,14 @@ describe('Stage 7C Slice 2 — Migration 13 & DocumentOcrRepository', () => {
           applied_at_ms INTEGER NOT NULL
         );
       `)
+      rawV12.exec('BEGIN;')
       for (const m of MIGRATIONS.filter((item) => item.version <= 12)) {
-        rawV12.exec('BEGIN;')
         m.up(rawV12)
         rawV12
           .prepare('INSERT INTO schema_migrations (version, name, applied_at_ms) VALUES (?, ?, ?);')
           .run(m.version, m.name, 1_700_000_000_000)
-        rawV12.exec('COMMIT;')
       }
+      rawV12.exec('COMMIT;')
 
       // Seed v12 source, file_location, observation, hash, and native document_extraction row
       rawV12

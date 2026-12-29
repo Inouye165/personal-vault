@@ -73,6 +73,9 @@ import type {
   BackupVerifyProgressEvent,
   BackupVerifyRecoveryPointRequest,
   BackupVerifyRecoveryPointResponse,
+  BackupCancelSelfTestRequest,
+  BackupCancelSelfTestResponse,
+  BackupSelfTestProgressEvent,
   BackupSelfTestRequest,
   BackupSelfTestResult
 } from '../shared/validation/backup-ipc-schemas.js'
@@ -507,6 +510,10 @@ export interface VaultApi extends PeopleApi {
     request: BackupVerifyRecoveryPointRequest
   ) => Promise<BackupVerifyRecoveryPointResponse>
   testBackupRecoveryPoint: (request: BackupSelfTestRequest) => Promise<BackupSelfTestResult>
+  cancelBackupSelfTest?: (
+    request?: BackupCancelSelfTestRequest
+  ) => Promise<BackupCancelSelfTestResponse>
+  onBackupSelfTestProgress?: (listener: (event: BackupSelfTestProgressEvent) => void) => () => void
   restoreRecoveryPoint: (request: BackupRestoreRequest) => Promise<BackupRestoreResponse>
   recoverCatalogFromVault: (
     request: BackupRecoverCatalogRequest

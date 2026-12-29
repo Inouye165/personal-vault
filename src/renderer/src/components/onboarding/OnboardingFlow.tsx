@@ -85,8 +85,16 @@ export function OnboardingFlow({
   )
   const [hasStartedBrowsing, setHasStartedBrowsing] = useState(false)
   const summaryPollInFlightRef = useRef(false)
+  const didAutoResumeRef = useRef(false)
   const scanStatus = scanJob?.status ?? null
   const scanDiscoveredCount = scanJob?.discoveredCount ?? 0
+
+  useEffect(() => {
+    if (initialStep === 'preparing' && step === 'welcome' && !didAutoResumeRef.current) {
+      didAutoResumeRef.current = true
+      setStep('preparing')
+    }
+  }, [initialStep, step])
 
   // Refresh accurate photo/video/document counts with single non-overlapping poll.
   useEffect(() => {

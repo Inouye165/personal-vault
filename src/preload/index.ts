@@ -105,9 +105,15 @@ import {
   BackupVerifyProgressEventSchema,
   BackupVerifyRecoveryPointRequestSchema,
   BackupVerifyRecoveryPointResponseSchema,
+  BackupCancelSelfTestRequestSchema,
+  BackupCancelSelfTestResponseSchema,
+  BackupSelfTestProgressEventSchema,
   BackupSelfTestRequestSchema,
   BackupSelfTestResultSchema,
+  type BackupCancelSelfTestRequest,
+  type BackupCancelSelfTestResponse,
   type BackupCheckRecoveryKeyRequest,
+  type BackupSelfTestProgressEvent,
   type BackupSelfTestRequest,
   type BackupSelfTestResult,
   type BackupCheckRecoveryKeyResponse,
@@ -2660,6 +2666,34 @@ const api: VaultApi = {
       throw new Error(`Invalid testBackupRecoveryPoint response from main: ${result.error}`)
     }
     return result.data
+  },
+
+  async cancelBackupSelfTest(
+    request?: BackupCancelSelfTestRequest
+  ): Promise<BackupCancelSelfTestResponse> {
+    const parsed = validatePayload(BackupCancelSelfTestRequestSchema, request ?? {})
+    if (!parsed.success) {
+      throw new Error(`Invalid cancelBackupSelfTest request: ${parsed.error}`)
+    }
+    const raw = await ipcRenderer.invoke(IPC_CHANNELS.BACKUP_CANCEL_SELF_TEST, parsed.data)
+    const result = validatePayload(BackupCancelSelfTestResponseSchema, raw)
+    if (!result.success) {
+      throw new Error(`Invalid cancelBackupSelfTest response from main: ${result.error}`)
+    }
+    return result.data
+  },
+
+  onBackupSelfTestProgress(listener: (event: BackupSelfTestProgressEvent) => void): () => void {
+    const wrapped = (_event: Electron.IpcRendererEvent, raw: unknown): void => {
+      const result = validatePayload(BackupSelfTestProgressEventSchema, raw)
+      if (result.success) {
+        listener(result.data)
+      }
+    }
+    ipcRenderer.on(IPC_CHANNELS.BACKUP_SELF_TEST_PROGRESS_EVENT, wrapped)
+    return () => {
+      ipcRenderer.removeListener(IPC_CHANNELS.BACKUP_SELF_TEST_PROGRESS_EVENT, wrapped)
+    }
   },
 
   async restoreRecoveryPoint(request: BackupRestoreRequest): Promise<BackupRestoreResponse> {

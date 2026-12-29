@@ -10304,12 +10304,12 @@ button.viewer-recognized-chip-name:hover {
   line-height: 1.25;
 }
 
-.activity-task-item.is-needs_attention .activity-task-progress-bar::-webkit-progress-value,
+.activity-task-item.is-needs_attention .activity-progress-bar::-webkit-progress-value,
 .activity-task-item.is-needs_attention progress::-webkit-progress-value {
   background: var(--warning-text, #d97706);
 }
 
-.activity-task-item.is-needs_attention .activity-task-progress-bar::-moz-progress-bar,
+.activity-task-item.is-needs_attention .activity-progress-bar::-moz-progress-bar,
 .activity-task-item.is-needs_attention progress::-moz-progress-bar {
   background: var(--warning-text, #d97706);
 }

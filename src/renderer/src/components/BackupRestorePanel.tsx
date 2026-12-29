@@ -46,6 +46,7 @@ import type {
   BackupRecoverCatalogResponse,
   BackupRecoveryPointSummary,
   BackupRestoreResponse,
+  BackupSelfTestProgressEvent,
   BackupSelfTestRequest,
   BackupSelfTestResult,
   BackupSummaryDto,
@@ -564,6 +565,8 @@ export function BackupRestorePanel({
   const [failedVerifyByKey, setFailedVerifyByKey] = useState<Record<string, true>>({})
   const [expandedDetails, setExpandedDetails] = useState<Record<string, boolean>>({})
   const [selfTestRunning, setSelfTestRunning] = useState<boolean>(false)
+  const [selfTestProgress, setSelfTestProgress] = useState<BackupSelfTestProgressEvent | null>(null)
+  const [selfTestCancelling, setSelfTestCancelling] = useState<boolean>(false)
   const [selfTestResult, setSelfTestResult] = useState<BackupSelfTestResult | null>(null)
   const errorBannerRef = useRef<HTMLDivElement | null>(null)
   const locationPanelRef = useRef<HTMLDivElement | null>(null)
@@ -1714,8 +1717,17 @@ export function BackupRestorePanel({
     setErrorMessage(null)
     setErrorDetail(null)
     setSelfTestResult(null)
+    setSelfTestProgress(null)
+    setSelfTestCancelling(false)
     setSelfTestRunning(true)
     const contextSeq = contextSeqRef.current
+    const unsubscribeProgress =
+      typeof window.api?.onBackupSelfTestProgress === 'function'
+        ? window.api.onBackupSelfTestProgress((ev) => {
+            if (!mountedRef.current || contextSeq !== contextSeqRef.current) return
+            setSelfTestProgress(ev)
+          })
+        : null
     try {
       const expectedRepoId = getTrustedExpectedRepositoryId(selectedDestination)
       const res = await testBackupFn({
@@ -1742,9 +1754,24 @@ export function BackupRestorePanel({
         secret
       )
     } finally {
+      unsubscribeProgress?.()
       if (mountedRef.current) {
         setSelfTestRunning(false)
+        setSelfTestCancelling(false)
+        setSelfTestProgress(null)
       }
+    }
+  }
+
+  const handleCancelTestBackup = async (): Promise<void> => {
+    if (typeof window.api?.cancelBackupSelfTest !== 'function') return
+    setSelfTestCancelling(true)
+    try {
+      await window.api.cancelBackupSelfTest(
+        selfTestProgress?.runId ? { runId: selfTestProgress.runId } : {}
+      )
+    } catch {
+      // ignore cancel error; main run promise will report final outcome
     }
   }
 
@@ -1946,13 +1973,14 @@ export function BackupRestorePanel({
   const latestDestination =
     destinations.find((d) => d.id === latestJob?.destinationId) ?? selectedDestination
 
-  const isDestinationDisconnected =
-    repoLoadState === 'error' ||
-    (isLatestCompleted && repoLoadState === 'loaded' && matchedLatestRecoveryPoint === null)
+  const isDestinationDisconnected = repoLoadState === 'error'
+  const isLatestSnapshotMissingFromRepo =
+    isLatestCompleted && repoLoadState === 'loaded' && matchedLatestRecoveryPoint === null
 
-  const latestVaultCopyCount: number | null = isDestinationDisconnected
-    ? null
-    : (matchedLatestRecoveryPoint?.vaultCopyCount ?? null)
+  const latestVaultCopyCount: number | null =
+    isDestinationDisconnected || isLatestSnapshotMissingFromRepo
+      ? null
+      : (matchedLatestRecoveryPoint?.vaultCopyCount ?? null)
 
   const latestTimestampMs =
     latestJob?.completedAtMs ??
@@ -2649,14 +2677,17 @@ export function BackupRestorePanel({
                           selfTestRunning ||
                           !latestSnapshotId ||
                           !currentTargetKey ||
-                          isDestinationDisconnected
+                          isDestinationDisconnected ||
+                          isLatestSnapshotMissingFromRepo
                         }
                         title={
                           !latestSnapshotId
                             ? 'Run a backup first before verifying it.'
                             : isDestinationDisconnected
                               ? 'Reconnect your backup drive to verify this backup.'
-                              : 'Check every saved file against its recorded fingerprint.'
+                              : isLatestSnapshotMissingFromRepo
+                                ? 'This backup snapshot was not found at the destination.'
+                                : 'Check every saved file against its recorded fingerprint.'
                         }
                         onClick={() =>
                           latestSnapshotId && void handleVerifyRecoveryPoint(latestSnapshotId)
@@ -2674,14 +2705,17 @@ export function BackupRestorePanel({
                             selfTestRunning ||
                             !latestSnapshotId ||
                             !currentTargetKey ||
-                            isDestinationDisconnected
+                            isDestinationDisconnected ||
+                            isLatestSnapshotMissingFromRepo
                           }
                           title={
                             !latestSnapshotId
                               ? 'Run a backup first before testing it.'
                               : isDestinationDisconnected
                                 ? 'Reconnect your backup destination to test it.'
-                                : 'Restores into a safe temporary folder, checks readability, and cleans up automatically.'
+                                : isLatestSnapshotMissingFromRepo
+                                  ? 'This backup snapshot was not found at the destination.'
+                                  : 'Restores into a safe temporary folder, checks readability, and cleans up automatically.'
                           }
                           onClick={() =>
                             latestSnapshotId && void handleTestBackup(latestSnapshotId)
@@ -3094,8 +3128,9 @@ export function BackupRestorePanel({
                           ? `Your ${backupSummary.excludedScannedOnlyCount} browsable library ${backupSummary.excludedScannedOnlyCount === 1 ? 'file stays' : 'files stay'} in original folders and will not be backed up until you add ${backupSummary.excludedScannedOnlyCount === 1 ? 'it' : 'them'} to vault storage.`
                           : 'No files are in vault storage yet.'}{' '}
                         Use <strong>Add files to backup</strong> to copy files safely without
-                        altering your originals, or choose <strong>Back up catalog only</strong> to
-                        save your catalog and tags without media copies.
+                        altering your originals, or choose{' '}
+                        <strong>Back up library details only</strong> to save your library details
+                        and tags without media copies.
                       </div>
                     </div>
                   )}
@@ -3146,12 +3181,24 @@ export function BackupRestorePanel({
                   role="status"
                   aria-live="polite"
                   data-testid="backup-self-test-running"
+                  style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}
                 >
                   <RefreshCw size={16} className="spin" aria-hidden="true" />
-                  <span>
-                    Testing your backup in a safe temporary folder… Your current library and
-                    original files will not be touched.
+                  <span style={{ flex: 1, minWidth: '200px' }}>
+                    {selfTestProgress?.statusText ??
+                      'Testing your backup in a safe temporary folder… Your current library and original files will not be touched.'}
                   </span>
+                  {typeof window.api?.cancelBackupSelfTest === 'function' && (
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-xs"
+                      data-testid="backup-self-test-cancel-btn"
+                      disabled={selfTestCancelling}
+                      onClick={() => void handleCancelTestBackup()}
+                    >
+                      {selfTestCancelling ? 'Cancelling…' : 'Cancel test'}
+                    </button>
+                  )}
                 </div>
               )}
 
@@ -3160,28 +3207,48 @@ export function BackupRestorePanel({
                   className={`backup-callout ${
                     selfTestResult.passed && selfTestResult.cleanupVerified
                       ? 'backup-callout-success'
-                      : selfTestResult.passed
+                      : selfTestResult.passed || selfTestResult.cancelled
                         ? 'backup-callout-warning'
                         : 'backup-callout-error'
                   }`}
                   role={
-                    selfTestResult.passed && selfTestResult.cleanupVerified ? 'status' : 'alert'
+                    (selfTestResult.passed && selfTestResult.cleanupVerified) ||
+                    selfTestResult.cancelled
+                      ? 'status'
+                      : 'alert'
                   }
                   data-testid="backup-self-test-result"
                 >
                   {selfTestResult.passed && selfTestResult.cleanupVerified ? (
                     <ShieldCheck size={18} aria-hidden="true" />
-                  ) : selfTestResult.passed ? (
+                  ) : selfTestResult.passed || selfTestResult.cancelled ? (
                     <AlertTriangle size={18} aria-hidden="true" />
                   ) : (
                     <XCircle size={18} aria-hidden="true" />
                   )}
                   <div style={{ flex: 1 }}>
-                    {selfTestResult.passed ? (
+                    {selfTestResult.cancelled ? (
+                      <strong>
+                        Backup test cancelled. Your previous recovery points and current library
+                        were not changed.
+                      </strong>
+                    ) : selfTestResult.outcome === 'sample_restore_test' ? (
+                      <strong>
+                        Sample restore test passed — {selfTestResult.verifiedFileCount}{' '}
+                        {selfTestResult.verifiedFileCount === 1 ? 'file' : 'files'} restored and
+                        checked. Run Verify backup for a full library check.
+                      </strong>
+                    ) : selfTestResult.passed ? (
                       <strong>
                         Your backup test passed — {selfTestResult.verifiedFileCount}{' '}
                         {selfTestResult.verifiedFileCount === 1 ? 'file' : 'files'} restored and
                         library details opened cleanly.
+                      </strong>
+                    ) : selfTestResult.outcome === 'incomplete' ? (
+                      <strong>
+                        Backup test was incomplete.{' '}
+                        {selfTestResult.failureReason ??
+                          'This backup snapshot did not finish saving.'}
                       </strong>
                     ) : (
                       <strong>

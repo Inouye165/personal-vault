@@ -128,7 +128,6 @@ function describeBackupSnapshot(snap: SettingsBackupSnapshot): {
   readonly detail: string
   readonly technicalDetail: string | null
   readonly primaryActionLabel: string
-  readonly showSecondaryOpenButton: boolean
 } {
   const { summary, destinations, latestJob, activeJob, sourceCount } = snap
   if (activeJob) {
@@ -137,8 +136,7 @@ function describeBackupSnapshot(snap: SettingsBackupSnapshot): {
       headline: 'Backup in progress',
       detail: `${activeJob.completedObjectCount} of ${activeJob.totalObjectCount} items verified so far.`,
       technicalDetail: null,
-      primaryActionLabel: 'Open Backup & Restore',
-      showSecondaryOpenButton: false
+      primaryActionLabel: 'Open Backup & Restore'
     }
   }
   if (
@@ -156,8 +154,7 @@ function describeBackupSnapshot(snap: SettingsBackupSnapshot): {
       headline: 'Your backup needs attention',
       detail: formattedErr.message,
       technicalDetail: formattedErr.technicalDetail,
-      primaryActionLabel: 'Fix backup',
-      showSecondaryOpenButton: true
+      primaryActionLabel: 'Fix backup'
     }
   }
   if (
@@ -173,8 +170,7 @@ function describeBackupSnapshot(snap: SettingsBackupSnapshot): {
       headline: latestJob.status === 'paused' ? 'Backup paused' : 'Backup waiting for destination',
       detail: formattedErr.message,
       technicalDetail: formattedErr.technicalDetail,
-      primaryActionLabel: 'Review backup',
-      showSecondaryOpenButton: true
+      primaryActionLabel: 'Review backup'
     }
   }
   const enabledDests = destinations.filter((d) => d.isEnabled)
@@ -185,8 +181,7 @@ function describeBackupSnapshot(snap: SettingsBackupSnapshot): {
       detail:
         'Choose a local folder, external drive, or Google Drive destination to keep an extra verified copy of your library.',
       technicalDetail: null,
-      primaryActionLabel: 'Set up a backup',
-      showSecondaryOpenButton: true
+      primaryActionLabel: 'Set up a backup'
     }
   }
   if (!summary && sourceCount > 0) {
@@ -195,8 +190,7 @@ function describeBackupSnapshot(snap: SettingsBackupSnapshot): {
       headline: 'Check backup status',
       detail: 'Open Backup & Restore to verify which library files are protected.',
       technicalDetail: null,
-      primaryActionLabel: 'Open Backup & Restore',
-      showSecondaryOpenButton: false
+      primaryActionLabel: 'Open Backup & Restore'
     }
   }
   if (summary && summary.catalogedFileCount > 0 && summary.vaultFileCount === 0) {
@@ -206,8 +200,7 @@ function describeBackupSnapshot(snap: SettingsBackupSnapshot): {
       detail:
         'Your original files stay unchanged and have not been copied into a managed vault or backed up yet.',
       technicalDetail: null,
-      primaryActionLabel: 'Set up a backup',
-      showSecondaryOpenButton: true
+      primaryActionLabel: 'Set up a backup'
     }
   }
   if (summary && summary.excludedScannedOnlyCount > 0) {
@@ -216,8 +209,7 @@ function describeBackupSnapshot(snap: SettingsBackupSnapshot): {
       headline: 'New files are waiting for backup',
       detail: `${summary.vaultFileCount.toLocaleString()} in vault, ${summary.excludedScannedOnlyCount.toLocaleString()} not backed up yet.`,
       technicalDetail: null,
-      primaryActionLabel: 'Review backup',
-      showSecondaryOpenButton: true
+      primaryActionLabel: 'Review backup'
     }
   }
   const latestVerified = enabledDests
@@ -239,8 +231,7 @@ function describeBackupSnapshot(snap: SettingsBackupSnapshot): {
       headline: `Last backed up ${formatted}`,
       detail: `Verified across ${formatCount(enabledDests.length, 'destination')}.`,
       technicalDetail: null,
-      primaryActionLabel: 'Open Backup & Restore',
-      showSecondaryOpenButton: false
+      primaryActionLabel: 'Open Backup & Restore'
     }
   }
   return {
@@ -248,8 +239,7 @@ function describeBackupSnapshot(snap: SettingsBackupSnapshot): {
     headline: 'Backup destination ready — verification needed',
     detail: 'Open Backup & Restore to run and verify your backup.',
     technicalDetail: null,
-    primaryActionLabel: 'Review backup',
-    showSecondaryOpenButton: true
+    primaryActionLabel: 'Review backup'
   }
 }
 

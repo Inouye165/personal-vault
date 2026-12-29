@@ -301,7 +301,9 @@ describe('preload bridge', () => {
         'prepareDerivedVideoPlayback',
         'getDocVisualCoverage',
         'indexDocVisualPending',
-        'searchDocumentsVisual'
+        'searchDocumentsVisual',
+        'cancelBackupSelfTest',
+        'onBackupSelfTestProgress'
       ].sort()
     )
   })

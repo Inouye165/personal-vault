@@ -298,10 +298,22 @@ export function App() {
     }
   }, [showUnifiedSearchView])
 
+  const hasRecoverablePendingOnboardingScan =
+    state.phase === 'ready' &&
+    featureReadiness.preferences.onboardingStatus === 'pending' &&
+    state.vaultStatus.itemCount === 0 &&
+    scanJobs.job !== null &&
+    (scanJobs.job.status === 'cancelled' ||
+      scanJobs.job.status === 'interrupted' ||
+      scanJobs.job.status === 'failed' ||
+      scanJobs.job.status === 'paused' ||
+      scanJobs.job.status === 'running')
+
   const showGuidedOnboarding =
     state.phase === 'ready' &&
     currentTab !== 'backup' &&
     (onboardingSessionActive ||
+      hasRecoverablePendingOnboardingScan ||
       (state.vaultStatus.sourceCount === 0 &&
         scanJobs.job === null &&
         featureReadiness.preferences.onboardingStatus === 'pending'))
@@ -314,6 +326,7 @@ export function App() {
           <div className="content-area content-area--onboarding">
             <OnboardingFlow
               isTestMode={isTestMode}
+              initialStep={hasRecoverablePendingOnboardingScan ? 'preparing' : 'welcome'}
               sampleFolderPath={state.appInfo.testMode?.sampleFolderPath ?? null}
               selectedRoots={scanJobs.selectedRoots}
               scanJob={scanJobs.job}
