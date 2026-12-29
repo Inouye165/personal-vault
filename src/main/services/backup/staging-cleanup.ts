@@ -20,7 +20,6 @@ import {
 import {
   lstat as lstatAsync,
   readdir as readdirAsync,
-  realpath as realpathAsync,
   rmdir as rmdirAsync,
   unlink as unlinkAsync
 } from 'node:fs/promises'
@@ -370,7 +369,7 @@ async function safeRemoveDirectoryTreeBottomUpAsyncInner(params: {
 
   let canonicalRoot: string
   try {
-    canonicalRoot = await realpathAsync(targetDir)
+    canonicalRoot = realpathSync(targetDir)
   } catch (err) {
     return {
       status: 'failed',
@@ -431,7 +430,7 @@ async function safeRemoveDirectoryTreeBottomUpAsyncInner(params: {
       }
     }
 
-    const canonicalSub = await realpathAsync(dirPath)
+    const canonicalSub = realpathSync(dirPath)
     if (!isSameOrDescendantPath(canonicalRoot, canonicalSub)) {
       return {
         ok: false,
@@ -661,7 +660,7 @@ async function safeRemoveContainedEntryAsyncInner(params: {
     }
   }
 
-  const canonicalParent = await realpathAsync(params.parentDir)
+  const canonicalParent = realpathSync(params.parentDir)
   const targetPath = join(canonicalParent, params.entryName)
   const st = await lstatOptionalBigIntAsync(targetPath)
   if (!st) {

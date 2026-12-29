@@ -15,7 +15,7 @@ import {
   readFileSync,
   realpathSync
 } from 'node:fs'
-import { lstat as lstatAsync, realpath as realpathAsync } from 'node:fs/promises'
+import { lstat as lstatAsync } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join, normalize, resolve } from 'node:path'
 import type { BackupInspectLocalDestinationResponse } from '../../../shared/validation/backup-ipc-schemas'
@@ -1225,9 +1225,7 @@ export function createValidatedLocalBackupReadContext(
             `Expected backup directory at ${relativeSegments.slice(0, i + 1).join('/')}`
           )
         }
-        const canonicalCurr = isUncPath(candidate)
-          ? resolve(candidate)
-          : await realpathAsync(candidate)
+        const canonicalCurr = isUncPath(candidate) ? resolve(candidate) : realpathSync(candidate)
         if (!isSameOrDescendantPath(rootCanonical, canonicalCurr)) {
           throw new BackupContainmentError(
             `Backup path escaped repository boundary: ${relativeSegments.slice(0, i + 1).join('/')}`
