@@ -25,6 +25,7 @@ describe('Stage 8C-1 release readiness audit', () => {
     expect(builderConfig).toContain("target: 'nsis'")
     expect(builderConfig).toContain("include: 'build/installer.nsh'")
     expect(builderConfig).toContain('deleteAppDataOnUninstall: false')
+    expect(builderConfig).toContain("'!out/main/*.vitest.*.cjs'")
   })
 
   it('does not expose OAuth tokens, client secrets, or recovery secrets in startup logs or auth errors', () => {
