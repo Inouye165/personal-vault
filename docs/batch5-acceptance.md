@@ -24,6 +24,14 @@ Report named human and pet matches separately from negative controls, suggestion
 
 Use the isolated installer workflow on a disposable GitHub-hosted Windows runner. It creates a test-mode NSIS candidate without publishing or using release credentials. The lower version package is built from the same source with a different version number. The v1 catalog migration is a separate check. Neither check replaces upgrading an authentic earlier release or validating a signed release candidate. Do not run an installer over an existing Personal Vault installation.
 
+The installer harness checks the packaged bridge and exact test root before working with the sample library in test mode. It checks the migrated catalog for the original path, active SHA-256, database integrity and foreign keys. Run the fast migration and isolation regression tests with `node node_modules/vitest/vitest.mjs run tests/main/installer-profile-migration.test.ts`. These exercise the verifier and the actual catalog migration without installing software.
+
+## December 29 verification
+
+The Batch 4 sustained run finished 125 active minutes and 5 idle minutes with 915 backups, 915 verifications, 458 restores and 457 cancellations. All 250 originals matched and no errors were reported. This run preceded the final Windows path fix. The [Windows verification for PR 40](https://github.com/Inouye165/personal-vault/actions/runs/52481991472) covers the later Batch 4 commit 3a5f82b. It does not cover the new installer workflow.
+
+The local integrated build passed compilation, type checking, lint and formatting. The full run before adding the two installer regression tests had 3,086 passes, 8 skips and 13 failures creating link fixtures. Both new tests passed separately. The local host could not start the NSIS compiler or the unpacked Electron app. Installer verification, signing, live Google Drive, removable storage and network storage remain open.
+
 ## Release decision
 
 Require a green integrated build, completed sustained workload, packaged UI and recovery verification, and the authorized live provider, removable drive, network storage and signed installer checks. Record untested boundaries explicitly. A simulated provider does not certify a live account.

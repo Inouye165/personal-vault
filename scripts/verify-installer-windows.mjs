@@ -25,6 +25,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readdirSync,
+  realpathSync,
   readFileSync,
   rmSync,
   statSync,
@@ -225,6 +226,9 @@ async function launchInstalledApp(exePath, userDataDir, cwd, extraEnv = {}) {
       await sleep(200)
     }
     if (Date.now() >= deadline) throw new Error('Timed out waiting for the Electron bridge')
+    if (process.env.PV_BUILD_TEST_MODE === '1' || process.env.PV_TEST_MODE === '1') {
+      verifyTestLaunch(await cdp.evaluate('window.api.getAppInfo()'), process.env.PV_TEST_ROOT)
+    }
   } catch (error) {
     cdp?.close()
     killTree(child)
@@ -370,7 +374,7 @@ async function buildDisposableFixtures(fixturesDir) {
   }
 }
 
-function createOlderV1Profile(olderProfileDir, fixturesDir, photoPath, photoSha256) {
+export function createOlderV1Profile(olderProfileDir, fixturesDir, photoPath, photoSha256) {
   mkdirSync(olderProfileDir, { recursive: true })
   const dbPath = join(olderProfileDir, 'vault-catalog.db')
   const db = new DatabaseSync(dbPath)
@@ -479,10 +483,11 @@ function verifyVaultAndSourceHashes(vaultDir, fixtures) {
 }
 
 function buildOlderInstaller(oldVersion, outputDir) {
-  const electronBuilderBin = join(rootDir, 'node_modules', '.bin', 'electron-builder.cmd')
+  const cli = join(rootDir, 'node_modules', 'electron-builder', 'cli.js')
   const res = spawnSync(
-    electronBuilderBin,
+    process.execPath,
     [
+      cli,
       '--win',
       'nsis',
       '--x64',
@@ -501,7 +506,7 @@ function buildOlderInstaller(oldVersion, outputDir) {
     {
       cwd: rootDir,
       stdio: 'pipe',
-      shell: true,
+      shell: false,
       timeout: 180_000
     }
   )
@@ -527,6 +532,43 @@ export function verifyInstalledSchema(actual) {
     `Expected migrated schema version ${expected}, got ${actual}`
   )
   return expected
+}
+
+export function verifyMigratedProfile(catalogPath, photoPath, hash) {
+  const db = new DatabaseSync(catalogPath, { readOnly: true })
+  try {
+    const version = db.prepare('SELECT MAX(version) AS version FROM schema_migrations').get()
+    const expected = verifyInstalledSchema(version.version)
+    const rows = db
+      .prepare(
+        `
+      SELECT f.original_path, h.sha256 FROM file_locations f
+      JOIN hash_observations h ON h.file_location_id = f.id WHERE h.is_active = 1
+    `
+      )
+      .all()
+    assert(
+      rows.length === 1 && rows[0].original_path === photoPath && rows[0].sha256 === hash,
+      'Migration changed the original photo path or active hash'
+    )
+    assert(
+      db.prepare('PRAGMA integrity_check').get().integrity_check === 'ok',
+      'Catalog integrity check failed'
+    )
+    assert(!db.prepare('PRAGMA foreign_key_check').get(), 'Broken catalog references')
+    return expected
+  } finally {
+    db.close()
+  }
+}
+
+export function verifyTestLaunch(info, root) {
+  assert(info?.isPackaged === true, 'Expected a packaged app')
+  assert(info.testMode?.enabled === true, 'Expected test mode')
+  assert(
+    root && realpathSync.native(info.testMode.rootDir) === realpathSync.native(root),
+    'Unexpected test root'
+  )
 }
 
 async function main() {
@@ -859,20 +901,12 @@ async function main() {
     } finally {
       await session.shutdown()
     }
-    const migratedDb = new DatabaseSync(join(olderProfileDir, 'vault-catalog.db'), {
-      readOnly: true
-    })
-    try {
-      const versionRow = migratedDb
-        .prepare('SELECT MAX(version) as max_version FROM schema_migrations;')
-        .get()
-      const expected = verifyInstalledSchema(versionRow.max_version)
-      console.log(
-        `[PASS] 3A. Schema migration (v1 -> v${expected}) on older profile preserved existing catalog row`
-      )
-    } finally {
-      migratedDb.close()
-    }
+    const expected = verifyMigratedProfile(
+      join(olderProfileDir, 'vault-catalog.db'),
+      fixtures.photoPath,
+      fixtures.hashes.photo
+    )
+    console.log(`[PASS] 3A. Migration from v1 to v${expected} preserved the photo path and hash`)
 
     // 5. Case B (Uninstall & Same-Version Reinstall — separate):
     await runNsisUninstaller(uninstallerExe, installedExe)
