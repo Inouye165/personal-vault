@@ -112,7 +112,10 @@ export async function restoreIdentityFixtures(
       })
       manifest.set(fileName, { relativePath, sha256 })
     }
-    await journal.drainPendingWrites()
+    // Earlier synchronous journals have no pending queue.
+    if ('drainPendingWrites' in journal && typeof journal.drainPendingWrites === 'function') {
+      await journal.drainPendingWrites()
+    }
   } finally {
     catalog.close()
   }
