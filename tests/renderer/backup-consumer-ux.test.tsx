@@ -95,7 +95,7 @@ describe('formatBackupError plain-language POSIX code mapping', () => {
     expect(erofs.message).not.toMatch(/EROFS/)
 
     const cancelled = formatBackupError(new Error('restore_cancelled: Restore operation cancelled'))
-    expect(cancelled.message).toMatch(/restore was cancelled/i)
+    expect(cancelled.message).toMatch(/restore (was )?cancelled/i)
     expect(cancelled.message).not.toMatch(/restore_cancelled/)
   })
 

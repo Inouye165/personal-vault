@@ -875,7 +875,7 @@ export function registerBackupIpcHandlers(deps: BackupIpcHandlerDeps): void {
       throw new Error('BackupCoordinator is not initialized')
     }
     const req = BackupConfigureDestinationRequestSchema.parse(rawPayload)
-    if (effectiveSelfTestCoordinator.isActive()) {
+    if (effectiveSelfTestCoordinator.isActive() || backupOperationsCoordinator.isSelfTestActive()) {
       throw new Error(
         'Cannot change backup destination settings while a backup test is running. Wait for it to finish or cancel it first.'
       )
@@ -1707,42 +1707,67 @@ export function registerBackupIpcHandlers(deps: BackupIpcHandlerDeps): void {
     const expectedRepositoryId = resolveExpectedRepositoryId(req, backupCoordinator)
     const activeSourceRoots = catalog && !catalog.isClosed() ? catalog.getAllSourceRoots() : []
     const activeVaultRoots = getAllRegisteredVaultRoots(catalog)
-    if (req.destinationKind === 'google_drive') {
-      if (!req.driveFolderId) {
-        throw new Error('driveFolderId is required when testing a Google Drive recovery point')
-      }
-      const transport = resolveDriveTransport(req.driveFolderId)
-      const result = await effectiveSelfTestCoordinator.runSelfTest({
-        userDataDir,
-        snapshotId: req.snapshotId,
-        transport,
-        expectedRepositoryId,
-        activeSourceRoots,
-        activeVaultRoots,
-        recoverySecret: req.recoverySecret
-      })
-      return BackupSelfTestResultSchema.parse(result)
-    }
-    if (!req.backupRepoDir) {
-      throw new Error('backupRepoDir is required for local recovery point self-test')
-    }
-    if (testModeConfig?.enabled) {
-      testModeConfig.assertPathAllowed(req.backupRepoDir, 'backup repository')
-    }
-    const result = await effectiveSelfTestCoordinator.runSelfTest({
-      userDataDir,
+    return await backupOperationsCoordinator.runSelfTest({
       snapshotId: req.snapshotId,
-      backupRepoDir: req.backupRepoDir,
-      expectedRepositoryId,
-      activeSourceRoots,
-      activeVaultRoots,
-      recoverySecret: req.recoverySecret
+      execute: async ({ runId, signal }) => {
+        const onAbort = (): void => {
+          effectiveSelfTestCoordinator.cancelSelfTest(runId)
+        }
+        signal.addEventListener('abort', onAbort, { once: true })
+        try {
+          if (req.destinationKind === 'google_drive') {
+            if (!req.driveFolderId) {
+              throw new Error(
+                'driveFolderId is required when testing a Google Drive recovery point'
+              )
+            }
+            const transport = resolveDriveTransport(req.driveFolderId)
+            const result = await effectiveSelfTestCoordinator.runSelfTest({
+              runId,
+              userDataDir,
+              snapshotId: req.snapshotId,
+              transport,
+              expectedRepositoryId,
+              activeSourceRoots,
+              activeVaultRoots,
+              recoverySecret: req.recoverySecret
+            })
+            return BackupSelfTestResultSchema.parse(result)
+          }
+          if (!req.backupRepoDir) {
+            throw new Error('backupRepoDir is required for local recovery point self-test')
+          }
+          if (testModeConfig?.enabled) {
+            testModeConfig.assertPathAllowed(req.backupRepoDir, 'backup repository')
+          }
+          const result = await effectiveSelfTestCoordinator.runSelfTest({
+            runId,
+            userDataDir,
+            snapshotId: req.snapshotId,
+            backupRepoDir: req.backupRepoDir,
+            expectedRepositoryId,
+            activeSourceRoots,
+            activeVaultRoots,
+            recoverySecret: req.recoverySecret
+          })
+          return BackupSelfTestResultSchema.parse(result)
+        } finally {
+          signal.removeEventListener('abort', onAbort)
+        }
+      }
     })
-    return BackupSelfTestResultSchema.parse(result)
   })
 
-  handle(IPC_CHANNELS.BACKUP_CANCEL_SELF_TEST, (rawPayload) => {
+  handle(IPC_CHANNELS.BACKUP_CANCEL_SELF_TEST, async (rawPayload) => {
     const req = rawPayload === undefined ? {} : BackupCancelSelfTestRequestSchema.parse(rawPayload)
+    const coordRes = await backupOperationsCoordinator.cancelSelfTest(req.runId)
+    if (coordRes.cancelled) {
+      return BackupCancelSelfTestResponseSchema.parse({
+        cancelled: true,
+        runId: coordRes.runId ?? req.runId ?? null,
+        message: coordRes.message
+      })
+    }
     const res = effectiveSelfTestCoordinator.cancelSelfTest(req.runId)
     return BackupCancelSelfTestResponseSchema.parse(res)
   })

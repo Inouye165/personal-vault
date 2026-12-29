@@ -294,38 +294,6 @@ export function formatBackupError(
     }
   }
   if (
-    lower.includes('oauth client id is not configured') ||
-    lower.includes('google drive sign-in is not configured') ||
-    lower.includes('google drive auth service is not initialized') ||
-    lower.includes('google drive backup is disabled')
-  ) {
-    return {
-      message:
-        'Google Drive is unavailable in this copy of Personal Vault. You can still back up to a USB drive or another folder.',
-      technicalDetail: raw,
-      retryable: false
-    }
-  }
-  if (
-    lower.includes('google drive permission was not granted') ||
-    lower.includes('google drive permission is missing')
-  ) {
-    return {
-      message:
-        'Google Drive permission was not granted during sign-in. Click Connect or Reconnect Google Drive and check the box allowing Personal Vault to manage its own backup files.',
-      technicalDetail: raw,
-      retryable: true
-    }
-  }
-  if (lower.includes('google drive api is not enabled')) {
-    return {
-      message:
-        'Google Drive backup is not enabled for this Google Cloud OAuth client. Enable the Google Drive API and try again.',
-      technicalDetail: raw,
-      retryable: false
-    }
-  }
-  if (
     lower.includes('destination_collision') ||
     lower.includes('already exists here') ||
     lower.includes('already exists; refusing to overwrite') ||
@@ -373,8 +341,7 @@ export function formatBackupError(
     lower.includes("doesn't match") ||
     lower.includes('doesn’t match') ||
     lower.includes('failed to decrypt') ||
-    lower.includes('unable to authenticate data')
-    ||
+    lower.includes('unable to authenticate data') ||
     lower.includes("doesn't match") ||
     lower.includes('did not match this backup')
   ) {
@@ -444,8 +411,8 @@ export function formatBackupError(
         op === 'restore'
           ? "There isn't enough free space to finish restoring your files. Free up space or choose a larger drive. Your existing library hasn't been changed."
           : hasPrevVerified
-            ? "There isn't enough free space at this backup destination. Free up space or choose a larger drive. Your previous verified backup is still available."
-            : "There isn't enough free space at this destination. Free up space or choose a larger drive.",
+            ? 'Your backup drive is full. Free up space or choose another drive. Your previous verified backup is still available.'
+            : 'Your backup drive is full. Free up space or choose another drive.',
       technicalDetail: raw,
       retryable: false
     }

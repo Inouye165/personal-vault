@@ -25,8 +25,8 @@ import { IdentityRepository } from '../people/identity-repository'
 import {
   currentVirJoinSql,
   currentVmmJoinSql,
-  effectiveDurationMsSql,
-  effectiveDurationSourceSql,
+  guardedEffectiveDurationMsSql,
+  guardedEffectiveDurationSourceSql,
   type VideoDurationSource
 } from '../video/video-metadata-policy'
 import {
@@ -620,14 +620,28 @@ export class CatalogDatabase {
         mkdirSync(dirname(options.catalogPath), { recursive: true })
       }
 
+      const busyTimeoutMs =
+        typeof options.timeoutMs === 'number' && Number.isFinite(options.timeoutMs)
+          ? Math.max(0, Math.floor(options.timeoutMs))
+          : 5000
+
       rawDb = new DatabaseSync(options.catalogPath, {
         enableForeignKeyConstraints: options.enableForeignKeyConstraints ?? true,
-        timeout: options.timeoutMs ?? 5000,
+        timeout: busyTimeoutMs,
         readOnly: options.readOnly ?? false
       })
 
       // Compatibility check must run before any mutations or journal mode changes
       checkSchemaCompatibility(rawDb)
+
+      // Safe per-connection performance PRAGMAs (durability stays WAL + NORMAL in runMigrations)
+      try {
+        rawDb.exec(`PRAGMA busy_timeout = ${busyTimeoutMs};`)
+        rawDb.exec('PRAGMA cache_size = -16000;')
+        rawDb.exec('PRAGMA temp_store = MEMORY;')
+      } catch {
+        // Ignore if unsupported by environment
+      }
 
       if (!options.readOnly) {
         runMigrations(rawDb)
@@ -666,6 +680,28 @@ export class CatalogDatabase {
 
   public isClosed(): boolean {
     return this.closed
+  }
+
+  /**
+   * Triggers a non-blocking PASSIVE WAL checkpoint for long sustained sessions.
+   * Safe to call concurrently; returns null for in-memory catalogs.
+   */
+  public checkpointWalPassive(): { busy: number; log: number; checkpointed: number } | null {
+    this.assertOpen()
+    if (this.catalogPath === ':memory:') {
+      return null
+    }
+    try {
+      const row = this.db.prepare('PRAGMA wal_checkpoint(PASSIVE);').get() as
+        { busy?: number; log?: number; checkpointed?: number } | undefined
+      return {
+        busy: Number(row?.busy ?? 0),
+        log: Number(row?.log ?? 0),
+        checkpointed: Number(row?.checkpointed ?? 0)
+      }
+    } catch {
+      return null
+    }
   }
 
   /**
@@ -971,6 +1007,12 @@ export class CatalogDatabase {
         SET is_active = 0
         WHERE discovery_observation_id = ? AND is_active = 1;
       `)
+      const deactivateSemanticEmbByLocStmt = this.db.prepare(
+        'UPDATE photo_semantic_embeddings SET is_current = 0 WHERE file_location_id = ? AND is_current = 1;'
+      )
+      const deactivateTechMetaByLocStmt = this.db.prepare(
+        'UPDATE photo_technical_metadata SET is_current = 0 WHERE file_location_id = ? AND is_current = 1;'
+      )
 
       const now = Date.now()
 
@@ -1119,16 +1161,8 @@ export class CatalogDatabase {
             clearThumbStateForChangedStmt.run(existingFile.id)
             deactivateStaleVideoKeyframesByLocStmt.run(existingFile.id)
             deactivateStaleIdentityObsByObsStmt.run(now, existingFile.id, obsRow.id)
-            this.db
-              .prepare(
-                'UPDATE photo_semantic_embeddings SET is_current = 0 WHERE file_location_id = ? AND is_current = 1;'
-              )
-              .run(existingFile.id)
-            this.db
-              .prepare(
-                'UPDATE photo_technical_metadata SET is_current = 0 WHERE file_location_id = ? AND is_current = 1;'
-              )
-              .run(existingFile.id)
+            deactivateSemanticEmbByLocStmt.run(existingFile.id)
+            deactivateTechMetaByLocStmt.run(existingFile.id)
             this.reconcilePhotoAnnotations(existingFile.id)
             this.documentClassificationRepository.reconcileForLocationInActiveTx(existingFile.id)
             updatedCount++
@@ -1262,6 +1296,54 @@ export class CatalogDatabase {
         RETURNING id, file_location_id, discovery_observation_id, sha256,
                   observed_byte_size, observed_mtime_ms, hashed_at_ms, is_active;
       `)
+      const deactivateSemanticEmbByHashStmt = this.db.prepare(
+        'UPDATE photo_semantic_embeddings SET is_current = 0 WHERE file_location_id = ? AND is_current = 1 AND content_sha256 != ?;'
+      )
+      const deactivateTechMetaByHashStmt = this.db.prepare(
+        'UPDATE photo_technical_metadata SET is_current = 0 WHERE file_location_id = ? AND is_current = 1 AND content_sha256 IS NOT NULL AND content_sha256 != ?;'
+      )
+      const deleteStaleVideoMetaByHashStmt = this.db.prepare(
+        'DELETE FROM video_media_metadata WHERE file_location_id = ? AND content_sha256 IS NOT NULL AND content_sha256 != ?;'
+      )
+      const bindVideoMetaHashStmt = this.db.prepare(
+        'UPDATE video_media_metadata SET content_sha256 = ? WHERE file_location_id = ? AND discovery_observation_id = ? AND content_sha256 IS NULL;'
+      )
+      const deactivateVideoKeyframesByHashStmt = this.db.prepare(
+        'UPDATE video_keyframes SET is_current = 0 WHERE file_location_id = ? AND is_current = 1 AND content_sha256 != ?;'
+      )
+      const deactivateStaleIdentityObsStmt = this.db.prepare(
+        `UPDATE identity_observations
+         SET is_active = 0, updated_at_ms = ?
+         WHERE file_location_id = ?
+           AND is_active = 1
+           AND (
+             (content_sha256 IS NOT NULL AND content_sha256 != ?)
+             OR (content_sha256 IS NULL AND discovery_observation_id IS NULL)
+             OR (content_sha256 IS NULL AND discovery_observation_id != ?)
+           );`
+      )
+      const bindIdentityObsHashStmt = this.db.prepare(
+        `UPDATE identity_observations
+         SET content_sha256 = ?, updated_at_ms = ?
+         WHERE file_location_id = ?
+           AND is_active = 1
+           AND content_sha256 IS NULL
+           AND discovery_observation_id = ?;`
+      )
+      const deactivateNullHashIdentityObsStmt = this.db.prepare(
+        `UPDATE identity_observations
+         SET is_active = 0, updated_at_ms = ?
+         WHERE file_location_id = ?
+           AND is_active = 1
+           AND content_sha256 IS NULL
+           AND discovery_observation_id = ?;`
+      )
+      const deleteStaleThumbStateStmt = this.db.prepare(
+        `DELETE FROM photo_thumbnail_state
+         WHERE file_location_id = ?
+           AND content_sha256 IS NOT NULL
+           AND content_sha256 != ?;`
+      )
 
       for (const input of inputs) {
         const fileAndObs = selectFileAndObsStmt.get(input.originalPath) as unknown as
@@ -1322,85 +1404,36 @@ export class CatalogDatabase {
         ) as unknown as RawHashRow
 
         results.push(this.mapHashRow(row))
-        this.db
-          .prepare(
-            'UPDATE photo_semantic_embeddings SET is_current = 0 WHERE file_location_id = ? AND is_current = 1 AND content_sha256 != ?;'
-          )
-          .run(fileAndObs.file_id, normalizedSha256)
-        this.db
-          .prepare(
-            'UPDATE photo_technical_metadata SET is_current = 0 WHERE file_location_id = ? AND is_current = 1 AND content_sha256 IS NOT NULL AND content_sha256 != ?;'
-          )
-          .run(fileAndObs.file_id, normalizedSha256)
-        this.db
-          .prepare(
-            'DELETE FROM video_media_metadata WHERE file_location_id = ? AND content_sha256 IS NOT NULL AND content_sha256 != ?;'
-          )
-          .run(fileAndObs.file_id, normalizedSha256)
-        this.db
-          .prepare(
-            'UPDATE video_media_metadata SET content_sha256 = ? WHERE file_location_id = ? AND discovery_observation_id = ? AND content_sha256 IS NULL;'
-          )
-          .run(normalizedSha256, fileAndObs.file_id, fileAndObs.discovery_observation_id)
-        this.db
-          .prepare(
-            'UPDATE video_keyframes SET is_current = 0 WHERE file_location_id = ? AND is_current = 1 AND content_sha256 != ?;'
-          )
-          .run(fileAndObs.file_id, normalizedSha256)
-        this.db
-          .prepare(
-            `UPDATE identity_observations
-             SET is_active = 0, updated_at_ms = ?
-             WHERE file_location_id = ?
-               AND is_active = 1
-               AND (
-                 (content_sha256 IS NOT NULL AND content_sha256 != ?)
-                 OR (content_sha256 IS NULL AND discovery_observation_id IS NULL)
-                 OR (content_sha256 IS NULL AND discovery_observation_id != ?)
-               );`
-          )
-          .run(
+        deactivateSemanticEmbByHashStmt.run(fileAndObs.file_id, normalizedSha256)
+        deactivateTechMetaByHashStmt.run(fileAndObs.file_id, normalizedSha256)
+        deleteStaleVideoMetaByHashStmt.run(fileAndObs.file_id, normalizedSha256)
+        bindVideoMetaHashStmt.run(
+          normalizedSha256,
+          fileAndObs.file_id,
+          fileAndObs.discovery_observation_id
+        )
+        deactivateVideoKeyframesByHashStmt.run(fileAndObs.file_id, normalizedSha256)
+        deactivateStaleIdentityObsStmt.run(
+          input.hashedAtMs,
+          fileAndObs.file_id,
+          normalizedSha256,
+          fileAndObs.discovery_observation_id
+        )
+        if (!hadAnyPriorHash) {
+          bindIdentityObsHashStmt.run(
+            normalizedSha256,
             input.hashedAtMs,
             fileAndObs.file_id,
-            normalizedSha256,
             fileAndObs.discovery_observation_id
           )
-        if (!hadAnyPriorHash) {
-          this.db
-            .prepare(
-              `UPDATE identity_observations
-               SET content_sha256 = ?, updated_at_ms = ?
-               WHERE file_location_id = ?
-                 AND is_active = 1
-                 AND content_sha256 IS NULL
-                 AND discovery_observation_id = ?;`
-            )
-            .run(
-              normalizedSha256,
-              input.hashedAtMs,
-              fileAndObs.file_id,
-              fileAndObs.discovery_observation_id
-            )
         } else {
-          this.db
-            .prepare(
-              `UPDATE identity_observations
-               SET is_active = 0, updated_at_ms = ?
-               WHERE file_location_id = ?
-                 AND is_active = 1
-                 AND content_sha256 IS NULL
-                 AND discovery_observation_id = ?;`
-            )
-            .run(input.hashedAtMs, fileAndObs.file_id, fileAndObs.discovery_observation_id)
-        }
-        this.db
-          .prepare(
-            `DELETE FROM photo_thumbnail_state
-             WHERE file_location_id = ?
-               AND content_sha256 IS NOT NULL
-               AND content_sha256 != ?;`
+          deactivateNullHashIdentityObsStmt.run(
+            input.hashedAtMs,
+            fileAndObs.file_id,
+            fileAndObs.discovery_observation_id
           )
-          .run(fileAndObs.file_id, normalizedSha256)
+        }
+        deleteStaleThumbStateStmt.run(fileAndObs.file_id, normalizedSha256)
         this.reconcilePhotoAnnotations(fileAndObs.file_id)
         this.documentClassificationRepository.reconcileForLocationInActiveTx(fileAndObs.file_id)
       }
@@ -1434,8 +1467,8 @@ export class CatalogDatabase {
         vm.container_format as video_container,
         vm.video_codec as video_codec,
         vm.audio_codec as audio_codec,
-        ${effectiveDurationMsSql('vir', 'vm', 'f', 'h')} as video_duration_ms,
-        ${effectiveDurationSourceSql('vir', 'vm', 'f', 'h')} as video_duration_source,
+        ${guardedEffectiveDurationMsSql('vir', 'vm', 'f', 'h')} as video_duration_ms,
+        ${guardedEffectiveDurationSourceSql('vir', 'vm', 'f', 'h')} as video_duration_source,
         vm.width_px as video_width_px,
         vm.height_px as video_height_px,
         vm.structure_error as video_structure_error,
@@ -1475,8 +1508,8 @@ export class CatalogDatabase {
         vm.container_format as video_container,
         vm.video_codec as video_codec,
         vm.audio_codec as audio_codec,
-        ${effectiveDurationMsSql('vir', 'vm', 'f', 'h')} as video_duration_ms,
-        ${effectiveDurationSourceSql('vir', 'vm', 'f', 'h')} as video_duration_source,
+        ${guardedEffectiveDurationMsSql('vir', 'vm', 'f', 'h')} as video_duration_ms,
+        ${guardedEffectiveDurationSourceSql('vir', 'vm', 'f', 'h')} as video_duration_source,
         vm.width_px as video_width_px,
         vm.height_px as video_height_px,
         vm.structure_error as video_structure_error,
@@ -1526,8 +1559,8 @@ export class CatalogDatabase {
             vm.container_format as video_container,
             vm.video_codec as video_codec,
             vm.audio_codec as audio_codec,
-            ${effectiveDurationMsSql('vir', 'vm', 'f', 'h')} as video_duration_ms,
-            ${effectiveDurationSourceSql('vir', 'vm', 'f', 'h')} as video_duration_source,
+            ${guardedEffectiveDurationMsSql('vir', 'vm', 'f', 'h')} as video_duration_ms,
+            ${guardedEffectiveDurationSourceSql('vir', 'vm', 'f', 'h')} as video_duration_source,
             vm.width_px as video_width_px,
             vm.height_px as video_height_px,
             vm.structure_error as video_structure_error,
@@ -1744,8 +1777,8 @@ export class CatalogDatabase {
         vm.container_format as video_container,
         vm.video_codec as video_codec,
         vm.audio_codec as audio_codec,
-        ${effectiveDurationMsSql('vir', 'vm', 'f', 'h')} as video_duration_ms,
-        ${effectiveDurationSourceSql('vir', 'vm', 'f', 'h')} as video_duration_source,
+        ${guardedEffectiveDurationMsSql('vir', 'vm', 'f', 'h')} as video_duration_ms,
+        ${guardedEffectiveDurationSourceSql('vir', 'vm', 'f', 'h')} as video_duration_source,
         vm.width_px as video_width_px,
         vm.height_px as video_height_px,
         vm.structure_error as video_structure_error,
@@ -1775,8 +1808,8 @@ export class CatalogDatabase {
         vm.container_format as video_container,
         vm.video_codec as video_codec,
         vm.audio_codec as audio_codec,
-        ${effectiveDurationMsSql('vir', 'vm', 'f', 'h')} as video_duration_ms,
-        ${effectiveDurationSourceSql('vir', 'vm', 'f', 'h')} as video_duration_source,
+        ${guardedEffectiveDurationMsSql('vir', 'vm', 'f', 'h')} as video_duration_ms,
+        ${guardedEffectiveDurationSourceSql('vir', 'vm', 'f', 'h')} as video_duration_source,
         vm.width_px as video_width_px,
         vm.height_px as video_height_px,
         vm.structure_error as video_structure_error,

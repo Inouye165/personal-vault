@@ -28,10 +28,13 @@ import {
 import type { OnnxMediaWorkerClient } from '../onnx/media-inference-client'
 import { embedQueryText } from '../semantic/text-embedder'
 import {
+  fastDotProduct,
+  isValidUnitEmbeddingVector,
   normalizeEmbeddingVector,
-  tryDeserializeEmbeddingVector,
+  tryViewAlignedEmbeddingVector,
   validateAndSerializeEmbeddingVector
 } from '../semantic/vector'
+import { VideoKeyframeVectorCache, type KeyframeCacheStats } from './keyframe-vector-cache'
 import { HUMAN_RECOGNITION_VERSION, PET_RECOGNITION_VERSION } from '../people/manifest'
 import { addCalendarMonthsLocal } from '../../../shared/date-utils'
 import { removeMatchSpan } from '../search/photo-query-parser'
@@ -199,10 +202,7 @@ function isValidCalendarDate(year: number, month: number, day: number): boolean 
 }
 
 function dot(a: Float32Array, b: Float32Array): number {
-  let sum = 0
-  const n = Math.min(a.length, b.length)
-  for (let i = 0; i < n; i++) sum += (a[i] ?? 0) * (b[i] ?? 0)
-  return sum
+  return fastDotProduct(a, b)
 }
 
 function normalizeQueryText(raw: string): string {
@@ -520,6 +520,7 @@ export class VideoVisualIndexService {
   private readonly isIdentityDetectorReady?: () => boolean
   private readonly getIdentityModalityAvailability?: () => VideoIdentityModalityAvailability
   private readonly identityService: VideoIdentityService
+  private readonly keyframeCache: VideoKeyframeVectorCache
 
   private ortModule: typeof OrtType | null = null
   private visionSession: OrtType.InferenceSession | null = null
@@ -543,6 +544,15 @@ export class VideoVisualIndexService {
     this.isIdentityDetectorReady = options.isIdentityDetectorReady
     this.getIdentityModalityAvailability = options.getIdentityModalityAvailability
     this.identityService = new VideoIdentityService(options.catalog)
+    this.keyframeCache = new VideoKeyframeVectorCache({ dimensions: SEMANTIC_EMBEDDING_DIMENSIONS })
+  }
+
+  public invalidateKeyframeCache(): void {
+    this.keyframeCache.invalidate()
+  }
+
+  public getKeyframeCacheStats(): KeyframeCacheStats {
+    return this.keyframeCache.getStats()
   }
 
   public resetIdentityRetryState(): void {
@@ -1593,6 +1603,7 @@ export class VideoVisualIndexService {
               )
             }
             db.exec('COMMIT;')
+            this.keyframeCache.invalidate(SEMANTIC_MODEL_ID)
             keyframesStored += framesToStore.length
             indexedVideos += 1
           } catch (err) {
@@ -1729,16 +1740,12 @@ export class VideoVisualIndexService {
     }
     if (parsed.minDurationMs !== null) {
       const op = parsed.minDurationOp ?? '>='
-      whereClauses.push(
-        `${EFFECTIVE_DURATION_MS_SQL} IS NOT NULL AND ${EFFECTIVE_DURATION_MS_SQL} > 0 AND ${EFFECTIVE_DURATION_MS_SQL} ${op} ?`
-      )
+      whereClauses.push(`${EFFECTIVE_DURATION_MS_SQL} ${op} ?`)
       params.push(parsed.minDurationMs)
     }
     if (parsed.maxDurationMs !== null) {
       const op = parsed.maxDurationOp ?? '<='
-      whereClauses.push(
-        `${EFFECTIVE_DURATION_MS_SQL} IS NOT NULL AND ${EFFECTIVE_DURATION_MS_SQL} > 0 AND ${EFFECTIVE_DURATION_MS_SQL} ${op} ?`
-      )
+      whereClauses.push(`${EFFECTIVE_DURATION_MS_SQL} ${op} ?`)
       params.push(parsed.maxDurationMs)
     }
 
@@ -1831,16 +1838,21 @@ export class VideoVisualIndexService {
       return 'Matching video'
     }
 
-    // Fast SQL pagination for pure metadata queries (no full-table JS materialization!)
+    // Fast SQL pagination for pure metadata queries:
+    // Single pass with COUNT(*) OVER() + deferred hydration of file_name/path/duration ONLY for returned page rows.
     if (!parsed.visualText) {
-      const countRow = db.prepare(`SELECT COUNT(*) AS cnt ${fromAndWhereSql}`).get(...params) as {
-        cnt: number
-      }
-      const totalCount = Number(countRow?.cnt ?? 0)
       const pageRows = db
         .prepare(
-          `SELECT
+          `WITH page_ids AS (
+             SELECT fl.id AS file_location_id,
+                    COUNT(*) OVER() AS total_cnt
+             ${fromAndWhereSql}
+             ORDER BY fl.id ASC
+             LIMIT ? OFFSET ?
+           )
+           SELECT
              fl.id AS file_location_id,
+             p.total_cnt,
              fl.file_name,
              fl.original_path,
              ${EFFECTIVE_DURATION_MS_SQL} AS duration_ms,
@@ -1848,12 +1860,19 @@ export class VideoVisualIndexService {
              vir.review_category,
              vmm.capture_calendar_date,
              obs.filesystem_mtime_ms
-           ${fromAndWhereSql}
-           ORDER BY fl.id ASC
-           LIMIT ? OFFSET ?`
+           FROM page_ids p
+           INNER JOIN file_locations fl ON fl.id = p.file_location_id
+           INNER JOIN discovery_observations obs
+             ON obs.file_location_id = fl.id AND obs.is_current = 1
+           LEFT JOIN hash_observations ho
+             ON ho.discovery_observation_id = obs.id AND ho.is_active = 1
+           ${CURRENT_VIR_JOIN_SQL}
+           ${CURRENT_VMM_JOIN_SQL}
+           ORDER BY fl.id ASC`
         )
         .all(...params, limit, offset) as Array<{
         file_location_id: number
+        total_cnt: number
         file_name: string
         original_path: string
         duration_ms: number | null
@@ -1862,6 +1881,14 @@ export class VideoVisualIndexService {
         capture_calendar_date: string | null
         filesystem_mtime_ms: number | null
       }>
+
+      let totalCount = pageRows.length > 0 ? Number(pageRows[0]!.total_cnt) : 0
+      if (pageRows.length === 0 && offset > 0) {
+        const countRow = db.prepare(`SELECT COUNT(*) AS cnt ${fromAndWhereSql}`).get(...params) as {
+          cnt: number
+        }
+        totalCount = Number(countRow?.cnt ?? 0)
+      }
 
       const hasDateQuery = localStartMs !== null || localEndMs !== null
       const usedMtimeFallback = hasDateQuery && pageRows.some((r) => !r.capture_calendar_date)
@@ -1905,16 +1932,13 @@ export class VideoVisualIndexService {
 
     const pendingHashNotice = getPendingHashNotice()
 
+    // Fetch lightweight metadata for matching candidates; defer expensive hydration
+    // (file_name, original_path, duration_ms, duration_source, review_category) strictly to returned page rows.
     const baseRows = db
       .prepare(
         `SELECT
            fl.id AS file_location_id,
-           fl.file_name,
-           fl.original_path,
            ho.sha256 AS content_sha256,
-           ${EFFECTIVE_DURATION_MS_SQL} AS duration_ms,
-           ${EFFECTIVE_DURATION_SOURCE_SQL} AS duration_source,
-           vir.review_category,
            vmm.capture_date_ms,
            vmm.capture_calendar_date,
            obs.filesystem_mtime_ms
@@ -1923,12 +1947,7 @@ export class VideoVisualIndexService {
       )
       .all(...params) as Array<{
       file_location_id: number
-      file_name: string
-      original_path: string
       content_sha256: string | null
-      duration_ms: number | null
-      duration_source: VideoDurationSource
-      review_category: string | null
       capture_date_ms: number | null
       capture_calendar_date: string | null
       filesystem_mtime_ms: number | null
@@ -1947,12 +1966,84 @@ export class VideoVisualIndexService {
       }
     }
 
-    const allowedIds = new Map(baseRows.map((r) => [r.file_location_id, r]))
-    const allowedIdList = baseRows.map((r) => r.file_location_id)
+    const allowedIds = new Map<
+      number,
+      {
+        file_location_id: number
+        content_sha256: string | null
+        capture_date_ms: number | null
+        capture_calendar_date: string | null
+        filesystem_mtime_ms: number | null
+      }
+    >()
+    const allowedIdList = new Array<number>(baseRows.length)
+    for (let i = 0; i < baseRows.length; i++) {
+      const r = baseRows[i]!
+      allowedIds.set(r.file_location_id, r)
+      allowedIdList[i] = r.file_location_id
+    }
     const hasDateQuery = localStartMs !== null || localEndMs !== null
 
-    // Helper: scan video_keyframes in bounded `.all()` batches so no live SQLite cursor is ever
-    // held open across an `await setImmediate` yield (prevents busy/lock conflicts on concurrent writes).
+    const hydratePageDetails = (
+      pageIds: readonly number[]
+    ): Map<
+      number,
+      {
+        file_name: string
+        original_path: string
+        duration_ms: number | null
+        duration_source: VideoDurationSource
+        review_category: string | null
+      }
+    > => {
+      const details = new Map<
+        number,
+        {
+          file_name: string
+          original_path: string
+          duration_ms: number | null
+          duration_source: VideoDurationSource
+          review_category: string | null
+        }
+      >()
+      for (const chunk of chunkIds(pageIds)) {
+        const ph = chunk.map(() => '?').join(', ')
+        const rows = db
+          .prepare(
+            `SELECT
+               fl.id AS file_location_id,
+               fl.file_name,
+               fl.original_path,
+               ${EFFECTIVE_DURATION_MS_SQL} AS duration_ms,
+               ${EFFECTIVE_DURATION_SOURCE_SQL} AS duration_source,
+               vir.review_category
+             FROM file_locations fl
+             INNER JOIN discovery_observations obs
+               ON obs.file_location_id = fl.id AND obs.is_current = 1
+             LEFT JOIN hash_observations ho
+               ON ho.discovery_observation_id = obs.id AND ho.is_active = 1
+             ${CURRENT_VIR_JOIN_SQL}
+             ${CURRENT_VMM_JOIN_SQL}
+             WHERE fl.id IN (${ph})`
+          )
+          .all(...chunk) as Array<{
+          file_location_id: number
+          file_name: string
+          original_path: string
+          duration_ms: number | null
+          duration_source: VideoDurationSource
+          review_category: string | null
+        }>
+        for (const r of rows) {
+          details.set(r.file_location_id, r)
+        }
+      }
+      return details
+    }
+
+    // Helper: prefer the packed contiguous Float32Array VideoKeyframeVectorCache for
+    // sub-25ms warm scans; transparently fall back to bounded `.all()` SQLite batches
+    // when the cache cap is exceeded.
     const scanKeyframesForCandidates = async (
       queryVec: Float32Array,
       candIds: readonly number[]
@@ -1960,6 +2051,19 @@ export class VideoVisualIndexService {
       cancelled: boolean
       bestByVideo: Map<number, { score: number; timestampMs: number }>
     }> => {
+      const cachedRes = await this.keyframeCache.scanCandidates(
+        db,
+        SEMANTIC_MODEL_ID,
+        queryVec,
+        candIds,
+        allowedIds,
+        minScore,
+        options.signal
+      )
+      if (cachedRes !== null) {
+        return { cancelled: cachedRes.cancelled, bestByVideo: cachedRes.bestByVideo }
+      }
+
       const best = new Map<number, { score: number; timestampMs: number }>()
       let scanned = 0
       const batchSize = 100
@@ -1984,12 +2088,12 @@ export class VideoVisualIndexService {
           scanned += 1
           const meta = allowedIds.get(row.file_location_id)
           if (!meta || !meta.content_sha256 || meta.content_sha256 !== row.content_sha256) continue
-          const vec = tryDeserializeEmbeddingVector(
+          const vec = tryViewAlignedEmbeddingVector(
             row.embedding_blob,
             SEMANTIC_EMBEDDING_DIMENSIONS
           )
-          if (!vec) continue
-          const score = dot(queryVec, vec)
+          if (!vec || !isValidUnitEmbeddingVector(vec, SEMANTIC_EMBEDDING_DIMENSIONS)) continue
+          const score = fastDotProduct(queryVec, vec)
           if (!Number.isFinite(score) || score < minScore) continue
           const prev = best.get(row.file_location_id)
           if (!prev || score > prev.score) {
@@ -2000,6 +2104,9 @@ export class VideoVisualIndexService {
         if (scanned >= 512) {
           scanned = 0
           await new Promise<void>((resolve) => setImmediate(resolve))
+          if (options.signal?.aborted) {
+            return { cancelled: true, bestByVideo: best }
+          }
         }
       }
       if (options.signal?.aborted) {
@@ -2016,11 +2123,19 @@ export class VideoVisualIndexService {
       allowedIds,
       options.selectedIdentityIds
     )
-    const bestByVideo = new Map<number, VideoSearchMatch>()
 
     if (identityEval.isIdentityQuery) {
       const filteredIdentity = identityEval.matches.filter((m) => allowedIds.has(m.fileLocationId))
       const candidateIdList = filteredIdentity.map((m) => m.fileLocationId)
+      const rankedEntries: Array<{
+        fileLocationId: number
+        originalFilename: string
+        originalPath: string
+        bestTimestampMs: number | null
+        matchReason: string
+        score: number
+        dateSource: 'capture_date' | 'filesystem_mtime_fallback' | null
+      }> = []
 
       if (identityEval.sceneActivityText && candidateIdList.length > 0) {
         const sceneVec = await this.embedQuery(identityEval.sceneActivityText, options.signal)
@@ -2072,20 +2187,17 @@ export class VideoVisualIndexService {
               ? 'capture_date'
               : 'filesystem_mtime_fallback'
             : null
-          bestByVideo.set(m.fileLocationId, {
+          rankedEntries.push({
             fileLocationId: m.fileLocationId,
             originalFilename: m.originalFilename,
             originalPath: m.originalPath,
-            durationMs: meta.duration_ms,
-            durationSource: meta.duration_source ?? 'unknown',
             bestTimestampMs: m.bestTimestampMs,
             matchReason:
               dateSource === 'filesystem_mtime_fallback'
                 ? `${m.matchReason} (${identityEval.sceneActivityText}; file date)`
                 : `${m.matchReason} (${identityEval.sceneActivityText})`,
             score: Math.min(1, m.score * 0.5 + scene.score * 0.5),
-            dateSource,
-            inspectionState: classifyVideoInspectionState(meta.review_category)
+            dateSource
           })
         }
       } else {
@@ -2096,38 +2208,49 @@ export class VideoVisualIndexService {
               ? 'capture_date'
               : 'filesystem_mtime_fallback'
             : null
-          bestByVideo.set(m.fileLocationId, {
+          rankedEntries.push({
             fileLocationId: m.fileLocationId,
             originalFilename: m.originalFilename,
             originalPath: m.originalPath,
-            durationMs: meta.duration_ms,
-            durationSource: meta.duration_source ?? 'unknown',
             bestTimestampMs: m.bestTimestampMs,
             matchReason:
               dateSource === 'filesystem_mtime_fallback'
                 ? `${m.matchReason} (file date; capture date unknown)`
                 : m.matchReason,
             score: m.score,
-            dateSource,
-            inspectionState: classifyVideoInspectionState(meta.review_category)
+            dateSource
           })
         }
       }
 
-      const sortedAll = Array.from(bestByVideo.values()).sort(
-        (a, b) => b.score - a.score || a.fileLocationId - b.fileLocationId
-      )
-      const page = sortedAll.slice(offset, offset + limit)
+      rankedEntries.sort((a, b) => b.score - a.score || a.fileLocationId - b.fileLocationId)
+      const pageEntries = rankedEntries.slice(offset, offset + limit)
+      const pageDetails = hydratePageDetails(pageEntries.map((e) => e.fileLocationId))
+      const page: VideoSearchMatch[] = pageEntries.map((e) => {
+        const d = pageDetails.get(e.fileLocationId)
+        return {
+          fileLocationId: e.fileLocationId,
+          originalFilename: e.originalFilename,
+          originalPath: e.originalPath,
+          durationMs: d?.duration_ms ?? null,
+          durationSource: d?.duration_source ?? 'unknown',
+          bestTimestampMs: e.bestTimestampMs,
+          matchReason: e.matchReason,
+          score: e.score,
+          dateSource: e.dateSource,
+          inspectionState: classifyVideoInspectionState(d?.review_category ?? null)
+        }
+      })
       const usedMtimeFallback =
         hasDateQuery && page.some((r) => r.dateSource === 'filesystem_mtime_fallback')
       return {
         parsed,
         modelReady: true,
         matches: page,
-        totalCount: sortedAll.length,
+        totalCount: rankedEntries.length,
         offset,
         limit,
-        hasMore: offset + page.length < sortedAll.length,
+        hasMore: offset + page.length < rankedEntries.length,
         dateBasisNotice: usedMtimeFallback
           ? 'Some videos do not have an embedded capture date, so their file date was used.'
           : null,
@@ -2176,8 +2299,17 @@ export class VideoVisualIndexService {
       }
     }
 
+    const scoredHits: Array<{ fileLocationId: number; score: number; timestampMs: number }> = []
     for (const [fileLocationId, hit] of scanRes.bestByVideo.entries()) {
-      const meta = allowedIds.get(fileLocationId)!
+      scoredHits.push({ fileLocationId, score: hit.score, timestampMs: hit.timestampMs })
+    }
+    scoredHits.sort((a, b) => b.score - a.score || a.fileLocationId - b.fileLocationId)
+
+    const pageHits = scoredHits.slice(offset, offset + limit)
+    const pageDetails = hydratePageDetails(pageHits.map((h) => h.fileLocationId))
+    const page: VideoSearchMatch[] = pageHits.map((hit) => {
+      const meta = allowedIds.get(hit.fileLocationId)!
+      const d = pageDetails.get(hit.fileLocationId)
       const secs = Math.floor(hit.timestampMs / 1000)
       const mm = Math.floor(secs / 60)
       const ss = String(secs % 60).padStart(2, '0')
@@ -2186,12 +2318,12 @@ export class VideoVisualIndexService {
           ? 'capture_date'
           : 'filesystem_mtime_fallback'
         : null
-      bestByVideo.set(fileLocationId, {
-        fileLocationId,
-        originalFilename: meta.file_name,
-        originalPath: meta.original_path,
-        durationMs: meta.duration_ms,
-        durationSource: meta.duration_source ?? 'unknown',
+      return {
+        fileLocationId: hit.fileLocationId,
+        originalFilename: d?.file_name ?? '',
+        originalPath: d?.original_path ?? '',
+        durationMs: d?.duration_ms ?? null,
+        durationSource: d?.duration_source ?? 'unknown',
         bestTimestampMs: hit.timestampMs,
         matchReason:
           dateSource === 'filesystem_mtime_fallback'
@@ -2199,24 +2331,19 @@ export class VideoVisualIndexService {
             : `Matched scene around ${mm}:${ss}`,
         score: hit.score,
         dateSource,
-        inspectionState: classifyVideoInspectionState(meta.review_category)
-      })
-    }
-
-    const sortedAll = Array.from(bestByVideo.values()).sort(
-      (a, b) => b.score - a.score || a.fileLocationId - b.fileLocationId
-    )
-    const page = sortedAll.slice(offset, offset + limit)
+        inspectionState: classifyVideoInspectionState(d?.review_category ?? null)
+      }
+    })
     const usedMtimeFallback =
       hasDateQuery && page.some((r) => r.dateSource === 'filesystem_mtime_fallback')
     return {
       parsed,
       modelReady: true,
       matches: page,
-      totalCount: sortedAll.length,
+      totalCount: scoredHits.length,
       offset,
       limit,
-      hasMore: offset + page.length < sortedAll.length,
+      hasMore: offset + page.length < scoredHits.length,
       dateBasisNotice: usedMtimeFallback
         ? 'Some videos do not have an embedded capture date, so their file date was used.'
         : null,
@@ -2249,7 +2376,16 @@ export class VideoVisualIndexService {
     const requirePuppy = /\bas\s+a\s+puppy\b/i.test(text)
 
     // Preload visible identities ONCE (zero N+1) for longest-match extraction & age checks.
-    const visibleIdentities = this.identityService.loadVisibleIdentities()
+    // Fast short-circuit when no visible identities exist avoids loading aliases/relationships.
+    const hasVisibleIdentity = Boolean(
+      this.catalog
+        .getRawDb()
+        .prepare(
+          `SELECT 1 FROM identities WHERE is_hidden = 0 AND is_ignored_unknown = 0 AND merged_into_identity_id IS NULL LIMIT 1`
+        )
+        .get()
+    )
+    const visibleIdentities = hasVisibleIdentity ? this.identityService.loadVisibleIdentities() : []
 
     let working = text
       .replace(/\btogether\b/gi, ' ')

@@ -53,7 +53,11 @@ import {
   CatalogRecoveryError,
   RecoveryIncompleteError
 } from './errors'
-import { findSymlinkOrJunctionInChain, safeRemoveContainedEntry } from './staging-cleanup'
+import {
+  findSymlinkOrJunctionInChain,
+  safeRemoveContainedEntry,
+  safeRemoveContainedEntryAsync
+} from './staging-cleanup'
 
 export const RECOVERY_IN_PROGRESS_MARKER = '.pv-recovery-in-progress.json'
 export const RECOVERY_COMPLETE_MARKER = '.pv-recovery-complete.json'
@@ -1333,6 +1337,13 @@ function areSameHardLinkedFile(pathA: string, pathB: string): boolean {
   }
 }
 
+export async function cleanupInterruptedCatalogRecoveryTargetAsync(params: {
+  readonly targetProfileDir: string
+  readonly expectedRecoveryJobId?: string
+}): Promise<void> {
+  return cleanupInterruptedCatalogRecoveryTarget(params)
+}
+
 export async function cleanupInterruptedCatalogRecoveryTarget(params: {
   readonly targetProfileDir: string
   readonly expectedRecoveryJobId?: string
@@ -1433,7 +1444,7 @@ export async function cleanupInterruptedCatalogRecoveryTarget(params: {
     ]
 
     for (const entryName of entriesToRemove) {
-      const res = safeRemoveContainedEntry({
+      const res = await safeRemoveContainedEntryAsync({
         parentDir: canonicalTarget,
         entryName,
         jobId: marker.recoveryJobId

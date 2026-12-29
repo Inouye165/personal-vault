@@ -44,6 +44,15 @@ The system enforces strict multi-process isolation:
 - Every channel payload crossing between processes is validated via Zod schemas defined in `src/shared/validation/ipc-schemas.ts`.
 - If an invalid payload is sent or received, the validation helper returns an explicit failure, preventing runtime type drift or malformed data propagation.
 
+### 2.2 Batch 4 Performance & Observability Architecture (`CURRENT_SCHEMA_VERSION = 35`)
+
+- **Migration 35 (`src/main/services/catalog/migrations.ts`)**: Additive covering indexes (`idx_discovery_current_observed`, `idx_vault_copies_sha_size`, `idx_video_keyframes_model_current_covering`, `idx_video_recovery_records_lookup`).
+- **Keyframe Vector Cache (`src/main/services/video/keyframe-vector-cache.ts`)**: Contiguous `Float32Array` cache keyed per DB connection via `WeakMap<DatabaseSync, Map<string, PackedKeyframeSnapshot>>`, bounded globally at `100,000` keyframes with `WeakRef` cross-DB LRU eviction, mutation sequence checks (`bumpMutationSeq()` / `getMutationSeq`), and `512`-frame cooperative `setImmediate` yielding with `AbortSignal` support.
+- **Off-Main Restore SQLite Validation (`src/main/services/backup/restore.ts`)**: `validateCatalogSqliteFileAsync` runs inside an inline `worker_threads` worker (closing `db` before `postMessage` to prevent Windows handle races) alongside async Phase B `rename` publishing and async bottom-up staging cleanup (`safeRemoveDirectoryTreeBottomUpAsync`).
+- **Unified Priority Worker Budget (`src/main/services/worker-budget.ts`)**: `AppWorkerBudget` adds `interactive` / `background` waiter tiers, 1-slot interactive reservation when `maxLiveWorkers >= 3`, anti-starvation (`maxInteractiveConsecutive = 4`), bounded waiter queue (`64`), `AbortSignal` cleanup, and safe `try/catch` around external worker probes. `OnnxMediaWorkerClient` uses single-flight `releaseInFlightPromise` with `queuedWhileReleasing` accounting.
+- **Incremental Thumbnail Cache (`src/main/services/thumbnails/cache.ts`)**: Maintains an in-memory LRU byte index with `indexEpoch` + `keyGenerations` concurrency guards, `ENOENT`-only index eviction, confirmed-unlink `stagingBytes` tracking, serialized `cleanupStagingFiles()`, and `lstat`-fingerprinted separation caching.
+- **Privacy-Safe Profiling (`src/main/services/observability/stage-perf-profiler.ts`)**: `StagePerfProfiler` samples RSS/heap/external memory mid-stage, distinguishes `fixture` / `app` / `verify` categories, flags zero-tick synchronous blocks, counts >50 ms / >250 ms stalls, and redacts path-like stage labels with SHA-256 prefixes.
+
 ---
 
 ## 3. Module Responsibilities & Directory Layout

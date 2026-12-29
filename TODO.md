@@ -2,7 +2,14 @@
 
 This roadmap documents the staged implementation plan for Personal Vault (`personal-vault`).
 
-> **Comprehensive Audit Remediation — Batch 1 of 5** (`fix/audit-batch1-data-integrity-recovery`, on top of `83974f93` / `v0.1.4`): See [docs/audit-remediation-tracker.md](docs/audit-remediation-tracker.md).
+> **Comprehensive Audit Remediation — Batches 1–4 Status**: See [docs/audit-remediation-tracker.md](docs/audit-remediation-tracker.md) and [docs/audit-branch-inclusion.md](docs/audit-branch-inclusion.md).
+>
+> - [x] **Batch 1 (PR `#37`, `f0644038`)**: Data integrity, backup reliability, recovery safety, updater/shutdown safety — Windows CI **PASS**.
+> - [x] **Batch 2 (PR `#38`, `7250d7a7`)**: Video metadata policy, search correctness, Migration 33/34, pagination, closeout A1–A8 — Windows CI **PASS**.
+> - [x] **Batch 3 (PR `#39`, `41e65092`)**: Consumer UX, onboarding recovery, Activity, Backup self-test coordinator, A1–A5 closeout — Windows CI **PASS**.
+> - [x] **Batch 4 (`perf/audit-batch4-responsiveness-and-stress`, stacked on `audit-batch4-base`)**: Async restore/off-main SQLite validation, `VideoKeyframeVectorCache`, Migration 35, `AppWorkerBudget` priority queues, incremental `ThumbnailDiskCache`, Drive prefix cache, permanent stress harnesses (`perf:quick` in CI), 20/20 unpacked verifiers, `3,100` tests PASS, 24/24 review findings closed.
+> - [x] **Batch 4 final gate**: Genuine 2-hour sustained concurrent stress run (`7,800s`, `125m` active + `5m` idle) **PASS** (`915` backups, `458` restores, `457` cancellations, `915` restarts, `13,725` queries, `errors: 0`, `250/250` originals invariant, heap `56.6 → 57.0 MB`, active EL `worst p95 16.40 ms`).
+> - [ ] **Batch 5 (Deferred)**: Live Google Drive OAuth, live USB/NAS hardware, Windows code signing, production-readiness acceptance.
 >
 > - [x] **WS1**: Backup integrity failure remediated (`engine.ts`, `transport.ts` — transient read errors never escalate to destructive replacement; `expectedCorruptSha256`, same-dir reversible backup-swap, hardened `writeSnapshotManifest`, anchored `cleanupJobTempFiles`, missing `repository.json` guard).
 > - [x] **WS2**: Vault no-overwrite race remediated (`copier.ts`, `manifest.ts` — `linkSync` → `O_EXCL`+`fstatSync`+`fsyncSync`, single-read `readVaultManifestWithHash`, `ino === 0n` fail-closed cleanup).

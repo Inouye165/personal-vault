@@ -206,6 +206,22 @@ function validateCacheSeparation(
   }
 }
 
+const SEPARATION_CACHE_TTL_MS = 5_000
+const THUMB_FILE_PATTERN = /^[0-9a-fA-F]{64}\.thumb$/
+const STAGING_FILE_PATTERN =
+  /^\.thumb_tmp_\d+_[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/
+
+interface CachedSeparationValidation {
+  readonly key: string
+  readonly dirId: string | null
+  readonly verifiedAtMs: number
+}
+
+interface LruIndexEntry {
+  byteSize: number
+  mtimeMs: number
+}
+
 export class ThumbnailDiskCache {
   private readonly cacheDir: string
   private readonly maxSizeBytes: number
@@ -226,6 +242,13 @@ export class ThumbnailDiskCache {
   private isAborted = false
   private readonly activeAbortCallbacks = new Set<() => void>()
   private putQueue: Promise<void> = Promise.resolve()
+
+  private cachedValidation: CachedSeparationValidation | null = null
+  private lruIndex: Map<string, LruIndexEntry> | null = null
+  private indexEpoch = 0
+  private readonly keyGenerations = new Map<string, number>()
+  private totalBytes = 0
+  private stagingBytes = 0
 
   constructor(options: ThumbnailDiskCacheOptions) {
     if (!options.cacheDir || typeof options.cacheDir !== 'string') {
@@ -273,6 +296,14 @@ export class ThumbnailDiskCache {
     return validateWebPIntegrity(buffer, this.maxThumbnailSizeBytes)
   }
 
+  public initialize(): void {
+    this.assertSeparationAndContainment(true)
+    if (!existsSync(this.cacheDir)) {
+      mkdirSync(this.cacheDir, { recursive: true })
+    }
+    this.rebuildLruIndex()
+  }
+
   public has(key: string): boolean {
     try {
       this.assertValidKey(key)
@@ -287,9 +318,69 @@ export class ThumbnailDiskCache {
     }
   }
 
-  private assertSeparationAndContainment(): void {
+  private assertSeparationAndContainment(force = false): void {
+    const effectiveRoots =
+      typeof this.sourceRoots === 'function' ? this.sourceRoots() : this.sourceRoots
+    const effectiveVault = typeof this.vaultPath === 'function' ? this.vaultPath() : this.vaultPath
+    const normKey = (p: string): string => {
+      const resolved = resolve(p)
+      return process.platform === 'win32' ? resolved.toLowerCase() : resolved
+    }
+    const statId = (p: string): string => {
+      try {
+        const st = lstatSync(p)
+        if (st.isSymbolicLink()) return 'symlink'
+        return `${st.dev}:${st.ino}`
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException | undefined)?.code
+        return code === 'ENOENT' || code === 'ENOTDIR' ? 'missing' : 'err'
+      }
+    }
+    const normalizedRootsKey = effectiveRoots
+      ? effectiveRoots
+          .map((r) => `${normKey(r)}#${statId(r)}`)
+          .sort()
+          .join('\0')
+      : ''
+    const normalizedVaultKey = effectiveVault
+      ? `${normKey(effectiveVault)}#${statId(effectiveVault)}`
+      : ''
+    const key = `${normKey(this.cacheDir)}\u0001${normalizedRootsKey}\u0001${normalizedVaultKey}`
+
+    // Single fast lstat on cacheDir itself catches a newly introduced symlink/junction immediately.
+    let dirId: string | null = null
+    try {
+      const st = lstatSync(this.cacheDir)
+      if (st.isSymbolicLink()) {
+        this.cachedValidation = null
+        throw new Error(
+          `Symlink or junction redirection rejected in cache path segment: "${this.cacheDir}"`
+        )
+      }
+      dirId = `${st.dev}:${st.ino}`
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException | undefined)?.code
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') {
+        this.cachedValidation = null
+        throw err
+      }
+    }
+
+    const now = Date.now()
+    if (
+      !force &&
+      this.cachedValidation !== null &&
+      this.cachedValidation.key === key &&
+      this.cachedValidation.dirId === dirId &&
+      now - this.cachedValidation.verifiedAtMs < SEPARATION_CACHE_TTL_MS
+    ) {
+      return
+    }
+
+    this.cachedValidation = null
     assertCacheDirContainment(this.cacheDir)
-    validateCacheSeparation(this.cacheDir, this.sourceRoots, this.vaultPath)
+    validateCacheSeparation(this.cacheDir, effectiveRoots, effectiveVault ?? undefined)
+    this.cachedValidation = { key, dirId, verifiedAtMs: now }
   }
 
   public getCacheDir(): string {
@@ -322,37 +413,50 @@ export class ThumbnailDiskCache {
     this.assertValidKey(key)
     this.assertSeparationAndContainment()
     const filePath = join(this.cacheDir, `${key}.thumb`)
+    const startEpoch = this.indexEpoch
+    const startGen = this.keyGenerations.get(key) ?? 0
 
     try {
       const lstat = await fsPromises.lstat(filePath)
       if (lstat.isSymbolicLink() || !lstat.isFile()) {
         await fsPromises.unlink(filePath).catch(() => {})
+        this.removeIndexEntry(key)
         return null
       }
 
       if (lstat.size === 0 || lstat.size > this.maxThumbnailSizeBytes) {
         await fsPromises.unlink(filePath).catch(() => {})
+        this.removeIndexEntry(key)
         return null
       }
 
       const buf = await fsPromises.readFile(filePath)
       if (buf.length === 0 || buf.length > this.maxThumbnailSizeBytes) {
         await fsPromises.unlink(filePath).catch(() => {})
+        this.removeIndexEntry(key)
         return null
       }
 
       const dims = await this.validateIntegrity(buf)
       if (!dims) {
         await fsPromises.unlink(filePath).catch(() => {})
+        this.removeIndexEntry(key)
         return null
       }
 
-      // Update access time for LRU tracking (non-blocking)
-      const now = new Date()
-      void fsPromises.utimes(filePath, now, now).catch(() => {})
+      // Skip LRU touch if key was evicted, deleted, overwritten, or index rebuilt while awaiting I/O
+      if (this.indexEpoch === startEpoch && (this.keyGenerations.get(key) ?? 0) === startGen) {
+        const now = new Date()
+        this.touchIndexEntry(key, buf.length, now.getTime())
+        void fsPromises.utimes(filePath, now, now).catch(() => {})
+      }
 
       return buf
-    } catch {
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException | undefined)?.code
+      if (code === 'ENOENT') {
+        this.removeIndexEntry(key)
+      }
       return null
     }
   }
@@ -364,11 +468,13 @@ export class ThumbnailDiskCache {
     this.assertValidKey(key)
     this.assertSeparationAndContainment()
     const filePath = join(this.cacheDir, `${key}.thumb`)
-    if (existsSync(filePath)) {
-      try {
-        unlinkSync(filePath)
-      } catch {
-        // ignore
+    try {
+      unlinkSync(filePath)
+      this.removeIndexEntry(key)
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException | undefined)?.code
+      if (code === 'ENOENT') {
+        this.removeIndexEntry(key)
       }
     }
   }
@@ -419,10 +525,13 @@ export class ThumbnailDiskCache {
     const tempName = `.thumb_tmp_${process.pid}_${randomUUID()}`
     const tempPath = join(this.cacheDir, tempName)
     const targetPath = join(this.cacheDir, `${key}.thumb`)
+    let stagedBytes = 0
 
     try {
       // Exclusive creation to prevent collisions (asynchronous write)
       await fsPromises.writeFile(tempPath, buffer, { flag: 'wx' })
+      stagedBytes = buffer.length
+      this.stagingBytes += stagedBytes
 
       // Verify written size (asynchronous stat)
       const stat = await fsPromises.stat(tempPath)
@@ -470,13 +579,21 @@ export class ThumbnailDiskCache {
 
       // Atomic publication with asynchronous operations & nonblocking backoff retry
       await this.publishFile(tempPath, targetPath)
+      this.stagingBytes = Math.max(0, this.stagingBytes - stagedBytes)
+      stagedBytes = 0
+      this.bumpKeyGeneration(key)
+      this.touchIndexEntry(key, buffer.length, Date.now())
     } catch (err) {
-      try {
-        if (existsSync(tempPath)) {
-          await fsPromises.unlink(tempPath).catch(() => {})
+      if (stagedBytes > 0) {
+        try {
+          await fsPromises.unlink(tempPath)
+          this.stagingBytes = Math.max(0, this.stagingBytes - stagedBytes)
+        } catch (unlinkErr) {
+          const code = (unlinkErr as NodeJS.ErrnoException | undefined)?.code
+          if (code === 'ENOENT') {
+            this.stagingBytes = Math.max(0, this.stagingBytes - stagedBytes)
+          }
         }
-      } catch {
-        // ignore
       }
       throw err
     }
@@ -552,22 +669,60 @@ export class ThumbnailDiskCache {
    * Strictly never touches unrelated files, symlinks, or directories.
    */
   public async cleanupStagingFiles(): Promise<void> {
-    this.assertSeparationAndContainment()
+    const previous = this.putQueue
+    let releaseLock!: () => void
+    this.putQueue = new Promise<void>((r) => {
+      releaseLock = r
+    })
+    try {
+      await previous
+      this.executeCleanupStagingFiles()
+    } finally {
+      releaseLock()
+    }
+  }
+
+  private executeCleanupStagingFiles(): void {
+    this.assertSeparationAndContainment(true)
+    const index = new Map<string, LruIndexEntry>()
+    const discovered: Array<{ key: string; byteSize: number; mtimeMs: number }> = []
+    let thumbBytes = 0
+    let remainingStagingBytes = 0
+
     try {
       const files = readdirSync(this.cacheDir)
       for (const file of files) {
-        // Strictly only target owned staging files matching .thumb_tmp_<pid>_<uuid>
-        if (
-          /^\.thumb_tmp_\d+_[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/.test(
-            file
-          )
-        ) {
+        if (STAGING_FILE_PATTERN.test(file)) {
           const fullPath = join(this.cacheDir, file)
           try {
             if (dirname(fullPath) === this.cacheDir) {
               const st = lstatSync(fullPath)
               if (st.isFile() && !st.isSymbolicLink() && !st.isDirectory()) {
-                unlinkSync(fullPath)
+                try {
+                  unlinkSync(fullPath)
+                } catch (unlinkErr) {
+                  const code = (unlinkErr as NodeJS.ErrnoException | undefined)?.code
+                  if (code !== 'ENOENT') {
+                    remainingStagingBytes += st.size
+                  }
+                }
+              }
+            }
+          } catch {
+            // ignore
+          }
+        } else if (THUMB_FILE_PATTERN.test(file)) {
+          const fullPath = join(this.cacheDir, file)
+          try {
+            if (dirname(fullPath) === this.cacheDir) {
+              const st = lstatSync(fullPath)
+              if (st.isFile() && !st.isSymbolicLink() && !st.isDirectory()) {
+                discovered.push({
+                  key: file.slice(0, -6).toLowerCase(),
+                  byteSize: st.size,
+                  mtimeMs: st.mtimeMs
+                })
+                thumbBytes += st.size
               }
             }
           } catch {
@@ -578,75 +733,146 @@ export class ThumbnailDiskCache {
     } catch {
       // ignore
     }
+
+    discovered.sort((a, b) => a.mtimeMs - b.mtimeMs)
+    for (const entry of discovered) {
+      index.set(entry.key, { byteSize: entry.byteSize, mtimeMs: entry.mtimeMs })
+    }
+    this.indexEpoch += 1
+    this.keyGenerations.clear()
+    this.lruIndex = index
+    this.totalBytes = thumbBytes
+    this.stagingBytes = remainingStagingBytes
   }
 
-  /**
-   * Returns all demonstrably app-owned disk entries (both .thumb and .thumb_tmp_ files)
-   * in the cache directory.
-   */
-  private getOwnedDiskEntries(): {
-    thumbs: Array<{ name: string; fullPath: string; size: number; mtimeMs: number }>
-    stagingBytes: number
-    totalOwnedBytes: number
-  } {
-    const thumbs: Array<{ name: string; fullPath: string; size: number; mtimeMs: number }> = []
-    let stagingBytes = 0
-    let totalOwnedBytes = 0
-
-    if (!existsSync(this.cacheDir)) {
-      return { thumbs, stagingBytes, totalOwnedBytes: 0 }
+  private ensureLruIndex(): Map<string, LruIndexEntry> {
+    if (this.lruIndex === null) {
+      this.rebuildLruIndex()
     }
+    return this.lruIndex!
+  }
 
-    try {
-      const files = readdirSync(this.cacheDir)
-      for (const file of files) {
-        if (/^[0-9a-fA-F]{64}\.thumb$/.test(file)) {
-          const fullPath = join(this.cacheDir, file)
-          try {
-            if (dirname(fullPath) === this.cacheDir) {
-              const st = lstatSync(fullPath)
-              if (st.isFile() && !st.isSymbolicLink() && !st.isDirectory()) {
-                thumbs.push({
-                  name: file,
-                  fullPath,
-                  size: st.size,
-                  mtimeMs: st.mtimeMs
-                })
-                totalOwnedBytes += st.size
+  private rebuildLruIndex(): void {
+    const index = new Map<string, LruIndexEntry>()
+    const discovered: Array<{ key: string; byteSize: number; mtimeMs: number }> = []
+    let thumbBytes = 0
+    let diskStagingBytes = 0
+
+    if (existsSync(this.cacheDir)) {
+      try {
+        const files = readdirSync(this.cacheDir)
+        for (const file of files) {
+          if (THUMB_FILE_PATTERN.test(file)) {
+            const fullPath = join(this.cacheDir, file)
+            try {
+              if (dirname(fullPath) === this.cacheDir) {
+                const st = lstatSync(fullPath)
+                if (st.isFile() && !st.isSymbolicLink() && !st.isDirectory()) {
+                  discovered.push({
+                    key: file.slice(0, -6).toLowerCase(),
+                    byteSize: st.size,
+                    mtimeMs: st.mtimeMs
+                  })
+                  thumbBytes += st.size
+                }
               }
+            } catch {
+              // skip
             }
-          } catch {
-            // skip
-          }
-        } else if (
-          /^\.thumb_tmp_\d+_[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/.test(
-            file
-          )
-        ) {
-          const fullPath = join(this.cacheDir, file)
-          try {
-            if (dirname(fullPath) === this.cacheDir) {
-              const st = lstatSync(fullPath)
-              if (st.isFile() && !st.isSymbolicLink() && !st.isDirectory()) {
-                stagingBytes += st.size
-                totalOwnedBytes += st.size
+          } else if (STAGING_FILE_PATTERN.test(file)) {
+            const fullPath = join(this.cacheDir, file)
+            try {
+              if (dirname(fullPath) === this.cacheDir) {
+                const st = lstatSync(fullPath)
+                if (st.isFile() && !st.isSymbolicLink() && !st.isDirectory()) {
+                  diskStagingBytes += st.size
+                }
               }
+            } catch {
+              // skip
             }
-          } catch {
-            // skip
           }
         }
+      } catch {
+        // ignore
       }
-    } catch {
-      // ignore
     }
 
-    return { thumbs, stagingBytes, totalOwnedBytes }
+    discovered.sort((a, b) => a.mtimeMs - b.mtimeMs)
+    for (const entry of discovered) {
+      index.set(entry.key, { byteSize: entry.byteSize, mtimeMs: entry.mtimeMs })
+    }
+    this.indexEpoch += 1
+    this.keyGenerations.clear()
+    this.lruIndex = index
+    this.totalBytes = thumbBytes
+    this.stagingBytes = diskStagingBytes
+  }
+
+  private bumpKeyGeneration(key: string): void {
+    if (this.keyGenerations.size >= 10_000) {
+      this.indexEpoch += 1
+      this.keyGenerations.clear()
+      return
+    }
+    this.keyGenerations.set(key, (this.keyGenerations.get(key) ?? 0) + 1)
+  }
+
+  private touchIndexEntry(key: string, byteSize: number, mtimeMs: number): void {
+    if (this.lruIndex === null) return
+    const existing = this.lruIndex.get(key)
+    if (existing) {
+      this.totalBytes = Math.max(0, this.totalBytes - existing.byteSize)
+      this.lruIndex.delete(key)
+    }
+    this.lruIndex.set(key, { byteSize, mtimeMs })
+    this.totalBytes += byteSize
+  }
+
+  private removeIndexEntry(key: string): void {
+    this.bumpKeyGeneration(key)
+    if (this.lruIndex === null) return
+    const existing = this.lruIndex.get(key)
+    if (existing) {
+      this.totalBytes = Math.max(0, this.totalBytes - existing.byteSize)
+      this.lruIndex.delete(key)
+    }
+  }
+
+  private evictFromIndex(index: Map<string, LruIndexEntry>, neededBytes: number): void {
+    const keys = Array.from(index.keys())
+    for (const key of keys) {
+      if (this.totalBytes + this.stagingBytes + neededBytes <= this.maxSizeBytes) {
+        break
+      }
+      const entry = index.get(key)
+      if (!entry) continue
+      const fullPath = join(this.cacheDir, `${key}.thumb`)
+      try {
+        if (process.env.PV_TEST_EVICTION_UNLINK_FAIL === '1') {
+          throw new Error('EPERM: operation not permitted, unlink')
+        }
+        unlinkSync(fullPath)
+        this.bumpKeyGeneration(key)
+        index.delete(key)
+        this.totalBytes = Math.max(0, this.totalBytes - entry.byteSize)
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException | undefined)?.code
+        if (code === 'ENOENT') {
+          // Drift recovery: entry already gone on disk
+          this.bumpKeyGeneration(key)
+          index.delete(key)
+          this.totalBytes = Math.max(0, this.totalBytes - entry.byteSize)
+        }
+        // For non-ENOENT failures (e.g., EPERM), keep entry and cannot subtract bytes
+      }
+    }
   }
 
   /**
-   * Reserves capacity in the cache before staging/publication.
-   * Evicts oldest app-owned `.thumb` files if needed.
+   * Reserves capacity in the cache before staging/publication using the
+   * incremental in-memory LRU index (O(1) per put when within budget).
+   * Falls back to a full disk index rebuild only if drift prevents freeing capacity.
    * Counts existing target bytes and staging bytes.
    * Throws if the required capacity exceeds total budget or eviction fails to free enough space.
    */
@@ -657,31 +883,25 @@ export class ThumbnailDiskCache {
       )
     }
 
-    const { thumbs, totalOwnedBytes } = this.getOwnedDiskEntries()
-    let currentBytes = totalOwnedBytes
-
-    if (currentBytes + neededBytes <= this.maxSizeBytes) {
+    const index = this.ensureLruIndex()
+    if (this.totalBytes + this.stagingBytes + neededBytes <= this.maxSizeBytes) {
       return
     }
 
-    // Sort by mtime ascending (oldest first)
-    thumbs.sort((a, b) => a.mtimeMs - b.mtimeMs)
+    this.evictFromIndex(index, neededBytes)
 
-    for (const entry of thumbs) {
-      if (currentBytes + neededBytes <= this.maxSizeBytes) {
-        break
-      }
-      try {
-        if (process.env.PV_TEST_EVICTION_UNLINK_FAIL === '1') {
-          throw new Error('EPERM: operation not permitted, unlink')
-        }
-        unlinkSync(entry.fullPath)
-        currentBytes -= entry.size
-      } catch {
-        // Failed eviction of this file; cannot subtract
+    if (
+      this.totalBytes + this.stagingBytes + neededBytes > this.maxSizeBytes &&
+      process.env.PV_TEST_EVICTION_UNLINK_FAIL !== '1'
+    ) {
+      // Fallback rebuild once to recover from any external disk drift or deleted files
+      this.rebuildLruIndex()
+      if (this.totalBytes + this.stagingBytes + neededBytes > this.maxSizeBytes) {
+        this.evictFromIndex(this.lruIndex!, neededBytes)
       }
     }
 
+    const currentBytes = this.totalBytes + this.stagingBytes
     if (currentBytes + neededBytes > this.maxSizeBytes) {
       throw new Error(
         `Failed to free sufficient capacity in cache: needed ${neededBytes} bytes, current total ${currentBytes} bytes exceeds budget ${this.maxSizeBytes} bytes`

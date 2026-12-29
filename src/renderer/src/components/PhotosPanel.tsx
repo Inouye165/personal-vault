@@ -1005,13 +1005,35 @@ export function PhotosPanel({
   const scrollDirection =
     scrollState.generation === filterGeneration ? scrollState.direction : 'down'
   const prevScrollTopRef = useRef<number>(0)
+  const scrollRafRef = useRef<number | null>(null)
+  const pendingScrollRef = useRef<{
+    generation: number
+    top: number
+    direction: 'down' | 'up'
+  } | null>(null)
   const activeThumbIdsRef = useRef<Set<number>>(new Set())
   const [containerHeight, setContainerHeight] = useState(600)
   const [containerWidth, setContainerWidth] = useState(800)
 
+  // Cancel any pending rAF scroll update on unmount so zero leaked callbacks remain
+  useEffect(() => {
+    return () => {
+      if (scrollRafRef.current !== null) {
+        cancelAnimationFrame(scrollRafRef.current)
+        scrollRafRef.current = null
+      }
+      pendingScrollRef.current = null
+    }
+  }, [])
+
   // Reset scroll viewport DOM position whenever filters change or reset so result pages never mix
   useEffect(() => {
     prevScrollTopRef.current = 0
+    if (scrollRafRef.current !== null) {
+      cancelAnimationFrame(scrollRafRef.current)
+      scrollRafRef.current = null
+    }
+    pendingScrollRef.current = null
     if (filterGeneration > 0 && containerRef.current) {
       containerRef.current.scrollTop = 0
     }
@@ -1047,9 +1069,23 @@ export function PhotosPanel({
     const nextTop = target.scrollTop
     const prevTop = prevScrollTopRef.current
     const direction: 'down' | 'up' =
-      nextTop > prevTop ? 'down' : nextTop < prevTop ? 'up' : scrollDirection
+      nextTop > prevTop
+        ? 'down'
+        : nextTop < prevTop
+          ? 'up'
+          : (pendingScrollRef.current?.direction ?? scrollDirection)
     prevScrollTopRef.current = nextTop
-    setScrollState({ generation: filterGeneration, top: nextTop, direction })
+    pendingScrollRef.current = { generation: filterGeneration, top: nextTop, direction }
+    if (scrollRafRef.current === null) {
+      scrollRafRef.current = requestAnimationFrame(() => {
+        scrollRafRef.current = null
+        const pending = pendingScrollRef.current
+        pendingScrollRef.current = null
+        if (pending) {
+          setScrollState(pending)
+        }
+      })
+    }
   }
 
   // Responsive virtualization calculations filling available content width

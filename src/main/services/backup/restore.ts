@@ -26,10 +26,11 @@ import {
   unlinkSync,
   writeSync
 } from 'node:fs'
-import { open, readFile } from 'node:fs/promises'
+import { mkdir, open, readFile, rename } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { Worker } from 'node:worker_threads'
 import {
   BACKUP_FORMAT_VERSION,
   BackupRepositoryIdentityV1Schema,
@@ -66,17 +67,23 @@ import { acquireOsProfileLock, computeProfileLockKey } from './catalog-recovery'
 import { Aes256GcmObjectCodec, PlaintextObjectCodec, type BackupObjectCodec } from './codec'
 import {
   assertContainedBackupReadPath,
+  createValidatedLocalBackupReadContext,
   resolveValidatedLocalBackupRepoDir,
   validateRestoreTargetPaths
 } from './containment'
 import {
   inspectRecoveryPointStatus,
+  inspectRecoveryPointStatusAsync,
   type RecoveryPointIncompleteReason,
   type RecoveryPointInspectionResult,
   type RecoveryPointIntegrityStatus
 } from './engine'
 import { BackupContainmentError, BackupRestoreError, BackupSnapshotError } from './errors'
-import { findSymlinkOrJunctionInChain, safeRemoveContainedEntry } from './staging-cleanup'
+import {
+  findSymlinkOrJunctionInChain,
+  safeRemoveContainedEntry,
+  safeRemoveContainedEntryAsync
+} from './staging-cleanup'
 import {
   BACKUP_OBJECTS_DIR,
   BACKUP_REPO_IDENTITY_FILE,
@@ -482,8 +489,10 @@ async function loadAndValidateRecoveryPointMetadata(
     readonly codec?: BackupObjectCodec
     readonly recoverySecret?: string
     readonly allowInProgressMarker?: boolean
+    readonly signal?: AbortSignal
   }
 ): Promise<LoadedRecoveryPoint> {
+  checkCancelled(options?.signal)
   if (!isValidBackupSnapshotId(snapshotId)) {
     throw new BackupRestoreError(
       'snapshot_id_invalid',
@@ -491,21 +500,18 @@ async function loadAndValidateRecoveryPointMetadata(
     )
   }
 
-  const validatedRepo = resolveValidatedLocalBackupRepoDir(backupRepoDir)
-  if (!validatedRepo.exists) {
+  const readCtx = createValidatedLocalBackupReadContext(backupRepoDir, { cacheMissingDirs: true })
+  if (!readCtx.exists) {
     throw new BackupRestoreError(
       'repository_missing',
-      `Backup repository missing at "${validatedRepo.canonicalDir}"`
+      `Backup repository missing at "${readCtx.canonicalRepoDir}"`
     )
   }
-  const canonicalRepoDir = validatedRepo.canonicalDir
+  const canonicalRepoDir = readCtx.canonicalRepoDir
 
-  const repoPath = assertContainedBackupReadPath(
-    canonicalRepoDir,
-    [BACKUP_REPO_IDENTITY_FILE],
-    'file',
-    { allowMissing: true }
-  )
+  const repoPath = await readCtx.assertContainedPathAsync([BACKUP_REPO_IDENTITY_FILE], 'file', {
+    allowMissing: true
+  })
   if (!repoPath) {
     throw new BackupRestoreError(
       'repository_missing',
@@ -515,7 +521,7 @@ async function loadAndValidateRecoveryPointMetadata(
 
   let rawRepo: unknown
   try {
-    rawRepo = JSON.parse(readFileSync(repoPath, 'utf8'))
+    rawRepo = JSON.parse(await readFile(repoPath, 'utf8'))
   } catch {
     throw new BackupRestoreError(
       'repository_invalid',
@@ -587,11 +593,13 @@ async function loadAndValidateRecoveryPointMetadata(
     }
   }
 
-  const snapDir = assertContainedBackupReadPath(
-    canonicalRepoDir,
+  checkCancelled(options?.signal)
+  const snapDir = await readCtx.assertContainedPathAsync(
     [BACKUP_SNAPSHOTS_DIR, snapshotId],
     'dir',
-    { allowMissing: true }
+    {
+      allowMissing: true
+    }
   )
   if (!snapDir) {
     throw new BackupRestoreError(
@@ -599,8 +607,7 @@ async function loadAndValidateRecoveryPointMetadata(
       `Recovery point directory "${snapshotId}" does not exist`
     )
   }
-  const inProgressPath = assertContainedBackupReadPath(
-    canonicalRepoDir,
+  const inProgressPath = await readCtx.assertContainedPathAsync(
     [BACKUP_SNAPSHOTS_DIR, snapshotId, BACKUP_SNAPSHOT_IN_PROGRESS_FILE],
     'file',
     { allowMissing: true }
@@ -612,8 +619,7 @@ async function loadAndValidateRecoveryPointMetadata(
     )
   }
 
-  const completePath = assertContainedBackupReadPath(
-    canonicalRepoDir,
+  const completePath = await readCtx.assertContainedPathAsync(
     [BACKUP_SNAPSHOTS_DIR, snapshotId, BACKUP_SNAPSHOT_COMPLETE_FILE],
     'file',
     { allowMissing: true }
@@ -628,7 +634,7 @@ async function loadAndValidateRecoveryPointMetadata(
   let completeMarker: BackupSnapshotCompleteMarkerV1
   try {
     completeMarker = BackupSnapshotCompleteMarkerV1Schema.parse(
-      JSON.parse(readFileSync(completePath, 'utf8'))
+      JSON.parse(await readFile(completePath, 'utf8'))
     )
   } catch {
     throw new BackupRestoreError(
@@ -656,8 +662,7 @@ async function loadAndValidateRecoveryPointMetadata(
     repository.encryptionMode === 'aes-256-gcm-v1'
       ? BACKUP_SNAPSHOT_ENCRYPTED_MANIFEST_FILE
       : BACKUP_SNAPSHOT_MANIFEST_FILE
-  const manifestPath = assertContainedBackupReadPath(
-    canonicalRepoDir,
+  const manifestPath = await readCtx.assertContainedPathAsync(
     [BACKUP_SNAPSHOTS_DIR, snapshotId, manifestFileName],
     'file',
     { allowMissing: true }
@@ -669,7 +674,7 @@ async function loadAndValidateRecoveryPointMetadata(
     )
   }
 
-  const storedManifestBytes = readFileSync(manifestPath)
+  const storedManifestBytes = await readFile(manifestPath, { signal: options?.signal })
   const actualManifestSha = sha256Hex(storedManifestBytes)
   if (actualManifestSha.toLowerCase() !== completeMarker.manifestSha256.toLowerCase()) {
     throw new BackupRestoreError(
@@ -718,10 +723,14 @@ async function loadAndValidateRecoveryPointMetadata(
     )
   }
 
-  const status = inspectRecoveryPointStatus(canonicalRepoDir, snapshotId, {
+  const status = await inspectRecoveryPointStatusAsync(canonicalRepoDir, snapshotId, {
+    repository,
+    completeMarker,
     manifest,
+    preverifiedManifestSha256: actualManifestSha,
     allowInProgressMarker: options?.allowInProgressMarker,
-    expectedRepositoryId: options?.expectedRepositoryId
+    expectedRepositoryId: options?.expectedRepositoryId,
+    signal: options?.signal
   })
   if (
     !status.isComplete ||
@@ -748,11 +757,11 @@ interface BackupReadSource {
 }
 
 function createLocalReadSource(backupRepoDir: string): BackupReadSource {
-  const validatedRepo = resolveValidatedLocalBackupRepoDir(backupRepoDir)
-  if (!validatedRepo.exists) {
+  const readCtx = createValidatedLocalBackupReadContext(backupRepoDir, { cacheMissingDirs: true })
+  if (!readCtx.exists) {
     throw new BackupRestoreError('repository_missing', 'Backup repository directory does not exist')
   }
-  const canonicalRepoDir = validatedRepo.canonicalDir
+  const canonicalRepoDir = readCtx.canonicalRepoDir
   return {
     async readObjectBytes(
       objectId: string,
@@ -763,14 +772,7 @@ function createLocalReadSource(backupRepoDir: string): BackupReadSource {
       const lower = objectId.toLowerCase()
       let objPath: string | null
       try {
-        if (!existsSync(canonicalRepoDir)) {
-          throw new BackupRestoreError(
-            'source_unavailable',
-            'Personal Vault lost connection to your backup drive. Reconnect it and choose Try again.'
-          )
-        }
-        objPath = assertContainedBackupReadPath(
-          canonicalRepoDir,
+        objPath = await readCtx.assertContainedPathAsync(
           [BACKUP_OBJECTS_DIR, lower.slice(0, 2), `${lower}.pvchunk`],
           'file',
           { allowMissing: true }
@@ -1111,6 +1113,165 @@ async function reassembleFileEntryToBuffer(
   return combined
 }
 
+const VALIDATE_CATALOG_WORKER_SCRIPT = `
+(() => {
+  const { DatabaseSync } = require('node:sqlite');
+  const { parentPort, workerData } = require('node:worker_threads');
+  let db = null;
+  let response;
+  try {
+    db = new DatabaseSync(workerData.dbPath, { readOnly: true });
+    const integrity = db.prepare('PRAGMA integrity_check;').get();
+    if (!integrity || integrity.integrity_check !== 'ok') {
+      response = {
+        ok: false,
+        code: 'catalog_corrupt',
+        message: 'Restored SQLite catalog failed integrity_check: ' + String(integrity && integrity.integrity_check)
+      };
+      return;
+    }
+    const fkRows = db.prepare('PRAGMA foreign_key_check;').all();
+    if (fkRows.length > 0) {
+      response = {
+        ok: false,
+        code: 'catalog_corrupt',
+        message: 'Restored SQLite catalog has ' + fkRows.length + ' foreign key violation(s)'
+      };
+      return;
+    }
+    const migrationRow = db.prepare('SELECT MAX(version) AS max_version FROM schema_migrations;').get();
+    const maxVersion = migrationRow && migrationRow.max_version != null ? migrationRow.max_version : 0;
+    if (maxVersion < 1) {
+      response = {
+        ok: false,
+        code: 'catalog_corrupt',
+        message: 'Restored SQLite catalog has no schema_migrations'
+      };
+      return;
+    }
+    if (maxVersion > workerData.currentSchemaVersion) {
+      response = {
+        ok: false,
+        code: 'unsupported_schema_version',
+        message: 'Restored SQLite catalog schema version ' + maxVersion + ' exceeds supported version ' + workerData.currentSchemaVersion
+      };
+      return;
+    }
+    if (workerData.expectedSchemaVersion !== undefined && maxVersion !== workerData.expectedSchemaVersion) {
+      response = {
+        ok: false,
+        code: 'catalog_corrupt',
+        message: 'Restored SQLite catalog schema version ' + maxVersion + ' does not match manifest schemaVersion ' + workerData.expectedSchemaVersion
+      };
+      return;
+    }
+    response = { ok: true };
+  } catch (err) {
+    response = {
+      ok: false,
+      code: 'catalog_corrupt',
+      message: 'Failed to open or validate restored SQLite catalog: ' + (err && err.message ? err.message : String(err))
+    };
+  } finally {
+    if (db) {
+      try { db.close(); } catch {}
+      db = null;
+    }
+    parentPort.postMessage(response);
+  }
+})();
+`
+
+export async function validateCatalogSqliteFileAsync(
+  dbPath: string,
+  expectedSchemaVersion?: number,
+  signal?: AbortSignal
+): Promise<void> {
+  checkCancelled(signal)
+  let worker: Worker
+  try {
+    worker = new Worker(VALIDATE_CATALOG_WORKER_SCRIPT, {
+      eval: true,
+      workerData: {
+        dbPath,
+        expectedSchemaVersion,
+        currentSchemaVersion: CURRENT_SCHEMA_VERSION
+      }
+    })
+  } catch (err) {
+    console.warn(
+      '[restore] Failed to start catalog validation worker; falling back to synchronous validation:',
+      err
+    )
+    validateCatalogSqliteFile(dbPath, expectedSchemaVersion)
+    return
+  }
+
+  let fallbackToSync = false
+  await new Promise<void>((resolvePromise, rejectPromise) => {
+    let settled = false
+    const cleanup = (): void => {
+      if (signal) {
+        signal.removeEventListener('abort', onAbort)
+      }
+    }
+    const onAbort = (): void => {
+      if (settled) return
+      settled = true
+      cleanup()
+      void worker.terminate().finally(() => {
+        rejectPromise(new BackupRestoreError('restore_cancelled', 'Restore operation cancelled'))
+      })
+    }
+    if (signal) {
+      signal.addEventListener('abort', onAbort, { once: true })
+    }
+    worker.on(
+      'message',
+      (
+        msg:
+          | { ok: true }
+          | { ok: false; code: 'catalog_corrupt' | 'unsupported_schema_version'; message: string }
+      ) => {
+        if (settled) return
+        settled = true
+        cleanup()
+        if (msg.ok) {
+          resolvePromise()
+        } else {
+          rejectPromise(new BackupRestoreError(msg.code, msg.message))
+        }
+      }
+    )
+    worker.on('error', (err) => {
+      if (settled) return
+      settled = true
+      cleanup()
+      console.warn(
+        '[restore] Catalog validation worker error; falling back to synchronous validation:',
+        err
+      )
+      fallbackToSync = true
+      resolvePromise()
+    })
+    worker.on('exit', (code) => {
+      if (settled) return
+      settled = true
+      cleanup()
+      console.warn(
+        `[restore] Catalog validation worker exited unexpectedly (code=${code}) without a result; falling back to synchronous validation`
+      )
+      fallbackToSync = true
+      resolvePromise()
+    })
+  })
+
+  if (fallbackToSync) {
+    checkCancelled(signal)
+    validateCatalogSqliteFile(dbPath, expectedSchemaVersion)
+  }
+}
+
 function validateCatalogSqliteFile(dbPath: string, expectedSchemaVersion?: number): void {
   let db: DatabaseSync | null = null
   try {
@@ -1438,7 +1599,8 @@ export async function verifyLocalRecoveryPointWithManifest(
       expectedRepositoryId: options.expectedRepositoryId,
       codec: options.codec,
       recoverySecret: options.recoverySecret,
-      allowInProgressMarker: options.allowInProgressMarker
+      allowInProgressMarker: options.allowInProgressMarker,
+      signal: options.signal
     }
   )
   const verification = await verifyRecoveryPointFromLoaded(
@@ -1526,7 +1688,7 @@ async function verifyRecoveryPointFromLoaded(
         emitProgress('checking_catalog', 'Checking library database…')
       }
     )
-    validateCatalogSqliteFile(tempDbPath, manifest.schemaVersion)
+    await validateCatalogSqliteFileAsync(tempDbPath, manifest.schemaVersion, signal)
     const mediaCounts = readCatalogMediaCounts(
       tempDbPath,
       manifest.vault
@@ -1682,7 +1844,8 @@ export async function restoreRecoveryPointToIsolatedProfile(
       {
         expectedRepositoryId: options.expectedRepositoryId,
         codec: options.codec,
-        recoverySecret: options.recoverySecret
+        recoverySecret: options.recoverySecret,
+        signal: options.signal
       }
     )
 
@@ -1794,7 +1957,10 @@ async function restoreRecoveryPointFromLoaded(
         restoredBytes += b
       }
     )
-    validateVaultIdentityBytes(readFileSync(stagedVaultIdentityPath), manifest.vault.vaultId)
+    validateVaultIdentityBytes(
+      await readFile(stagedVaultIdentityPath, { signal: options.signal }),
+      manifest.vault.vaultId
+    )
     verifiedFileCount += 1
 
     const stagedCopies: Array<{
@@ -1835,7 +2001,7 @@ async function restoreRecoveryPointFromLoaded(
         }
       )
       validateVaultManifestBytes(
-        readFileSync(stagedManifestPath),
+        await readFile(stagedManifestPath, { signal: options.signal }),
         manifest.vault.vaultId,
         copy.sha256
       )
@@ -1859,12 +2025,26 @@ async function restoreRecoveryPointFromLoaded(
 
     emitProgress('publishing', 'Finishing restored files…')
     // Publish vault files into targetVaultDir (no overwrite)
-    renameSync(stagedVaultIdentityPath, join(targetVaultDir, 'vault.json'))
-    for (const item of stagedCopies) {
-      mkdirSync(dirname(item.targetPayloadPath), { recursive: true })
-      renameSync(item.stagedPayloadPath, item.targetPayloadPath)
-      mkdirSync(dirname(item.targetManifestPath), { recursive: true })
-      renameSync(item.stagedManifestPath, item.targetManifestPath)
+    await rename(stagedVaultIdentityPath, join(targetVaultDir, 'vault.json'))
+    const createdParentDirs = new Set<string>()
+    for (let i = 0; i < stagedCopies.length; i++) {
+      if (i > 0 && i % 32 === 0) {
+        checkCancelled(options.signal)
+        await new Promise<void>((resolveYield) => setImmediate(resolveYield))
+      }
+      const item = stagedCopies[i]!
+      const payloadParent = dirname(item.targetPayloadPath)
+      if (!createdParentDirs.has(payloadParent)) {
+        await mkdir(payloadParent, { recursive: true })
+        createdParentDirs.add(payloadParent)
+      }
+      await rename(item.stagedPayloadPath, item.targetPayloadPath)
+      const manifestParent = dirname(item.targetManifestPath)
+      if (!createdParentDirs.has(manifestParent)) {
+        await mkdir(manifestParent, { recursive: true })
+        createdParentDirs.add(manifestParent)
+      }
+      await rename(item.stagedManifestPath, item.targetManifestPath)
     }
 
     await options.hooks?.onAfterVaultPublish?.()
@@ -1884,7 +2064,7 @@ async function restoreRecoveryPointFromLoaded(
       restoredBytes += b
     }
   )
-  validateCatalogSqliteFile(stagedCatalogPath, manifest.schemaVersion)
+  await validateCatalogSqliteFileAsync(stagedCatalogPath, manifest.schemaVersion, options.signal)
   rebindRestoredCatalogSqlite(stagedCatalogPath, targetVaultDir, manifest.vault?.vaultId ?? null)
   verifiedFileCount += 1
 
@@ -1892,7 +2072,7 @@ async function restoreRecoveryPointFromLoaded(
   if (manifest.annotations !== null) {
     emitProgress('restoring_annotations', 'Restoring your favorites, ratings, and albums…')
     stagedAnnotationsDir = join(profileTempDir, 'annotations')
-    mkdirSync(stagedAnnotationsDir, { recursive: true })
+    await mkdir(stagedAnnotationsDir, { recursive: true })
     const stagedOwnerPath = join(stagedAnnotationsDir, '.pv_annotations_owner')
     const stagedJournalPath = join(stagedAnnotationsDir, 'review-journal.jsonl')
 
@@ -1916,7 +2096,11 @@ async function restoreRecoveryPointFromLoaded(
         restoredBytes += b
       }
     )
-    validateAnnotationsContent(readFileSync(stagedOwnerPath), readFileSync(stagedJournalPath))
+    const [ownerBytes, journalBytes] = await Promise.all([
+      readFile(stagedOwnerPath, { signal: options.signal }),
+      readFile(stagedJournalPath, { signal: options.signal })
+    ])
+    validateAnnotationsContent(ownerBytes, journalBytes)
     verifiedFileCount += 2
   }
 
@@ -2007,7 +2191,7 @@ async function restoreRecoveryPointFromLoaded(
       unlinkSync(vaultInProgPath)
     }
     if (vaultTempDir !== null) {
-      safeRemoveContainedEntry({
+      await safeRemoveContainedEntryAsync({
         parentDir: targetVaultDir,
         entryName: RESTORE_TEMP_DIR,
         jobId: restoreJobId
@@ -2019,7 +2203,7 @@ async function restoreRecoveryPointFromLoaded(
   if (existsSync(profileInProgPath)) {
     unlinkSync(profileInProgPath)
   }
-  safeRemoveContainedEntry({
+  await safeRemoveContainedEntryAsync({
     parentDir: targetProfileDir,
     entryName: RESTORE_TEMP_DIR,
     jobId: restoreJobId
@@ -2282,6 +2466,138 @@ export function cleanupInterruptedRestoreTarget(options: CleanupInterruptedResto
     ]
     for (const rel of vaultOwnedEntries) {
       const res = safeRemoveContainedEntry({
+        parentDir: canonicalVaultDir,
+        entryName: rel,
+        jobId: activeMarker.restoreJobId
+      })
+      if (res.status === 'refused' || res.status === 'failed') {
+        throw new BackupRestoreError('restore_cleanup_refused', res.diagnostic)
+      }
+    }
+  }
+}
+
+export async function cleanupInterruptedRestoreTargetAsync(
+  options: CleanupInterruptedRestoreOptions
+): Promise<void> {
+  const profileMarker = tryReadInProgressMarker(options.targetProfileDir)
+  const vaultMarker = options.targetVaultDir
+    ? tryReadInProgressMarker(options.targetVaultDir)
+    : null
+
+  const activeMarker = profileMarker ?? vaultMarker
+  if (!activeMarker) {
+    throw new BackupRestoreError(
+      'restore_cleanup_refused',
+      'Refusing restore cleanup: no .pv-restore-in-progress.json marker found'
+    )
+  }
+
+  if (profileMarker && vaultMarker && profileMarker.restoreJobId !== vaultMarker.restoreJobId) {
+    throw new BackupRestoreError(
+      'restore_cleanup_refused',
+      'Refusing restore cleanup: profile and vault in-progress markers have mismatched restoreJobId'
+    )
+  }
+
+  if (options.expectedRestoreJobId && activeMarker.restoreJobId !== options.expectedRestoreJobId) {
+    throw new BackupRestoreError(
+      'restore_cleanup_refused',
+      `Refusing restore cleanup: expected restoreJobId "${options.expectedRestoreJobId}", found "${activeMarker.restoreJobId}"`
+    )
+  }
+
+  if (!existsSync(options.targetProfileDir)) {
+    throw new BackupRestoreError(
+      'restore_cleanup_refused',
+      `Refusing restore cleanup: profile target directory "${options.targetProfileDir}" does not exist`
+    )
+  }
+
+  const canonicalProfileDir = realpathSync(options.targetProfileDir)
+  const canonicalVaultDir =
+    options.targetVaultDir !== null && existsSync(options.targetVaultDir)
+      ? realpathSync(options.targetVaultDir)
+      : options.targetVaultDir
+        ? resolve(options.targetVaultDir)
+        : null
+
+  if (
+    normalizePathForLookup(activeMarker.targetProfileDir) !==
+      normalizePathForLookup(canonicalProfileDir) ||
+    (canonicalVaultDir !== null &&
+      (activeMarker.targetVaultDir === null ||
+        normalizePathForLookup(activeMarker.targetVaultDir) !==
+          normalizePathForLookup(canonicalVaultDir)))
+  ) {
+    throw new BackupRestoreError(
+      'restore_cleanup_refused',
+      'Refusing restore cleanup: marker target paths do not match cleanup target directories'
+    )
+  }
+
+  for (const dir of [canonicalProfileDir, canonicalVaultDir]) {
+    if (!dir) continue
+    const completePath = join(dir, RESTORE_COMPLETE_FILE)
+    const completeStat = lstatSync(completePath, { throwIfNoEntry: false })
+    if (completeStat) {
+      if (completeStat.isSymbolicLink() || !completeStat.isFile()) {
+        throw new BackupRestoreError(
+          'restore_cleanup_refused',
+          `Refusing restore cleanup: "${completePath}" is not a regular file`
+        )
+      }
+      let parsed: ReturnType<typeof BackupRestoreCompleteMarkerV1Schema.safeParse>
+      try {
+        parsed = BackupRestoreCompleteMarkerV1Schema.safeParse(
+          JSON.parse(await readFile(completePath, 'utf8'))
+        )
+      } catch {
+        throw new BackupRestoreError(
+          'restore_cleanup_refused',
+          'Cannot safely clean up the restore folder because its completion metadata is damaged or unreadable. Existing files were left untouched.'
+        )
+      }
+      if (!parsed.success || parsed.data.restoreJobId !== activeMarker.restoreJobId) {
+        throw new BackupRestoreError(
+          'restore_cleanup_refused',
+          `Refusing restore cleanup: .pv-restore-complete.json in "${dir}" does not match restoreJobId`
+        )
+      }
+    }
+  }
+
+  const profileOwnedEntries = [
+    RESTORE_TEMP_DIR,
+    'vault-catalog.db',
+    'vault-catalog.db-wal',
+    'vault-catalog.db-shm',
+    'vault-catalog.db-journal',
+    'annotations',
+    RESTORE_COMPLETE_FILE,
+    RESTORE_IN_PROGRESS_FILE
+  ]
+  for (const rel of profileOwnedEntries) {
+    const res = await safeRemoveContainedEntryAsync({
+      parentDir: canonicalProfileDir,
+      entryName: rel,
+      jobId: activeMarker.restoreJobId
+    })
+    if (res.status === 'refused' || res.status === 'failed') {
+      throw new BackupRestoreError('restore_cleanup_refused', res.diagnostic)
+    }
+  }
+
+  if (canonicalVaultDir && existsSync(canonicalVaultDir)) {
+    const vaultOwnedEntries = [
+      RESTORE_TEMP_DIR,
+      'vault.json',
+      'files',
+      RESTORE_COMPLETE_FILE,
+      RESTORE_IN_PROGRESS_FILE
+    ]
+    for (const rel of vaultOwnedEntries) {
+      const res = await safeRemoveContainedEntryAsync({
         parentDir: canonicalVaultDir,
         entryName: rel,
         jobId: activeMarker.restoreJobId

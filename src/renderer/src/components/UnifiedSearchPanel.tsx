@@ -182,7 +182,8 @@ function ModalitySetupOrErrorNotice({
       : phase === 'overloaded'
         ? `${label} search is busy`
         : `${label} content search failed`
-  const description = 'Other healthy results and filename matches remain available. You can retry content search.'
+  const description =
+    'Other healthy results and filename matches remain available. You can retry content search.'
 
   return (
     <div

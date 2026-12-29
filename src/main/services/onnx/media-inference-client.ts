@@ -69,6 +69,8 @@ export class OnnxMediaWorkerClient {
   private resolvedScriptPath: string | null = null
   private nextRequestId = 1
   private idleTimer: ReturnType<typeof setTimeout> | null = null
+  private releaseInFlightPromise: Promise<void> | null = null
+  private queuedWhileReleasing = 0
   private shutdownPromise: Promise<void> | null = null
   private disposed = false
 
@@ -84,7 +86,7 @@ export class OnnxMediaWorkerClient {
   }
 
   public getPendingCount(): number {
-    return this.current ? this.current.pending.size : 0
+    return (this.current ? this.current.pending.size : 0) + this.queuedWhileReleasing
   }
 
   private clearIdleTimer(): void {
@@ -132,6 +134,9 @@ export class OnnxMediaWorkerClient {
   private ensureWorker(): WorkerInstance {
     if (this.disposed) {
       throw new Error('OnnxMediaWorkerClient has been shut down')
+    }
+    if (this.releaseInFlightPromise) {
+      throw new Error('OnnxMediaWorkerClient release is still in progress')
     }
     if (this.current) {
       return this.current
@@ -201,6 +206,27 @@ export class OnnxMediaWorkerClient {
     }
     if (signal?.aborted) {
       return Promise.reject(createAbortError())
+    }
+    if (this.releaseInFlightPromise) {
+      const waitP = this.releaseInFlightPromise
+      this.queuedWhileReleasing += 1
+      return new Promise<T>((resolvePromise, rejectPromise) => {
+        const onAbortWhileWaiting = (): void => {
+          this.queuedWhileReleasing = Math.max(0, this.queuedWhileReleasing - 1)
+          signal?.removeEventListener('abort', onAbortWhileWaiting)
+          rejectPromise(createAbortError())
+        }
+        signal?.addEventListener('abort', onAbortWhileWaiting, { once: true })
+        void waitP.then(() => {
+          if (signal?.aborted) {
+            // Already handled by onAbortWhileWaiting
+            return
+          }
+          signal?.removeEventListener('abort', onAbortWhileWaiting)
+          this.queuedWhileReleasing = Math.max(0, this.queuedWhileReleasing - 1)
+          this.sendRequest<T>(buildReq, signal, transferList).then(resolvePromise, rejectPromise)
+        })
+      })
     }
 
     this.clearIdleTimer()
@@ -336,41 +362,52 @@ export class OnnxMediaWorkerClient {
     }
   }
 
-  private async releaseCurrentWorker(): Promise<void> {
+  private releaseCurrentWorker(): Promise<void> {
     this.clearIdleTimer()
-    const instance = this.current
-    if (!instance) return
-    this.current = null
-    let timeoutHandle: ReturnType<typeof setTimeout> | null = null
-    try {
-      await Promise.race([
-        new Promise<void>((resolveRelease) => {
-          const id = this.nextRequestId++
-          instance.releaseId = id
-          instance.releaseResolve = resolveRelease
-          try {
-            instance.worker.postMessage({ id, type: 'release' } satisfies OnnxMediaWorkerRequest)
-          } catch {
-            instance.releaseId = null
-            instance.releaseResolve = null
-            resolveRelease()
-          }
-        }),
-        new Promise<void>((resolveTimeout) => {
-          timeoutHandle = setTimeout(resolveTimeout, this.releaseTimeoutMs)
-          timeoutHandle.unref?.()
-        })
-      ])
-    } catch {
-      // ignore release failure prior to terminate
-    } finally {
-      if (timeoutHandle) {
-        clearTimeout(timeoutHandle)
-        timeoutHandle = null
-      }
-      await instance.worker.terminate().catch(() => undefined)
-      this.rejectPendingFor(instance, createAbortError('ONNX media worker released'))
+    if (this.releaseInFlightPromise) {
+      return this.releaseInFlightPromise
     }
+    const instance = this.current
+    if (!instance) return Promise.resolve()
+    this.current = null
+    let releasePromise: Promise<void> | null = null
+    releasePromise = (async () => {
+      let timeoutHandle: ReturnType<typeof setTimeout> | null = null
+      try {
+        await Promise.race([
+          new Promise<void>((resolveRelease) => {
+            const id = this.nextRequestId++
+            instance.releaseId = id
+            instance.releaseResolve = resolveRelease
+            try {
+              instance.worker.postMessage({ id, type: 'release' } satisfies OnnxMediaWorkerRequest)
+            } catch {
+              instance.releaseId = null
+              instance.releaseResolve = null
+              resolveRelease()
+            }
+          }),
+          new Promise<void>((resolveTimeout) => {
+            timeoutHandle = setTimeout(resolveTimeout, this.releaseTimeoutMs)
+            timeoutHandle.unref?.()
+          })
+        ])
+      } catch {
+        // ignore release failure prior to terminate
+      } finally {
+        if (timeoutHandle) {
+          clearTimeout(timeoutHandle)
+          timeoutHandle = null
+        }
+        await instance.worker.terminate().catch(() => undefined)
+        this.rejectPendingFor(instance, createAbortError('ONNX media worker released'))
+        if (releasePromise !== null && this.releaseInFlightPromise === releasePromise) {
+          this.releaseInFlightPromise = null
+        }
+      }
+    })()
+    this.releaseInFlightPromise = releasePromise
+    return releasePromise
   }
 
   public async release(): Promise<void> {

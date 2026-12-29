@@ -10,7 +10,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { MigrationError, UnsupportedSchemaVersionError } from './errors'
 
-export const CURRENT_SCHEMA_VERSION = 34
+export const CURRENT_SCHEMA_VERSION = 35
 
 export interface Migration {
   readonly version: number
@@ -2863,6 +2863,22 @@ export const MIGRATIONS: readonly Migration[] = [
             AND discovery_observation_id IS NULL;
         `)
       }
+    }
+  },
+  {
+    version: 35,
+    name: 'batch4_query_performance_indexes',
+    up: (db) => {
+      db.exec(`
+        CREATE INDEX IF NOT EXISTS idx_discovery_current_observed
+          ON discovery_observations(is_current, observed_at_ms DESC, file_location_id);
+        CREATE INDEX IF NOT EXISTS idx_vault_copies_sha_size
+          ON vault_copies(sha256, byte_size);
+        CREATE INDEX IF NOT EXISTS idx_video_keyframes_model_current_covering
+          ON video_keyframes(is_current, model_id, file_location_id, id, content_sha256, timestamp_ms);
+        CREATE INDEX IF NOT EXISTS idx_video_recovery_records_lookup
+          ON video_recovery_records(source_location_id, source_content_sha256, decode_verified, status, created_at_ms DESC, id DESC, duration_ms);
+      `)
     }
   }
 ]

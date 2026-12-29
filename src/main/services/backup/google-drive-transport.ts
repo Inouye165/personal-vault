@@ -353,6 +353,13 @@ export class GoogleDriveTransport implements BackupTransport {
   private readonly onRetry?: GoogleDriveTransportOptions['onRetry']
   private readonly folderCache = new Map<string, string>()
   private readonly committedFileIdCache = new Map<string, string>()
+  private readonly objectPrefixFolderIds = new Set<string>()
+  private readonly prefixLookupSeen = new Set<string>()
+  private readonly prefixListingCache = new Map<string, Map<string, DriveFileMetadata[]>>()
+  private readonly prefixListingInFlight = new Map<
+    string,
+    Promise<Map<string, DriveFileMetadata[]>>
+  >()
   private readonly pregeneratedIdPool: string[] = []
 
   public constructor(options: GoogleDriveTransportOptions) {
@@ -1008,7 +1015,7 @@ export class GoogleDriveTransport implements BackupTransport {
         )
         if (!res.ok) {
           if (res.status === 404 && cacheKeyToInvalidateOn404) {
-            this.committedFileIdCache.delete(cacheKeyToInvalidateOn404)
+            this.evictCachedObjectByKey(cacheKeyToInvalidateOn404)
           }
           await this.throwHttpError(res, `download Drive file ${fileId}`)
         }
@@ -1964,11 +1971,130 @@ export class GoogleDriveTransport implements BackupTransport {
     )
   }
 
+  private invalidatePrefixListing(prefixFolderId: string): void {
+    this.prefixListingCache.delete(prefixFolderId)
+    this.prefixListingInFlight.delete(prefixFolderId)
+  }
+
+  private evictCachedObject(parentId: string, name: string): void {
+    this.committedFileIdCache.delete(`${parentId}/${name}`)
+    this.invalidatePrefixListing(parentId)
+  }
+
+  private evictCachedObjectByKey(cacheKey: string): void {
+    this.committedFileIdCache.delete(cacheKey)
+    const slashIdx = cacheKey.indexOf('/')
+    if (slashIdx > 0) {
+      const parentId = cacheKey.slice(0, slashIdx)
+      this.invalidatePrefixListing(parentId)
+    }
+  }
+
+  private upsertPrefixCacheEntry(parentId: string, file: DriveFileMetadata): void {
+    this.committedFileIdCache.set(`${parentId}/${file.name}`, file.id)
+    const byName = this.prefixListingCache.get(parentId)
+    if (byName) {
+      byName.set(file.name, [file])
+    }
+  }
+
+  private async ensurePrefixListingLoaded(
+    prefixFolderId: string,
+    signal?: AbortSignal
+  ): Promise<Map<string, DriveFileMetadata[]>> {
+    const existing = this.prefixListingCache.get(prefixFolderId)
+    if (existing) {
+      return existing
+    }
+    const inFlight = this.prefixListingInFlight.get(prefixFolderId)
+    if (inFlight) {
+      return inFlight
+    }
+    const slot: { promise: Promise<Map<string, DriveFileMetadata[]>> | null } = { promise: null }
+    const loadPromise = (async () => {
+      const items = await this.listChildren(prefixFolderId, undefined, signal)
+      const byName = new Map<string, DriveFileMetadata[]>()
+      for (const item of items) {
+        if (item.mimeType === DRIVE_FOLDER_MIME_TYPE) continue
+        const bucket = byName.get(item.name)
+        if (bucket) {
+          bucket.push(item)
+        } else {
+          byName.set(item.name, [item])
+        }
+      }
+      if (this.prefixListingInFlight.get(prefixFolderId) === slot.promise) {
+        this.prefixListingCache.set(prefixFolderId, byName)
+      }
+      return byName
+    })().finally(() => {
+      if (this.prefixListingInFlight.get(prefixFolderId) === slot.promise) {
+        this.prefixListingInFlight.delete(prefixFolderId)
+      }
+    })
+    slot.promise = loadPromise
+    this.prefixListingInFlight.set(prefixFolderId, loadPromise)
+    return loadPromise
+  }
+
   private async findOrReconcileChild(
     parentId: string,
     name: string,
     signal?: AbortSignal
   ): Promise<DriveFileMetadata | null> {
+    if (this.objectPrefixFolderIds.has(parentId)) {
+      if (!this.prefixLookupSeen.has(parentId)) {
+        this.prefixLookupSeen.add(parentId)
+        const listed = await this.findSingleChild(parentId, name, signal)
+        if (listed) {
+          this.committedFileIdCache.set(`${parentId}/${name}`, listed.id)
+          return listed
+        }
+        const resourceKey = `file:${parentId}/${name}`
+        const candidateId =
+          this.committedFileIdCache.get(`${parentId}/${name}`) ??
+          this.uploadStateStore.get(resourceKey)?.pregeneratedFileId
+        if (!candidateId) {
+          return null
+        }
+        const direct = await this.getFileMetadataById(candidateId, signal)
+        if (direct && (!direct.parents || direct.parents.includes(parentId))) {
+          this.committedFileIdCache.set(`${parentId}/${name}`, direct.id)
+          return direct
+        }
+        this.evictCachedObject(parentId, name)
+        return null
+      }
+
+      const byName = await this.ensurePrefixListingLoaded(parentId, signal)
+      const matches = byName.get(name)
+      if (matches && matches.length > 1) {
+        throw new BackupSnapshotError(
+          'destination_corrupt',
+          `Ambiguous duplicate Drive entries (${matches.length}) found for "${name}" in parent "${parentId}"`
+        )
+      }
+      if (matches && matches.length === 1) {
+        const found = matches[0]!
+        this.committedFileIdCache.set(`${parentId}/${name}`, found.id)
+        return found
+      }
+      const resourceKey = `file:${parentId}/${name}`
+      const candidateId =
+        this.committedFileIdCache.get(`${parentId}/${name}`) ??
+        this.uploadStateStore.get(resourceKey)?.pregeneratedFileId
+      if (!candidateId) {
+        return null
+      }
+      const direct = await this.getFileMetadataById(candidateId, signal)
+      if (direct && (!direct.parents || direct.parents.includes(parentId))) {
+        this.upsertPrefixCacheEntry(parentId, direct)
+        return direct
+      }
+      this.evictCachedObject(parentId, name)
+      return null
+    }
+
     const listed = await this.findSingleChild(parentId, name, signal)
     if (listed) {
       this.committedFileIdCache.set(`${parentId}/${name}`, listed.id)
@@ -2002,6 +2128,7 @@ export class GoogleDriveTransport implements BackupTransport {
     if (!objectsFolderId) return { exists: false, byteSize: 0 }
     const prefixFolderId = await this.findSingleFolder(objectsFolderId, lower.slice(0, 2), signal)
     if (!prefixFolderId) return { exists: false, byteSize: 0 }
+    this.objectPrefixFolderIds.add(prefixFolderId)
     const file = await this.findOrReconcileChild(prefixFolderId, `${lower}.pvchunk`, signal)
     if (!file) return { exists: false, byteSize: 0 }
     return { exists: true, byteSize: Number(file.size ?? 0) }
@@ -2021,20 +2148,22 @@ export class GoogleDriveTransport implements BackupTransport {
     if (!prefixFolderId) {
       throw new BackupSnapshotError('destination_corrupt', `Missing backup object ${lower}`)
     }
-    const cachedKey = `${prefixFolderId}/${lower}.pvchunk`
+    this.objectPrefixFolderIds.add(prefixFolderId)
+    const fileName = `${lower}.pvchunk`
+    const cachedKey = `${prefixFolderId}/${fileName}`
     const cachedId = this.committedFileIdCache.get(cachedKey)
     if (cachedId) {
       const direct = await this.getFileMetadataById(cachedId, signal)
       if (direct && (!direct.parents || direct.parents.includes(prefixFolderId))) {
         return this.downloadFileBytes(direct.id, signal, cachedKey)
       }
-      this.committedFileIdCache.delete(cachedKey)
+      this.evictCachedObject(prefixFolderId, fileName)
     }
-    const file = await this.findOrReconcileChild(prefixFolderId, `${lower}.pvchunk`, signal)
+    const file = await this.findOrReconcileChild(prefixFolderId, fileName, signal)
     if (!file) {
       throw new BackupSnapshotError('destination_corrupt', `Missing backup object ${lower}`)
     }
-    return this.downloadFileBytes(file.id, signal)
+    return this.downloadFileBytes(file.id, signal, cachedKey)
   }
 
   public async writeObjectAtomic(
@@ -2055,10 +2184,18 @@ export class GoogleDriveTransport implements BackupTransport {
       lower.slice(0, 2),
       options?.signal
     )
+    this.objectPrefixFolderIds.add(prefixFolderId)
     const fileName = `${lower}.pvchunk`
-    const existing = await this.findOrReconcileChild(prefixFolderId, fileName, options?.signal)
+    let existing: DriveFileMetadata | null
+    if (options?.replaceIfCorrupt) {
+      // Invalidate cached IDs and prefix listing and query Drive directly so we never upload duplicate chunks.
+      this.evictCachedObject(prefixFolderId, fileName)
+      existing = await this.findSingleChild(prefixFolderId, fileName, options?.signal)
+    } else {
+      existing = await this.findOrReconcileChild(prefixFolderId, fileName, options?.signal)
+    }
     if (existing && !options?.replaceIfCorrupt) {
-      this.committedFileIdCache.set(`${prefixFolderId}/${fileName}`, existing.id)
+      this.upsertPrefixCacheEntry(prefixFolderId, existing)
       return
     }
     const uploaded = await this.uploadFile(
@@ -2072,7 +2209,7 @@ export class GoogleDriveTransport implements BackupTransport {
       !options?.replaceIfCorrupt
     )
     if (uploaded?.id) {
-      this.committedFileIdCache.set(`${prefixFolderId}/${fileName}`, uploaded.id)
+      this.upsertPrefixCacheEntry(prefixFolderId, uploaded)
     }
     await this.hooks?.onAfterChunkWrite?.(lower)
   }

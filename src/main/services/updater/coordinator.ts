@@ -55,6 +55,7 @@ export interface BackupOperationsDrain {
   isRestoreActive(): boolean
   isRecoveryActive(): boolean
   isVerificationActive(): boolean
+  isSelfTestActive?(): boolean
   hasActiveOperation(): boolean
   waitForActiveOperationsToFinish(): Promise<void>
   setUpdateInstallPending(pending: boolean): void
@@ -816,6 +817,7 @@ export class UpdateCoordinator {
         const restoreActive = this.backupOperationsDrain?.isRestoreActive() ?? false
         const recoveryActive = this.backupOperationsDrain?.isRecoveryActive() ?? false
         const verificationActive = this.backupOperationsDrain?.isVerificationActive() ?? false
+        const selfTestActive = this.backupOperationsDrain?.isSelfTestActive?.() ?? false
         const exportActive = this.exportDrain?.isRunningJob() ?? false
         if (
           !vaultActive &&
@@ -823,12 +825,13 @@ export class UpdateCoordinator {
           !restoreActive &&
           !recoveryActive &&
           !verificationActive &&
+          !selfTestActive &&
           !exportActive
         ) {
           break
         }
         this.log(
-          `Waiting for active jobs before update install: vaultWrite=${vaultActive}, backupJob=${backupActive}, restore=${restoreActive}, recovery=${recoveryActive}, verify=${verificationActive}, export=${exportActive}`
+          `Waiting for active jobs before update install: vaultWrite=${vaultActive}, backupJob=${backupActive}, restore=${restoreActive}, recovery=${recoveryActive}, verify=${verificationActive}, selfTest=${selfTestActive}, export=${exportActive}`
         )
         this.setState({
           phase: 'waiting_for_jobs',
@@ -838,7 +841,7 @@ export class UpdateCoordinator {
             backupActive,
             restoreActive,
             recoveryActive,
-            verificationActive,
+            verificationActive: verificationActive || selfTestActive,
             exportActive
           }
         })
@@ -849,7 +852,10 @@ export class UpdateCoordinator {
         if (backupActive && this.backupDrain) {
           waiters.push(this.backupDrain.waitForActiveJobToFinish())
         }
-        if ((restoreActive || recoveryActive || verificationActive) && this.backupOperationsDrain) {
+        if (
+          (restoreActive || recoveryActive || verificationActive || selfTestActive) &&
+          this.backupOperationsDrain
+        ) {
           waiters.push(this.backupOperationsDrain.waitForActiveOperationsToFinish())
         }
         if (exportActive && this.exportDrain) {

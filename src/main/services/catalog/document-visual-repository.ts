@@ -8,19 +8,12 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { SEMANTIC_EMBEDDING_BYTE_LENGTH, SEMANTIC_EMBEDDING_DIMENSIONS } from '../semantic/manifest'
 import {
-  tryDeserializeEmbeddingVector,
+  fastDotProduct,
+  isValidUnitEmbeddingVector,
+  tryViewAlignedEmbeddingVector,
   validateAndSerializeEmbeddingVector,
   validateEmbeddingVector
 } from '../semantic/vector'
-
-function computeDotProduct(a: Float32Array, b: Float32Array): number {
-  let sum = 0
-  const len = Math.min(a.length, b.length)
-  for (let i = 0; i < len; i++) {
-    sum += (a[i] ?? 0) * (b[i] ?? 0)
-  }
-  return sum
-}
 
 export interface DocumentVisualModelMeta {
   readonly modelId: string
@@ -397,9 +390,9 @@ export function searchDocumentVisualEmbeddingsPaginated(
     if (row.embedding_dimensions !== dims || row.embedding_blob.byteLength !== expectedBytes) {
       continue
     }
-    const vec = tryDeserializeEmbeddingVector(row.embedding_blob, dims)
-    if (!vec) continue
-    const score = computeDotProduct(params.queryVector, vec)
+    const vec = tryViewAlignedEmbeddingVector(row.embedding_blob, dims)
+    if (!vec || !isValidUnitEmbeddingVector(vec, dims)) continue
+    const score = fastDotProduct(params.queryVector, vec)
     if (!Number.isFinite(score) || score < minScore) continue
 
     const existing = bestByDoc.get(row.file_location_id)

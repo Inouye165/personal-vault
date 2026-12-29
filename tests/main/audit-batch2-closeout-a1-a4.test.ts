@@ -385,8 +385,8 @@ describe('Audit Batch 2 Closeout (A1–A4)', () => {
         const maxVer = raw.prepare('SELECT MAX(version) AS v FROM schema_migrations').get() as {
           v: number
         }
-        expect(maxVer.v).toBe(34)
-        expect(CURRENT_SCHEMA_VERSION).toBe(34)
+        expect(maxVer.v).toBeGreaterThanOrEqual(34)
+        expect(maxVer.v).toBe(CURRENT_SCHEMA_VERSION)
 
         const bobObs = raw
           .prepare(
@@ -1058,7 +1058,11 @@ describe('Audit Batch 2 Closeout (A1–A4)', () => {
           expect(
             (raw.prepare('SELECT MAX(version) AS v FROM schema_migrations').get() as { v: number })
               .v
-          ).toBe(34)
+          ).toBeGreaterThanOrEqual(34)
+          expect(
+            (raw.prepare('SELECT MAX(version) AS v FROM schema_migrations').get() as { v: number })
+              .v
+          ).toBe(CURRENT_SCHEMA_VERSION)
           expect(raw.prepare('PRAGMA foreign_key_check;').all()).toEqual([])
 
           // Verify FKs declared with ON DELETE SET NULL
@@ -1162,7 +1166,8 @@ describe('Audit Batch 2 Closeout (A1–A4)', () => {
         const verAfterRetry = db
           .prepare('SELECT MAX(version) AS v FROM schema_migrations')
           .get() as { v: number }
-        expect(verAfterRetry.v).toBe(34)
+        expect(verAfterRetry.v).toBeGreaterThanOrEqual(34)
+        expect(verAfterRetry.v).toBe(CURRENT_SCHEMA_VERSION)
         expect(db.prepare('PRAGMA foreign_key_check;').all()).toEqual([])
       } finally {
         db.close()

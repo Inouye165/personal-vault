@@ -4,11 +4,18 @@ This document tracks exact branch ownership, commit ancestry, and reconciliation
 
 ## Open Pull Request Branches
 
-| PR  | Branch                                     | Scope                                                                      | Base (`origin/main`)                       |
-| --- | ------------------------------------------ | -------------------------------------------------------------------------- | ------------------------------------------ |
-| #37 | `fix/audit-batch1-data-integrity-recovery` | Backup, vault, recovery, updater, Drive safety, integrity benchmark        | `83974f93a008d1a6cd0b7421eb4b571048499de1` |
-| #38 | `fix/audit-batch2-search-correctness`      | Video metadata policy, Migration 33/34, filter-before-limit, pagination    | `83974f93a008d1a6cd0b7421eb4b571048499de1` |
-| #39 | `feat/audit-batch3-consumer-experience`    | Consumer UX, onboarding recovery, activity, backup self-test, B12 profiler | `83974f93a008d1a6cd0b7421eb4b571048499de1` |
+| PR  | Branch                                        | Scope                                                                                      | Base (`origin/main`)                                                      |
+| --- | --------------------------------------------- | ------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------- |
+| #37 | `fix/audit-batch1-data-integrity-recovery`    | Backup, vault, recovery, updater, Drive safety, integrity benchmark                        | `83974f93a008d1a6cd0b7421eb4b571048499de1`                                |
+| #38 | `fix/audit-batch2-search-correctness`         | Video metadata policy, Migration 33/34, filter-before-limit, pagination                    | `83974f93a008d1a6cd0b7421eb4b571048499de1`                                |
+| #39 | `feat/audit-batch3-consumer-experience`       | Consumer UX, onboarding recovery, activity, backup self-test, B12 profiler                 | `83974f93a008d1a6cd0b7421eb4b571048499de1`                                |
+| B4  | `perf/audit-batch4-responsiveness-and-stress` | Performance, async restore/validation worker, vector cache, Migration 35, stress harnesses | Stacked on `audit-batch4-base` (`32884dbf`) = `main` + PR #37 + #38 + #39 |
+
+## Batch 3 Closeout Follow-Up (`41e6509`)
+
+- Updated PR #39 (`feat/audit-batch3-consumer-experience`) from `dfd7c39` to `41e65092eeac310d87cd35a819f6898032171727` after fixing the outdated document search placeholder assertion in `scripts/verify-electron-documents-setup.mjs` (`"Search documents…"`).
+- Verified Windows CI run `52460006162` (job `162286353536`): **PASS** (`15m4s`).
+- Also applied the identical 1-line assertion update on the Batch 4 stacked branch so clean combined verification passes identically.
 
 ## Reconciliation of Integration-Only Commit `2578353`
 

@@ -688,6 +688,31 @@ export async function runIsolatedBackupSelfTest(
     // child inside `<userDataDir>/backup-self-test/` and disjoint from all active profile files,
     // so we omit `activeUserDataDir` here while still passing `activeSourceRoots` and `activeVaultRoots`.
     let restoreResult: RestoreRecoveryPointResult
+    const forwardRestoreProgress = (ev: {
+      readonly phase: string
+      readonly statusText: string
+      readonly completedCount: number
+      readonly totalCount: number | null
+      readonly restoredBytes: number
+      readonly totalBytes: number | null
+    }): void => {
+      const mappedPhase: BackupSelfTestProgressEvent['phase'] =
+        ev.phase === 'checking_space'
+          ? 'checking_space'
+          : ev.phase === 'verifying'
+            ? 'verifying'
+            : 'restoring_files'
+      options.onProgress?.({
+        runId: validated.runId,
+        snapshotId: options.snapshotId,
+        phase: mappedPhase,
+        statusText: ev.statusText,
+        completedCount: ev.completedCount,
+        totalCount: ev.totalCount,
+        restoredBytes: ev.restoredBytes,
+        totalBytes: ev.totalBytes ?? 0
+      })
+    }
     if (options.transport) {
       restoreResult = await restoreRemoteRecoveryPointToIsolatedProfile({
         transport: options.transport,
@@ -699,7 +724,8 @@ export async function runIsolatedBackupSelfTest(
         activeVaultRoots: options.activeVaultRoots ?? [],
         recoverySecret: options.recoverySecret,
         signal: options.signal,
-        restoreJobId: validated.runId
+        restoreJobId: validated.runId,
+        onProgress: forwardRestoreProgress
       })
     } else {
       restoreResult = await restoreRecoveryPointToIsolatedProfile({
@@ -712,7 +738,8 @@ export async function runIsolatedBackupSelfTest(
         activeVaultRoots: options.activeVaultRoots ?? [],
         recoverySecret: options.recoverySecret,
         signal: options.signal,
-        restoreJobId: validated.runId
+        restoreJobId: validated.runId,
+        onProgress: forwardRestoreProgress
       })
     }
 

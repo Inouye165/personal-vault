@@ -70,6 +70,16 @@ npx prettier --end-of-line auto --check .
 
 # Auto-format codebase
 npm run format
+
+# Batch 4 performance regression, scale & sustained stress commands
+npm run perf:quick                                        # Fast CI-safe perf regression gate (~4s)
+npm run benchmark:integrity -- --preset=acceptance        # 8k catalog / 2,048 copies / 1,080 MiB
+npm run benchmark:integrity -- --preset=catalog-100k      # 100k catalog scale preset
+npm run benchmark:integrity -- --preset=catalog-500k      # 500k catalog scale preset
+npm run benchmark:integrity -- --preset=physical-5gib     # 5 GiB unique physical I/O & AES-GCM preset
+npm run stress:interruptions                              # Fault-injection & SIGKILL recovery suites
+npm run stress:sustained -- --duration-minutes=125 --idle-recovery-minutes=5
+npm run verify:electron-responsiveness:unpacked           # Packaged Electron UI latency probe (test mode)
 ```
 
 ### Runtime verification (real Electron)

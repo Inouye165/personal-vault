@@ -25,13 +25,15 @@ import {
   copyFileSync,
   existsSync,
   mkdirSync,
+  mkdtempSync,
   readFileSync,
   rmSync,
   statfsSync,
   statSync,
   writeFileSync
 } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { tmpdir } from 'node:os'
+import { isAbsolute, join, relative, resolve } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { strToU8, zipSync } from 'fflate'
 import sharp from 'sharp'
@@ -39,11 +41,20 @@ import sharp from 'sharp'
 const PRESETS = {
   baseline8k: { totalItems: 8000, uniqueVaultCopies: 500, payloadMiB: 60 },
   standard10k: { totalItems: 10000, uniqueVaultCopies: 1000, payloadMiB: 120 },
-  'catalog-stress': { totalItems: 25000, uniqueVaultCopies: 200, payloadMiB: 20 },
-  acceptance: { totalItems: 8000, uniqueVaultCopies: 2048, payloadMiB: 1080 }
+  'catalog-stress': { totalItems: 50000, uniqueVaultCopies: 200, payloadMiB: 20 },
+  'catalog-100k': { totalItems: 100000, uniqueVaultCopies: 200, payloadMiB: 20 },
+  'catalog-500k': { totalItems: 500000, uniqueVaultCopies: 50, payloadMiB: 10 },
+  acceptance: { totalItems: 8000, uniqueVaultCopies: 2048, payloadMiB: 1080 },
+  'physical-5gib': { totalItems: 8000, uniqueVaultCopies: 2560, payloadMiB: 5120 }
 }
 
 const TEN_GIB = 10 * 1024 * 1024 * 1024
+const SENTINEL_NAME = '.pv-integrity-bench-owner.json'
+
+function isStrictlyContainedIn(candidatePath, baseDir) {
+  const rel = relative(resolve(baseDir), resolve(candidatePath))
+  return rel.length > 0 && !rel.startsWith('..') && !isAbsolute(rel)
+}
 
 function parseArgs(argv) {
   const out = {}
@@ -139,29 +150,78 @@ async function main() {
   const duplicateCount = Math.min(Math.max(20, Math.floor(uniqueVaultCopies * 0.05)), 100)
   const keepWorkdir = args['keep-workdir'] === 'true'
   const repoRoot = resolve(import.meta.dirname, '..')
-  const workDir = resolve(
-    args['work-dir'] ?? join(repoRoot, 'temp', `pv-integrity-bench-${presetName}`)
-  )
+  const repoTempDir = join(repoRoot, 'temp')
+  let workDir
+  let ownsWorkDir
+  if (args['work-dir']) {
+    workDir = resolve(args['work-dir'])
+    const inAllowedRoot =
+      isStrictlyContainedIn(workDir, repoTempDir) || isStrictlyContainedIn(workDir, tmpdir())
+    const sentinelPath = join(workDir, SENTINEL_NAME)
+    if (existsSync(workDir)) {
+      if (!inAllowedRoot || !existsSync(sentinelPath)) {
+        throw new Error(
+          `Refusing to wipe caller-supplied --work-dir "${workDir}": directory already exists without ${SENTINEL_NAME} inside temp/ or system tmpdir.`
+        )
+      }
+      ownsWorkDir = true
+    } else if (!inAllowedRoot) {
+      throw new Error(
+        `Refusing caller-supplied --work-dir "${workDir}": path must be strictly contained within "${repoTempDir}" or "${tmpdir()}".`
+      )
+    } else {
+      ownsWorkDir = true
+    }
+  } else {
+    mkdirSync(repoTempDir, { recursive: true })
+    workDir = mkdtempSync(join(repoTempDir, `pv-integrity-bench-${presetName}-`))
+    ownsWorkDir = true
+  }
   const outputJsonPath = args['output-json'] ? resolve(args['output-json']) : null
 
   const targetPayloadBytes = Math.round(payloadMiB * 1024 * 1024)
-  // Source + Vault + Backup + Restore ~ 4x payload
-  const estimatedFootprintBytes = targetPayloadBytes * 4 + 256 * 1024 * 1024
+  const avgBytesPerUniqueFile = Math.max(
+    4096,
+    Math.floor(targetPayloadBytes / Math.max(1, uniqueVaultCopies))
+  )
+  const duplicateEstimatedBytes = duplicateCount * avgBytesPerUniqueFile
+  // Source (unique + duplicates) + Vault + Backup + Restore ~ 4x payload + duplicates, plus 5% overhead
+  const estimatedFootprintBytes = Math.ceil(
+    (targetPayloadBytes * 4 + duplicateEstimatedBytes + 256 * 1024 * 1024) * 1.05
+  )
   const requiredFreeBytes = estimatedFootprintBytes + TEN_GIB
   const freeBytes = getAvailableDiskBytes(workDir)
   if (freeBytes < requiredFreeBytes) {
+    if (ownsWorkDir && !args['work-dir']) {
+      rmSync(workDir, { recursive: true, force: true })
+    }
     throw new Error(
-      `Insufficient disk space for benchmark: free=${(freeBytes / 1024 ** 3).toFixed(2)} GiB, required>=${(requiredFreeBytes / 1024 ** 3).toFixed(2)} GiB (includes 10 GiB safety headroom)`
+      `Insufficient disk space for benchmark: free=${(freeBytes / 1024 ** 3).toFixed(2)} GiB, required>=${(requiredFreeBytes / 1024 ** 3).toFixed(2)} GiB (includes duplicates, 5% overhead, and 10 GiB safety headroom)`
     )
   }
 
   // Ensure compiled TypeScript modules are importable via tsx/vitest runner or node
   const outMain = join(repoRoot, 'out', 'main', 'index.js')
   if (!existsSync(outMain)) {
+    if (ownsWorkDir && !args['work-dir']) {
+      rmSync(workDir, { recursive: true, force: true })
+    }
     throw new Error('Build output missing. Run "npm run build" first.')
   }
 
-  rmSync(workDir, { recursive: true, force: true })
+  if (ownsWorkDir) {
+    rmSync(workDir, { recursive: true, force: true })
+  }
+  mkdirSync(workDir, { recursive: true })
+  writeFileSync(
+    join(workDir, SENTINEL_NAME),
+    JSON.stringify({
+      createdBy: 'benchmark-integrity-stress',
+      preset: presetName,
+      createdAt: new Date().toISOString()
+    }),
+    'utf8'
+  )
   const sourceDir = join(workDir, 'sources')
   const vaultDir = join(workDir, 'vault')
   const backupDir = join(workDir, 'backup-repo')
@@ -193,10 +253,7 @@ async function main() {
   // `node --experimental-strip-types`? Let's just use Node 22 `--input-type`? No, Node 22 strip-types doesn't resolve extensionless imports.
   // Using Vite's `createServer` or running a dedicated `scripts/integrity-bench.config.mjs` with vitest works cleanly on every checkout!
 
-  const avgBytesPerUniqueFile = Math.max(
-    4096,
-    Math.floor(targetPayloadBytes / Math.max(1, uniqueVaultCopies))
-  )
+  // Use avgBytesPerUniqueFile computed above for preflight sizing
 
   console.log(
     `[benchmark:integrity] preset=${presetName} totalItems=${totalItems} uniqueVaultCopies=${uniqueVaultCopies} targetPayloadMiB=${payloadMiB} avgBytes=${avgBytesPerUniqueFile} freeGiB=${(freeBytes / 1024 ** 3).toFixed(2)}`
@@ -375,7 +432,7 @@ async function main() {
   )
 
   if (res.status !== 0) {
-    if (!keepWorkdir) rmSync(workDir, { recursive: true, force: true })
+    if (!keepWorkdir && ownsWorkDir) rmSync(workDir, { recursive: true, force: true })
     process.exit(res.status ?? 1)
   }
 
@@ -421,6 +478,7 @@ async function main() {
     recovery: benchResult.recovery,
     cancellations: benchResult.cancellations,
     eventLoopDelayMs: benchResult.eventLoopDelayMs,
+    stageProfile: benchResult.stageProfile ?? null,
     memoryMB: benchResult.memoryMB,
     originalInvariance: {
       sampledCount: sampledOriginals.length,
@@ -439,7 +497,7 @@ async function main() {
     process.exit(1)
   }
 
-  if (!keepWorkdir) {
+  if (!keepWorkdir && ownsWorkDir) {
     rmSync(workDir, { recursive: true, force: true })
   }
 }

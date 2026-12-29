@@ -66,9 +66,34 @@ describe('StagePerfProfiler (B12 privacy-preserving observability)', () => {
 
     const syncSample = profiler.getSamples().find((s) => s.stage === 'full_sync_block')!
     expect(syncSample.eventLoopDelayMs.sampleCount).toBe(0)
+    expect(syncSample.zeroTickStage).toBe(true)
     expect(syncSample.syncBlockedFullStage).toBe(true)
     expect(syncSample.effectiveMaxBlockMs).toBeGreaterThanOrEqual(45)
+    expect(syncSample.stallsOver50Ms).toBeGreaterThanOrEqual(1)
+    expect(syncSample.memoryMB.rssPeak).toBeGreaterThanOrEqual(syncSample.memoryMB.rssStart)
     expect(profiler.getWorstStage()?.stage).toBe('full_sync_block')
+    const report = profiler.toJsonReport({ preset: 'unit' })
+    expect(report.stageCount).toBe(2)
+    expect(report.cpuLogicalCount).toBeGreaterThan(0)
+    expect(report.metadata.preset).toBe('unit')
+  })
+
+  it('separates fixture vs app vs verify categories and computes throughput', async () => {
+    const profiler = new StagePerfProfiler({ resolutionMs: 10 })
+    await profiler.measure(
+      'fixture_seed',
+      async () => {
+        await new Promise((r) => setTimeout(r, 20))
+      },
+      { itemCount: 100, byteCount: 1024 * 1024, opCount: 100 }
+    )
+    const sample = profiler.getSamples()[0]!
+    expect(sample.category).toBe('fixture')
+    expect(sample.itemsPerSec).toBeGreaterThan(0)
+    expect(sample.mibPerSec).toBeGreaterThan(0)
+    expect(sample.opCount).toBe(100)
+    expect(profiler.getSummary().fixtureDurationMs).toBeGreaterThanOrEqual(sample.durationMs)
+    expect(profiler.getSummary().appDurationMs).toBe(0)
   })
 
   it('records a sample even when the measured stage throws', async () => {

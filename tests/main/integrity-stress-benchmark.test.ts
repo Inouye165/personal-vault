@@ -11,6 +11,7 @@ import { restoreRecoveryPointToIsolatedProfile } from '../../src/main/services/b
 import { recoverCatalogFromVaultManifests } from '../../src/main/services/backup/catalog-recovery'
 import { copyAndVerifyFileToVault } from '../../src/main/services/vault/copier'
 import { initializeVault } from '../../src/main/services/vault/identity'
+import { StagePerfProfiler } from '../../src/main/services/observability/stage-perf-profiler'
 
 const shouldRun = process.env.PV_RUN_INTEGRITY_BENCH === '1'
 
@@ -92,10 +93,10 @@ describe.skipIf(!shouldRun)('Permanent Integrity & Stress Benchmark (opt-in)', (
 
     const timingsMs: Record<string, number> = {}
     const recoverySecret = 'bench-recovery-secret-2026-isolated'
+    const profiler = new StagePerfProfiler({ resolutionMs: 10, memSampleIntervalMs: 50 })
 
     try {
       // 1. Catalog population (physical files + synthetic extra catalog rows to reach totalItems)
-      const catStart = performance.now()
       const allPhysical = [...fx.uniqueFiles, ...fx.duplicateFiles]
       const syntheticExtraCount = Math.max(0, fx.totalItems - allPhysical.length)
       const batchSize = 500
@@ -110,190 +111,215 @@ describe.skipIf(!shouldRun)('Permanent Integrity & Stress Benchmark (opt-in)', (
         file: (typeof allPhysical)[number]
       }> = []
 
-      for (let i = 0; i < allPhysical.length; i += batchSize) {
-        const chunk = allPhysical.slice(i, i + batchSize)
-        catalog.persistDiscoveryBatch(
-          fx.sourceDir,
-          chunk.map((f) => ({
-            originalPath: f.originalPath,
-            fileName: f.fileName,
-            extension: f.extension,
-            category: f.category,
-            byteSize: f.byteSize,
-            birthtimeMs: f.birthtimeMs,
-            mtimeMs: f.mtimeMs,
-            discoveredAtMs: nowMs
-          }))
-        )
-        catalog.recordHashObservationsBatch(
-          chunk.map((f) => ({
-            originalPath: f.originalPath,
-            sha256: f.sha256,
-            observedByteSize: f.byteSize,
-            observedMtimeMs: f.mtimeMs,
-            hashedAtMs: nowMs
-          }))
-        )
-        for (const f of chunk) {
-          const loc = catalog.getFileLocationByPath(f.originalPath)!
-          const hashObs = catalog.getHashObservationsForFile(loc.id).items[0]!
-          locRows.push({
-            fileLocationId: loc.id,
-            discoveryObservationId: loc.discoveryObservationId,
-            hashObservationId: hashObs.id,
-            firstDiscoveredAtMs: loc.firstDiscoveredAtMs,
-            lastSeenAtMs: loc.lastSeenAtMs,
-            hashedAtMs: hashObs.hashedAtMs,
-            file: f
-          })
-        }
-        sampleMem()
-      }
-
-      if (syntheticExtraCount > 0) {
-        for (let i = 0; i < syntheticExtraCount; i += batchSize) {
-          const count = Math.min(batchSize, syntheticExtraCount - i)
-          catalog.persistDiscoveryBatch(
-            fx.sourceDir,
-            Array.from({ length: count }, (_, j) => {
-              const idx = i + j
-              const fileName = `synthetic_cat_${String(idx).padStart(6, '0')}.jpg`
-              return {
-                originalPath: join(fx.sourceDir, fileName),
-                fileName,
-                extension: '.jpg',
-                category: 'photo' as const,
-                byteSize: 4096,
-                birthtimeMs: nowMs - idx * 1000,
-                mtimeMs: nowMs - idx * 1000,
+      await profiler.measure(
+        'catalog_populate',
+        async () => {
+          for (let i = 0; i < allPhysical.length; i += batchSize) {
+            const chunk = allPhysical.slice(i, i + batchSize)
+            catalog.persistDiscoveryBatch(
+              fx.sourceDir,
+              chunk.map((f) => ({
+                originalPath: f.originalPath,
+                fileName: f.fileName,
+                extension: f.extension,
+                category: f.category,
+                byteSize: f.byteSize,
+                birthtimeMs: f.birthtimeMs,
+                mtimeMs: f.mtimeMs,
                 discoveredAtMs: nowMs
-              }
-            })
-          )
-        }
-      }
-      timingsMs.catalogPopulateMs = Math.round(performance.now() - catStart)
+              }))
+            )
+            catalog.recordHashObservationsBatch(
+              chunk.map((f) => ({
+                originalPath: f.originalPath,
+                sha256: f.sha256,
+                observedByteSize: f.byteSize,
+                observedMtimeMs: f.mtimeMs,
+                hashedAtMs: nowMs
+              }))
+            )
+            for (const f of chunk) {
+              const loc = catalog.getFileLocationByPath(f.originalPath)!
+              const hashObs = catalog.getHashObservationsForFile(loc.id).items[0]!
+              locRows.push({
+                fileLocationId: loc.id,
+                discoveryObservationId: loc.discoveryObservationId,
+                hashObservationId: hashObs.id,
+                firstDiscoveredAtMs: loc.firstDiscoveredAtMs,
+                lastSeenAtMs: loc.lastSeenAtMs,
+                hashedAtMs: hashObs.hashedAtMs,
+                file: f
+              })
+            }
+            sampleMem()
+          }
+
+          if (syntheticExtraCount > 0) {
+            for (let i = 0; i < syntheticExtraCount; i += batchSize) {
+              const count = Math.min(batchSize, syntheticExtraCount - i)
+              catalog.persistDiscoveryBatch(
+                fx.sourceDir,
+                Array.from({ length: count }, (_, j) => {
+                  const idx = i + j
+                  const fileName = `synthetic_cat_${String(idx).padStart(6, '0')}.jpg`
+                  return {
+                    originalPath: join(fx.sourceDir, fileName),
+                    fileName,
+                    extension: '.jpg',
+                    category: 'photo' as const,
+                    byteSize: 4096,
+                    birthtimeMs: nowMs - idx * 1000,
+                    mtimeMs: nowMs - idx * 1000,
+                    discoveredAtMs: nowMs
+                  }
+                })
+              )
+            }
+          }
+        },
+        { category: 'fixture', itemCount: allPhysical.length + syntheticExtraCount }
+      )
+      timingsMs.catalogPopulateMs = profiler.getSamples().at(-1)?.durationMs ?? 0
 
       // 2. Real vault import of all unique files + exact duplicates
-      const vaultStart = performance.now()
       let importedVaultCopyOperations = 0
       const uniqueShas = new Set<string>()
       const expectedRestoredBySha = new Map<string, { path: string; size: number }>()
-      for (const row of locRows) {
-        const res = await copyAndVerifyFileToVault({
-          vaultPath: fx.vaultDir,
-          vaultId: vault.vaultId,
-          importJobId: 'bench-import-1',
-          source: {
-            fileLocationId: row.fileLocationId,
-            discoveryObservationId: row.discoveryObservationId,
-            originalPath: row.file.originalPath,
-            fileName: row.file.fileName,
-            extension: row.file.extension,
-            category: row.file.category,
-            recordedFacts: {
-              byteSize: row.file.byteSize,
-              filesystemBirthtimeMs: row.file.birthtimeMs,
-              filesystemMtimeMs: row.file.mtimeMs,
-              firstDiscoveredAtMs: row.firstDiscoveredAtMs,
-              lastSeenAtMs: row.lastSeenAtMs,
-              hashObservationId: row.hashObservationId,
-              hashVerifiedAtMs: row.hashedAtMs
-            },
-            inferredMetadata: { inferredCaptureTimeMs: null },
-            reviewDecisions: { isPreferred: false, duplicateReviewStatus: null },
-            expectedSha256: row.file.sha256,
-            expectedByteSize: row.file.byteSize
-          }
-        })
-        expect(res.status).toBe('success')
-        if (res.status === 'success') {
-          catalog.recordVaultCopy({
-            vaultId: vault.vaultId,
-            sha256: res.sha256,
-            byteSize: res.byteSize,
-            relativePath: res.relativePath,
-            manifestRelativePath: res.manifestRelativePath,
-            verifiedAtMs: nowMs
-          })
-          importedVaultCopyOperations += 1
-          uniqueShas.add(res.sha256)
-          expectedRestoredBySha.set(res.sha256, {
-            path: res.relativePath,
-            size: res.byteSize
-          })
-        }
-        if (importedVaultCopyOperations % 250 === 0) sampleMem()
-      }
-      timingsMs.vaultImportMs = Math.round(performance.now() - vaultStart)
       const totalLogicalBytes = allPhysical.reduce((s, f) => s + f.byteSize, 0)
-      await journal.drainPendingWrites()
-      catalog.close()
+      await profiler.measure(
+        'vault_import',
+        async () => {
+          for (const row of locRows) {
+            const res = await copyAndVerifyFileToVault({
+              vaultPath: fx.vaultDir,
+              vaultId: vault.vaultId,
+              importJobId: 'bench-import-1',
+              source: {
+                fileLocationId: row.fileLocationId,
+                discoveryObservationId: row.discoveryObservationId,
+                originalPath: row.file.originalPath,
+                fileName: row.file.fileName,
+                extension: row.file.extension,
+                category: row.file.category,
+                recordedFacts: {
+                  byteSize: row.file.byteSize,
+                  filesystemBirthtimeMs: row.file.birthtimeMs,
+                  filesystemMtimeMs: row.file.mtimeMs,
+                  firstDiscoveredAtMs: row.firstDiscoveredAtMs,
+                  lastSeenAtMs: row.lastSeenAtMs,
+                  hashObservationId: row.hashObservationId,
+                  hashVerifiedAtMs: row.hashedAtMs
+                },
+                inferredMetadata: { inferredCaptureTimeMs: null },
+                reviewDecisions: { isPreferred: false, duplicateReviewStatus: null },
+                expectedSha256: row.file.sha256,
+                expectedByteSize: row.file.byteSize
+              }
+            })
+            expect(res.status).toBe('success')
+            if (res.status === 'success') {
+              catalog.recordVaultCopy({
+                vaultId: vault.vaultId,
+                sha256: res.sha256,
+                byteSize: res.byteSize,
+                relativePath: res.relativePath,
+                manifestRelativePath: res.manifestRelativePath,
+                verifiedAtMs: nowMs
+              })
+              importedVaultCopyOperations += 1
+              uniqueShas.add(res.sha256)
+              expectedRestoredBySha.set(res.sha256, {
+                path: res.relativePath,
+                size: res.byteSize
+              })
+            }
+            if (importedVaultCopyOperations % 250 === 0) sampleMem()
+          }
+          await journal.drainPendingWrites()
+          catalog.close()
+        },
+        { category: 'app', itemCount: locRows.length, byteCount: totalLogicalBytes }
+      )
+      timingsMs.vaultImportMs = profiler.getSamples().at(-1)?.durationMs ?? 0
 
       // 3. Full encrypted backup
       const snap1 = '2026-12-27T09-00-00-001Z_b1a10001'
-      const fullStart = performance.now()
-      const fullBackup = await runLocalBackup({
-        jobId: 'bench-full-1',
-        snapshotId: snap1,
-        backupRepoDir: fx.backupDir,
-        catalogPath,
-        annotationsDir: fx.annotationsDir,
-        userDataDir: fx.userDataDir,
-        sourceRoots: [fx.sourceDir],
-        vaultRoots: [fx.vaultDir],
-        appVersion: '0.1.4',
-        encryptionMode: 'aes-256-gcm-v1',
-        recoverySecret
-      })
-      timingsMs.fullBackupMs = Math.round(performance.now() - fullStart)
+      const fullBackup = await profiler.measure(
+        'full_backup',
+        () =>
+          runLocalBackup({
+            jobId: 'bench-full-1',
+            snapshotId: snap1,
+            backupRepoDir: fx.backupDir,
+            catalogPath,
+            annotationsDir: fx.annotationsDir,
+            userDataDir: fx.userDataDir,
+            sourceRoots: [fx.sourceDir],
+            vaultRoots: [fx.vaultDir],
+            appVersion: '0.1.4',
+            encryptionMode: 'aes-256-gcm-v1',
+            recoverySecret
+          }),
+        { category: 'app', itemCount: uniqueShas.size, byteCount: fx.uniquePayloadBytes }
+      )
+      timingsMs.fullBackupMs = profiler.getSamples().at(-1)?.durationMs ?? 0
       sampleMem()
 
       // 4. Cancelled backup (mid-stream cancel check)
       const cancelAc = new AbortController()
       let cancelStartMs = 0
       let cancelResponseMs = 0
-      await expect(
-        runLocalBackup({
-          jobId: 'bench-cancel-1',
-          snapshotId: '2026-12-27T09-01-00-001Z_b1a10002',
-          backupRepoDir: fx.backupDir,
-          catalogPath,
-          annotationsDir: fx.annotationsDir,
-          userDataDir: fx.userDataDir,
-          sourceRoots: [fx.sourceDir],
-          vaultRoots: [fx.vaultDir],
-          appVersion: '0.1.4',
-          encryptionMode: 'aes-256-gcm-v1',
-          recoverySecret,
-          signal: cancelAc.signal,
-          onChunkVerified: () => {
-            if (!cancelAc.signal.aborted) {
-              cancelStartMs = performance.now()
-              cancelAc.abort()
-            }
-          }
-        })
-      ).rejects.toThrow(/cancel/i)
+      await profiler.measure(
+        'cancelled_backup',
+        async () => {
+          await expect(
+            runLocalBackup({
+              jobId: 'bench-cancel-1',
+              snapshotId: '2026-12-27T09-01-00-001Z_b1a10002',
+              backupRepoDir: fx.backupDir,
+              catalogPath,
+              annotationsDir: fx.annotationsDir,
+              userDataDir: fx.userDataDir,
+              sourceRoots: [fx.sourceDir],
+              vaultRoots: [fx.vaultDir],
+              appVersion: '0.1.4',
+              encryptionMode: 'aes-256-gcm-v1',
+              recoverySecret,
+              signal: cancelAc.signal,
+              onChunkVerified: () => {
+                if (!cancelAc.signal.aborted) {
+                  cancelStartMs = performance.now()
+                  cancelAc.abort()
+                }
+              }
+            })
+          ).rejects.toThrow(/cancel/i)
+        },
+        { category: 'app' }
+      )
       cancelResponseMs = cancelStartMs > 0 ? Math.round(performance.now() - cancelStartMs) : 0
 
       // 5. Incremental backup (reuses chunks from snap1)
       const snap2 = '2026-12-27T09-02-00-001Z_b1a10003'
-      const incStart = performance.now()
-      const incBackup = await runLocalBackup({
-        jobId: 'bench-inc-1',
-        snapshotId: snap2,
-        backupRepoDir: fx.backupDir,
-        catalogPath,
-        annotationsDir: fx.annotationsDir,
-        userDataDir: fx.userDataDir,
-        sourceRoots: [fx.sourceDir],
-        vaultRoots: [fx.vaultDir],
-        appVersion: '0.1.4',
-        encryptionMode: 'aes-256-gcm-v1',
-        recoverySecret
-      })
-      timingsMs.incrementalBackupMs = Math.round(performance.now() - incStart)
+      const incBackup = await profiler.measure(
+        'incremental_backup',
+        () =>
+          runLocalBackup({
+            jobId: 'bench-inc-1',
+            snapshotId: snap2,
+            backupRepoDir: fx.backupDir,
+            catalogPath,
+            annotationsDir: fx.annotationsDir,
+            userDataDir: fx.userDataDir,
+            sourceRoots: [fx.sourceDir],
+            vaultRoots: [fx.vaultDir],
+            appVersion: '0.1.4',
+            encryptionMode: 'aes-256-gcm-v1',
+            recoverySecret
+          }),
+        { category: 'app', itemCount: uniqueShas.size, byteCount: fx.uniquePayloadBytes }
+      )
+      timingsMs.incrementalBackupMs = profiler.getSamples().at(-1)?.durationMs ?? 0
       sampleMem()
 
       // 6. Cancelled restore check
@@ -303,55 +329,74 @@ describe.skipIf(!shouldRun)('Permanent Integrity & Stress Benchmark (opt-in)', (
       mkdirSync(restoreCancelTarget, { recursive: true })
       const rcAc = new AbortController()
       let rcStart = 0
-      await expect(
-        restoreRecoveryPointToIsolatedProfile({
-          backupRepoDir: fx.backupDir,
-          snapshotId: snap1,
-          targetProfileDir: restoreCancelProfile,
-          targetVaultDir: restoreCancelVault,
-          activeUserDataDir: fx.userDataDir,
-          activeSourceRoots: [fx.sourceDir],
-          activeVaultRoots: [fx.vaultDir],
-          recoverySecret,
-          signal: rcAc.signal,
-          onProgress: () => {
-            if (!rcAc.signal.aborted) {
-              rcStart = performance.now()
-              rcAc.abort()
-            }
-          }
-        })
-      ).rejects.toThrow(/cancel/i)
+      await profiler.measure(
+        'cancelled_restore',
+        async () => {
+          await expect(
+            restoreRecoveryPointToIsolatedProfile({
+              backupRepoDir: fx.backupDir,
+              snapshotId: snap1,
+              targetProfileDir: restoreCancelProfile,
+              targetVaultDir: restoreCancelVault,
+              activeUserDataDir: fx.userDataDir,
+              activeSourceRoots: [fx.sourceDir],
+              activeVaultRoots: [fx.vaultDir],
+              recoverySecret,
+              signal: rcAc.signal,
+              onProgress: () => {
+                if (!rcAc.signal.aborted) {
+                  rcStart = performance.now()
+                  rcAc.abort()
+                }
+              }
+            })
+          ).rejects.toThrow(/cancel/i)
+        },
+        { category: 'app' }
+      )
       const restoreCancelResponseMs = rcStart > 0 ? Math.round(performance.now() - rcStart) : 0
       rmSync(restoreCancelTarget, { recursive: true, force: true })
 
       // 7. Full restore + independent SHA-256 check of every unique vault copy
-      const restoreStart = performance.now()
-      const restored = await restoreRecoveryPointToIsolatedProfile({
-        backupRepoDir: fx.backupDir,
-        snapshotId: snap2,
-        targetProfileDir: fx.restoreProfileDir,
-        targetVaultDir: fx.restoreVaultDir,
-        activeUserDataDir: fx.userDataDir,
-        activeSourceRoots: [fx.sourceDir],
-        activeVaultRoots: [fx.vaultDir],
-        recoverySecret
-      })
-      timingsMs.fullRestoreMs = Math.round(performance.now() - restoreStart)
+      const restored = await profiler.measure(
+        'full_restore',
+        () =>
+          restoreRecoveryPointToIsolatedProfile({
+            backupRepoDir: fx.backupDir,
+            snapshotId: snap2,
+            targetProfileDir: fx.restoreProfileDir,
+            targetVaultDir: fx.restoreVaultDir,
+            activeUserDataDir: fx.userDataDir,
+            activeSourceRoots: [fx.sourceDir],
+            activeVaultRoots: [fx.vaultDir],
+            recoverySecret
+          }),
+        { category: 'app', itemCount: uniqueShas.size, byteCount: fx.uniquePayloadBytes }
+      )
+      timingsMs.fullRestoreMs = profiler.getSamples().at(-1)?.durationMs ?? 0
       sampleMem()
 
-      const verifyStart = performance.now()
       let restoredVerified = 0
       let restoredMismatches = 0
-      for (const [sha, info] of expectedRestoredBySha.entries()) {
-        const restoredPath = join(fx.restoreVaultDir, info.path)
-        if (!existsSync(restoredPath) || sha256File(restoredPath) !== sha) {
-          restoredMismatches += 1
-        } else {
-          restoredVerified += 1
+      await profiler.measure(
+        'independent_sha_verify',
+        () => {
+          for (const [sha, info] of expectedRestoredBySha.entries()) {
+            const restoredPath = join(fx.restoreVaultDir, info.path)
+            if (!existsSync(restoredPath) || sha256File(restoredPath) !== sha) {
+              restoredMismatches += 1
+            } else {
+              restoredVerified += 1
+            }
+          }
+        },
+        {
+          category: 'verify',
+          itemCount: expectedRestoredBySha.size,
+          byteCount: fx.uniquePayloadBytes
         }
-      }
-      timingsMs.independentShaVerifyMs = Math.round(performance.now() - verifyStart)
+      )
+      timingsMs.independentShaVerifyMs = profiler.getSamples().at(-1)?.durationMs ?? 0
       expect(restoredMismatches).toBe(0)
 
       // 8. Catalog recovery cancellation + full catalog recovery from surviving vault
@@ -359,35 +404,45 @@ describe.skipIf(!shouldRun)('Permanent Integrity & Stress Benchmark (opt-in)', (
       mkdirSync(recCancelProfile, { recursive: true })
       const recAc = new AbortController()
       let recCancelStart = 0
-      await expect(
-        recoverCatalogFromVaultManifests({
-          sourceVaultDir: fx.vaultDir,
-          targetProfileDir: recCancelProfile,
-          activeUserDataDir: fx.userDataDir,
-          activeSourceRoots: [fx.sourceDir],
-          activeVaultPaths: [fx.vaultDir],
-          signal: recAc.signal,
-          onProgress: (p) => {
-            if (!recAc.signal.aborted && p.completedCount >= 1) {
-              recCancelStart = performance.now()
-              recAc.abort()
-            }
-          }
-        })
-      ).rejects.toThrow(/cancel/i)
+      await profiler.measure(
+        'cancelled_catalog_recovery',
+        async () => {
+          await expect(
+            recoverCatalogFromVaultManifests({
+              sourceVaultDir: fx.vaultDir,
+              targetProfileDir: recCancelProfile,
+              activeUserDataDir: fx.userDataDir,
+              activeSourceRoots: [fx.sourceDir],
+              activeVaultPaths: [fx.vaultDir],
+              signal: recAc.signal,
+              onProgress: (p) => {
+                if (!recAc.signal.aborted && p.completedCount >= 1) {
+                  recCancelStart = performance.now()
+                  recAc.abort()
+                }
+              }
+            })
+          ).rejects.toThrow(/cancel/i)
+        },
+        { category: 'app' }
+      )
       const catalogRecoveryCancelResponseMs =
         recCancelStart > 0 ? Math.round(performance.now() - recCancelStart) : 0
       rmSync(recCancelProfile, { recursive: true, force: true })
 
-      const recStart = performance.now()
-      const recovered = await recoverCatalogFromVaultManifests({
-        sourceVaultDir: fx.vaultDir,
-        targetProfileDir: fx.recoveryProfileDir,
-        activeUserDataDir: fx.userDataDir,
-        activeSourceRoots: [fx.sourceDir],
-        activeVaultPaths: [fx.vaultDir]
-      })
-      timingsMs.catalogRecoveryMs = Math.round(performance.now() - recStart)
+      const recovered = await profiler.measure(
+        'catalog_recovery',
+        () =>
+          recoverCatalogFromVaultManifests({
+            sourceVaultDir: fx.vaultDir,
+            targetProfileDir: fx.recoveryProfileDir,
+            activeUserDataDir: fx.userDataDir,
+            activeSourceRoots: [fx.sourceDir],
+            activeVaultPaths: [fx.vaultDir]
+          }),
+        { category: 'app', itemCount: uniqueShas.size }
+      )
+      timingsMs.catalogRecoveryMs = profiler.getSamples().at(-1)?.durationMs ?? 0
       expect(recovered.recoveredVaultCopies).toBe(uniqueShas.size)
 
       h.disable()
@@ -424,6 +479,11 @@ describe.skipIf(!shouldRun)('Permanent Integrity & Stress Benchmark (opt-in)', (
           p95: Number((h.percentile(95) / 1e6).toFixed(2)),
           max: Number((h.max / 1e6).toFixed(2))
         },
+        stageProfile: profiler.toJsonReport({
+          preset: fx.presetName,
+          totalItems: fx.totalItems,
+          uniqueVaultCopies: fx.uniqueVaultCopies
+        }),
         memoryMB: {
           peakRss: Number((peakRssBytes / 1024 ** 2).toFixed(1)),
           peakHeapUsed: Number((peakHeapBytes / 1024 ** 2).toFixed(1)),

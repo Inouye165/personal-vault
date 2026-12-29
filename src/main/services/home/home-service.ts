@@ -108,18 +108,13 @@ export class HomeService {
       .prepare(
         `
         SELECT
-          COUNT(DISTINCT CASE
-            WHEN EXISTS (
-              SELECT 1 FROM vault_copies vc
-              JOIN vaults v ON v.vault_id = vc.vault_id AND v.is_active = 1
-              WHERE vc.sha256 = h.sha256 AND vc.byte_size = d.byte_size
-            ) THEN f.id
-          END) as vault_covered_count,
+          COUNT(DISTINCT CASE WHEN v_all.vault_id IS NOT NULL THEN f.id END) as vault_covered_count,
           MAX(vc_all.verified_at_ms) as latest_vault_verified_at_ms
         FROM file_locations f
         JOIN discovery_observations d ON d.file_location_id = f.id AND d.is_current = 1
         LEFT JOIN hash_observations h ON h.discovery_observation_id = d.id AND h.is_active = 1
         LEFT JOIN vault_copies vc_all ON vc_all.sha256 = h.sha256 AND vc_all.byte_size = d.byte_size
+        LEFT JOIN vaults v_all ON v_all.vault_id = vc_all.vault_id AND v_all.is_active = 1
         WHERE f.category IN ('photo', 'document');
       `
       )

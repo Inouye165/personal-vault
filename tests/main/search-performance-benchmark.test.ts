@@ -136,7 +136,13 @@ describe.skipIf(!shouldRun)('Search Performance Benchmark (B8 opt-in)', () => {
         const filteredEmbedSamples: number[] = []
         const fullEmbedSamples: number[] = []
 
-        for (let i = 0; i < 10; i++) {
+        // Measure cold cache build separately on fresh VideoVisualIndexService
+        const tCold = performance.now()
+        const coldRes = await svc.searchVideos('sunny outdoor park', { limit: 20, minScore: -1 })
+        const coldCacheBuildMs = Number((performance.now() - tCold).toFixed(2))
+        expect(coldRes.totalCount).toBe(videoCount)
+
+        for (let i = 0; i < 30; i++) {
           const t0 = performance.now()
           const metaRes = await svc.searchVideos('Videos longer than five minutes', { limit: 20 })
           metadataSamples.push(performance.now() - t0)
@@ -164,6 +170,7 @@ describe.skipIf(!shouldRun)('Search Performance Benchmark (B8 opt-in)', () => {
         results.push({
           totalKeyframes,
           videoCount,
+          coldCacheBuildMs,
           metadataSearchMs: stats(metadataSamples),
           filteredEmbeddingSearchMs: stats(filteredEmbedSamples),
           fullEmbeddingSearchMs: stats(fullEmbedSamples),

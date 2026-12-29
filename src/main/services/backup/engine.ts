@@ -8,7 +8,7 @@
 
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, readFileSync, statSync } from 'node:fs'
-import { open } from 'node:fs/promises'
+import { open, readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import {
@@ -35,11 +35,12 @@ import { Aes256GcmObjectCodec, PlaintextObjectCodec, type BackupObjectCodec } fr
 import type { BackupCaptureGuard } from './capture-guard'
 import {
   assertContainedBackupReadPath,
+  createValidatedLocalBackupReadContext,
   resolveValidatedLocalBackupRepoDir,
   validateBackupDestinationPath,
   validateBackupStagingDir
 } from './containment'
-import { BackupContainmentError, BackupSnapshotError } from './errors'
+import { BackupContainmentError, BackupRestoreError, BackupSnapshotError } from './errors'
 import { safeCleanupJobStagingDir } from './staging-cleanup'
 import { TransferRateLimiter } from './rate-limiter'
 import {
@@ -460,12 +461,399 @@ export function inspectRecoveryPointStatus(
   }
 }
 
+async function yieldToEventLoop(): Promise<void> {
+  await new Promise<void>((resolveYield) => setImmediate(resolveYield))
+}
+
+export async function inspectRecoveryPointStatusAsync(
+  backupRepoDir: string,
+  snapshotId: string,
+  options?: {
+    readonly repository?: BackupRepositoryIdentityV1
+    readonly completeMarker?: BackupSnapshotCompleteMarkerV1
+    readonly manifest?: BackupSnapshotManifestV1
+    readonly preverifiedManifestSha256?: string
+    readonly allowInProgressMarker?: boolean
+    readonly expectedRepositoryId?: string
+    readonly signal?: AbortSignal
+  }
+): Promise<RecoveryPointInspectionResult> {
+  if (options?.signal?.aborted) {
+    throw new BackupRestoreError('restore_cancelled', 'Restore operation cancelled')
+  }
+
+  const emptyResult = (
+    reasons: readonly RecoveryPointIncompleteReason[],
+    completeMarker: BackupSnapshotCompleteMarkerV1 | null = null,
+    completionMarker = false
+  ): RecoveryPointInspectionResult => ({
+    isComplete: false,
+    integrityStatus: 'incomplete',
+    checked: {
+      completionMarker,
+      manifestChecksum: false,
+      objectPresenceAndSizes: false
+    },
+    reasons,
+    completeMarker
+  })
+
+  if (!isValidBackupSnapshotId(snapshotId)) {
+    return emptyResult(['snapshot_id_invalid'])
+  }
+
+  let readCtx: ReturnType<typeof createValidatedLocalBackupReadContext>
+  try {
+    readCtx = createValidatedLocalBackupReadContext(backupRepoDir, { cacheMissingDirs: true })
+    if (!readCtx.exists) {
+      return emptyResult(['repository_missing'])
+    }
+  } catch {
+    return emptyResult(['containment_violation'])
+  }
+
+  const reasons: RecoveryPointIncompleteReason[] = []
+
+  let repoIdentity: BackupRepositoryIdentityV1 | null = options?.repository ?? null
+  let repoPathPresent = options?.repository !== undefined
+  if (!repoIdentity) {
+    let repoPath: string | null = null
+    try {
+      repoPath = await readCtx.assertContainedPathAsync([BACKUP_REPO_IDENTITY_FILE], 'file', {
+        allowMissing: true
+      })
+    } catch {
+      reasons.push('containment_violation')
+    }
+    if (!repoPath) {
+      if (!reasons.includes('containment_violation')) {
+        reasons.push('repository_missing')
+      }
+    } else {
+      repoPathPresent = true
+      try {
+        repoIdentity = BackupRepositoryIdentityV1Schema.parse(
+          JSON.parse(await readFile(repoPath, 'utf8'))
+        )
+      } catch {
+        reasons.push('repository_invalid')
+      }
+    }
+  }
+
+  if (
+    repoPathPresent &&
+    options?.expectedRepositoryId &&
+    repoIdentity &&
+    repoIdentity.repositoryId !== options.expectedRepositoryId
+  ) {
+    reasons.push('repository_mismatch')
+  }
+
+  if (options?.signal?.aborted) {
+    throw new BackupRestoreError('restore_cancelled', 'Restore operation cancelled')
+  }
+
+  let snapDir: string | null
+  try {
+    snapDir = await readCtx.assertContainedPathAsync([BACKUP_SNAPSHOTS_DIR, snapshotId], 'dir', {
+      allowMissing: true
+    })
+  } catch {
+    if (!reasons.includes('containment_violation')) {
+      reasons.push('containment_violation')
+    }
+    return emptyResult(reasons)
+  }
+  if (!snapDir) {
+    reasons.push('snapshot_dir_missing')
+    return emptyResult(reasons)
+  }
+
+  let inProgressPath: string | null = null
+  try {
+    inProgressPath = await readCtx.assertContainedPathAsync(
+      [BACKUP_SNAPSHOTS_DIR, snapshotId, BACKUP_SNAPSHOT_IN_PROGRESS_FILE],
+      'file',
+      { allowMissing: true }
+    )
+  } catch {
+    if (!reasons.includes('containment_violation')) {
+      reasons.push('containment_violation')
+    }
+  }
+  if (!options?.allowInProgressMarker && inProgressPath) {
+    reasons.push('in_progress_marker_present')
+  }
+
+  let completeMarker: BackupSnapshotCompleteMarkerV1 | null = options?.completeMarker ?? null
+  let completePathPresent = options?.completeMarker !== undefined
+  if (!completeMarker) {
+    let completePath: string | null = null
+    try {
+      completePath = await readCtx.assertContainedPathAsync(
+        [BACKUP_SNAPSHOTS_DIR, snapshotId, BACKUP_SNAPSHOT_COMPLETE_FILE],
+        'file',
+        { allowMissing: true }
+      )
+    } catch {
+      if (!reasons.includes('containment_violation')) {
+        reasons.push('containment_violation')
+      }
+    }
+    if (!completePath) {
+      reasons.push('completion_marker_missing')
+    } else {
+      completePathPresent = true
+      try {
+        completeMarker = BackupSnapshotCompleteMarkerV1Schema.parse(
+          JSON.parse(await readFile(completePath, 'utf8'))
+        )
+      } catch {
+        reasons.push('completion_marker_invalid')
+      }
+    }
+  }
+
+  if (completeMarker) {
+    if (completeMarker.snapshotId !== snapshotId) {
+      reasons.push('completion_marker_invalid')
+    }
+    if (
+      options?.expectedRepositoryId &&
+      completeMarker.repositoryId !== options.expectedRepositoryId &&
+      !reasons.includes('repository_mismatch')
+    ) {
+      reasons.push('repository_mismatch')
+    }
+    if (
+      repoIdentity &&
+      (completeMarker.repositoryId !== repoIdentity.repositoryId ||
+        completeMarker.encryptionMode !== repoIdentity.encryptionMode)
+    ) {
+      if (
+        completeMarker.repositoryId !== repoIdentity.repositoryId &&
+        !reasons.includes('repository_mismatch')
+      ) {
+        reasons.push('repository_mismatch')
+      }
+      reasons.push('completion_marker_invalid')
+    }
+  }
+
+  const encryptionMode: BackupEncryptionMode =
+    repoIdentity?.encryptionMode ?? completeMarker?.encryptionMode ?? 'none'
+  const manifestFileName =
+    encryptionMode === 'aes-256-gcm-v1'
+      ? BACKUP_SNAPSHOT_ENCRYPTED_MANIFEST_FILE
+      : BACKUP_SNAPSHOT_MANIFEST_FILE
+
+  let manifest: BackupSnapshotManifestV1 | null = options?.manifest ?? null
+  let manifestPathPresent =
+    options?.manifest !== undefined &&
+    options?.completeMarker !== undefined &&
+    typeof options?.preverifiedManifestSha256 === 'string' &&
+    options.preverifiedManifestSha256.length > 0 &&
+    options.preverifiedManifestSha256.toLowerCase() ===
+      options.completeMarker.manifestSha256.toLowerCase()
+
+  if (!manifestPathPresent) {
+    let manifestPath: string | null = null
+    try {
+      manifestPath = await readCtx.assertContainedPathAsync(
+        [BACKUP_SNAPSHOTS_DIR, snapshotId, manifestFileName],
+        'file',
+        { allowMissing: true }
+      )
+    } catch {
+      if (!reasons.includes('containment_violation')) {
+        reasons.push('containment_violation')
+      }
+    }
+    if (!manifestPath) {
+      reasons.push('manifest_missing')
+    } else {
+      manifestPathPresent = true
+      try {
+        const rawBytes = await readFile(manifestPath)
+        const actualSha = sha256Hex(rawBytes)
+        if (
+          completeMarker &&
+          actualSha.toLowerCase() !== completeMarker.manifestSha256.toLowerCase()
+        ) {
+          reasons.push('manifest_hash_mismatch')
+        }
+        if (encryptionMode === 'none') {
+          manifest = BackupSnapshotManifestV1Schema.parse(JSON.parse(rawBytes.toString('utf8')))
+          if (manifest.snapshotId !== snapshotId) {
+            reasons.push('manifest_invalid')
+          }
+          if (
+            options?.expectedRepositoryId &&
+            manifest.repositoryId !== options.expectedRepositoryId &&
+            !reasons.includes('repository_mismatch')
+          ) {
+            reasons.push('repository_mismatch')
+          }
+          if (repoIdentity && manifest.repositoryId !== repoIdentity.repositoryId) {
+            if (!reasons.includes('repository_mismatch')) {
+              reasons.push('repository_mismatch')
+            }
+            reasons.push('manifest_invalid')
+          }
+        } else {
+          if (rawBytes.length < 28) {
+            reasons.push('manifest_invalid')
+          }
+          if (
+            manifest &&
+            (manifest.snapshotId !== snapshotId ||
+              (repoIdentity && manifest.repositoryId !== repoIdentity.repositoryId))
+          ) {
+            reasons.push('manifest_invalid')
+          }
+          if (
+            manifest &&
+            options?.expectedRepositoryId &&
+            manifest.repositoryId !== options.expectedRepositoryId &&
+            !reasons.includes('repository_mismatch')
+          ) {
+            reasons.push('repository_mismatch')
+          }
+        }
+      } catch {
+        reasons.push('manifest_invalid')
+      }
+    }
+  } else if (manifest) {
+    if (
+      manifest.snapshotId !== snapshotId ||
+      (repoIdentity && manifest.repositoryId !== repoIdentity.repositoryId)
+    ) {
+      reasons.push('manifest_invalid')
+    }
+    if (
+      options?.expectedRepositoryId &&
+      manifest.repositoryId !== options.expectedRepositoryId &&
+      !reasons.includes('repository_mismatch')
+    ) {
+      reasons.push('repository_mismatch')
+    }
+  }
+
+  const manifestChecksumChecked = completeMarker !== null && manifestPathPresent
+  let objectsChecked = false
+  if (manifest) {
+    objectsChecked = true
+    const seenObjectIds = new Set<string>()
+    let inspectedCount = 0
+    for (const chunk of collectManifestChunks(manifest)) {
+      const lower = chunk.objectId.toLowerCase()
+      if (seenObjectIds.has(lower)) continue
+      seenObjectIds.add(lower)
+      inspectedCount++
+      if (inspectedCount % 64 === 0) {
+        if (options?.signal?.aborted) {
+          throw new BackupRestoreError('restore_cancelled', 'Restore operation cancelled')
+        }
+        await yieldToEventLoop()
+      }
+      let objPath: string | null
+      try {
+        objPath = await readCtx.assertContainedPathAsync(
+          [BACKUP_OBJECTS_DIR, lower.slice(0, 2), `${lower}.pvchunk`],
+          'file',
+          { allowMissing: true }
+        )
+      } catch (err) {
+        if (err instanceof BackupContainmentError) {
+          if (!reasons.includes('containment_violation')) {
+            reasons.push('containment_violation')
+          }
+          continue
+        }
+        throw err
+      }
+      if (!objPath) {
+        if (!reasons.includes('missing_object')) {
+          reasons.push('missing_object')
+        }
+      } else {
+        const st = await stat(objPath)
+        if (st.size !== chunk.storedByteSize) {
+          if (!reasons.includes('object_size_mismatch')) {
+            reasons.push('object_size_mismatch')
+          }
+        }
+      }
+    }
+  }
+
+  if (options?.signal?.aborted) {
+    throw new BackupRestoreError('restore_cancelled', 'Restore operation cancelled')
+  }
+
+  const isComplete = reasons.length === 0
+  const integrityStatus: RecoveryPointIntegrityStatus = !isComplete
+    ? 'incomplete'
+    : objectsChecked
+      ? 'structurally_complete'
+      : 'sealed_unverified'
+
+  return {
+    isComplete,
+    integrityStatus,
+    checked: {
+      completionMarker: completePathPresent,
+      manifestChecksum: manifestChecksumChecked,
+      objectPresenceAndSizes: objectsChecked
+    },
+    reasons,
+    completeMarker
+  }
+}
+
+const CHUNK_TRANSFER_CONCURRENCY = 4
+
+interface AsyncSemaphore {
+  acquire(): Promise<void>
+  release(): void
+}
+
+function createAsyncSemaphore(maxConcurrent: number): AsyncSemaphore {
+  let active = 0
+  const queue: Array<() => void> = []
+  return {
+    async acquire(): Promise<void> {
+      if (active < maxConcurrent) {
+        active++
+        return
+      }
+      await new Promise<void>((resolveWait) => {
+        queue.push(() => {
+          active++
+          resolveWait()
+        })
+      })
+    },
+    release(): void {
+      active--
+      const next = queue.shift()
+      if (next) {
+        next()
+      }
+    }
+  }
+}
+
 interface TransferChunkContext {
   readonly jobId: string
   readonly transport: BackupTransport
   readonly codec: BackupObjectCodec
   readonly signal?: AbortSignal
   readonly uploadedInThisRun: Map<string, BackupChunkRef>
+  readonly inFlightByObjectId: Map<string, Promise<BackupChunkRef>>
+  readonly slotLimiter: AsyncSemaphore
   readonly onChunkVerified?: (chunk: BackupChunkRef, action: 'written' | 'reused') => void
   writtenChunkCount: number
   reusedChunkCount: number
@@ -559,6 +947,105 @@ async function writeAndVerifyChunkWithRetry(
   throw lastErr
 }
 
+async function transferSingleChunk(
+  ctx: TransferChunkContext,
+  buf: Buffer,
+  chunkLen: number,
+  chunkIndex: number,
+  plaintextSha256: string
+): Promise<BackupChunkRef> {
+  const objectId = ctx.codec.computeObjectId(buf, plaintextSha256).toLowerCase()
+
+  const cachedInRun = ctx.uploadedInThisRun.get(objectId)
+  if (cachedInRun) {
+    return { ...cachedInRun, index: chunkIndex }
+  }
+
+  const inFlight = ctx.inFlightByObjectId.get(objectId)
+  if (inFlight) {
+    const ref = await inFlight
+    return { ...ref, index: chunkIndex }
+  }
+
+  const taskPromise = (async (): Promise<BackupChunkRef> => {
+    if (ctx.signal?.aborted) {
+      throw new BackupSnapshotError('backup_cancelled', 'Backup cancelled')
+    }
+    const existing = await ctx.transport.statObject(objectId, ctx.signal)
+    let reused = false
+    let replaceCorrupt = false
+    let expectedCorruptSha256: string | undefined
+    let storedByteSize = 0
+
+    if (existing.exists) {
+      // Read existing bytes first: NEVER treat read errors, access denial, unavailability,
+      // rate limiting, containment errors, or cancellation as evidence of corruption.
+      const readBack = await ctx.transport.readObject(objectId, ctx.signal)
+      if (ctx.signal?.aborted) {
+        throw new BackupSnapshotError('backup_cancelled', 'Backup cancelled')
+      }
+      try {
+        // 100% cryptographic read-back verification WITHOUT wasting CPU re-encrypting!
+        const decoded = await ctx.codec.decodeChunk(readBack, objectId, plaintextSha256)
+        if (decoded.length !== chunkLen) {
+          replaceCorrupt = true
+          expectedCorruptSha256 = sha256Hex(readBack)
+        } else {
+          reused = true
+          storedByteSize = readBack.length
+          ctx.reusedChunkCount++
+        }
+      } catch (err) {
+        if (
+          ctx.signal?.aborted ||
+          (err instanceof BackupSnapshotError && err.code === 'backup_cancelled')
+        ) {
+          throw err
+        }
+        if (isConfirmedChunkCorruptionError(err)) {
+          replaceCorrupt = true
+          expectedCorruptSha256 = sha256Hex(readBack)
+        } else {
+          throw err
+        }
+      }
+    }
+
+    if (!reused) {
+      const encoded = await ctx.codec.encodeChunk(buf, plaintextSha256)
+      await writeAndVerifyChunkWithRetry(
+        ctx,
+        objectId,
+        encoded.storedBytes,
+        plaintextSha256,
+        replaceCorrupt,
+        expectedCorruptSha256
+      )
+      storedByteSize = encoded.storedBytes.length
+      ctx.writtenChunkCount++
+    }
+
+    const ref: BackupChunkRef = {
+      objectId,
+      index: chunkIndex,
+      plaintextByteSize: chunkLen,
+      storedByteSize,
+      plaintextSha256
+    }
+    ctx.uploadedInThisRun.set(objectId, ref)
+    ctx.onChunkVerified?.(ref, reused ? 'reused' : 'written')
+    return ref
+  })()
+
+  ctx.inFlightByObjectId.set(objectId, taskPromise)
+  try {
+    const ref = await taskPromise
+    return { ...ref, index: chunkIndex }
+  } finally {
+    ctx.inFlightByObjectId.delete(objectId)
+  }
+}
+
 async function processFileInChunks(
   ctx: TransferChunkContext,
   sourceAbsPath: string,
@@ -579,7 +1066,10 @@ async function processFileInChunks(
     }
   }
 
-  const chunks: BackupChunkRef[] = []
+  const totalChunks = Math.ceil(expectedByteSize / BACKUP_CHUNK_SIZE_BYTES)
+  const chunks = new Array<BackupChunkRef>(totalChunks)
+  const pending: Promise<void>[] = []
+  let firstError: unknown = null
   const fileHash = createHash('sha256')
   let handle
   try {
@@ -594,27 +1084,45 @@ async function processFileInChunks(
     let offset = 0
     let chunkIndex = 0
     while (offset < expectedByteSize) {
+      if (firstError !== null) {
+        break
+      }
       if (ctx.signal?.aborted) {
         throw new BackupSnapshotError('backup_cancelled', 'Backup cancelled')
       }
-      const chunkLen = Math.min(BACKUP_CHUNK_SIZE_BYTES, expectedByteSize - offset)
-      const buf = Buffer.allocUnsafe(chunkLen)
-      let readTotal = 0
-      while (readTotal < chunkLen) {
-        const { bytesRead } = await handle.read(
-          buf,
-          readTotal,
-          chunkLen - readTotal,
-          offset + readTotal
-        )
-        if (bytesRead <= 0) break
-        readTotal += bytesRead
+      await ctx.slotLimiter.acquire()
+      if (firstError !== null || ctx.signal?.aborted) {
+        ctx.slotLimiter.release()
+        if (firstError !== null) break
+        throw new BackupSnapshotError('backup_cancelled', 'Backup cancelled')
       }
-      if (readTotal !== chunkLen) {
-        throw new BackupSnapshotError(
-          integrityErrorCode,
-          `Unexpected EOF reading "${sourceAbsPath}" at offset ${offset}`
-        )
+
+      const currentOffset = offset
+      const currentIndex = chunkIndex
+      const chunkLen = Math.min(BACKUP_CHUNK_SIZE_BYTES, expectedByteSize - currentOffset)
+      let buf: Buffer
+      try {
+        buf = Buffer.allocUnsafe(chunkLen)
+        let readTotal = 0
+        while (readTotal < chunkLen) {
+          const { bytesRead } = await handle.read(
+            buf,
+            readTotal,
+            chunkLen - readTotal,
+            currentOffset + readTotal
+          )
+          if (bytesRead <= 0) break
+          readTotal += bytesRead
+        }
+        if (readTotal !== chunkLen) {
+          throw new BackupSnapshotError(
+            integrityErrorCode,
+            `Unexpected EOF reading "${sourceAbsPath}" at offset ${currentOffset}`
+          )
+        }
+      } catch (readErr) {
+        ctx.slotLimiter.release()
+        throw readErr
       }
 
       fileHash.update(buf)
@@ -623,86 +1131,34 @@ async function processFileInChunks(
         expectedByteSize <= BACKUP_CHUNK_SIZE_BYTES &&
         plaintextSha256.toLowerCase() !== expectedSha256.toLowerCase()
       ) {
+        ctx.slotLimiter.release()
         throw new BackupSnapshotError(
           integrityErrorCode,
           `File "${logicalPath}" changed after snapshot capture`
         )
       }
-      const encoded = await ctx.codec.encodeChunk(buf, plaintextSha256)
-      const objectId = encoded.objectId.toLowerCase()
 
-      const cachedInRun = ctx.uploadedInThisRun.get(objectId)
-      if (cachedInRun) {
-        chunks.push({ ...cachedInRun, index: chunkIndex })
-        offset += chunkLen
-        chunkIndex++
-        continue
-      }
+      const p = transferSingleChunk(ctx, buf, chunkLen, currentIndex, plaintextSha256)
+        .then((ref) => {
+          chunks[currentIndex] = ref
+        })
+        .catch((err) => {
+          if (firstError === null) firstError = err
+        })
+        .finally(() => {
+          ctx.slotLimiter.release()
+        })
+      pending.push(p)
 
-      const existing = await ctx.transport.statObject(objectId, ctx.signal)
-      let reused = false
-      let replaceCorrupt = false
-      let expectedCorruptSha256: string | undefined
-
-      if (existing.exists) {
-        // Read existing bytes first: NEVER treat read errors, access denial, unavailability,
-        // rate limiting, containment errors, or cancellation as evidence of corruption.
-        const readBack = await ctx.transport.readObject(objectId, ctx.signal)
-        if (ctx.signal?.aborted) {
-          throw new BackupSnapshotError('backup_cancelled', 'Backup cancelled')
-        }
-        if (readBack.length !== encoded.storedBytes.length) {
-          // Confirmed size mismatch / truncation on actually read bytes.
-          replaceCorrupt = true
-          expectedCorruptSha256 = sha256Hex(readBack)
-        } else {
-          try {
-            await ctx.codec.decodeChunk(readBack, objectId, plaintextSha256)
-            reused = true
-            ctx.reusedChunkCount++
-          } catch (err) {
-            if (
-              ctx.signal?.aborted ||
-              (err instanceof BackupSnapshotError && err.code === 'backup_cancelled')
-            ) {
-              throw err
-            }
-            if (isConfirmedChunkCorruptionError(err)) {
-              replaceCorrupt = true
-              expectedCorruptSha256 = sha256Hex(readBack)
-            } else {
-              throw err
-            }
-          }
-        }
-      }
-
-      if (!reused) {
-        await writeAndVerifyChunkWithRetry(
-          ctx,
-          objectId,
-          encoded.storedBytes,
-          plaintextSha256,
-          replaceCorrupt,
-          expectedCorruptSha256
-        )
-        ctx.writtenChunkCount++
-      }
-
-      const ref: BackupChunkRef = {
-        objectId,
-        index: chunkIndex,
-        plaintextByteSize: chunkLen,
-        storedByteSize: encoded.storedBytes.length,
-        plaintextSha256
-      }
-      ctx.uploadedInThisRun.set(objectId, ref)
-      ctx.onChunkVerified?.(ref, reused ? 'reused' : 'written')
-      chunks.push(ref)
       offset += chunkLen
       chunkIndex++
     }
+    await Promise.all(pending)
+    if (firstError !== null) {
+      throw firstError
+    }
   } finally {
+    await Promise.allSettled(pending)
     await handle.close()
   }
 
@@ -1160,6 +1616,8 @@ async function executeTransferFromStaging(
       codec,
       signal: options.signal,
       uploadedInThisRun: new Map(),
+      inFlightByObjectId: new Map(),
+      slotLimiter: createAsyncSemaphore(CHUNK_TRANSFER_CONCURRENCY),
       onChunkVerified: options.onChunkVerified,
       writtenChunkCount: 0,
       reusedChunkCount: 0
@@ -1229,35 +1687,60 @@ async function executeTransferFromStaging(
         sm.vault.identityByteSize,
         sm.vault.identitySha256
       )
-      const copies: NonNullable<BackupSnapshotManifestV1['vault']>['copies'] = []
-      for (const copy of sm.vault.copies) {
-        const payloadFile = await processFileInChunks(
-          ctx,
-          join(sm.vault.sourceVaultPath, copy.sourcePayloadRelativePath),
-          `vault/${copy.sourcePayloadRelativePath}`,
-          copy.byteSize,
-          copy.sha256,
-          true
-        )
-        const manifestFile = await processFileInChunks(
-          ctx,
-          join(captured.canonicalStagingDir, copy.stagedManifestRelativePath),
-          `vault/${copy.sourceManifestRelativePath}`,
-          copy.manifestByteSize,
-          copy.manifestSha256
-        )
-        copies.push({
-          sha256: copy.sha256,
-          byteSize: copy.byteSize,
-          payloadRelativePath: copy.sourcePayloadRelativePath,
-          manifestRelativePath: copy.sourceManifestRelativePath,
-          payloadFile,
-          manifestFile
-        })
+      const smVault = sm.vault
+      const copies: NonNullable<BackupSnapshotManifestV1['vault']>['copies'] = new Array(
+        smVault.copies.length
+      )
+      let nextCopyIndex = 0
+      let firstCopyError: unknown = null
+      const workerCount = Math.min(CHUNK_TRANSFER_CONCURRENCY, smVault.copies.length)
+      const copyWorkers = Array.from({ length: workerCount }, async () => {
+        while (true) {
+          if (firstCopyError !== null) return
+          if (options.signal?.aborted) {
+            firstCopyError = new BackupSnapshotError('backup_cancelled', 'Backup cancelled')
+            return
+          }
+          const idx = nextCopyIndex++
+          if (idx >= smVault.copies.length) return
+          const copy = smVault.copies[idx]!
+          try {
+            const payloadFile = await processFileInChunks(
+              ctx,
+              join(smVault.sourceVaultPath, copy.sourcePayloadRelativePath),
+              `vault/${copy.sourcePayloadRelativePath}`,
+              copy.byteSize,
+              copy.sha256,
+              true
+            )
+            const manifestFile = await processFileInChunks(
+              ctx,
+              join(captured.canonicalStagingDir, copy.stagedManifestRelativePath),
+              `vault/${copy.sourceManifestRelativePath}`,
+              copy.manifestByteSize,
+              copy.manifestSha256
+            )
+            copies[idx] = {
+              sha256: copy.sha256,
+              byteSize: copy.byteSize,
+              payloadRelativePath: copy.sourcePayloadRelativePath,
+              manifestRelativePath: copy.sourceManifestRelativePath,
+              payloadFile,
+              manifestFile
+            }
+          } catch (err) {
+            if (firstCopyError === null) firstCopyError = err
+            return
+          }
+        }
+      })
+      await Promise.all(copyWorkers)
+      if (firstCopyError !== null) {
+        throw firstCopyError
       }
       vault = {
-        vaultId: sm.vault.vaultId,
-        vaultName: sm.vault.vaultName,
+        vaultId: smVault.vaultId,
+        vaultName: smVault.vaultName,
         identityFile,
         copies
       }

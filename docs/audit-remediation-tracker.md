@@ -5,13 +5,13 @@ Active branch for Batch 1: `fix/audit-batch1-data-integrity-recovery` (isolated 
 
 ## Five-Batch Remediation Plan
 
-| Batch | Scope                                                                            | Status    |
-| ----- | -------------------------------------------------------------------------------- | --------- |
-| **1** | **Data integrity, backup reliability, recovery safety, updater/shutdown safety** | In review |
-| 2     | Video metadata, search correctness, People & Pets search, pagination, incomplete | Deferred  |
-| 3     | First-time setup, activity visibility, error recovery, general consumer UX       | Deferred  |
-| 4     | Performance, background processing, search acceleration, cloud efficiency        | Deferred  |
-| 5     | Production-readiness acceptance, packaged Windows, live USB/Drive with approval  | Deferred  |
+| Batch | Scope                                                                                | Status                                |
+| ----- | ------------------------------------------------------------------------------------ | ------------------------------------- |
+| **1** | **Data integrity, backup reliability, recovery safety, updater/shutdown safety**     | PR #37 (`f0644038`) — Windows CI PASS |
+| **2** | **Video metadata, search correctness, People & Pets search, pagination, closeout**   | PR #38 (`7250d7a7`) — Windows CI PASS |
+| **3** | **First-time setup, activity visibility, error recovery, self-test, consumer UX**    | PR #39 (`41e65092`) — Windows CI PASS |
+| **4** | **Performance, async restore/validation worker, vector cache, Migration 35, stress** | Verified — ready for PR review        |
+| 5     | Production-readiness acceptance, packaged Windows, live USB/Drive with approval      | Deferred                              |
 
 ## Batch 1 — Verified Findings, Root Causes & Corrections
 
@@ -297,3 +297,39 @@ All remaining Batch 2 review findings from PR `#38` (`e7f4e0d8`) were investigat
 
 - `identity-repository.ts` write/merge helper reads (`updateIdentity` seed refs, `previewMerge`, `mergeIdentities`, `saveAutoObservationsForPhoto`) retain legacy behavior and will be reviewed alongside Batch 4/5 identity lifecycle audits.
 - Narrowing an ambiguous identity group in `VideoSearchSection.tsx` keeps the `"Show all matching"` reset control visible; backend omits candidate chips for the already-narrowed group.
+
+## Batch 3 Closeout (Part A: A1–A5) — PR `#39` (`41e65092`)
+
+- **A1 (7 CI failures fixed)**: Fixed false-positive `isDestinationDisconnected` in `BackupRestorePanel.tsx`, `coord.shutdown()` in `try/finally` (`backup-staging-cleanup.test.ts`), single-tx WAL/NORMAL v12 fixture (`document-ocr-repository.test.ts`), and updated the outdated document search placeholder assertion in `scripts/verify-electron-documents-setup.mjs` (`"Search documents…"`). Windows CI run `52460006162` (job `162286353536`): **PASS (`15m4s`)**.
+- **A2 (Branch inclusion audit)**: Documented every file of integration-only commit `2578353` and `verify:restored-media:unpacked` in [docs/audit-branch-inclusion.md](audit-branch-inclusion.md).
+- **A3 (`BackupSelfTestCoordinator`)**: Unified `BACKUP_TEST_RECOVERY_POINT` and `BACKUP_CANCEL_SELF_TEST` with progress events, atomic `.pv-self-test-owner.json` marker, orphan sweep, streaming SHA-256, honest `outcome`/`verificationScope`, update-install drain guard, and shutdown safety.
+- **A4 (Remaining consumer UX notes)**: Renamed `"Back up catalog only"` → `"Back up library details only"`, removed unused `showSecondaryOpenButton`, fixed `.activity-progress-bar`, sanitized `latestJob.errorMessage` in `home-service.ts`, and fixed restart recovery for zero-discovered cancelled/failed/paused onboarding scans.
+- **A5 (`verify:restored-media:unpacked`)**: Confirmed reproducible from a clean checkout whenever PR `#37`'s synthetic `sharp` fixture is included.
+
+## Batch 4 — Performance, Responsiveness & Sustained Stress Testing (`perf/audit-batch4-responsiveness-and-stress`)
+
+Stacked cleanly on `audit-batch4-base` (`32884dbfb0ca78bbd850681b4582936e255930fc`) = `origin/main` + PR `#37` + PR `#38` + PR `#39`.
+
+### Key Optimizations Implemented
+
+- **Parts C & H (Backup, Restore & Cloud Efficiency)**: `validateCatalogSqliteFileAsync` off-main-thread `worker_threads` validation (IIFE-wrapped with `db.close()` before `postMessage`, logged errors); async Phase B restore publish (`rename`, deduped `mkdir`, yielding every 32 files) and async bottom-up staging cleanup (`safeRemoveDirectoryTreeBottomUpAsync`, `ino === 0n` guard, `:` rejection); `computeObjectId` pre-check before `encodeChunk` (full cryptographic read-back verification retained) + bounded chunk concurrency (`4`); `inspectRecoveryPointStatusAsync` `preverifiedManifestSha256` guard & hoisted `readFile`; `LocalFsTransport` validated read context invalidated on mutations/errors; `GoogleDriveTransport` lazy per-prefix `listChildren` ID cache with coalesced `prefixListingInFlight` and full-prefix invalidation on `replaceIfCorrupt`/404; atomic `SimulatedGoogleDriveService.saveState()` + `flushState()` wired in `shutdownServicesForQuit`; `UpdateCoordinator` checks `backupOperationsDrain.isSelfTestActive?.()`; `cancelSelfTest` tracks actual `cleanupVerified` and returns real cancelled `runId`.
+- **Parts D & G (Search, Video & SQLite)**: `VideoKeyframeVectorCache` (`WeakMap<DatabaseSync, ...>` isolation, global `100,000`-frame LRU cap, `bumpMutationSeq()`/`getMutationSeq` freshness, `sha256Table` memory accounting, `512`-frame cooperative yielding with `AbortSignal`); `fastDotProduct` (4-way unrolled with bounds guards) + `tryViewAlignedEmbeddingVector` (`try/catch`) + `isValidUnitEmbeddingVector`; **Migration 35 (`CURRENT_SCHEMA_VERSION = 35`)** additive covering indexes (`idx_discovery_current_observed`, `idx_vault_copies_sha_size`, `idx_video_keyframes_model_current_covering`, `idx_video_recovery_records_lookup`); guarded `effectiveDurationMsSql` on photos, `LEFT JOIN vaults v_all` in `home-service.ts`, chunked `IN (...)` queries (`chunkIds()`) in `getEffectiveDocumentClassificationsBatch()`, hoisted `db.prepare()` statements, caller-respected `PRAGMA busy_timeout`, and `checkpointWalPassive()`.
+- **Parts E & F (Media, Worker Budget & Schedulers)**: `ThumbnailDiskCache` incremental LRU index (`indexEpoch` + `keyGenerations`), `ENOENT`-only index removal, confirmed-unlink `stagingBytes` accounting, serialized `cleanupStagingFiles()`, win32-scoped separation cache with `lstat` fingerprints; `AppWorkerBudget` priority queues (`interactive`/`background`), 1-slot reservation at `maxLiveWorkers >= 3`, anti-starvation (`maxInteractiveConsecutive = 4`), bounded waiter queue (`64`), `AbortSignal` cleanup, `try/catch` around `getExternalLiveWorkers`, `promote()` reservation guard; `OnnxMediaWorkerClient` single-flight `releaseInFlightPromise` + `queuedWhileReleasing`; removed `onnxMediaWorkerClient.release()` from `tryReleaseExternalIdleWorker()`; `usePhotos.ts` (`useMemo`, `{ queuedOnly: true }` + `.catch(() => {})`); `PhotosPanel.tsx` (rAF-throttled scroll with cleanup); cooperative `shouldYield` hooks on `AutoDocumentProcessingScheduler` / `AutoVideoIndexScheduler`.
+- **Parts B & I (Observability & Permanent Stress Harnesses)**: Extended `StagePerfProfiler` (mid-stage peak RSS/heap/external sampling, throughput, `syncBlockedFullStage`, `zeroTickStage`, stall counting, SHA-256 path redaction, JSON report export). Added `npm run perf:quick` (in `.github/workflows/pr-verify-windows.yml`, triggers include `'perf/**'`), `npm run stress:interruptions` (incl. `backup-catalog-recovery.test.ts` `SIGKILL` tests), `npm run stress:sustained`, `npm run verify:electron-responsiveness:unpacked`, and expanded `benchmark:integrity` presets (`catalog-100k`, `catalog-500k`, `physical-5gib` with sentinel + containment guard on `--work-dir`).
+
+### Measured Results Summary
+
+See [docs/benchmarks/batch4-before-after-summary.json](benchmarks/batch4-before-after-summary.json):
+
+- **30,000-keyframe video search (`n=30` warm)**: full embedding p50 **`195.82 → 20.55 ms` (9.5× faster)**, metadata p50 **`7.74 → 2.12 ms` (3.6× faster)**, filtered p50 **`15.85 → 5.73 ms` (2.8× faster)**, separated `coldCacheBuildMs = 251.03 ms`.
+- **8,000-catalog / 2,048-copy / 1,080 MiB acceptance**: full backup **`30,146 → 20,500 ms` (quiet) / `22,589 ms` (v2)**, incremental backup **`15,290 → 9,503 ms` (quiet) / `9,928 ms` (v2)**, `full_restore` max event-loop delay **`1,669.33 → 77.79 → 48.30 ms` (34.6× lower)**, worst app stage max EL **`1,747.98 → 100.53 ms`**, peak RSS **`288.9 → 228.1 MB` (quiet) / `238.5 MB` (v2)**, `2,048/2,048` independent SHA-256 matches, `150/150` originals invariant.
+- **Scale & physical presets**: `catalog-100k` `full_restore` max EL **`907.54 → 399.77 ms`** (remaining cost is sync `fsync`'d `rebindRestoredCatalogSqlite` across 100k rows); `catalog-500k` PASS (`197.5 MB` peak RSS, `0` mismatches); `physical-5gib` (`5,120 MiB` unique high-entropy payload) PASS (`fullRestore = 31.51s` at `162.49 MiB/s`, `max EL = 103.68 ms`, `peak RSS = 237.8 MB`, `2,560/2,560` SHA matches, `150/150` originals invariant).
+- **Electron responsiveness (`n=30`, 1 warmup, `sandboxMode: no-sandbox (test-mode only)`)**: `clickAckMs` `0.2 / 0.3 ms`, `navigationMs` `9.9 / 11.6 / 11.7 ms`, `ipcRoundTripMs` `0.2 / 0.5 ms`, `warmStartupMs` `391 ms`, main EL `32.34 / 32.47 ms`.
+- **Sustained concurrent 2-hour stress run (`125m` active + `5m` idle, [docs/benchmarks/batch4-sustained-2h-summary.json](benchmarks/batch4-sustained-2h-summary.json))**: **PASS** (`7,800s` actual elapsed, `125` telemetry samples, `2m` mid-idle pause at `3,758–3,878s`, `915` backups, `915` verifications, `458` restores, `457` cancellations, `915` restarts, `915` WAL checkpoints, `13,725` queries, `915` document queries, `350` thumbnail ops, **`errors: 0`**, `originalFilesVerified: 250 / 0 mismatches`, `catalogIntegrityOk: true`, `foreignKeyViolations: 0`). Heap **`56.6 → 57.0 MB` (`peak 61.7 MB`)**, RSS **`136.2 → 195.0 → 194.4 MB` (`peak 195.3 MB`, flat across idle recovery)**, `dbSizeMB: 1.46`, steady-state `walSizeMB: 0`, active EL **`median p50 = 15.12 ms / median p95 = 16.07 ms / worst p95 = 16.40 ms / maxSingle = 427.56 ms`**, idle CPU `0.1%`.
+
+### Independent Reviews & Verification
+
+- 4 independent read-only reviews (Reviewers A, B, C, D) completed → all Critical/High/Medium findings fixed → Independent Re-Review verdict: **APPROVE WITH NOTES (24/24 CLOSED, 0 newly introduced C/H/M bugs)**.
+- `npm test`: **`3,100 passed | 7 skipped | 0 failed | 0 unhandled errors`** (`150.28s`).
+- `typecheck`, `lint -- --max-warnings=0`, `perf:quick`, `stress:interruptions`, `verify:sustained-perf`, `verify:ffmpeg`, `build`, `build:unpack`: all **EXIT 0**.
+- **20 / 20** unpacked Electron verifiers: **PASS (`EXIT=0`)**.

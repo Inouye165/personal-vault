@@ -23,7 +23,11 @@ import {
   type RankCandidate,
   type RankedItem
 } from './ranking'
-import { tryDeserializeEmbeddingVector, isSemanticEmbeddingRecordCompatible } from './vector'
+import {
+  tryViewAlignedEmbeddingVector,
+  isValidUnitEmbeddingVector,
+  isSemanticEmbeddingRecordCompatible
+} from './vector'
 import {
   SEMANTIC_MODEL_ID,
   SEMANTIC_MODEL_COMMIT,
@@ -331,8 +335,8 @@ export function executeSearchDatabaseQuery(
           continue
         }
 
-        const vector = tryDeserializeEmbeddingVector(row.embedding_blob)
-        if (!vector) {
+        const vector = tryViewAlignedEmbeddingVector(row.embedding_blob)
+        if (!vector || !isValidUnitEmbeddingVector(vector)) {
           corruptCount++
           continue
         }

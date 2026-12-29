@@ -201,6 +201,7 @@ let backupOperationsCoordinator: BackupOperationsCoordinator | null = null
 let annotationJournal: AnnotationJournal | null = null
 let backupSelfTestCoordinator: BackupSelfTestCoordinator | null = null
 let updateCoordinator: UpdateCoordinator | null = null
+let simulatedGoogleDrive: SimulatedGoogleDriveService | undefined = undefined
 let videoPlaybackCoordinator: VideoPlaybackCoordinator | null = null
 let onnxMediaWorkerClient: OnnxMediaWorkerClient | null = null
 let videoRecoveryService: VideoRecoveryService | null = null
@@ -504,6 +505,15 @@ if (testModeFatalError) {
         await drainRecoveredLibraryIndexWrites()
         logStartup('recovered library index writes drained')
       } finally {
+        if (simulatedGoogleDrive) {
+          try {
+            simulatedGoogleDrive.flushState()
+          } catch (err) {
+            logStartup(
+              `failed to flush simulated Google Drive state: ${err instanceof Error ? err.message : String(err)}`
+            )
+          }
+        }
         if (catalog && !catalog.isClosed()) {
           logStartup('closing catalog')
           catalog.close()
@@ -836,6 +846,9 @@ if (testModeFatalError) {
         semanticModelManager: docSemanticModelManager,
         isCatalogClosed: () => !catalog || catalog.isClosed(),
         isDisabled: () => process.env.PV_DISABLE_AUTO_DOCUMENT_PROCESSING === '1',
+        shouldYield: () =>
+          Boolean(thumbnailCoordinator?.hasInteractiveWorkPending()) ||
+          Boolean(semanticSearchCoordinator?.hasActiveSearch()),
         log: logStartup
       })
       disposeAutoDocumentScheduler = attachedDocScheduler.dispose
@@ -892,9 +905,10 @@ if (testModeFatalError) {
       const recoveredExportJobs = exportCoordinator.initialize()
       logStartup(`exportCoordinator initialized (recovered=${recoveredExportJobs})`)
 
-      const simulatedGoogleDrive = testModeConfig.enabled
+      const activeSimulatedDrive = testModeConfig.enabled
         ? new SimulatedGoogleDriveService({ testModeConfig })
         : undefined
+      simulatedGoogleDrive = activeSimulatedDrive
       const googleDriveAuth = testModeConfig.enabled
         ? undefined
         : new GoogleDriveAuthService({
@@ -909,14 +923,14 @@ if (testModeFatalError) {
         vaultImportCoordinator: vaultCoordinator,
         appPath: app.getAppPath(),
         isPackaged: app.isPackaged,
-        googleDrive: simulatedGoogleDrive
+        googleDrive: activeSimulatedDrive
           ? {
-              getAccessToken: () => simulatedGoogleDrive.getAccessToken(),
-              fetchFn: simulatedGoogleDrive.createFetch(),
+              getAccessToken: () => activeSimulatedDrive.getAccessToken(),
+              fetchFn: activeSimulatedDrive.createFetch(),
               apiBaseUrl: SIMULATED_DRIVE_API_BASE_URL,
               uploadBaseUrl: SIMULATED_DRIVE_UPLOAD_BASE_URL,
               retryDelaysMs: [0],
-              isAvailable: () => simulatedGoogleDrive.getStatus().status === 'connected'
+              isAvailable: () => activeSimulatedDrive.getStatus().status === 'connected'
             }
           : googleDriveAuth
             ? {
@@ -1133,6 +1147,9 @@ if (testModeFatalError) {
         videoVisualIndexService,
         batchSize: 3,
         idleIntervalMs: 2_000,
+        shouldYield: () =>
+          Boolean(thumbnailCoordinator?.hasInteractiveWorkPending()) ||
+          Boolean(semanticSearchCoordinator?.hasActiveSearch()),
         log: logStartup
       })
       if (process.env.PV_DISABLE_AUTO_VIDEO_INDEX !== '1') {

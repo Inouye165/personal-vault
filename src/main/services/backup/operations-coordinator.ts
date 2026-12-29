@@ -14,13 +14,13 @@
 import { randomUUID } from 'node:crypto'
 import { isSameOrDescendantPath, normalizePathForLookup } from '../catalog/path-normalization'
 import {
-  cleanupInterruptedCatalogRecoveryTarget,
+  cleanupInterruptedCatalogRecoveryTargetAsync,
   inspectRecoveredProfileStatus
 } from './catalog-recovery'
 import { BackupRestoreError, CatalogRecoveryError } from './errors'
-import { cleanupInterruptedRestoreTarget, inspectRestoredProfileStatus } from './restore'
+import { cleanupInterruptedRestoreTargetAsync, inspectRestoredProfileStatus } from './restore'
 
-export type BackupOperationKind = 'restore' | 'recovery' | 'verify'
+export type BackupOperationKind = 'restore' | 'recovery' | 'verify' | 'self_test'
 
 interface TrackedOperation {
   readonly id: string
@@ -46,6 +46,7 @@ interface TrackedOperation {
 export interface BackupOperationsCancelResult {
   readonly cancelled: boolean
   readonly cleanedUp: boolean
+  readonly runId?: string | null
   readonly message: string
 }
 
@@ -73,6 +74,13 @@ export class BackupOperationsCoordinator {
   public isVerificationActive(): boolean {
     for (const op of this.activeOps.values()) {
       if (op.kind === 'verify') return true
+    }
+    return false
+  }
+
+  public isSelfTestActive(): boolean {
+    for (const op of this.activeOps.values()) {
+      if (op.kind === 'self_test') return true
     }
     return false
   }
@@ -119,6 +127,9 @@ export class BackupOperationsCoordinator {
 
   private assertCanStart(kind: BackupOperationKind, targetPaths: readonly string[]): void {
     if (this.shuttingDown) {
+      if (kind === 'self_test') {
+        throw new Error('Personal Vault is closing. Try testing your backup after reopening.')
+      }
       throw new Error('Personal Vault is closing. Try again after reopening.')
     }
     if (this.updateInstallPending) {
@@ -127,6 +138,9 @@ export class BackupOperationsCoordinator {
       }
       if (kind === 'recovery') {
         throw new Error('Cannot start catalog recovery while an application update is installing.')
+      }
+      if (kind === 'self_test') {
+        throw new Error('Cannot test a backup while an application update is installing.')
       }
       throw new Error('Cannot verify a backup while an application update is installing.')
     }
@@ -218,7 +232,7 @@ export class BackupOperationsCoordinator {
         try {
           const status = inspectRestoredProfileStatus(op.restoreTargets.targetProfileDir)
           if (status.status === 'interrupted') {
-            cleanupInterruptedRestoreTarget({
+            await cleanupInterruptedRestoreTargetAsync({
               targetProfileDir: op.restoreTargets.targetProfileDir,
               targetVaultDir: op.restoreTargets.targetVaultDir,
               expectedRestoreJobId: op.restoreTargets.restoreJobId
@@ -284,7 +298,7 @@ export class BackupOperationsCoordinator {
         try {
           const status = inspectRecoveredProfileStatus(op.recoveryTargets.targetProfileDir)
           if (status.status === 'interrupted') {
-            await cleanupInterruptedCatalogRecoveryTarget({
+            await cleanupInterruptedCatalogRecoveryTargetAsync({
               targetProfileDir: op.recoveryTargets.targetProfileDir,
               expectedRecoveryJobId: op.recoveryTargets.recoveryJobId
             })
@@ -436,6 +450,96 @@ export class BackupOperationsCoordinator {
       cancelled: true,
       cleanedUp: true,
       message: 'Backup check cancelled.'
+    }
+  }
+
+  public async runSelfTest<T>(params: {
+    readonly snapshotId: string
+    readonly execute: (context: {
+      readonly runId: string
+      readonly signal: AbortSignal
+    }) => Promise<T>
+  }): Promise<T> {
+    this.assertCanStart('self_test', [])
+    if (this.isSelfTestActive()) {
+      throw new Error(
+        'Another backup test is already running. Wait for it to finish or cancel it first.'
+      )
+    }
+
+    const runId = randomUUID()
+    const abortController = new AbortController()
+    let resolveSettled!: () => void
+    const promise = new Promise<void>((res) => {
+      resolveSettled = res
+    })
+
+    const op: TrackedOperation = {
+      id: runId,
+      kind: 'self_test',
+      label: params.snapshotId,
+      abortController,
+      targetPaths: [],
+      cancelRequested: false,
+      cleanedUp: false,
+      promise,
+      resolveSettled
+    }
+
+    this.activeOps.set(op.id, op)
+    try {
+      const result = await params.execute({
+        runId,
+        signal: abortController.signal
+      })
+      if (
+        typeof result === 'object' &&
+        result !== null &&
+        'cleanupVerified' in result &&
+        (result as { cleanupVerified?: unknown }).cleanupVerified === true
+      ) {
+        op.cleanedUp = true
+      }
+      return result
+    } finally {
+      this.activeOps.delete(op.id)
+      resolveSettled()
+      this.notifyDrainWaiters()
+    }
+  }
+
+  public async cancelSelfTest(runId?: string): Promise<BackupOperationsCancelResult> {
+    const targets: TrackedOperation[] = []
+    for (const op of this.activeOps.values()) {
+      if (op.kind === 'self_test' && (!runId || op.id === runId)) {
+        targets.push(op)
+      }
+    }
+    if (targets.length === 0) {
+      return {
+        cancelled: false,
+        cleanedUp: false,
+        runId: runId ?? null,
+        message: 'No backup test is currently running.'
+      }
+    }
+    let cleanedUpAll = true
+    const cancelledRunId = targets[0]!.id
+    for (const op of targets) {
+      op.cancelRequested = true
+      op.abortController.abort()
+      await op.promise.catch(() => undefined)
+      if (!op.cleanedUp) {
+        cleanedUpAll = false
+      }
+    }
+    return {
+      cancelled: true,
+      cleanedUp: cleanedUpAll,
+      runId: cancelledRunId,
+      message: cleanedUpAll
+        ? 'The backup test was cancelled.'
+        : 'The backup test was cancelled, but some temporary files could not be verified as removed.'
     }
   }
 

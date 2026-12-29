@@ -14,6 +14,8 @@ export interface AutoVideoIndexSchedulerOptions {
   readonly videoVisualIndexService: VideoVisualIndexService
   readonly batchSize?: number
   readonly idleIntervalMs?: number
+  readonly yieldDelayMs?: number
+  readonly shouldYield?: () => boolean
   readonly log?: (message: string) => void
 }
 
@@ -21,6 +23,8 @@ export class AutoVideoIndexScheduler {
   private readonly service: VideoVisualIndexService
   private readonly batchSize: number
   private readonly idleIntervalMs: number
+  private readonly yieldDelayMs: number
+  private readonly shouldYield?: () => boolean
   private readonly log?: (message: string) => void
 
   private timer: ReturnType<typeof setTimeout> | null = null
@@ -34,6 +38,8 @@ export class AutoVideoIndexScheduler {
     this.service = options.videoVisualIndexService
     this.batchSize = Math.max(1, Math.min(10, options.batchSize ?? 3))
     this.idleIntervalMs = Math.max(50, options.idleIntervalMs ?? 2_000)
+    this.yieldDelayMs = Math.max(50, options.yieldDelayMs ?? this.idleIntervalMs)
+    this.shouldYield = options.shouldYield
     this.log = options.log
   }
 
@@ -57,7 +63,7 @@ export class AutoVideoIndexScheduler {
   public async runPass(): Promise<{
     readonly indexedVideos: number
     readonly skippedVideos: number
-    readonly stoppedReason: 'complete' | 'unavailable' | 'aborted' | 'error'
+    readonly stoppedReason: 'complete' | 'unavailable' | 'aborted' | 'yielded' | 'error'
   }> {
     if (this.isShutdown) {
       return { indexedVideos: 0, skippedVideos: 0, stoppedReason: 'aborted' }
@@ -77,8 +83,19 @@ export class AutoVideoIndexScheduler {
       releaseRun = resolve
     })
 
+    let yielded = false
     try {
       while (!this.isShutdown && !ac.signal.aborted) {
+        if (this.shouldYield?.()) {
+          yielded = true
+          this.pendingKick = true
+          this.log?.('[AutoVideoIndexScheduler] yielding to interactive work')
+          return {
+            indexedVideos: totalIndexed,
+            skippedVideos: totalSkipped,
+            stoppedReason: 'yielded'
+          }
+        }
         const res = await this.service.indexPendingVideos({
           limit: this.batchSize,
           signal: ac.signal
@@ -151,7 +168,7 @@ export class AutoVideoIndexScheduler {
       this.activeRunPromise = null
       if (this.pendingKick && !this.isShutdown) {
         this.pendingKick = false
-        this.schedule(this.idleIntervalMs)
+        this.schedule(yielded ? this.yieldDelayMs : this.idleIntervalMs)
       }
     }
   }

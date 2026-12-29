@@ -1504,6 +1504,9 @@ export function usePhotos(): UsePhotosResult {
     pageLruRef.current = []
     pagePhotoIdsRef.current.clear()
     inFlightPagesRef.current.clear()
+    for (const locId of inFlightThumbsRef.current.keys()) {
+      void window.api?.cancelThumbnail?.({ locationId: locId, queuedOnly: true })?.catch?.(() => {})
+    }
     inFlightThumbsRef.current.clear()
     thumbnailRevisionsRef.current.clear()
     setPages(new Map())
@@ -1713,7 +1716,7 @@ export function usePhotos(): UsePhotosResult {
     }
   }, [])
 
-  const photos = Array.from(pages.values()).flat()
+  const photos = useMemo(() => Array.from(pages.values()).flat(), [pages])
   const selectedPhoto =
     photos.find((p) => p.id === selectedId) ??
     (fallbackSelectedPhoto?.id === selectedId ? fallbackSelectedPhoto : null)

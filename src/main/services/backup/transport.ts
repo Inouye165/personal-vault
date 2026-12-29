@@ -33,7 +33,12 @@ import {
   type BackupSnapshotCompleteMarkerV1,
   type BackupSnapshotInProgressMarkerV1
 } from '../../../shared/validation/backup-schemas'
-import { assertContainedBackupReadPath, resolveValidatedLocalBackupRepoDir } from './containment'
+import {
+  assertContainedBackupReadPath,
+  createValidatedLocalBackupReadContext,
+  resolveValidatedLocalBackupRepoDir,
+  type ValidatedLocalBackupReadContext
+} from './containment'
 import {
   BackupContainmentError,
   BackupSnapshotError,
@@ -161,12 +166,15 @@ export class LocalFsTransport implements BackupTransport {
   private readonly hooks?: LocalBackupTestHooks
   private readonly fs: Required<LocalFsTransportFsOps>
   private readonly customCopyFileProvided: boolean
+  private readonly customLstatProvided: boolean
+  private readContext: ValidatedLocalBackupReadContext | null = null
 
   public constructor(options: LocalFsTransportOptions) {
     this.repositoryDir = options.repositoryDir
     this.rateLimiter = options.rateLimiter ?? new TransferRateLimiter({ maxBytesPerSecond: null })
     this.hooks = options.hooks
     this.customCopyFileProvided = options.fsOps?.copyFileSync !== undefined
+    this.customLstatProvided = options.fsOps?.lstatSync !== undefined
     this.fs = {
       statSync: options.fsOps?.statSync ?? statSync,
       lstatSync: options.fsOps?.lstatSync ?? lstatSync,
@@ -316,14 +324,33 @@ export class LocalFsTransport implements BackupTransport {
     return validated.canonicalDir
   }
 
+  private getOrCreateReadContext(options?: {
+    readonly allowMissing?: boolean
+  }): ValidatedLocalBackupReadContext | null {
+    if (this.readContext?.exists) {
+      return this.readContext
+    }
+    const ctx = createValidatedLocalBackupReadContext(this.repositoryDir, {
+      cacheMissingDirs: false,
+      lstatSyncFn: this.customLstatProvided ? this.fs.lstatSync : undefined
+    })
+    if (!ctx.exists) {
+      this.readContext = null
+      if (options?.allowMissing) return null
+      throw new BackupContainmentError('Backup repository directory does not exist')
+    }
+    this.readContext = ctx
+    return ctx
+  }
+
   private resolveContainedPath(
     relativeSegments: readonly string[],
     expectedKind: 'file' | 'dir',
     options?: { readonly allowMissing?: boolean }
   ): string | null {
-    const canonicalRepo = this.resolveContainedRepoRoot({ allowMissing: options?.allowMissing })
-    if (!canonicalRepo) return null
-    return assertContainedBackupReadPath(canonicalRepo, relativeSegments, expectedKind, options)
+    const ctx = this.getOrCreateReadContext({ allowMissing: options?.allowMissing })
+    if (!ctx) return null
+    return ctx.assertContainedPath(relativeSegments, expectedKind, options)
   }
 
   private getSnapshotDir(snapshotId: string): string {
@@ -332,6 +359,7 @@ export class LocalFsTransport implements BackupTransport {
   }
 
   private wrapFsError(err: unknown): never {
+    this.readContext = null
     if (err instanceof BackupSnapshotError || err instanceof BackupContainmentError) {
       throw err
     }
@@ -610,6 +638,7 @@ export class LocalFsTransport implements BackupTransport {
       mkdirSync(this.getTempDir(), { recursive: true })
       mkdirSync(join(this.repositoryDir, BACKUP_OBJECTS_DIR), { recursive: true })
       mkdirSync(join(this.repositoryDir, BACKUP_SNAPSHOTS_DIR), { recursive: true })
+      this.readContext = null
     } catch (err) {
       this.wrapFsError(err)
     }
@@ -629,6 +658,7 @@ export class LocalFsTransport implements BackupTransport {
         // Best-effort cleanup of empty layout directories only
       }
     }
+    this.readContext = null
   }
 
   public async readRepositoryIdentity(
@@ -679,6 +709,7 @@ export class LocalFsTransport implements BackupTransport {
         BACKUP_REPO_IDENTITY_FILE
       ])
       this.safeUnlinkOwned(tempPath)
+      this.readContext = null
       if (outcome === 'already_exists') {
         const existingBytes = readFileSync(identityPath)
         if (!existingBytes.equals(bytes)) {
@@ -986,6 +1017,7 @@ export class LocalFsTransport implements BackupTransport {
       }
 
       await this.hooks?.onAfterChunkWrite?.(lower)
+      this.readContext = null
     } catch (err) {
       const bak = backupOldPath
       if (movedOldAside && bak) {
@@ -1039,6 +1071,7 @@ export class LocalFsTransport implements BackupTransport {
       createdDir = true
       const bytes = Buffer.from(JSON.stringify(marker, null, 2), 'utf8')
       await this.writePacedFileFsync(markerPath, bytes, 'wx', signal)
+      this.readContext = null
     } catch (err) {
       if (createdDir) {
         try {
@@ -1132,6 +1165,7 @@ export class LocalFsTransport implements BackupTransport {
     try {
       if (markerPath) {
         unlinkSync(markerPath)
+        this.readContext = null
       }
     } catch (err) {
       this.wrapFsError(err)
@@ -1165,6 +1199,7 @@ export class LocalFsTransport implements BackupTransport {
       }
       const outcome = this.publishExclusiveNoOverwrite(tempPath, manifestPath, relSegments)
       this.safeUnlinkOwned(tempPath)
+      this.readContext = null
       if (outcome === 'already_exists') {
         const existingBytes = readFileSync(manifestPath)
         if (!existingBytes.equals(manifestBytes)) {
@@ -1287,6 +1322,7 @@ export class LocalFsTransport implements BackupTransport {
       }
       const outcome = this.publishExclusiveNoOverwrite(tempPath, completePath, relSegments)
       this.safeUnlinkOwned(tempPath)
+      this.readContext = null
       if (outcome === 'already_exists') {
         const existingBytes = readFileSync(completePath)
         if (!existingBytes.equals(bytes)) {
@@ -1346,6 +1382,7 @@ export class LocalFsTransport implements BackupTransport {
     try {
       if (existsSync(tempDir) && readdirSync(tempDir).length === 0) {
         rmdirSync(tempDir)
+        this.readContext = null
       }
     } catch {
       // best-effort temp dir cleanup
@@ -1409,6 +1446,7 @@ export class LocalFsTransport implements BackupTransport {
               try {
                 if (readdirSync(jobTempDir).length === 0) {
                   rmdirSync(jobTempDir)
+                  this.readContext = null
                 }
               } catch {
                 // ignore rmdir race

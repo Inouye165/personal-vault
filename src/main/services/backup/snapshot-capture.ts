@@ -508,97 +508,118 @@ async function captureAndVerifyActiveVault(options: {
   const importItemMap = new Map(
     importItems.map((it) => [`${it.importJobId}:${it.fileLocationId}`, it])
   )
-  const stagedCopies: BackupStagedVaultCopy[] = []
+  const stagedCopies = new Array<BackupStagedVaultCopy>(vaultCopies.length)
+  const VAULT_VERIFY_CONCURRENCY = 4
+  let nextIndex = 0
+  let firstError: unknown = null
+  const workerCount = Math.min(VAULT_VERIFY_CONCURRENCY, vaultCopies.length)
 
-  for (const copy of vaultCopies) {
-    if (options.signal?.aborted) {
-      throw new BackupSnapshotError('backup_cancelled', 'Backup cancelled')
-    }
-    await verifyVaultPayloadReadOnly(
-      vaultPath,
-      copy.relativePath,
-      copy.sha256,
-      copy.byteSize,
-      options.signal
-    )
-
-    await options.hooks?.onBeforeManifestRead?.(copy.sha256)
-
-    const manifestSrcPath = join(vaultPath, copy.manifestRelativePath)
-    try {
-      assertPathContainedInVault(vaultPath, manifestSrcPath, 'manifest.json')
-    } catch (err) {
-      throw new BackupSnapshotError(
-        'source_vault_integrity_error',
-        `Manifest containment check failed: ${(err as Error).message}`
-      )
-    }
-
-    let manifestBuf: Buffer
-    let parsedManifest
-    try {
-      manifestBuf = readFileSync(manifestSrcPath)
-      parsedManifest = VaultManifestSchema.parse(JSON.parse(manifestBuf.toString('utf8')))
-      if (parsedManifest.sha256.toLowerCase() !== copy.sha256.toLowerCase()) {
-        throw new Error(
-          `manifest.sha256 "${parsedManifest.sha256}" does not match "${copy.sha256}"`
-        )
+  const workers = Array.from({ length: workerCount }, async () => {
+    while (true) {
+      if (firstError !== null) return
+      if (options.signal?.aborted) {
+        firstError = new BackupSnapshotError('backup_cancelled', 'Backup cancelled')
+        return
       }
-      if (parsedManifest.vaultId !== activeVault.vaultId) {
-        throw new Error(
-          `manifest.vaultId "${parsedManifest.vaultId}" does not match "${activeVault.vaultId}"`
+      const idx = nextIndex++
+      if (idx >= vaultCopies.length) return
+      const copy = vaultCopies[idx]!
+      try {
+        await verifyVaultPayloadReadOnly(
+          vaultPath,
+          copy.relativePath,
+          copy.sha256,
+          copy.byteSize,
+          options.signal
         )
-      }
-    } catch (err) {
-      throw new BackupSnapshotError(
-        'source_vault_integrity_error',
-        `Vault manifest corrupt or missing at "${copy.manifestRelativePath}": ${(err as Error).message}`
-      )
-    }
 
-    // Detect concurrent duplicate-content import skew against staged T0 catalog
-    for (const src of parsedManifest.sources) {
-      const jobId = src.importResult.importJobId
-      if (importJobSet.size > 0) {
-        if (!importJobSet.has(jobId)) {
+        await options.hooks?.onBeforeManifestRead?.(copy.sha256)
+
+        const manifestSrcPath = join(vaultPath, copy.manifestRelativePath)
+        try {
+          assertPathContainedInVault(vaultPath, manifestSrcPath, 'manifest.json')
+        } catch (err) {
           throw new BackupSnapshotError(
-            'source_vault_concurrent_modification',
-            `Manifest "${copy.manifestRelativePath}" references post-snapshot import job "${jobId}"`
+            'source_vault_integrity_error',
+            `Manifest containment check failed: ${(err as Error).message}`
           )
         }
-        const t0Item = importItemMap.get(`${jobId}:${src.fileLocationId}`)
-        if (
-          !t0Item ||
-          t0Item.status !== 'completed' ||
-          t0Item.discoveryObservationId !== src.recordedFacts.discoveryObservationId ||
-          t0Item.sha256.toLowerCase() !== copy.sha256.toLowerCase()
-        ) {
+
+        let manifestBuf: Buffer
+        let parsedManifest
+        try {
+          manifestBuf = readFileSync(manifestSrcPath)
+          parsedManifest = VaultManifestSchema.parse(JSON.parse(manifestBuf.toString('utf8')))
+          if (parsedManifest.sha256.toLowerCase() !== copy.sha256.toLowerCase()) {
+            throw new Error(
+              `manifest.sha256 "${parsedManifest.sha256}" does not match "${copy.sha256}"`
+            )
+          }
+          if (parsedManifest.vaultId !== activeVault.vaultId) {
+            throw new Error(
+              `manifest.vaultId "${parsedManifest.vaultId}" does not match "${activeVault.vaultId}"`
+            )
+          }
+        } catch (err) {
           throw new BackupSnapshotError(
-            'source_vault_concurrent_modification',
-            `Manifest "${copy.manifestRelativePath}" source (${jobId}:${src.fileLocationId}) is not completed in T0 catalog`
+            'source_vault_integrity_error',
+            `Vault manifest corrupt or missing at "${copy.manifestRelativePath}": ${(err as Error).message}`
           )
         }
-      } else if (src.importResult.importedAtMs > copy.updatedAtMs) {
-        throw new BackupSnapshotError(
-          'source_vault_concurrent_modification',
-          `Manifest "${copy.manifestRelativePath}" timestamp exceeds T0 vault_copies.updated_at_ms`
-        )
+
+        // Detect concurrent duplicate-content import skew against staged T0 catalog
+        for (const src of parsedManifest.sources) {
+          const jobId = src.importResult.importJobId
+          if (importJobSet.size > 0) {
+            if (!importJobSet.has(jobId)) {
+              throw new BackupSnapshotError(
+                'source_vault_concurrent_modification',
+                `Manifest "${copy.manifestRelativePath}" references post-snapshot import job "${jobId}"`
+              )
+            }
+            const t0Item = importItemMap.get(`${jobId}:${src.fileLocationId}`)
+            if (
+              !t0Item ||
+              t0Item.status !== 'completed' ||
+              t0Item.discoveryObservationId !== src.recordedFacts.discoveryObservationId ||
+              t0Item.sha256.toLowerCase() !== copy.sha256.toLowerCase()
+            ) {
+              throw new BackupSnapshotError(
+                'source_vault_concurrent_modification',
+                `Manifest "${copy.manifestRelativePath}" source (${jobId}:${src.fileLocationId}) is not completed in T0 catalog`
+              )
+            }
+          } else if (src.importResult.importedAtMs > copy.updatedAtMs) {
+            throw new BackupSnapshotError(
+              'source_vault_concurrent_modification',
+              `Manifest "${copy.manifestRelativePath}" timestamp exceeds T0 vault_copies.updated_at_ms`
+            )
+          }
+        }
+
+        const stagedManifestRel = `manifests/${copy.sha256}.manifest.json`
+        const stagedManifestAbs = join(options.stagingDir, stagedManifestRel)
+        writeBufferSyncFsync(stagedManifestAbs, manifestBuf)
+
+        stagedCopies[idx] = {
+          sha256: copy.sha256,
+          byteSize: copy.byteSize,
+          sourcePayloadRelativePath: copy.relativePath,
+          sourceManifestRelativePath: copy.manifestRelativePath,
+          stagedManifestRelativePath: stagedManifestRel,
+          manifestSha256: sha256Buffer(manifestBuf),
+          manifestByteSize: manifestBuf.length
+        }
+      } catch (err) {
+        if (firstError === null) firstError = err
+        return
       }
     }
+  })
 
-    const stagedManifestRel = `manifests/${copy.sha256}.manifest.json`
-    const stagedManifestAbs = join(options.stagingDir, stagedManifestRel)
-    writeBufferSyncFsync(stagedManifestAbs, manifestBuf)
-
-    stagedCopies.push({
-      sha256: copy.sha256,
-      byteSize: copy.byteSize,
-      sourcePayloadRelativePath: copy.relativePath,
-      sourceManifestRelativePath: copy.manifestRelativePath,
-      stagedManifestRelativePath: stagedManifestRel,
-      manifestSha256: sha256Buffer(manifestBuf),
-      manifestByteSize: manifestBuf.length
-    })
+  await Promise.all(workers)
+  if (firstError !== null) {
+    throw firstError
   }
 
   return {

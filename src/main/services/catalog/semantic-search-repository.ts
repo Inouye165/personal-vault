@@ -17,7 +17,8 @@ import type {
   SemanticSearchCatalogResultItem
 } from './types'
 import {
-  tryDeserializeEmbeddingVector,
+  tryViewAlignedEmbeddingVector,
+  isValidUnitEmbeddingVector,
   isSemanticEmbeddingRecordCompatible
 } from '../semantic/vector'
 import {
@@ -208,8 +209,8 @@ export class SemanticSearchRepository {
           continue
         }
 
-        const vector = tryDeserializeEmbeddingVector(row.embedding_blob)
-        if (!vector) {
+        const vector = tryViewAlignedEmbeddingVector(row.embedding_blob)
+        if (!vector || !isValidUnitEmbeddingVector(vector)) {
           corruptCount++
           continue
         }

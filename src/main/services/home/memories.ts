@@ -5,8 +5,8 @@ import { METADATA_PARSER_RECIPE_VERSION } from '../metadata/types'
 import {
   currentVirJoinSql,
   currentVmmJoinSql,
-  effectiveDurationMsSql,
-  effectiveDurationSourceSql,
+  guardedEffectiveDurationMsSql,
+  guardedEffectiveDurationSourceSql,
   type VideoDurationSource
 } from '../video/video-metadata-policy'
 import type {
@@ -75,8 +75,8 @@ export function loadCatalogPhotoItemsByIds(
         vm.container_format as video_container,
         vm.video_codec as video_codec,
         vm.audio_codec as audio_codec,
-        ${effectiveDurationMsSql('vir', 'vm', 'f', 'h')} as video_duration_ms,
-        ${effectiveDurationSourceSql('vir', 'vm', 'f', 'h')} as video_duration_source,
+        ${guardedEffectiveDurationMsSql('vir', 'vm', 'f', 'h')} as video_duration_ms,
+        ${guardedEffectiveDurationSourceSql('vir', 'vm', 'f', 'h')} as video_duration_source,
         vm.width_px as video_width_px,
         vm.height_px as video_height_px,
         vm.structure_error as video_structure_error,

@@ -1,0 +1,179 @@
+{
+  "schemaVersion": 1,
+  "batch": "audit-batch4-responsiveness-and-stress",
+  "baselineCommit": "32884dbfb0ca78bbd850681b4582936e255930fc",
+  "environment": {
+    "platform": "win32",
+    "arch": "x64",
+    "nodeVersion": "v22.18.0",
+    "cpuModel": "13th Gen Intel(R) Core(TM) i9-13900K",
+    "cpuLogicalCount": 32,
+    "totalMemoryGB": 31.75
+  },
+  "search30kKeyframes": {
+    "before": {
+      "metadataSearchMs": { "p50": 7.74, "p95": 9.76, "max": 9.76 },
+      "filteredEmbeddingSearchMs": { "p50": 15.85, "p95": 17.35, "max": 17.35 },
+      "fullEmbeddingSearchMs": { "p50": 195.82, "p95": 203.76, "max": 203.76 },
+      "eventLoopDelayMs": { "p50": 6.9, "p95": 20.63, "max": 26.46 },
+      "rssMB": 264.3
+    },
+    "afterV2": {
+      "sampleCountWarm": 30,
+      "coldCacheBuildMs": 251.03,
+      "metadataSearchMs": { "p50": 2.12, "p95": 5.38, "max": 8.1 },
+      "filteredEmbeddingSearchMs": { "p50": 5.73, "p95": 10.98, "max": 11.3 },
+      "fullEmbeddingSearchMs": { "p50": 20.55, "p95": 28.42, "max": 31.25 },
+      "eventLoopDelayMs": { "p50": 5.17, "p95": 13.01, "max": 24.12 },
+      "rssMB": 243.7,
+      "note": "Captured with background 2-hour sustained stress campaign running."
+    }
+  },
+  "integrityAcceptance8k": {
+    "workload": {
+      "generatedCatalogEntries": 8000,
+      "physicalSourceFiles": 2148,
+      "uniquePhysicalVaultCopies": 2048,
+      "uniquePayloadMiB": 1080
+    },
+    "before": {
+      "catalogPopulateMs": 1832,
+      "vaultImportMs": 21127,
+      "fullBackupMs": 30146,
+      "incrementalBackupMs": 15290,
+      "fullRestoreMs": 12304,
+      "independentShaVerifyMs": 1397,
+      "catalogRecoveryMs": 4283,
+      "eventLoopDelayMaxMs": 1747.98,
+      "peakRssMB": 288.9,
+      "independentShaMismatches": 0,
+      "originalMismatches": 0
+    },
+    "afterV1Quiet": {
+      "catalogPopulateMs": 1185,
+      "vaultImportMs": 20750,
+      "fullBackupMs": 20500,
+      "incrementalBackupMs": 9503,
+      "fullRestoreMs": 12432,
+      "independentShaVerifyMs": 1359,
+      "catalogRecoveryMs": 4523,
+      "fullRestoreMaxBlockMs": 77.79,
+      "worstAppStage": "catalog_recovery",
+      "worstAppMaxBlockMs": 129.24,
+      "peakRssMB": 228.1,
+      "independentShaMismatches": 0,
+      "originalMismatches": 0
+    },
+    "afterV2OffMainValidateWorker": {
+      "catalogPopulateMs": 1267,
+      "vaultImportMs": 21543,
+      "fullBackupMs": 22589,
+      "incrementalBackupMs": 9928,
+      "fullRestoreMs": 12976,
+      "independentShaVerifyMs": 1295,
+      "catalogRecoveryMs": 4148,
+      "fullRestoreMaxBlockMs": 48.3,
+      "worstAppStage": "catalog_recovery",
+      "worstAppMaxBlockMs": 100.53,
+      "backupCancelResponseMs": 6,
+      "restoreCancelResponseMs": 1,
+      "catalogRecoveryCancelResponseMs": 110,
+      "peakRssMB": 238.5,
+      "independentShaMismatches": 0,
+      "originalMismatches": 0,
+      "note": "Captured with background 2-hour sustained stress campaign running."
+    }
+  },
+  "scalePresets": {
+    "catalog100kBeforeWorkerFix": {
+      "totalItems": 100000,
+      "fullRestoreMaxBlockMs": 907.54,
+      "peakRssMB": 176.5
+    },
+    "catalog100kAfterWorkerFix": {
+      "totalItems": 100000,
+      "fullRestoreMaxBlockMs": 399.77,
+      "peakRssMB": 183.0,
+      "independentShaMismatches": 0,
+      "originalMismatches": 0,
+      "note": "Remaining 399.77 ms block is synchronous fsync'd rebindRestoredCatalogSqlite across 100k rows."
+    },
+    "catalog500k": {
+      "totalItems": 500000,
+      "uniqueVaultCopies": 50,
+      "catalogPopulateMs": 15251,
+      "fullBackupMs": 7546,
+      "fullRestoreMs": 6794,
+      "catalogRecoveryMs": 172,
+      "peakRssMB": 197.5,
+      "independentShaMismatches": 0,
+      "originalMismatches": 0
+    },
+    "physical5GiB": {
+      "totalItems": 8000,
+      "uniquePhysicalVaultCopies": 2560,
+      "uniquePayloadMiB": 5120,
+      "totalLogicalBytes": 5578424320,
+      "fixtureGenMs": 6310,
+      "vaultImportMs": 42351,
+      "fullBackupMs": 60223,
+      "incrementalBackupMs": 33950,
+      "fullRestoreMs": 31510,
+      "fullRestoreMiBPerSec": 162.49,
+      "fullRestoreMaxBlockMs": 103.68,
+      "catalogRecoveryMs": 8866,
+      "catalogRecoveryMaxBlockMs": 166.46,
+      "peakRssMB": 237.8,
+      "independentShaMatches": 2560,
+      "independentShaMismatches": 0,
+      "originalMismatches": 0,
+      "presetNote": "High-entropy randomBytes payload worst-case I/O & AES-256-GCM encryption stress preset."
+    }
+  },
+  "electronResponsiveness": {
+    "before": {
+      "coldStartupMs": 497,
+      "warmStartupMs": 409,
+      "ipcRoundTripMs": { "p50": 0.1, "p95": 0.4, "max": 0.4, "count": 20 },
+      "clickAckMs": { "p50": 0.2, "p95": 0.3, "max": 0.3, "count": 10 },
+      "navigationMs": { "p50": 9.7, "p95": 20.7, "max": 20.7, "count": 10 },
+      "rendererHeapMB": 20.7,
+      "mainProcessEventLoopMs": { "worstP95": 32, "max": 32.15 }
+    },
+    "afterV2": {
+      "sandboxMode": "no-sandbox (test-mode only)",
+      "coldStartupMs": 519,
+      "warmStartupMs": 391,
+      "ipcRoundTripMs": { "p50": 0.2, "p95": 0.5, "max": 0.5, "count": 20 },
+      "clickAckMs": { "p50": 0.2, "p95": 0.3, "max": 0.3, "count": 30 },
+      "navigationMs": { "p50": 9.9, "p95": 11.6, "max": 11.7, "count": 30 },
+      "rendererHeapMB": 20.7,
+      "mainProcessEventLoopMs": { "worstP95": 32.34, "max": 32.47 }
+    }
+  },
+  "sustainedPerformanceAcceptance": {
+    "physicalFilesProcessed": 633,
+    "images": 600,
+    "documents": 24,
+    "videos": 9,
+    "totalVideoSec": 158,
+    "realClipUsed": true,
+    "importThroughputFilesPerSec": 1672.4,
+    "thumbnailThroughputFilesPerSec": 99.9,
+    "docIndexingDocsPerSec": 17.19,
+    "videoIndexingVideosPerMin": 9.69,
+    "idleSearchP50Ms": 0.48,
+    "bgSearchP50Ms": 0.73,
+    "bgSearchP95Ms": 3.64,
+    "eventLoopLagP50Ms": 23.54,
+    "eventLoopLagP95Ms": 51.41,
+    "peakRssMB": 938.3,
+    "videoCancelMs": 31.8,
+    "importCancelMs": 1.7,
+    "recognitionCancelMs": 30.3,
+    "backupCancelMs": 0.5,
+    "restoreCancelMs": 0.5,
+    "orphanFfmpegProcesses": 0,
+    "restartRecoveryMs": 3.2
+  }
+}

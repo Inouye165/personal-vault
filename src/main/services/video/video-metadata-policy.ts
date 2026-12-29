@@ -116,6 +116,24 @@ export function effectiveDurationSourceSql(
 END`
 }
 
+export function guardedEffectiveDurationMsSql(
+  virAlias = 'vir',
+  vmmAlias = 'vmm',
+  fileAlias = 'fl',
+  hashAlias = 'ho'
+): string {
+  return `CASE WHEN ${fileAlias}.media_kind = 'video' THEN ${effectiveDurationMsSql(virAlias, vmmAlias, fileAlias, hashAlias)} ELSE NULL END`
+}
+
+export function guardedEffectiveDurationSourceSql(
+  virAlias = 'vir',
+  vmmAlias = 'vmm',
+  fileAlias = 'fl',
+  hashAlias = 'ho'
+): string {
+  return `CASE WHEN ${fileAlias}.media_kind = 'video' THEN ${effectiveDurationSourceSql(virAlias, vmmAlias, fileAlias, hashAlias)} ELSE 'unknown' END`
+}
+
 /**
  * Deterministic effective duration precedence (strictly > 0; NULL = Unknown):
  * 1. Current hash-bound `video_integrity_reports.duration_ms` (container_readable = 1)

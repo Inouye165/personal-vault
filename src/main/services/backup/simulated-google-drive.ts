@@ -9,7 +9,18 @@
  */
 
 import { randomBytes, randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  closeSync,
+  existsSync,
+  fsyncSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+  writeSync
+} from 'node:fs'
 import { join } from 'node:path'
 import type { GoogleDriveAccountStatus, GoogleDriveFolderSummary } from './google-drive-auth'
 import type { EnabledTestModeConfig } from '../../test-mode'
@@ -103,28 +114,39 @@ function parseMultipartRelated(
   return { metadata, data }
 }
 
-function matchesDriveQuery(entry: SimDriveEntry, q: string | null): boolean {
-  if (!q || !q.trim()) return true
+interface ParsedDriveQuery {
+  readonly trashedFalse: boolean
+  readonly name: string | null
+  readonly parent: string | null
+  readonly mimeType: string | null
+}
+
+function parseDriveQuery(q: string | null): ParsedDriveQuery {
+  if (!q || !q.trim()) {
+    return { trashedFalse: false, name: null, parent: null, mimeType: null }
+  }
   const trimmed = q.trim()
-  if (/trashed\s*=\s*false/i.test(trimmed) && entry.trashed) {
-    return false
-  }
   const nameMatch = /name\s*=\s*'((?:\\'|\\\\|[^'])*)'/i.exec(trimmed)
-  if (nameMatch?.[1] !== undefined) {
-    const expectedName = unescapeDriveQueryString(nameMatch[1])
-    if (entry.name !== expectedName) return false
-  }
   const parentMatch = /'((?:\\'|\\\\|[^'])*)'\s+in\s+parents/i.exec(trimmed)
-  if (parentMatch?.[1] !== undefined) {
-    const expectedParent = unescapeDriveQueryString(parentMatch[1])
-    if (!entry.parents.includes(expectedParent)) return false
-  }
   const mimeMatch = /mimeType\s*=\s*'((?:\\'|\\\\|[^'])*)'/i.exec(trimmed)
-  if (mimeMatch?.[1] !== undefined) {
-    const expectedMime = unescapeDriveQueryString(mimeMatch[1])
-    if (entry.mimeType !== expectedMime) return false
+  return {
+    trashedFalse: /trashed\s*=\s*false/i.test(trimmed),
+    name: nameMatch?.[1] !== undefined ? unescapeDriveQueryString(nameMatch[1]) : null,
+    parent: parentMatch?.[1] !== undefined ? unescapeDriveQueryString(parentMatch[1]) : null,
+    mimeType: mimeMatch?.[1] !== undefined ? unescapeDriveQueryString(mimeMatch[1]) : null
   }
+}
+
+function matchesParsedDriveQuery(entry: SimDriveEntry, parsed: ParsedDriveQuery): boolean {
+  if (parsed.trashedFalse && entry.trashed) return false
+  if (parsed.name !== null && entry.name !== parsed.name) return false
+  if (parsed.parent !== null && !entry.parents.includes(parsed.parent)) return false
+  if (parsed.mimeType !== null && entry.mimeType !== parsed.mimeType) return false
   return true
+}
+
+function parentNameIndexKey(parentId: string, name: string): string {
+  return `${parentId}\0${name}`
 }
 
 function jsonResponse(payload: unknown, status = 200, headers?: Record<string, string>): Response {
@@ -145,6 +167,10 @@ export class SimulatedGoogleDriveService {
   private readonly sessions = new Map<string, SimResumableSession>()
   private readonly accessToken = `pv-sim-token-${randomBytes(12).toString('hex')}`
   private state: SimDriveState
+  private readonly childrenByParent = new Map<string, Set<string>>()
+  private readonly byParentAndName = new Map<string, Set<string>>()
+  private stateDirty = false
+  private flushTimer: ReturnType<typeof setImmediate> | null = null
 
   public constructor(options: {
     readonly testModeConfig: EnabledTestModeConfig
@@ -165,6 +191,87 @@ export class SimulatedGoogleDriveService {
     this.blobsDir = join(verifiedDir, 'blobs')
     mkdirSync(this.blobsDir, { recursive: true })
     this.state = this.loadState()
+    this.rebuildIndexes()
+  }
+
+  private rebuildIndexes(): void {
+    this.childrenByParent.clear()
+    this.byParentAndName.clear()
+    for (const entry of Object.values(this.state.entries)) {
+      this.indexEntry(entry)
+    }
+  }
+
+  private indexEntry(entry: SimDriveEntry): void {
+    for (const parentId of entry.parents) {
+      let children = this.childrenByParent.get(parentId)
+      if (!children) {
+        children = new Set<string>()
+        this.childrenByParent.set(parentId, children)
+      }
+      children.add(entry.id)
+
+      const key = parentNameIndexKey(parentId, entry.name)
+      let byName = this.byParentAndName.get(key)
+      if (!byName) {
+        byName = new Set<string>()
+        this.byParentAndName.set(key, byName)
+      }
+      byName.add(entry.id)
+    }
+  }
+
+  private unindexEntry(entry: SimDriveEntry): void {
+    for (const parentId of entry.parents) {
+      const children = this.childrenByParent.get(parentId)
+      if (children) {
+        children.delete(entry.id)
+        if (children.size === 0) this.childrenByParent.delete(parentId)
+      }
+      const key = parentNameIndexKey(parentId, entry.name)
+      const byName = this.byParentAndName.get(key)
+      if (byName) {
+        byName.delete(entry.id)
+        if (byName.size === 0) this.byParentAndName.delete(key)
+      }
+    }
+  }
+
+  private putEntry(entry: SimDriveEntry): void {
+    const existing = this.state.entries[entry.id]
+    if (existing) {
+      this.unindexEntry(existing)
+    }
+    this.state.entries[entry.id] = entry
+    this.indexEntry(entry)
+  }
+
+  private removeEntry(entryId: string): void {
+    const existing = this.state.entries[entryId]
+    if (existing) {
+      this.unindexEntry(existing)
+      delete this.state.entries[entryId]
+    }
+  }
+
+  private queryEntries(q: string | null): SimDriveEntry[] {
+    const parsed = parseDriveQuery(q)
+    let candidateIds: Iterable<string>
+    if (parsed.parent !== null && parsed.name !== null) {
+      candidateIds = this.byParentAndName.get(parentNameIndexKey(parsed.parent, parsed.name)) ?? []
+    } else if (parsed.parent !== null) {
+      candidateIds = this.childrenByParent.get(parsed.parent) ?? []
+    } else {
+      candidateIds = Object.keys(this.state.entries)
+    }
+    const results: SimDriveEntry[] = []
+    for (const id of candidateIds) {
+      const entry = this.state.entries[id]
+      if (entry && matchesParsedDriveQuery(entry, parsed)) {
+        results.push(entry)
+      }
+    }
+    return results
   }
 
   private loadState(): SimDriveState {
@@ -201,9 +308,75 @@ export class SimulatedGoogleDriveService {
   }
 
   private saveState(): void {
+    if (this.flushTimer !== null) {
+      clearImmediate(this.flushTimer)
+      this.flushTimer = null
+    }
     this.testModeConfig.assertPathAllowed(this.statePath, 'simulated Google Drive index')
     mkdirSync(this.storageDir, { recursive: true })
-    writeFileSync(this.statePath, JSON.stringify(this.state, null, 2), 'utf8')
+    const serialized = JSON.stringify(this.state)
+    const tempPath = join(this.storageDir, `drive-index.${process.pid}.${randomUUID()}.tmp`)
+    this.testModeConfig.assertPathAllowed(tempPath, 'simulated Google Drive index temp')
+    let fd: number | null = null
+    try {
+      fd = openSync(tempPath, 'wx')
+      const bytes = Buffer.from(serialized, 'utf8')
+      let offset = 0
+      while (offset < bytes.length) {
+        const written = writeSync(fd, bytes, offset, bytes.length - offset)
+        if (written <= 0) {
+          throw new Error('Zero bytes written to simulated Google Drive index temp file')
+        }
+        offset += written
+      }
+      fsyncSync(fd)
+      closeSync(fd)
+      fd = null
+      try {
+        renameSync(tempPath, this.statePath)
+      } catch (renameErr) {
+        const code = (renameErr as NodeJS.ErrnoException | null)?.code
+        if (code === 'EPERM' || code === 'EACCES' || code === 'EBUSY' || code === 'EEXIST') {
+          writeFileSync(this.statePath, bytes)
+          rmSync(tempPath, { force: true })
+        } else {
+          throw renameErr
+        }
+      }
+    } catch (err) {
+      if (fd !== null) {
+        try {
+          closeSync(fd)
+        } catch {
+          // ignore close error
+        }
+      }
+      try {
+        if (existsSync(tempPath)) rmSync(tempPath, { force: true })
+      } catch {
+        // ignore temp cleanup error
+      }
+      throw err
+    }
+    this.stateDirty = false
+  }
+
+  private markStateDirty(): void {
+    this.stateDirty = true
+    if (this.flushTimer === null) {
+      this.flushTimer = setImmediate(() => {
+        this.flushTimer = null
+        if (this.stateDirty) {
+          this.saveState()
+        }
+      })
+    }
+  }
+
+  public flushState(): void {
+    if (this.stateDirty || this.flushTimer !== null) {
+      this.saveState()
+    }
   }
 
   private blobPath(fileId: string): string {
@@ -286,13 +459,16 @@ export class SimulatedGoogleDriveService {
   public async listFolders(parentId?: string): Promise<readonly GoogleDriveFolderSummary[]> {
     await this.getAccessToken()
     const targetParent = parentId ?? 'root'
-    return Object.values(this.state.entries)
-      .filter(
-        (e) =>
-          !e.trashed && e.mimeType === DRIVE_FOLDER_MIME_TYPE && e.parents.includes(targetParent)
-      )
-      .sort((a, b) => a.name.localeCompare(b.name))
-      .map((e) => ({ id: e.id, name: e.name }))
+    const ids = this.childrenByParent.get(targetParent)
+    if (!ids) return []
+    const folders: GoogleDriveFolderSummary[] = []
+    for (const id of ids) {
+      const e = this.state.entries[id]
+      if (e && !e.trashed && e.mimeType === DRIVE_FOLDER_MIME_TYPE) {
+        folders.push({ id: e.id, name: e.name })
+      }
+    }
+    return folders.sort((a, b) => a.name.localeCompare(b.name))
   }
 
   public async createFolder(name: string, parentId?: string): Promise<GoogleDriveFolderSummary> {
@@ -302,15 +478,14 @@ export class SimulatedGoogleDriveService {
       throw new Error('Folder name cannot be empty.')
     }
     const targetParent = parentId ?? 'root'
-    const existing = Object.values(this.state.entries).find(
-      (e) =>
-        !e.trashed &&
-        e.mimeType === DRIVE_FOLDER_MIME_TYPE &&
-        e.parents.includes(targetParent) &&
-        e.name === trimmed
-    )
-    if (existing) {
-      return { id: existing.id, name: existing.name }
+    const existingIds = this.byParentAndName.get(parentNameIndexKey(targetParent, trimmed))
+    if (existingIds) {
+      for (const id of existingIds) {
+        const existing = this.state.entries[id]
+        if (existing && !existing.trashed && existing.mimeType === DRIVE_FOLDER_MIME_TYPE) {
+          return { id: existing.id, name: existing.name }
+        }
+      }
     }
     const id = this.generateId()
     const entry: SimDriveEntry = {
@@ -322,7 +497,7 @@ export class SimulatedGoogleDriveService {
       trashed: false,
       createdAtMs: Date.now()
     }
-    this.state.entries[id] = entry
+    this.putEntry(entry)
     this.saveState()
     return { id: entry.id, name: entry.name }
   }
@@ -440,9 +615,9 @@ export class SimulatedGoogleDriveService {
           trashed: false,
           createdAtMs: existing?.createdAtMs ?? Date.now()
         }
-        this.state.entries[entry.id] = entry
+        this.putEntry(entry)
         this.sessions.delete(sessionId)
-        this.saveState()
+        this.markStateDirty()
         return jsonResponse({
           id: entry.id,
           name: entry.name,
@@ -464,14 +639,12 @@ export class SimulatedGoogleDriveService {
       // GET /drive/v3/files (list/search)
       if (url.pathname === '/drive/v3/files' && method === 'GET') {
         const q = url.searchParams.get('q')
-        const files = Object.values(this.state.entries)
-          .filter((e) => matchesDriveQuery(e, q))
-          .map((e) => ({
-            id: e.id,
-            name: e.name,
-            mimeType: e.mimeType,
-            size: String(e.size)
-          }))
+        const files = this.queryEntries(q).map((e) => ({
+          id: e.id,
+          name: e.name,
+          mimeType: e.mimeType,
+          size: String(e.size)
+        }))
         return jsonResponse({ files })
       }
 
@@ -500,8 +673,8 @@ export class SimulatedGoogleDriveService {
           trashed: false,
           createdAtMs: Date.now()
         }
-        this.state.entries[id] = entry
-        this.saveState()
+        this.putEntry(entry)
+        this.markStateDirty()
         return jsonResponse({ id: entry.id, name: entry.name, mimeType: entry.mimeType })
       }
 
@@ -545,8 +718,8 @@ export class SimulatedGoogleDriveService {
             trashed: false,
             createdAtMs: existing?.createdAtMs ?? Date.now()
           }
-          this.state.entries[entry.id] = entry
-          this.saveState()
+          this.putEntry(entry)
+          this.markStateDirty()
           return jsonResponse({
             id: entry.id,
             name: entry.name,
@@ -627,10 +800,10 @@ export class SimulatedGoogleDriveService {
         }
         if (method === 'DELETE') {
           if (entry) {
-            delete this.state.entries[fileId]
+            this.removeEntry(fileId)
             const p = this.blobPath(fileId)
             if (existsSync(p)) rmSync(p, { force: true })
-            this.saveState()
+            this.markStateDirty()
           }
           return new Response(null, { status: 204 })
         }
