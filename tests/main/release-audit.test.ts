@@ -28,6 +28,19 @@ describe('Stage 8C-1 release readiness audit', () => {
     expect(builderConfig).toContain("'!out/main/*.vitest.*.cjs'")
   })
 
+  it('uses explicit electron-builder overrides for both isolated installers', () => {
+    for (const file of [
+      '.github/workflows/installer-acceptance.yml',
+      'scripts/verify-installer-windows.mjs'
+    ]) {
+      const command = readFileSync(join(rootDir, file), 'utf8')
+      expect(command).not.toContain('-c.')
+      expect(command).toContain('--config.appId=com.personalvault.acceptance')
+      expect(command).toContain('--config.nsis.createDesktopShortcut=false')
+      expect(command).toContain('--config.nsis.createStartMenuShortcut=false')
+    }
+  })
+
   it('does not expose OAuth tokens, client secrets, or recovery secrets in startup logs or auth errors', () => {
     const mainIndex = readFileSync(join(rootDir, 'src', 'main', 'index.ts'), 'utf8')
     const logLines = mainIndex
