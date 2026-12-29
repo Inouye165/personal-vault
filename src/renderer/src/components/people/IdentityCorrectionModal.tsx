@@ -57,6 +57,7 @@ export function IdentityCorrectionModal({
   const [previewLoading, setPreviewLoading] = useState(false)
   const [excludedObsIds, setExcludedObsIds] = useState<Set<string>>(() => new Set())
   const [saving, setSaving] = useState(false)
+  const submitInFlightRef = useRef(false)
   const [error, setError] = useState<string | null>(null)
 
   const candidates = useMemo(() => {
@@ -111,9 +112,9 @@ export function IdentityCorrectionModal({
         if (res.target.kind === 'pet') {
           setSpecies(res.target.species || 'dog')
         }
-      } catch (err: unknown) {
+      } catch {
         if (cancelled) return
-        setError(err instanceof Error ? err.message : 'Unable to load merge preview.')
+        setError('Unable to load merge preview. Please try again.')
       } finally {
         if (!cancelled) setPreviewLoading(false)
       }
@@ -134,6 +135,8 @@ export function IdentityCorrectionModal({
   }
 
   const handleConfirm = async (): Promise<void> => {
+    if (saving || submitInFlightRef.current) return
+    submitInFlightRef.current = true
     setError(null)
     setSaving(true)
     try {
@@ -164,9 +167,10 @@ export function IdentityCorrectionModal({
       if (res?.success) {
         onClose()
       }
-    } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Could not save this correction.')
+    } catch {
+      setError('Could not save this correction. Please try again.')
     } finally {
+      submitInFlightRef.current = false
       setSaving(false)
     }
   }

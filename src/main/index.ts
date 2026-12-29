@@ -53,6 +53,7 @@ import { UnifiedSearchCoordinator } from './services/unified-search'
 import { PhotoSearchCoordinator } from './services/search'
 import { ExportCoordinator } from './services/export'
 import { BackupCoordinator } from './services/backup/coordinator'
+import { BackupSelfTestCoordinator } from './services/backup/self-test-coordinator'
 import { GoogleDriveAuthService } from './services/backup/google-drive-auth'
 import {
   isSimulatedGoogleDriveFolderId,
@@ -194,6 +195,7 @@ let documentClassificationCoordinator: DocumentClassificationCoordinator | null 
 let documentGalleryPreviewCoordinator: DocumentGalleryPreviewCoordinator | null = null
 let exportCoordinator: ExportCoordinator | null = null
 let backupCoordinator: BackupCoordinator | null = null
+let backupSelfTestCoordinator: BackupSelfTestCoordinator | null = null
 let updateCoordinator: UpdateCoordinator | null = null
 let videoPlaybackCoordinator: VideoPlaybackCoordinator | null = null
 let onnxMediaWorkerClient: OnnxMediaWorkerClient | null = null
@@ -473,6 +475,11 @@ if (testModeFatalError) {
           logStartup('shutting down export coordinator')
           await exportCoordinator.shutdown()
           logStartup('export coordinator shutdown done')
+        }
+        if (backupSelfTestCoordinator) {
+          logStartup('shutting down backup self-test coordinator')
+          await backupSelfTestCoordinator.shutdown()
+          logStartup('backup self-test coordinator shutdown done')
         }
         if (backupCoordinator) {
           logStartup('shutting down backup coordinator')
@@ -904,6 +911,24 @@ if (testModeFatalError) {
       logStartup(
         `backupCoordinator initialized (interrupted=${backupInit.interruptedCount}, cleanedStaging=${backupInit.cleanedStagingDirs.length})`
       )
+      backupSelfTestCoordinator = new BackupSelfTestCoordinator({
+        isConflictingBackupActive: (expectedRepositoryId) => {
+          const active = backupCoordinator?.getActiveBackupJob() ?? null
+          if (!active) return false
+          if (!expectedRepositoryId) return true
+          return (
+            !active.repositoryId ||
+            active.repositoryId.toLowerCase() === expectedRepositoryId.toLowerCase()
+          )
+        }
+      })
+      const orphanSelfTestSweep = backupSelfTestCoordinator.initialize(userDataDir)
+      if (orphanSelfTestSweep.removed.length > 0 || orphanSelfTestSweep.skipped.length > 0) {
+        logStartup(
+          `backupSelfTestCoordinator sweep (removed=${orphanSelfTestSweep.removed.length}, skipped=${orphanSelfTestSweep.skipped.length})`
+        )
+      }
+      const activeBackupSelfTestCoordinator = backupSelfTestCoordinator
 
       const activeVaultCoordinator = vaultCoordinator
       const activeBackupCoordinator = backupCoordinator
@@ -1007,7 +1032,20 @@ if (testModeFatalError) {
         currentVersion: app.getVersion(),
         isPackaged: app.isPackaged,
         vaultDrain: activeVaultCoordinator,
-        backupDrain: activeBackupCoordinator,
+        backupDrain: {
+          isRunningJob: () =>
+            activeBackupCoordinator.isRunningJob() || activeBackupSelfTestCoordinator.isActive(),
+          waitForActiveJobToFinish: async () => {
+            await Promise.all([
+              activeBackupCoordinator.waitForActiveJobToFinish(),
+              activeBackupSelfTestCoordinator.waitForCompletion()
+            ])
+          },
+          setUpdateInstallPending: (pending: boolean) => {
+            activeBackupCoordinator.setUpdateInstallPending(pending)
+            activeBackupSelfTestCoordinator.setUpdateInstallPending(pending)
+          }
+        },
         prepareForUpdateQuit: async () => {
           isQuitting = true
           await shutdownServicesForQuit({ skipUpdaterShutdown: true })
@@ -1137,6 +1175,7 @@ if (testModeFatalError) {
         documentGalleryPreviewCoordinator,
         exportCoordinator,
         backupCoordinator,
+        backupSelfTestCoordinator,
         videoPlaybackCoordinator,
         googleDriveAuth,
         simulatedGoogleDrive,

@@ -141,8 +141,8 @@ describe('SettingsPanel 6-category organization', () => {
     expect(screen.getByText('Search inside documents')).toBeInTheDocument()
     expect(screen.getByText('Read text in scanned documents')).toBeInTheDocument()
 
-    // Backup & Restore accessible directly
+    // Backup & Restore accessible directly with a single clear button
     fireEvent.click(screen.getByRole('button', { name: 'Backup and restore' }))
-    expect(screen.getByRole('button', { name: 'Open Backup & Restore' })).toBeInTheDocument()
+    expect(screen.getByTestId('settings-open-backup-btn')).toHaveTextContent('Set up a backup')
   })
 })

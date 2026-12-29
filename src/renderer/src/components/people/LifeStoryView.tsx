@@ -85,9 +85,9 @@ export function LifeStoryView({
             ? (overrides.dateTo ?? '')
             : (res.preferences.dateTo ?? '')
         )
-      } catch (err) {
+      } catch {
         if (reqSeqRef.current !== seq) return
-        setError(err instanceof Error ? err.message : 'Could not load Life Story.')
+        setError('Could not load Life Story. Please try again.')
       } finally {
         if (reqSeqRef.current === seq) setLoading(false)
       }
@@ -116,9 +116,9 @@ export function LifeStoryView({
         setDateFrom(res.preferences.dateFrom ?? '')
         setDateTo(res.preferences.dateTo ?? '')
       })
-      .catch((err) => {
+      .catch(() => {
         if (cancelled || reqSeqRef.current !== seq) return
-        setError(err instanceof Error ? err.message : 'Could not load Life Story.')
+        setError('Could not load Life Story. Please try again.')
       })
       .finally(() => {
         if (!cancelled && reqSeqRef.current === seq) setLoading(false)
@@ -176,8 +176,8 @@ export function LifeStoryView({
       })
       setReplacingSlotKey(null)
       await loadStory({ grouping, dateFrom: dateFrom || null, dateTo: dateTo || null })
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not update milestone selection.')
+    } catch {
+      setError('Could not update milestone selection. Please try again.')
     }
   }
 

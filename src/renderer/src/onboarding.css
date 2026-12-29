@@ -71,6 +71,8 @@
 .onboarding-card {
   width: 100%;
   max-width: 680px;
+  min-width: 0;
+  box-sizing: border-box;
   background: var(--bg-surface);
   border: 1px solid var(--border-color);
   border-radius: var(--radius-xl);
@@ -178,6 +180,12 @@
 .onboarding-text-btn:hover,
 .onboarding-text-btn:focus-visible {
   background: var(--bg-hover);
+}
+
+.onboarding-text-btn:focus-visible,
+.onboarding-inline-retry:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
 }
 
 .onboarding-test-helper {
@@ -601,6 +609,12 @@
 .feature-status-details code {
   font-family: var(--font-mono);
   word-break: break-word;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .onboarding-progress-bar:indeterminate {
+    animation: none;
+  }
 }
 
 @media (max-width: 720px) {

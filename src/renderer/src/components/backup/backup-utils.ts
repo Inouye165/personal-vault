@@ -133,12 +133,30 @@ export function stripRawIpcPrefix(raw: string): string {
   return msg
 }
 
+export function stripPosixErrorCodeTags(msg: string): string {
+  return msg
+    .replace(
+      /\s*\((?:ENOSPC|EACCES|EPERM|ENOENT|EROFS|EBUSY|EIO|ENAMETOOLONG|EMFILE|ENFILE|ECONNRESET|ETIMEDOUT|ENETUNREACH|EHOSTUNREACH|EEXIST)\)\s*/gi,
+      ' '
+    )
+    .replace(
+      /\b(?:ENOSPC|EACCES|EPERM|ENOENT|EROFS|EBUSY|EIO|ENAMETOOLONG|EMFILE|ENFILE):\s*/gi,
+      ''
+    )
+    .replace(/\s+([.,;!?])/g, '$1')
+    .replace(/\s{2,}/g, ' ')
+    .trim()
+}
+
 export function formatBackupError(rawErr: unknown): FormattedBackupError {
   const raw = rawErr instanceof Error ? rawErr.message : String(rawErr ?? '')
   const cleaned = stripRawIpcPrefix(raw)
   const lower = cleaned.toLowerCase()
 
-  if (lower.includes('test mode blocks real google drive')) {
+  if (
+    lower.includes('test mode blocks real google drive') ||
+    (lower.includes('test mode') && (lower.includes('google drive') || lower.includes('cloud')))
+  ) {
     return {
       message:
         'Real Google Drive accounts are disabled in TEST MODE so your personal cloud storage is never touched. Use Simulated Google Drive or a local backup folder inside the test sandbox.',
@@ -154,12 +172,68 @@ export function formatBackupError(rawErr: unknown): FormattedBackupError {
       retryable: false
     }
   }
+  if (lower.includes('test mode')) {
+    return {
+      message:
+        'This action is not allowed in TEST MODE. Choose a folder inside the test sandbox instead.',
+      technicalDetail: raw !== cleaned ? raw : null,
+      retryable: false
+    }
+  }
+  if (
+    lower.includes('restore_cancelled') ||
+    lower.includes('restore operation cancelled') ||
+    lower.includes('restore was cancelled')
+  ) {
+    return {
+      message:
+        'The restore was cancelled. Your current library and original files were not changed.',
+      technicalDetail: raw !== cleaned ? raw : null,
+      retryable: true
+    }
+  }
+  if (
+    lower.includes('oauth client id is not configured') ||
+    lower.includes('google drive sign-in is not configured') ||
+    lower.includes('google drive auth service is not initialized') ||
+    lower.includes('google drive backup is disabled')
+  ) {
+    return {
+      message:
+        'Google Drive is unavailable in this copy of Personal Vault. You can still back up to a USB drive or another folder.',
+      technicalDetail: raw,
+      retryable: false
+    }
+  }
+  if (
+    lower.includes('google drive permission was not granted') ||
+    lower.includes('google drive permission is missing')
+  ) {
+    return {
+      message:
+        'Google Drive permission was not granted during sign-in. Click Connect or Reconnect Google Drive and check the box allowing Personal Vault to manage its own backup files.',
+      technicalDetail: raw,
+      retryable: true
+    }
+  }
+  if (lower.includes('google drive api is not enabled')) {
+    return {
+      message:
+        'Google Drive backup is not enabled for this Google Cloud OAuth client. Enable the Google Drive API in Google Cloud Console and try again.',
+      technicalDetail: raw,
+      retryable: false
+    }
+  }
   if (
     lower.includes('wrong_recovery_secret') ||
     lower.includes('incorrect recovery') ||
+    lower.includes('invalid recovery secret') ||
+    lower.includes('failed to decrypt') ||
+    lower.includes('unable to authenticate data') ||
     lower.includes('does not decrypt') ||
     lower.includes('doesn’t match') ||
-    lower.includes("doesn't match")
+    lower.includes("doesn't match") ||
+    lower.includes('did not match this backup')
   ) {
     return {
       message:
@@ -168,7 +242,12 @@ export function formatBackupError(rawErr: unknown): FormattedBackupError {
       retryable: false
     }
   }
-  if (lower.includes('recovery_secret_required') || lower.includes('recovery key is required')) {
+  if (
+    lower.includes('recovery_secret_required') ||
+    lower.includes('recovery key is required') ||
+    lower.includes('recovery secret is required') ||
+    lower.includes('enter an encryption recovery')
+  ) {
     return {
       message: 'Enter your recovery key to unlock this backup.',
       technicalDetail: raw !== cleaned ? raw : null,
@@ -183,10 +262,60 @@ export function formatBackupError(rawErr: unknown): FormattedBackupError {
       retryable: false
     }
   }
-  if (lower.includes('repository_mismatch') || lower.includes('different personal vault library')) {
+  if (
+    lower.includes('already contains an encrypted backup') ||
+    lower.includes('already contains an unencrypted backup')
+  ) {
+    return {
+      message: cleaned,
+      technicalDetail: raw !== cleaned ? raw : null,
+      retryable: false
+    }
+  }
+  if (
+    lower.includes('repository_mismatch') ||
+    lower.includes('different personal vault library') ||
+    lower.includes('belongs to a different personal vault backup') ||
+    lower.includes('missing repository identity matching')
+  ) {
     return {
       message:
-        'This folder holds backups from a different Personal Vault library. Reconnect your original drive or choose another folder.',
+        'This folder belongs to a different Personal Vault backup. Reconnect your original drive or choose another folder.',
+      technicalDetail: raw,
+      retryable: false
+    }
+  }
+  if (
+    lower.includes('repository_invalid') ||
+    lower.includes('repository.json is damaged or unreadable') ||
+    lower.includes('backup repository metadata (repository.json) is damaged')
+  ) {
+    return {
+      message:
+        'This folder contains damaged or unreadable backup information. Existing backup files were left untouched. Choose another folder or inspect the drive.',
+      technicalDetail: raw,
+      retryable: false
+    }
+  }
+  if (lower.includes('non-empty and does not contain a valid repository.json')) {
+    return {
+      message:
+        'This folder contains other files. Choose an empty folder, an existing Personal Vault backup, or let Personal Vault create a dedicated folder.',
+      technicalDetail: raw,
+      retryable: false
+    }
+  }
+  if (lower.includes('snapshot_id_invalid') || lower.includes('snapshot identifier is invalid')) {
+    return {
+      message: 'That backup snapshot cannot be opened safely.',
+      technicalDetail: raw,
+      retryable: false
+    }
+  }
+  if (lower.includes('restore_cleanup_refused') || lower.includes('restore folder because its')) {
+    return {
+      message:
+        'Personal Vault could not safely clean up the previous restore folder because its status information is unreadable. Choose a new empty restore folder so existing files stay protected.',
       technicalDetail: raw,
       retryable: false
     }
@@ -200,12 +329,13 @@ export function formatBackupError(rawErr: unknown): FormattedBackupError {
   }
   if (
     lower.includes('enospc') ||
+    lower.includes('no space left') ||
+    lower.includes('ran out of space') ||
     lower.includes('disk full') ||
     lower.includes('not enough free space')
   ) {
     return {
-      message:
-        'There is not enough free space at this destination. Free up space or choose a larger drive.',
+      message: 'Your backup drive is full. Free up space or choose another drive.',
       technicalDetail: raw,
       retryable: false
     }
@@ -239,20 +369,76 @@ export function formatBackupError(rawErr: unknown): FormattedBackupError {
   ) {
     return {
       message:
-        'Choose a separate folder outside your scanned photos, vault, and app profile folders.',
+        'Choose a separate folder outside your scanned photos, saved copies, and app profile folders.',
+      technicalDetail: raw,
+      retryable: false
+    }
+  }
+  if (lower.includes('erofs') || lower.includes('read-only')) {
+    return {
+      message:
+        'This backup drive is read-only. Unlock the drive or choose another writable folder.',
+      technicalDetail: raw,
+      retryable: false
+    }
+  }
+  if (lower.includes('eacces') || lower.includes('eperm') || lower.includes('permission denied')) {
+    return {
+      message:
+        'Personal Vault does not have permission to write to this folder. Choose a folder you can save files into.',
       technicalDetail: raw,
       retryable: false
     }
   }
   if (
     lower.includes('enoent') ||
+    lower.includes('no such file') ||
+    lower.includes('cannot find the path') ||
+    lower.includes('does not exist') ||
     lower.includes('not found') ||
     lower.includes('unavailable') ||
+    lower.includes('disconnected') ||
     lower.includes('device is not ready')
   ) {
     return {
       message:
-        'That backup location cannot be reached right now. Check that the drive is plugged in or the folder still exists.',
+        'This drive or folder is unavailable. Reconnect the drive, or choose another folder.',
+      technicalDetail: raw,
+      retryable: true
+    }
+  }
+  if (lower.includes('ebusy') || lower.includes('resource busy')) {
+    return {
+      message:
+        'A file in this backup folder is in use by another app. Close other programs using that folder and try again.',
+      technicalDetail: raw,
+      retryable: true
+    }
+  }
+  if (lower.includes('eio') || lower.includes('i/o error')) {
+    return {
+      message:
+        'Your backup drive had a read or write error. Check the cable or connection and try again.',
+      technicalDetail: raw,
+      retryable: true
+    }
+  }
+  if (lower.includes('enametoolong') || lower.includes('file name too long')) {
+    return {
+      message:
+        'The backup folder path is too long. Choose a shorter folder path closer to the drive root.',
+      technicalDetail: raw,
+      retryable: false
+    }
+  }
+  if (
+    lower.includes('emfile') ||
+    lower.includes('enfile') ||
+    lower.includes('too many open files')
+  ) {
+    return {
+      message:
+        'Your computer ran out of open file handles while backing up. Close a few apps and try again.',
       technicalDetail: raw,
       retryable: true
     }
@@ -265,23 +451,12 @@ export function formatBackupError(rawErr: unknown): FormattedBackupError {
       retryable: false
     }
   }
-  if (
-    lower.includes('eacces') ||
-    lower.includes('eperm') ||
-    lower.includes('permission denied') ||
-    lower.includes('read-only')
-  ) {
-    return {
-      message:
-        'Personal Vault does not have permission to write to this folder. Choose a folder you can save files into.',
-      technicalDetail: raw,
-      retryable: false
-    }
-  }
 
+  const sanitized = stripPosixErrorCodeTags(cleaned)
+  const hadRawCode = sanitized !== cleaned
   return {
-    message: cleaned || 'Something went wrong while working with your backup.',
-    technicalDetail: raw && raw !== cleaned ? raw : null,
+    message: sanitized || 'Something went wrong while working with your backup.',
+    technicalDetail: hadRawCode || (raw && raw !== cleaned) ? raw : null,
     retryable: !/disabled|blocked|invalid|mismatch|corrupt/i.test(raw)
   }
 }
@@ -548,7 +723,7 @@ export function getSnapshotCountLabel(rp: BackupRecoveryPointSummary): string {
   if (rp.vaultCopyCount === null || rp.vaultCopyCount === undefined) {
     return 'Encrypted backup (unlock to see file count)'
   }
-  if (rp.vaultCopyCount === 0) return 'Catalog info only'
+  if (rp.vaultCopyCount === 0) return 'Library details only'
   return formatCount(rp.vaultCopyCount, 'file')
 }
 

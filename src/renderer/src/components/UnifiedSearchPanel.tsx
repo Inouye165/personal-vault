@@ -150,21 +150,31 @@ function ModalitySetupOrErrorNotice({
   }
 
   const label = kind === 'photos' ? 'Photo' : 'Document'
+  const isCancelled = phase === 'cancelled'
   const heading =
     phase === 'timed_out'
       ? `${label} content search timed out`
       : phase === 'overloaded'
         ? `${label} search is busy`
-        : phase === 'cancelled'
-          ? `${label} search paused`
+        : isCancelled
+          ? `${label} search was cancelled`
           : `${label} content search failed`
+  const description = isCancelled
+    ? 'Filename matches remain available. Run the search again whenever you are ready.'
+    : 'Other healthy results and filename matches remain available. You can retry content search.'
 
   return (
-    <div className="notice notice-error unified-modality-notice" role="alert">
+    <div
+      className={`notice ${isCancelled ? '' : 'notice-error'} unified-modality-notice`}
+      role={isCancelled ? 'status' : 'alert'}
+      data-testid={
+        kind === 'photos' ? `unified-photos-status-${phase}` : `unified-documents-status-${phase}`
+      }
+    >
       <AlertCircle size={15} aria-hidden="true" />
       <div>
         <strong>{heading}</strong>
-        <p>Filename matches remain available. You can retry content search.</p>
+        <p>{description}</p>
         {errorMessage && (
           <details>
             <summary>Details</summary>
@@ -178,7 +188,13 @@ function ModalitySetupOrErrorNotice({
         data-testid={kind === 'photos' ? 'unified-photos-retry-btn' : 'unified-documents-retry-btn'}
         onClick={onRetry}
       >
-        {kind === 'photos' ? 'Retry Photos' : 'Retry Documents'}
+        {isCancelled
+          ? kind === 'photos'
+            ? 'Search Photos again'
+            : 'Search Documents again'
+          : kind === 'photos'
+            ? 'Retry Photos'
+            : 'Retry Documents'}
       </button>
     </div>
   )
@@ -406,6 +422,24 @@ export function UnifiedSearchPanel({
     search.photos.semanticErrorMessage ||
     search.documents.semanticErrorMessage
   )
+
+  const photosPendingCount = (photoResult?.unindexedCount ?? 0) + (photoResult?.staleCount ?? 0)
+  const docsPendingCount =
+    (docResult?.coverage.unindexedTracks ?? 0) + (docResult?.coverage.staleTracks ?? 0)
+  const showPendingPreparationNotice =
+    search.hasActiveSearch &&
+    ((photosActive && photosPendingCount > 0) || (docsActive && docsPendingCount > 0))
+  const showPartialResultsNotice =
+    search.hasActiveSearch &&
+    ((photosActive &&
+      Boolean(
+        photoResult &&
+        (photoResult.truncated ||
+          photoResult.corruptCount > 0 ||
+          Boolean(search.photos.interpretedFilters?.visualFallback))
+      )) ||
+      (docsActive &&
+        Boolean(docResult && (docResult.queryTruncated || docResult.corruptChunkCount > 0))))
 
   const showEmptyResults =
     !search.isSearchingAny &&
@@ -954,6 +988,38 @@ export function UnifiedSearchPanel({
                 }}
               />
             </>
+          )}
+          {showPendingPreparationNotice && (
+            <div
+              className="unified-inline-status"
+              role="status"
+              data-testid="unified-preparing-files-notice"
+            >
+              <span>
+                Some files are still being prepared for search
+                {photosActive && photosPendingCount > 0
+                  ? ` (${photosPendingCount.toLocaleString()} photo${photosPendingCount === 1 ? '' : 's'})`
+                  : ''}
+                {photosActive && photosPendingCount > 0 && docsActive && docsPendingCount > 0
+                  ? ' and'
+                  : ''}
+                {docsActive && docsPendingCount > 0
+                  ? ` (${docsPendingCount.toLocaleString()} document text source${docsPendingCount === 1 ? '' : 's'})`
+                  : ''}
+                . More results may appear once preparation finishes.
+              </span>
+            </div>
+          )}
+          {showPartialResultsNotice && (
+            <div
+              className="unified-inline-status"
+              role="status"
+              data-testid="unified-partial-results-notice"
+            >
+              <span>
+                Showing partial results. Some items or query text could not be fully checked.
+              </span>
+            </div>
           )}
           {showEmptyResults && matchedPeople.length === 0 ? (
             <>

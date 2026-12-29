@@ -72,7 +72,12 @@ import type {
   BackupSummaryDto,
   BackupVerifyProgressEvent,
   BackupVerifyRecoveryPointRequest,
-  BackupVerifyRecoveryPointResponse
+  BackupVerifyRecoveryPointResponse,
+  BackupCancelSelfTestRequest,
+  BackupCancelSelfTestResponse,
+  BackupSelfTestProgressEvent,
+  BackupSelfTestRequest,
+  BackupSelfTestResult
 } from '../shared/validation/backup-ipc-schemas.js'
 import type {
   ExportCancelResponse,
@@ -88,6 +93,7 @@ import type {
 import type {
   AppInfo,
   NavigationTab,
+  OnboardingSummaryResponse,
   VaultStatus,
   SelectRootsResponse,
   StartScanRequest,
@@ -258,6 +264,7 @@ export type { PeopleApi }
 export interface VaultApi extends PeopleApi {
   getAppInfo: () => Promise<AppInfo>
   getVaultStatus: () => Promise<VaultStatus>
+  getOnboardingSummary: () => Promise<OnboardingSummaryResponse>
   setTab: (tab: NavigationTab) => Promise<boolean>
   selectRoots: () => Promise<SelectRootsResponse>
   startScan: (request: StartScanRequest) => Promise<JobActionResponse>
@@ -502,6 +509,11 @@ export interface VaultApi extends PeopleApi {
   verifyRecoveryPoint: (
     request: BackupVerifyRecoveryPointRequest
   ) => Promise<BackupVerifyRecoveryPointResponse>
+  testBackupRecoveryPoint: (request: BackupSelfTestRequest) => Promise<BackupSelfTestResult>
+  cancelBackupSelfTest?: (
+    request?: BackupCancelSelfTestRequest
+  ) => Promise<BackupCancelSelfTestResponse>
+  onBackupSelfTestProgress?: (listener: (event: BackupSelfTestProgressEvent) => void) => () => void
   restoreRecoveryPoint: (request: BackupRestoreRequest) => Promise<BackupRestoreResponse>
   recoverCatalogFromVault: (
     request: BackupRecoverCatalogRequest

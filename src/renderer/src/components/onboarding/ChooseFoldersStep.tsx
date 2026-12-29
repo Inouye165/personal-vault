@@ -197,7 +197,21 @@ export function ChooseFoldersStep({
           data-testid="onboarding-folder-error"
         >
           <AlertCircle size={16} aria-hidden="true" />
-          <span>{actionError ?? testImportError}</span>
+          <div>
+            <span>{actionError ?? testImportError}</span>
+            {actionError && (
+              <div className="onboarding-inline-actions" style={{ marginTop: '8px' }}>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  data-testid="onboarding-error-choose-folder-btn"
+                  onClick={() => void onSelectRoots()}
+                >
+                  Choose another folder
+                </button>
+              </div>
+            )}
+          </div>
         </div>
       )}
 
@@ -273,12 +287,18 @@ export function ChooseFoldersStep({
           className="btn btn-primary"
           data-testid="onboarding-continue-btn"
           disabled={selectedRoots.length === 0}
+          title={selectedRoots.length === 0 ? 'Choose at least one folder to continue' : undefined}
           onClick={onContinue}
         >
           <span>Continue</span>
           <ArrowRight size={16} aria-hidden="true" />
         </button>
       </div>
+      {selectedRoots.length === 0 && (
+        <p className="onboarding-microcopy" style={{ textAlign: 'right', marginTop: '-6px' }}>
+          Choose at least one folder to continue.
+        </p>
+      )}
     </div>
   )
 }

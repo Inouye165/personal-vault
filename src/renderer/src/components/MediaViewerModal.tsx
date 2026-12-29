@@ -1265,18 +1265,61 @@ function MediaViewerItemContent({
           role="status"
         >
           <Info size={16} aria-hidden="true" />
-          <span>{readyPhoto.notice ?? 'Showing your verified vault copy.'}</span>
+          <span>
+            {readyPhoto.notice ??
+              "Showing your protected vault copy — original folder isn't connected."}
+          </span>
+          <details className="media-viewer-copy-legend" data-testid="media-viewer-copy-legend">
+            <summary>About copies</summary>
+            <ul>
+              <li>
+                <strong>Original file:</strong> stays untouched in your folder.
+              </li>
+              <li>
+                <strong>Protected vault copy:</strong> verified copy stored in Personal Vault.
+              </li>
+              <li>
+                <strong>Backup copy:</strong> separate snapshot on another drive or cloud.
+              </li>
+              <li>
+                <strong>Recovered copy:</strong> playable copy created without altering the
+                original.
+              </li>
+              <li>
+                <strong>Unavailable original:</strong> original folder isn&apos;t connected right
+                now.
+              </li>
+              <li>
+                <strong>Verified copy / Verification pending:</strong> confirms file integrity
+                against its recorded fingerprint. A catalog entry alone is not a protected backup.
+              </li>
+            </ul>
+          </details>
         </div>
       )}
 
-      {isVideo && readyVideo?.sourceKind === 'vault_copy' && (
+      {isVideo && readyVideo?.sourceKind === 'vault_copy' && !playingDerived && (
         <div
           className="media-viewer-banner media-viewer-banner-info"
           data-testid="media-viewer-source-notice"
           role="status"
         >
           <Info size={16} aria-hidden="true" />
-          <span>{readyVideo.notice ?? 'Playing your verified vault copy.'}</span>
+          <span>
+            {readyVideo.notice ??
+              "Showing your protected vault copy — original folder isn't connected."}
+          </span>
+        </div>
+      )}
+
+      {isVideo && playingDerived && (
+        <div
+          className="media-viewer-banner media-viewer-banner-info"
+          data-testid="media-viewer-recovered-notice"
+          role="status"
+        >
+          <Info size={16} aria-hidden="true" />
+          <span>Playing a recovered copy — created without altering the original file.</span>
         </div>
       )}
 

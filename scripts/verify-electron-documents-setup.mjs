@@ -515,7 +515,7 @@ async function main() {
     `)
     if (
       searchCheck.inputCount !== 1 ||
-      !searchCheck.placeholder.includes('my lease') ||
+      searchCheck.placeholder !== 'Search documents…' ||
       !searchCheck.matchedLease
     ) {
       throw new Error(`Unexpected content search check: ${JSON.stringify(searchCheck)}`)

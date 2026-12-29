@@ -148,7 +148,13 @@ export function HomePanel({
     featureReadiness?.features.peoplePets.status === 'preparing' ||
     featureReadiness?.features.peoplePets.status === 'downloading'
 
-  if (!loadingOverview && overview?.libraryState === 'empty' && !isActiveScan) {
+  if (
+    !loadingOverview &&
+    overview?.libraryState === 'empty' &&
+    !isActiveScan &&
+    vaultStatus.itemCount === 0 &&
+    (overview?.recentMedia.totalMediaCount ?? 0) === 0
+  ) {
     return (
       <section className="home-empty-welcome" data-testid="home-panel">
         <div className="home-empty-card">
@@ -180,6 +186,8 @@ export function HomePanel({
       </section>
     )
   }
+
+  const isBackupCritical = overview?.backupStatus.state === 'needs_attention'
 
   return (
     <div className="home-page" data-testid="home-panel">
@@ -241,6 +249,13 @@ export function HomePanel({
                 Open Backup &amp; Restore
               </button>
             </div>
+          )}
+
+          {overview && isBackupCritical && (
+            <HomeBackupStatusBar
+              backupStatus={overview.backupStatus}
+              onOpenBackupRestore={onOpenBackupRestore}
+            />
           )}
 
           {overview && overview.unavailableSources.length > 0 && (
@@ -326,10 +341,12 @@ export function HomePanel({
                   onDismiss={preferences.dismissSuggestion}
                 />
 
-                <HomeBackupStatusBar
-                  backupStatus={overview.backupStatus}
-                  onOpenBackupRestore={onOpenBackupRestore}
-                />
+                {!isBackupCritical && (
+                  <HomeBackupStatusBar
+                    backupStatus={overview.backupStatus}
+                    onOpenBackupRestore={onOpenBackupRestore}
+                  />
+                )}
               </>
             )
           )}
