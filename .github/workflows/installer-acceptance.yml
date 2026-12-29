@@ -1,0 +1,44 @@
+name: Isolated Windows installer acceptance
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'scripts/verify-installer-windows.mjs'
+      - '.github/workflows/installer-acceptance.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  installer:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      PV_BUILD_TEST_MODE: '1'
+      PV_DISABLE_AUTO_UPDATE: '1'
+      PV_DISABLE_ERROR_DIALOG: '1'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: npm run fetch:vcredist
+        shell: powershell
+      - run: npm run fetch:ffmpeg
+      - run: node spikes/semantic-eval/fetch-model.mjs
+      - run: node spikes/doc-semantic-eval/fetch-models.mjs --bge-only
+      - run: node spikes/ocr-eval/fetch-ocr-model.mjs
+      - run: npm run build
+      - name: Build an isolated NSIS candidate without publishing
+        run: node node_modules/electron-builder/cli.js --win nsis --x64 --publish never --config.appId=com.personalvault.acceptance --config.nsis.createDesktopShortcut=false --config.nsis.createStartMenuShortcut=false
+      - name: Verify install, version change, migration, uninstall and reinstall on the disposable host
+        shell: pwsh
+        run: |
+          $env:PV_TEST_MODE = '1'
+          $env:PV_TEST_ROOT = $env:GITHUB_WORKSPACE
+          $env:TEMP = (New-Item -Type Directory -Path (Join-Path $env:GITHUB_WORKSPACE 'temp-installer')).FullName
+          $env:TMP = $env:TEMP
+          node scripts/verify-installer-windows.mjs
