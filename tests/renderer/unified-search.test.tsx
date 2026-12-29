@@ -525,6 +525,31 @@ describe('All Items Library Search Redesign & Regressions', () => {
     expect(screen.getByTestId('unified-search-panel')).toBeInTheDocument()
   })
 
+  it('runs one visual search after the metadata probe for the long CLIP query', async () => {
+    const query = `mountain ${'a '.repeat(85).trim()}`
+    const probe = deferred<{ mode: string; interpretedFilters: object }>()
+    const searchPhotosMetadataAware = vi.fn().mockReturnValue(probe.promise)
+    const searchUnifiedPhotos = vi.fn().mockResolvedValue(makePhotosResponse({}))
+    installMockApi({ searchPhotosMetadataAware, searchUnifiedPhotos })
+    const { result, unmount } = renderHook(() => useUnifiedSearch({ isSurfaceActive: true }))
+    try {
+      act(() => {
+        result.current.submitSearch(query)
+      })
+      expect(searchUnifiedPhotos).not.toHaveBeenCalled()
+      expect(searchPhotosMetadataAware).toHaveBeenCalledWith(
+        expect.objectContaining({ queryText: query, onlyIfStructuredOrSubject: true })
+      )
+      await act(async () => {
+        probe.resolve({ mode: 'visual_only', interpretedFilters: {} })
+      })
+      expect(searchUnifiedPhotos).toHaveBeenCalledTimes(1)
+      expect(searchUnifiedPhotos).toHaveBeenCalledWith(expect.objectContaining({ query }))
+    } finally {
+      unmount()
+    }
+  })
+
   it('keeps unrelated visual guesses out of a recognized name search', async () => {
     installMockApi({
       getPhotosPage: vi.fn(async () => ({
