@@ -495,13 +495,13 @@ function buildOlderInstaller(oldVersion, outputDir) {
       'never',
       ...(process.env.PV_BUILD_TEST_MODE === '1'
         ? [
-            '-c.appId=com.personalvault.acceptance',
-            '-c.nsis.createDesktopShortcut=false',
-            '-c.nsis.createStartMenuShortcut=false'
+            '--config.appId=com.personalvault.acceptance',
+            '--config.nsis.createDesktopShortcut=false',
+            '--config.nsis.createStartMenuShortcut=false'
           ]
         : []),
-      `-c.extraMetadata.version=${oldVersion}`,
-      `-c.directories.output=${outputDir}`
+      `--config.extraMetadata.version=${oldVersion}`,
+      `--config.directories.output=${outputDir}`
     ],
     {
       cwd: rootDir,
