@@ -2,6 +2,13 @@ import type { SQLInputValue } from 'node:sqlite'
 import type { CatalogDatabase } from '../catalog/database'
 import type { PhotoItem } from '../../../shared/validation/ipc-schemas'
 import { METADATA_PARSER_RECIPE_VERSION } from '../metadata/types'
+import {
+  currentVirJoinSql,
+  currentVmmJoinSql,
+  guardedEffectiveDurationMsSql,
+  guardedEffectiveDurationSourceSql,
+  type VideoDurationSource
+} from '../video/video-metadata-policy'
 import type {
   HomeGetMemoryPhotosResponse,
   HomeMemoryCardDto,
@@ -68,7 +75,8 @@ export function loadCatalogPhotoItemsByIds(
         vm.container_format as video_container,
         vm.video_codec as video_codec,
         vm.audio_codec as audio_codec,
-        vm.duration_ms as video_duration_ms,
+        ${guardedEffectiveDurationMsSql('vir', 'vm', 'f', 'h')} as video_duration_ms,
+        ${guardedEffectiveDurationSourceSql('vir', 'vm', 'f', 'h')} as video_duration_source,
         vm.width_px as video_width_px,
         vm.height_px as video_height_px,
         vm.structure_error as video_structure_error,
@@ -84,7 +92,8 @@ export function loadCatalogPhotoItemsByIds(
       FROM file_locations f
       JOIN discovery_observations d ON d.file_location_id = f.id AND d.is_current = 1
       LEFT JOIN hash_observations h ON h.discovery_observation_id = d.id AND h.is_active = 1
-      LEFT JOIN video_media_metadata vm ON vm.file_location_id = f.id
+      ${currentVirJoinSql('vir', 'f', 'h')}
+      ${currentVmmJoinSql('vm', 'f', 'h', 'd')}
       LEFT JOIN photo_annotations a ON a.file_location_id = f.id AND a.is_current = 1
         AND (a.discovery_observation_id = d.id OR (a.content_sha256 IS NOT NULL AND h.sha256 IS NOT NULL AND a.content_sha256 = h.sha256))
       LEFT JOIN photo_favorites pf ON pf.file_location_id = f.id AND pf.is_current = 1
@@ -103,6 +112,7 @@ export function loadCatalogPhotoItemsByIds(
     video_codec?: string | null
     audio_codec?: string | null
     video_duration_ms?: number | null
+    video_duration_source?: VideoDurationSource | null
     video_width_px?: number | null
     video_height_px?: number | null
     video_structure_error?: string | null
@@ -135,6 +145,8 @@ export function loadCatalogPhotoItemsByIds(
       videoCodec: row.video_codec ?? null,
       audioCodec: row.audio_codec ?? null,
       videoDurationMs: row.video_duration_ms ?? null,
+      videoDurationSource:
+        row.media_kind === 'video' ? (row.video_duration_source ?? 'unknown') : undefined,
       videoWidthPx: row.video_width_px ?? null,
       videoHeightPx: row.video_height_px ?? null,
       videoStructureError: row.video_structure_error ?? null,

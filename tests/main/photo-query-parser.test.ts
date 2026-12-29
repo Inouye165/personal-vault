@@ -406,4 +406,58 @@ describe('Offline gazetteer & photo query parser', () => {
       expect(resolved.match.source).toBe('saved_place')
     }
   })
+
+  it('removes matched date/place spans strictly by position when tokens repeat or follow filenames', () => {
+    const repeatedYear = interpretPhotoQuery({
+      queryText: '2024 trip in 2024',
+      savedEvents: NO_EVENTS,
+      savedPlaces: NO_PLACES,
+      knownCameras: KNOWN_CAMERAS,
+      cameraLabels: NO_CAMERA_LABELS
+    })
+    expect(repeatedYear.interpretedFilters.date).toEqual({
+      mode: 'year',
+      label: '2024',
+      captureDateFrom: '2024-01-01',
+      captureDateTo: '2024-12-31'
+    })
+    expect(repeatedYear.interpretedFilters.visualTerms).toBe('trip in 2024')
+
+    const repeatedMonth = interpretPhotoQuery({
+      queryText: 'May 2024 May',
+      savedEvents: NO_EVENTS,
+      savedPlaces: NO_PLACES,
+      knownCameras: KNOWN_CAMERAS,
+      cameraLabels: NO_CAMERA_LABELS
+    })
+    expect(repeatedMonth.interpretedFilters.date).toEqual({
+      mode: 'range',
+      label: 'May 2024',
+      captureDateFrom: '2024-05-01',
+      captureDateTo: '2024-05-31'
+    })
+    expect(repeatedMonth.interpretedFilters.visualTerms).toBe('May')
+
+    // Filename preceding a date token must not shift the removed span offset
+    const filenameThenDate = interpretPhotoQuery({
+      queryText: 'trip_2024.jpg in 2024',
+      savedEvents: NO_EVENTS,
+      savedPlaces: NO_PLACES,
+      knownCameras: KNOWN_CAMERAS,
+      cameraLabels: NO_CAMERA_LABELS
+    })
+    expect(filenameThenDate.interpretedFilters.date?.label).toBe('2024')
+    expect(filenameThenDate.interpretedFilters.visualTerms).toBe('trip_2024.jpg')
+
+    // Repeated short code "la" in visual phrase before "in LA"
+    const laCarteInLa = interpretPhotoQuery({
+      queryText: 'dinner a la carte in LA',
+      savedEvents: NO_EVENTS,
+      savedPlaces: NO_PLACES,
+      knownCameras: KNOWN_CAMERAS,
+      cameraLabels: NO_CAMERA_LABELS
+    })
+    expect(laCarteInLa.interpretedFilters.place?.label).toBe('Los Angeles')
+    expect(laCarteInLa.interpretedFilters.visualTerms).toBe('dinner a la carte')
+  })
 })

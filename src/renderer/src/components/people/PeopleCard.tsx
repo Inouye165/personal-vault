@@ -30,6 +30,7 @@ export function PeopleCard({
   const [saving, setSaving] = useState(false)
   const inputRef = useRef<HTMLInputElement | null>(null)
   const addBtnRef = useRef<HTMLButtonElement | null>(null)
+  const saveInFlightRef = useRef(false)
 
   const heading = getIdentityHeading(identity)
   const speciesLabel = formatSpeciesLabel(identity.kind, identity.species)
@@ -52,13 +53,14 @@ export function PeopleCard({
 
   const handleSave = async (e: React.FormEvent): Promise<void> => {
     e.preventDefault()
-    if (saving) return
+    if (saving || saveInFlightRef.current) return
     const trimmed = draftName.trim().replace(/\s+/g, ' ')
     if (!trimmed) {
       setValidationMsg('Enter a name first.')
       inputRef.current?.focus()
       return
     }
+    saveInFlightRef.current = true
     setSaving(true)
     setValidationMsg(null)
     try {
@@ -68,9 +70,14 @@ export function PeopleCard({
         setDraftName('')
       }
     } finally {
+      saveInFlightRef.current = false
       setSaving(false)
     }
   }
+
+  const hasSuggestionsOnly =
+    identity.isNamed && identity.confirmedCount === 0 && identity.needsReviewCount > 0
+  const displayHeading = hasSuggestionsOnly ? `Might be ${heading}?` : heading
 
   return (
     <article
@@ -84,8 +91,14 @@ export function PeopleCard({
         className="people-card-btn"
         aria-label={
           mergeMode
-            ? `Select ${heading} (${photoLabel}) to merge`
-            : `Open ${heading} (${photoLabel})`
+            ? `Select ${displayHeading} (${photoLabel}) to merge`
+            : `Open ${displayHeading} (${photoLabel})${
+                identity.needsReviewCount > 0
+                  ? `, ${identity.needsReviewCount} suggested to review`
+                  : identity.confirmedCount > 0
+                    ? ', confirmed'
+                    : ''
+              }`
         }
         onClick={() => onOpenOrToggleMerge(identity.id)}
       >
@@ -93,7 +106,7 @@ export function PeopleCard({
           <PortraitCropImage
             fileLocationId={identity.preferredFileLocationId}
             bbox={identity.preferredBbox}
-            alt={heading}
+            alt={displayHeading}
             fallbackLabel={identity.isNamed ? heading : '?'}
             kind={identity.kind}
             sizePx={180}
@@ -103,8 +116,8 @@ export function PeopleCard({
           )}
         </div>
         <div className="people-card-body">
-          <strong className="people-card-name" title={heading}>
-            {identity.isNamed ? heading : 'Who is this?'}
+          <strong className="people-card-name" title={displayHeading}>
+            {identity.isNamed ? displayHeading : 'Who is this?'}
           </strong>
           <span className="people-card-meta">
             {speciesLabel} · {photoLabel}

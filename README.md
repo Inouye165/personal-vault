@@ -16,7 +16,7 @@ Personal Vault guarantees strict source file preservation: discovered originals 
 
 ## Setup & Installation
 
-For the Windows desktop setup guide, see the [Windows user guide](docs/windows-user-guide.md). For consumer usability standards, see [Consumer Experience Guidelines](docs/consumer-experience-guidelines.md). For performance verification, see the [Stage 8C-2 benchmark](docs/stage-8c2-windows-baseline.md). For the candidate real-library trial checklist, see the [Stage 8D trial checklist](docs/stage-8d-trial-checklist.md).
+For the Windows desktop setup guide, see the [Windows user guide](docs/windows-user-guide.md). For consumer usability standards, see [Consumer Experience Guidelines](docs/consumer-experience-guidelines.md). For the five-batch audit remediation tracker and Batch 1 integrity/recovery evidence, see [Audit Remediation Tracker](docs/audit-remediation-tracker.md). For performance verification, see the [Stage 8C-2 benchmark](docs/stage-8c2-windows-baseline.md). For the candidate real-library trial checklist, see the [Stage 8D trial checklist](docs/stage-8d-trial-checklist.md).
 
 Clone or open the repository at its checkout root (e.g., `D:\workspace\personal-vault`), then install dependencies:
 
@@ -70,6 +70,16 @@ npx prettier --end-of-line auto --check .
 
 # Auto-format codebase
 npm run format
+
+# Batch 4 performance regression, scale & sustained stress commands
+npm run perf:quick                                        # Fast CI-safe perf regression gate (~4s)
+npm run benchmark:integrity -- --preset=acceptance        # 8k catalog / 2,048 copies / 1,080 MiB
+npm run benchmark:integrity -- --preset=catalog-100k      # 100k catalog scale preset
+npm run benchmark:integrity -- --preset=catalog-500k      # 500k catalog scale preset
+npm run benchmark:integrity -- --preset=physical-5gib     # 5 GiB unique physical I/O & AES-GCM preset
+npm run stress:interruptions                              # Fault-injection & SIGKILL recovery suites
+npm run stress:sustained -- --duration-minutes=125 --idle-recovery-minutes=5
+npm run verify:electron-responsiveness:unpacked           # Packaged Electron UI latency probe (test mode)
 ```
 
 ### Runtime verification (real Electron)

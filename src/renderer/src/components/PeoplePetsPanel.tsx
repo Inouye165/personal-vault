@@ -906,30 +906,33 @@ export function PeoplePetsPanel({
             )}
 
             <div className="people-intro-actions">
-              <button
-                type="button"
-                className="btn btn-primary"
-                data-testid="people-get-started-btn"
-                onClick={() => void handleGetStarted()}
-              >
-                Get started
-              </button>
-              {sourceCount === 0 && onSelectFolders && (
-                <button type="button" className="btn btn-secondary" onClick={onSelectFolders}>
+              {sourceCount === 0 && onSelectFolders ? (
+                <button type="button" className="btn btn-primary" onClick={onSelectFolders}>
                   Choose photo folders
                 </button>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    data-testid="people-get-started-btn"
+                    onClick={() => void handleGetStarted()}
+                  >
+                    Get started
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    data-testid="people-manual-create-intro-btn"
+                    onClick={() => {
+                      setEnteredWorkspace(true)
+                      setShowCreateForm(true)
+                    }}
+                  >
+                    Create a new profile
+                  </button>
+                </>
               )}
-              <button
-                type="button"
-                className="btn btn-secondary"
-                data-testid="people-manual-create-intro-btn"
-                onClick={() => {
-                  setEnteredWorkspace(true)
-                  setShowCreateForm(true)
-                }}
-              >
-                Create a new profile
-              </button>
             </div>
 
             {renderAdvancedDetails()}
@@ -1287,7 +1290,11 @@ export function PeoplePetsPanel({
                     )}
                   </>
                 ) : (
-                  'No people or pets grouped yet. Click "Look for people & pets" above or tag someone manually inside any photo.'
+                  (() => {
+                    const actionLabel =
+                      modelStatus?.state === 'ready' ? 'Look for people & pets' : 'Get started'
+                    return `No people or pets grouped yet. Click "${actionLabel}" above or tag someone manually inside any photo.`
+                  })()
                 )
               ) : filter === 'unnamed' ? (
                 'Everyone has a name right now. Naming is always optional.'

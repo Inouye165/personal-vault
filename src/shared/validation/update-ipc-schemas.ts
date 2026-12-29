@@ -26,7 +26,11 @@ export type UpdateDownloadProgressDto = z.infer<typeof UpdateDownloadProgressSch
 export const UpdateActiveJobsSchema = z
   .object({
     vaultImportActive: z.boolean(),
-    backupActive: z.boolean()
+    backupActive: z.boolean(),
+    restoreActive: z.boolean().optional(),
+    recoveryActive: z.boolean().optional(),
+    verificationActive: z.boolean().optional(),
+    exportActive: z.boolean().optional()
   })
   .strict()
 export type UpdateActiveJobsDto = z.infer<typeof UpdateActiveJobsSchema>
@@ -45,6 +49,7 @@ export const UpdateStateSchema = z
     activeJobs: UpdateActiveJobsSchema,
     errorMessage: z.string().nullable(),
     failedStage: UpdateFailedStageSchema.nullable(),
+    requiresRestart: z.boolean().optional(),
     lastCheckedAtMs: z.number().int().nonnegative().nullable()
   })
   .strict()

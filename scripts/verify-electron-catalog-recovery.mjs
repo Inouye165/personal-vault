@@ -233,6 +233,7 @@ async function main() {
     .toBuffer()
   writeFileSync(join(sourceDir, 'trip-photo.jpg'), jpegBytes)
   writeFileSync(join(sourceDir, 'ledger-note.txt'), expectedDocText, 'utf8')
+  const cancelProfileDir = join(workDir, 'cancelled-profile')
 
   let app1 = null
   let app2 = null
@@ -287,7 +288,9 @@ async function main() {
     }
     console.log(`[verify:recovery:${mode}] [PASS] Phase 2: Originals unavailable on disk`)
 
-    console.log(`[verify:recovery:${mode}] Phase 3: Recover catalog through Backup & Restore UI`)
+    console.log(
+      `[verify:recovery:${mode}] Phase 3: Exercise catalog recovery cancel control & recover catalog through Backup & Restore UI`
+    )
     const uiRecoveryText = await app1.cdp.evalAsync(`(async () => {
       document.querySelector('[data-testid="onboarding-explore-first-btn"]')?.click();
       await new Promise((r) => setTimeout(r, 100));
@@ -316,9 +319,56 @@ async function main() {
         el.dispatchEvent(new Event('input', { bubbles: true }));
       };
 
+      // Verify cancelCatalogRecovery IPC bridge is wired and returns valid response
+      if (typeof window.api.cancelCatalogRecovery !== 'function') {
+        throw new Error('window.api.cancelCatalogRecovery is missing');
+      }
+      if (typeof window.api.onCatalogRecoveryProgress !== 'function') {
+        throw new Error('window.api.onCatalogRecoveryProgress is missing');
+      }
+      const idleCancel = await window.api.cancelCatalogRecovery({});
+      if (typeof idleCancel?.cancelled !== 'boolean') {
+        throw new Error('Unexpected idle cancelCatalogRecovery response: ' + JSON.stringify(idleCancel));
+      }
+
       const vaultInput = document.querySelector('[data-testid="recover-vault-dir-input"]');
       const profileInput = document.querySelector('[data-testid="recover-profile-dir-input"]');
+
+      // First exercise submit -> immediate cancel click against a separate cancel profile dir
       setReactInput(vaultInput, ${JSON.stringify(survivingVaultDir)});
+      setReactInput(profileInput, ${JSON.stringify(cancelProfileDir)});
+      await new Promise((r) => setTimeout(r, 50));
+      const submitForCancel = document.querySelector('[data-testid="recover-catalog-submit-btn"]');
+      if (!submitForCancel || submitForCancel.disabled) throw new Error('Recover submit button disabled');
+      let cancelClicked = false
+      let cancelledNoticeShown = false
+      const progressEvents = [];
+      const unsub = window.api.onCatalogRecoveryProgress((evt) => { progressEvents.push(evt.phase); });
+      submitForCancel.click();
+      for (let i = 0; i < 60; i++) {
+        const cancelBtn = document.querySelector('[data-testid="recover-catalog-cancel-btn"]');
+        if (cancelBtn) {
+          cancelBtn.click();
+          cancelClicked = true;
+          break;
+        }
+        if (document.querySelector('[data-testid="recover-catalog-result"]')) break;
+        await new Promise((r) => setTimeout(r, 5));
+      }
+      for (let i = 0; i < 60; i++) {
+        if (document.querySelector('[data-testid="recover-catalog-cancelled-notice"]')) {
+          cancelledNoticeShown = true;
+          break;
+        }
+        if (document.querySelector('[data-testid="recover-catalog-result"]')) break;
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      unsub();
+      if (document.querySelector('[role="alert"]')) {
+        throw new Error('Unexpected error alert during catalog recovery cancel check: ' + document.querySelector('[role="alert"]').textContent);
+      }
+
+      // Now run full recovery into recoveredProfileDir
       setReactInput(profileInput, ${JSON.stringify(recoveredProfileDir)});
       await new Promise((r) => setTimeout(r, 50));
 
@@ -336,12 +386,27 @@ async function main() {
         const alert = document.querySelector('[role="alert"]');
         throw new Error('Recovery result not rendered: ' + (alert?.textContent || 'no alert'));
       }
-      return resultBox.textContent || '';
+      return { text: resultBox.textContent || '', cancelClicked, cancelledNoticeShown, progressEvents };
     })()`)
-    if (!/2 verified vault copies/i.test(uiRecoveryText)) {
-      throw new Error(`Unexpected UI recovery result: ${uiRecoveryText}`)
+    if (!uiRecoveryText.cancelClicked || !uiRecoveryText.cancelledNoticeShown) {
+      throw new Error(
+        `Catalog recovery cancel UI did not trigger/confirm cancellation: ${JSON.stringify(uiRecoveryText)}`
+      )
     }
-    console.log(`[verify:recovery:${mode}] [PASS] Phase 3: UI recovery succeeded`)
+    if (!uiRecoveryText.progressEvents.includes('cancelled')) {
+      throw new Error(
+        `Expected 'cancelled' progress event, got: ${JSON.stringify(uiRecoveryText.progressEvents)}`
+      )
+    }
+    if (existsSync(join(cancelProfileDir, '.pv-recovery-complete.json'))) {
+      throw new Error('Cancelled catalog recovery unexpectedly wrote completion marker')
+    }
+    if (!/2 verified vault copies/i.test(uiRecoveryText.text)) {
+      throw new Error(`Unexpected UI recovery result: ${uiRecoveryText.text}`)
+    }
+    console.log(
+      `[verify:recovery:${mode}] [PASS] Phase 3: UI recovery succeeded (cancelClicked=${uiRecoveryText.cancelClicked}, progressEvents=${JSON.stringify(uiRecoveryText.progressEvents)})`
+    )
 
     await app1.shutdown()
     app1 = null

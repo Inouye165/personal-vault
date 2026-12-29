@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useRef, useState, type ReactElement } fr
 import { AlertTriangle, HelpCircle, RefreshCw, X } from 'lucide-react'
 import type { DocumentSearchExceptionItemDto } from '../../../shared/validation/document-schemas'
 import type { SemanticIndexJobItem } from '../../../shared/validation/ipc-schemas'
+import { mapSearchErrorToUserMessage } from '../utils/processing-errors'
 
 export interface SearchExceptionsHelpProps {
   readonly includeDocuments: boolean
@@ -103,7 +104,7 @@ export function SearchExceptionsHelp({
         setLoaded((prev) => ({
           ...prev,
           loading: false,
-          loadError: err instanceof Error ? err.message : String(err)
+          loadError: mapSearchErrorToUserMessage(err, 'skipped files details').userMessage
         }))
       }
     },

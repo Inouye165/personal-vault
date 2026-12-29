@@ -5,6 +5,7 @@ on:
     branches:
       - main
       - 'feat/**'
+      - 'perf/**'
   workflow_dispatch:
 
 permissions:
@@ -57,6 +58,12 @@ jobs:
       - name: Run full unit & integration test suite
         run: npm test
 
+      - name: Run Batch 1 data integrity & recovery acceptance suite
+        run: npx vitest run tests/main/audit-batch1-integrity-acceptance.test.ts tests/main/backup-integrity-fault-injection.test.ts tests/main/vault-no-overwrite-regression.test.ts tests/main/backup-recovery-hardening.test.ts tests/main/audit-batch1-concurrency-updater.test.ts tests/main/backup-google-drive-resilience.test.ts
+
+      - name: Run Batch 4 fast deterministic performance regression gate
+        run: npm run perf:quick
+
       - name: Package unpacked Windows desktop build
         run: npm run build:unpack
 
@@ -65,6 +72,9 @@ jobs:
 
       - name: Smoke test unpacked Electron app
         run: npm run smoke:unpacked
+
+      - name: Verify vault import & no-overwrite preservation (unpacked)
+        run: npm run verify:vault:unpacked
 
       - name: Verify bundled FFmpeg/FFprobe 9.1 & document visual bridge (unpacked)
         run: npm run verify:video-doc-visual:unpacked
@@ -80,6 +90,9 @@ jobs:
 
       - name: Verify catalog recovery (unpacked)
         run: npm run verify:recovery:unpacked
+
+      - name: Verify restored media usability with deterministic synthetic fixture (unpacked)
+        run: npm run verify:restored-media:unpacked
 
       - name: Verify simulated Google Drive backup & restore in TEST MODE (unpacked)
         run: npm run verify:simulated-gdrive:unpacked

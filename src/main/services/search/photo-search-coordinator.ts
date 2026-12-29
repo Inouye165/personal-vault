@@ -237,6 +237,8 @@ export class PhotoSearchCoordinator {
         }
       } else if (hasSubjectMatch && subjectParts.noSubjectResults) {
         noSubjectResults = true
+      } else if ('invalidDate' in interpreted && interpreted.invalidDate) {
+        noSubjectResults = true
       } else {
         clarification = interpreted.clarification
       }
@@ -362,9 +364,81 @@ export class PhotoSearchCoordinator {
       }
     }
 
+    // Path A0: Filename / extension search in Photos tab (works offline even without CLIP)
+    const rawTrimmedQuery = (request.queryText ?? '').trim()
+    const isFilenameTokenQuery =
+      !request.filterOverrides &&
+      !hasSubjectConstraints &&
+      rawTrimmedQuery.length > 0 &&
+      /\.[a-z0-9]{2,5}$/i.test(rawTrimmedQuery)
+    if (isFilenameTokenQuery) {
+      const filePage = this.deps.catalog.queryFileLocations({
+        ...sqlFilters,
+        filenameQuery: rawTrimmedQuery,
+        offset,
+        limit
+      })
+      if (filePage.totalCount > 0 || modelStatus !== 'ready' || request.bypassVisualModel) {
+        const subjectsByPhoto = this.deps.catalog
+          .getPeopleRepository()
+          .getRecognizedSubjectsForPhotos(filePage.items.map((p) => p.id))
+        const items: MetadataAwareSearchResultItem[] = filePage.items.map((photo, idx) => {
+          const subjects = subjectsByPhoto.get(photo.id)
+          return {
+            photo: (subjects && subjects.length > 0
+              ? { ...photo, recognizedSubjects: subjects }
+              : photo) as PhotoItem,
+            score: null,
+            rank: offset + idx + 1,
+            matchSource: 'metadata'
+          }
+        })
+        return {
+          mode: 'metadata_only',
+          items,
+          totalMatched: filePage.totalCount,
+          filteredCandidateCount: filePage.totalCount,
+          eligibleCount: filePage.totalCount,
+          unindexedCount: 0,
+          staleCount: 0,
+          corruptCount: 0,
+          offset: filePage.offset,
+          limit: filePage.limit,
+          hasMore: filePage.hasMore,
+          queryLatencyMs: performance.now() - t0,
+          interpretedFilters,
+          clarification: null,
+          visualModelRequired: false,
+          modelStatus
+        }
+      }
+    }
+
     // Path A: Pure metadata/identity query or explicit visual-model bypass -> SQL-only execution
     if (!hasVisualTerms || request.bypassVisualModel) {
       return runMetadataPage(null)
+    }
+
+    // Early exit when Unified Search only wants to probe whether this query is structured/subject
+    if (request.onlyIfStructuredOrSubject && !hasStructuredFilters && !hasSubjectConstraints) {
+      return {
+        mode: 'visual_only',
+        items: [],
+        totalMatched: 0,
+        filteredCandidateCount: 0,
+        eligibleCount: 0,
+        unindexedCount: 0,
+        staleCount: 0,
+        corruptCount: 0,
+        offset,
+        limit,
+        hasMore: false,
+        queryLatencyMs: performance.now() - t0,
+        interpretedFilters,
+        clarification: null,
+        visualModelRequired: modelStatus !== 'ready',
+        modelStatus
+      }
     }
 
     // Path B: Visual or Hybrid search — compute SQL-filtered candidate set FIRST before visual model checks / ranking
@@ -431,43 +505,46 @@ export class PhotoSearchCoordinator {
 
     // Delegate visual ranking with ALL SQL identity/location/date/camera filters attached so SQL filters
     // narrow the candidate set BEFORE cosine similarity top-K ranking runs.
-    const semanticResponse = await this.deps.unifiedSearchCoordinator.searchPhotosFromTab({
-      queryText: unevaluatedTerms,
-      offset,
-      limit,
-      minScore: request.minScore ?? 0.0,
-      mediaKindFilter: request.mediaKindFilter ?? 'all',
-      ratingFilter: request.ratingFilter ?? 'all',
-      flagFilter: request.flagFilter ?? 'all',
-      collectionId: request.collectionId ?? null,
-      captureDateFrom: sqlFilters.captureDateFrom ?? null,
-      captureDateTo: sqlFilters.captureDateTo ?? null,
-      captureMonth: sqlFilters.captureMonth ?? null,
-      captureDay: sqlFilters.captureDay ?? null,
-      includeUnknownCaptureDate: sqlFilters.includeUnknownCaptureDate ?? false,
-      gpsBounds: sqlFilters.gpsBounds ?? null,
-      userPlaceId: sqlFilters.userPlaceId ?? null,
-      userPlaceLabel: sqlFilters.userPlaceLabel ?? null,
-      cameraNormalized: sqlFilters.cameraNormalized ?? null,
-      onlyUnknownCamera: sqlFilters.onlyUnknownCamera ?? false,
-      lensNormalized: sqlFilters.lensNormalized ?? null,
-      onlyUnknownLens: sqlFilters.onlyUnknownLens ?? false,
-      minWidthPx: sqlFilters.minWidthPx ?? null,
-      minHeightPx: sqlFilters.minHeightPx ?? null,
-      includeUnknownDimensions: sqlFilters.includeUnknownDimensions ?? false,
-      fileTypeBasis: sqlFilters.fileTypeBasis ?? 'detected_format',
-      fileTypeValue: sqlFilters.fileTypeValue ?? null,
-      onlyUnknownDetectedFormat: sqlFilters.onlyUnknownDetectedFormat ?? false,
-      ...(sqlFilters.subjectIds ? { subjectIds: [...sqlFilters.subjectIds] } : {}),
-      ...(sqlFilters.excludeSubjectIds
-        ? { excludeSubjectIds: [...sqlFilters.excludeSubjectIds] }
-        : {}),
-      ...(sqlFilters.excludeOtherDogs ? { excludeOtherDogs: true } : {}),
-      ...(sqlFilters.excludeOtherSubjects ? { excludeOtherSubjects: true } : {}),
-      ...(sqlFilters.subjectAge ? { subjectAge: sqlFilters.subjectAge } : {}),
-      ...(sqlFilters.subjectOrder ? { subjectOrder: sqlFilters.subjectOrder } : {}),
-      ownerGen: request.ownerGen
-    })
+    const semanticResponse = await this.deps.unifiedSearchCoordinator.searchPhotosFromTab(
+      {
+        queryText: unevaluatedTerms,
+        offset,
+        limit,
+        minScore: request.minScore ?? 0.0,
+        mediaKindFilter: request.mediaKindFilter ?? 'all',
+        ratingFilter: request.ratingFilter ?? 'all',
+        flagFilter: request.flagFilter ?? 'all',
+        collectionId: request.collectionId ?? null,
+        captureDateFrom: sqlFilters.captureDateFrom ?? null,
+        captureDateTo: sqlFilters.captureDateTo ?? null,
+        captureMonth: sqlFilters.captureMonth ?? null,
+        captureDay: sqlFilters.captureDay ?? null,
+        includeUnknownCaptureDate: sqlFilters.includeUnknownCaptureDate ?? false,
+        gpsBounds: sqlFilters.gpsBounds ?? null,
+        userPlaceId: sqlFilters.userPlaceId ?? null,
+        userPlaceLabel: sqlFilters.userPlaceLabel ?? null,
+        cameraNormalized: sqlFilters.cameraNormalized ?? null,
+        onlyUnknownCamera: sqlFilters.onlyUnknownCamera ?? false,
+        lensNormalized: sqlFilters.lensNormalized ?? null,
+        onlyUnknownLens: sqlFilters.onlyUnknownLens ?? false,
+        minWidthPx: sqlFilters.minWidthPx ?? null,
+        minHeightPx: sqlFilters.minHeightPx ?? null,
+        includeUnknownDimensions: sqlFilters.includeUnknownDimensions ?? false,
+        fileTypeBasis: sqlFilters.fileTypeBasis ?? 'detected_format',
+        fileTypeValue: sqlFilters.fileTypeValue ?? null,
+        onlyUnknownDetectedFormat: sqlFilters.onlyUnknownDetectedFormat ?? false,
+        ...(sqlFilters.subjectIds ? { subjectIds: [...sqlFilters.subjectIds] } : {}),
+        ...(sqlFilters.excludeSubjectIds
+          ? { excludeSubjectIds: [...sqlFilters.excludeSubjectIds] }
+          : {}),
+        ...(sqlFilters.excludeOtherDogs ? { excludeOtherDogs: true } : {}),
+        ...(sqlFilters.excludeOtherSubjects ? { excludeOtherSubjects: true } : {}),
+        ...(sqlFilters.subjectAge ? { subjectAge: sqlFilters.subjectAge } : {}),
+        ...(sqlFilters.subjectOrder ? { subjectOrder: sqlFilters.subjectOrder } : {}),
+        ownerGen: request.ownerGen
+      },
+      request.ownerSurface ?? 'photos-tab'
+    )
 
     // Graceful fallback if none of the subject-filtered candidates have visual embeddings yet
     if (

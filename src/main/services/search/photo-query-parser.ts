@@ -29,6 +29,7 @@ export interface InterpretPhotoQueryInput {
 export interface InterpretPhotoQueryResult {
   readonly interpretedFilters: InterpretedSearchFilters
   readonly clarification: SearchClarificationPrompt | null
+  readonly invalidDate?: boolean
 }
 
 const MONTH_MAP: Record<string, number> = {
@@ -356,6 +357,24 @@ function daysInCalendarMonth(year: number, month: number): number {
   return DAYS_IN_MONTH[month - 1] ?? 30
 }
 
+function isValidIsoCalendarDate(iso: string): boolean {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso)
+  if (!m) return false
+  const year = Number(m[1])
+  const month = Number(m[2])
+  const day = Number(m[3])
+  if (month < 1 || month > 12) return false
+  return day >= 1 && day <= daysInCalendarMonth(year, month)
+}
+
+function maskFilenameTokens(rawText: string): string {
+  // Preserve exact character length so regex match indices on dateParseText map 1:1 to rawText.
+  return rawText.replace(
+    /\S+\.(?:mp4|mov|m4v|avi|mkv|webm|wmv|flv|mpg|mpeg|3gp|jpg|jpeg|png|heic|heif|webp|gif|bmp|tif|tiff|pdf|docx|doc|txt|md|csv|xlsx)\b/gi,
+    (token) => ' '.repeat(token.length)
+  )
+}
+
 function escapeRegex(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
@@ -376,9 +395,10 @@ function cleanupRemainingText(text: string): string {
   return cleaned
 }
 
-function removeMatchedSpan(text: string, matched: string): string {
-  const re = new RegExp(`(?:^|\\s)${escapeRegex(matched)}(?=\\s|$)`, 'i')
-  return text.replace(re, ' ')
+export function removeMatchSpan(text: string, match: RegExpExecArray): string {
+  const start = match.index
+  const end = start + match[0].length
+  return `${text.slice(0, start)} ${text.slice(end)}`
 }
 
 function extractDateFilter(
@@ -389,13 +409,15 @@ function extractDateFilter(
   remainingText: string
   date: InterpretedDateFilter | null
   clarification: SearchClarificationPrompt | null
+  invalidDate?: boolean
 } {
-  // 1. Saved events (longest first, case-insensitive)
+  // 1. Saved events (longest first, case-insensitive, Unicode boundaries)
   const sortedEvents = [...savedEvents].sort((a, b) => b.name.length - a.name.length)
   for (const ev of sortedEvents) {
-    const pattern = new RegExp(`(?:^|\\b)${escapeRegex(ev.name)}(?:\\b|$)`, 'i')
-    if (pattern.test(text)) {
-      const stripped = text.replace(pattern, ' ')
+    const pattern = new RegExp(`(?<![\\p{L}\\p{N}])${escapeRegex(ev.name)}(?![\\p{L}\\p{N}])`, 'iu')
+    const evMatch = pattern.exec(text)
+    if (evMatch) {
+      const stripped = removeMatchSpan(text, evMatch)
       return {
         remainingText: stripped,
         date: {
@@ -441,7 +463,7 @@ function extractDateFilter(
       const day = rawDay ? Number(rawDay) : NaN
       if (month && day >= 1 && day <= (DAYS_IN_MONTH[month - 1] ?? 31)) {
         return {
-          remainingText: text.replace(m[0], ' '),
+          remainingText: removeMatchSpan(text, m),
           date: {
             mode: 'recurring_month_day',
             label: `${MONTH_NAMES[month - 1] ?? 'Month'} ${day} (any year)`,
@@ -454,16 +476,26 @@ function extractDateFilter(
     }
   }
 
-  // 3. Exact ISO date or YYYY-MM-DD..YYYY-MM-DD range
+  // 3. Exact ISO date or YYYY-MM-DD..YYYY-MM-DD range (strictly validated; mask only filename tokens)
+  const dateParseText = maskFilenameTokens(text)
+
   const rangeIsoMatch = /\b(\d{4}-\d{2}-\d{2})\s*(?:to|through|-|–)\s*(\d{4}-\d{2}-\d{2})\b/i.exec(
-    text
+    dateParseText
   )
   if (rangeIsoMatch && rangeIsoMatch[1] && rangeIsoMatch[2]) {
     const from = rangeIsoMatch[1]
     const to = rangeIsoMatch[2]
+    if (!isValidIsoCalendarDate(from) || !isValidIsoCalendarDate(to)) {
+      return {
+        remainingText: removeMatchSpan(text, rangeIsoMatch),
+        date: null,
+        clarification: null,
+        invalidDate: true
+      }
+    }
     const [captureDateFrom, captureDateTo] = from <= to ? [from, to] : [to, from]
     return {
-      remainingText: text.replace(rangeIsoMatch[0], ' '),
+      remainingText: removeMatchSpan(text, rangeIsoMatch),
       date: {
         mode: 'range',
         label: `${captureDateFrom} to ${captureDateTo}`,
@@ -474,27 +506,58 @@ function extractDateFilter(
     }
   }
 
-  const singleIsoMatch = /\b(?:on|in|from)?\s*(\d{4}-\d{2}-\d{2})\b/i.exec(text)
-  if (singleIsoMatch && singleIsoMatch[1]) {
-    const iso = singleIsoMatch[1]
+  const singleIsoMatch = /\b(before|after|since|on|in|from)?\s*(\d{4}-\d{2}-\d{2})\b/i.exec(
+    dateParseText
+  )
+  if (singleIsoMatch && singleIsoMatch[2]) {
+    const kw = singleIsoMatch[1]?.toLowerCase() ?? ''
+    const iso = singleIsoMatch[2]
+    if (!isValidIsoCalendarDate(iso)) {
+      // Do NOT fall through to year-only match on invalid ISO/leap dates like 2023-02-29!
+      return {
+        remainingText: removeMatchSpan(text, singleIsoMatch),
+        date: null,
+        clarification: null,
+        invalidDate: true
+      }
+    }
+    const [yy, mm, dd] = iso.split('-').map(Number)
+    let captureDateFrom = iso
+    let captureDateTo = iso
+    let label = iso
+    if (kw === 'before') {
+      const prev = new Date(Date.UTC(yy!, mm! - 1, dd! - 1))
+      captureDateFrom = '1900-01-01'
+      captureDateTo = `${prev.getUTCFullYear()}-${pad2(prev.getUTCMonth() + 1)}-${pad2(prev.getUTCDate())}`
+      label = `Before ${iso}`
+    } else if (kw === 'after') {
+      const next = new Date(Date.UTC(yy!, mm! - 1, dd! + 1))
+      captureDateFrom = `${next.getUTCFullYear()}-${pad2(next.getUTCMonth() + 1)}-${pad2(next.getUTCDate())}`
+      captureDateTo = '2100-12-31'
+      label = `After ${iso}`
+    } else if (kw === 'since') {
+      captureDateFrom = iso
+      captureDateTo = '2100-12-31'
+      label = `Since ${iso}`
+    }
     return {
-      remainingText: text.replace(singleIsoMatch[0], ' '),
+      remainingText: removeMatchSpan(text, singleIsoMatch),
       date: {
         mode: 'range',
-        label: iso,
-        captureDateFrom: iso,
-        captureDateTo: iso
+        label,
+        captureDateFrom,
+        captureDateTo
       },
       clarification: null
     }
   }
 
-  // 4. Exact "June 6, 2025"
+  // 4. Exact "June 6, 2025" (and reject invalid leap days like "Feb 29, 2023" without falling through to 2023!)
   const mdyYearRe = new RegExp(
     `\\b(?:on\\s+)?(${monthAlternation})\\s+(\\d{1,2})(?:st|nd|rd|th)?(?:,|\\s)+((?:19|20)\\d{2})\\b`,
     'i'
   )
-  const mdyYearMatch = mdyYearRe.exec(text)
+  const mdyYearMatch = mdyYearRe.exec(dateParseText)
   if (mdyYearMatch && mdyYearMatch[1] && mdyYearMatch[2] && mdyYearMatch[3]) {
     const month = MONTH_MAP[mdyYearMatch[1].toLowerCase()]
     const day = Number(mdyYearMatch[2])
@@ -502,7 +565,7 @@ function extractDateFilter(
     if (month && day >= 1 && day <= daysInCalendarMonth(year, month)) {
       const iso = `${year}-${pad2(month)}-${pad2(day)}`
       return {
-        remainingText: text.replace(mdyYearMatch[0], ' '),
+        remainingText: removeMatchSpan(text, mdyYearMatch),
         date: {
           mode: 'range',
           label: `${MONTH_NAMES[month - 1] ?? 'Month'} ${day}, ${year}`,
@@ -512,25 +575,79 @@ function extractDateFilter(
         clarification: null
       }
     }
+    // Invalid calendar date (e.g., Feb 29, 2023) — fail closed instead of matching whole catalog or 2023
+    return {
+      remainingText: removeMatchSpan(text, mdyYearMatch),
+      date: null,
+      clarification: null,
+      invalidDate: true
+    }
   }
 
-  // 5. Month + Year ("June 2025")
-  const monthYearRe = new RegExp(
-    `\\b(?:in|during|from)?\\s*(${monthAlternation})\\s+((?:19|20)\\d{2})\\b`,
+  // 4b. Exact DMY "6 June 2025"
+  const dmyYearRe = new RegExp(
+    `\\b(?:on\\s+)?(\\d{1,2})(?:st|nd|rd|th)?\\s+(?:of\\s+)?(${monthAlternation})(?:,|\\s)+((?:19|20)\\d{2})\\b`,
     'i'
   )
-  const monthYearMatch = monthYearRe.exec(text)
-  if (monthYearMatch && monthYearMatch[1] && monthYearMatch[2]) {
-    const month = MONTH_MAP[monthYearMatch[1].toLowerCase()]
-    const year = Number(monthYearMatch[2])
-    if (month) {
-      const from = `${year}-${pad2(month)}-01`
-      const to = `${year}-${pad2(month)}-${pad2(daysInCalendarMonth(year, month))}`
+  const dmyYearMatch = dmyYearRe.exec(dateParseText)
+  if (dmyYearMatch && dmyYearMatch[1] && dmyYearMatch[2] && dmyYearMatch[3]) {
+    const day = Number(dmyYearMatch[1])
+    const month = MONTH_MAP[dmyYearMatch[2].toLowerCase()]
+    const year = Number(dmyYearMatch[3])
+    if (month && day >= 1 && day <= daysInCalendarMonth(year, month)) {
+      const iso = `${year}-${pad2(month)}-${pad2(day)}`
       return {
-        remainingText: text.replace(monthYearMatch[0], ' '),
+        remainingText: removeMatchSpan(text, dmyYearMatch),
         date: {
           mode: 'range',
-          label: `${MONTH_NAMES[month - 1] ?? 'Month'} ${year}`,
+          label: `${MONTH_NAMES[month - 1] ?? 'Month'} ${day}, ${year}`,
+          captureDateFrom: iso,
+          captureDateTo: iso
+        },
+        clarification: null
+      }
+    }
+    return {
+      remainingText: removeMatchSpan(text, dmyYearMatch),
+      date: null,
+      clarification: null,
+      invalidDate: true
+    }
+  }
+
+  // 5. Month + Year ("June 2025", "before June 2025", "after June 2025", "since June 2025")
+  const monthYearRe = new RegExp(
+    `\\b(before|after|since|in|during|from)?\\s*(${monthAlternation})\\s+((?:19|20)\\d{2})\\b`,
+    'i'
+  )
+  const monthYearMatch = monthYearRe.exec(dateParseText)
+  if (monthYearMatch && monthYearMatch[2] && monthYearMatch[3]) {
+    const kw = monthYearMatch[1]?.toLowerCase() ?? ''
+    const month = MONTH_MAP[monthYearMatch[2].toLowerCase()]
+    const year = Number(monthYearMatch[3])
+    if (month) {
+      let from = `${year}-${pad2(month)}-01`
+      let to = `${year}-${pad2(month)}-${pad2(daysInCalendarMonth(year, month))}`
+      let label = `${MONTH_NAMES[month - 1] ?? 'Month'} ${year}`
+      if (kw === 'before') {
+        const prev = new Date(Date.UTC(year, month - 1, 0))
+        from = '1900-01-01'
+        to = `${prev.getUTCFullYear()}-${pad2(prev.getUTCMonth() + 1)}-${pad2(prev.getUTCDate())}`
+        label = `Before ${label}`
+      } else if (kw === 'after') {
+        const next = new Date(Date.UTC(year, month, 1))
+        from = `${next.getUTCFullYear()}-${pad2(next.getUTCMonth() + 1)}-01`
+        to = '2100-12-31'
+        label = `After ${label}`
+      } else if (kw === 'since') {
+        to = '2100-12-31'
+        label = `Since ${label}`
+      }
+      return {
+        remainingText: removeMatchSpan(text, monthYearMatch),
+        date: {
+          mode: 'range',
+          label,
           captureDateFrom: from,
           captureDateTo: to
         },
@@ -542,14 +659,14 @@ function extractDateFilter(
   // 6. Year range ("from 2023 to 2025", "between 2022 and 2024", "2023-2025")
   const yearRangeMatch =
     /\b(?:between\s+|from\s+)?((?:19|20)\d{2})\s*(?:to|through|and|-|–)\s*((?:19|20)\d{2})\b/i.exec(
-      text
+      dateParseText
     )
   if (yearRangeMatch && yearRangeMatch[1] && yearRangeMatch[2]) {
     const y1 = Number(yearRangeMatch[1])
     const y2 = Number(yearRangeMatch[2])
     const [fromYear, toYear] = y1 <= y2 ? [y1, y2] : [y2, y1]
     return {
-      remainingText: text.replace(yearRangeMatch[0], ' '),
+      remainingText: removeMatchSpan(text, yearRangeMatch),
       date: {
         mode: 'range',
         label: `${fromYear}–${toYear}`,
@@ -565,7 +682,7 @@ function extractDateFilter(
   if (lastYearMatch) {
     const year = referenceDate.getFullYear() - 1
     return {
-      remainingText: text.replace(lastYearMatch[0], ' '),
+      remainingText: removeMatchSpan(text, lastYearMatch),
       date: {
         mode: 'year',
         label: String(year),
@@ -580,7 +697,7 @@ function extractDateFilter(
   if (thisYearMatch) {
     const year = referenceDate.getFullYear()
     return {
-      remainingText: text.replace(thisYearMatch[0], ' '),
+      remainingText: removeMatchSpan(text, thisYearMatch),
       date: {
         mode: 'year',
         label: String(year),
@@ -591,12 +708,44 @@ function extractDateFilter(
     }
   }
 
+  // 6c. "before YYYY" / "after YYYY" / "since YYYY"
+  const beforeYearMatch = /\bbefore\s+((?:19|20)\d{2})\b/i.exec(dateParseText)
+  if (beforeYearMatch && beforeYearMatch[1]) {
+    const y = Number(beforeYearMatch[1])
+    return {
+      remainingText: removeMatchSpan(text, beforeYearMatch),
+      date: {
+        mode: 'range',
+        label: `Before ${y}`,
+        captureDateFrom: '1900-01-01',
+        captureDateTo: `${y - 1}-12-31`
+      },
+      clarification: null
+    }
+  }
+
+  const afterYearMatch = /\b(?:after|since)\s+((?:19|20)\d{2})\b/i.exec(dateParseText)
+  if (afterYearMatch && afterYearMatch[1]) {
+    const y = Number(afterYearMatch[1])
+    const fromYear = /^since/i.test(afterYearMatch[0]) ? y : y + 1
+    return {
+      remainingText: removeMatchSpan(text, afterYearMatch),
+      date: {
+        mode: 'range',
+        label: /^since/i.test(afterYearMatch[0]) ? `Since ${y}` : `After ${y}`,
+        captureDateFrom: `${fromYear}-01-01`,
+        captureDateTo: '2100-12-31'
+      },
+      clarification: null
+    }
+  }
+
   // 7. Standalone year ("in 2025" or "2025")
-  const yearMatch = /\b(?:in|during|from)?\s*((?:19|20)\d{2})\b/i.exec(text)
+  const yearMatch = /\b(?:in|during|from)?\s*((?:19|20)\d{2})\b/i.exec(dateParseText)
   if (yearMatch && yearMatch[1]) {
     const year = yearMatch[1]
     return {
-      remainingText: text.replace(yearMatch[0], ' '),
+      remainingText: removeMatchSpan(text, yearMatch),
       date: {
         mode: 'year',
         label: year,
@@ -645,8 +794,9 @@ function extractCameraFilter(
         `(?:\\b(?:shot|taken)\\s+(?:on|with)\\s+|\\b(?:on|with)\\s+)?${escapeRegex(labelRecord.label)}`,
         'i'
       )
+      const withClauseMatch = withClauseRe.exec(text)
       return {
-        remainingText: text.replace(withClauseRe, ' '),
+        remainingText: withClauseMatch ? removeMatchSpan(text, withClauseMatch) : text,
         camera: {
           label: `${labelRecord.label} (${labelRecord.cameraNormalized})`,
           cameraNormalized: labelRecord.cameraNormalized,
@@ -663,14 +813,15 @@ function extractCameraFilter(
     const candidates = [cam.displayLabel, cam.normalizedValue]
     for (const candidate of candidates) {
       if (candidate.trim().length < 3) continue
-      const re = new RegExp(`(?:^|\\b)${escapeRegex(candidate)}(?:\\b|$)`, 'i')
+      const re = new RegExp(`(?<![\\p{L}\\p{N}])${escapeRegex(candidate)}(?![\\p{L}\\p{N}])`, 'iu')
       if (re.test(text)) {
         const withClauseRe = new RegExp(
           `(?:\\b(?:shot|taken)\\s+(?:on|with)\\s+|\\b(?:on|with)\\s+)?${escapeRegex(candidate)}`,
           'i'
         )
+        const withClauseMatch = withClauseRe.exec(text)
         return {
-          remainingText: text.replace(withClauseRe, ' '),
+          remainingText: withClauseMatch ? removeMatchSpan(text, withClauseMatch) : text,
           camera: {
             label: cam.displayLabel,
             cameraNormalized: cam.normalizedValue,
@@ -703,12 +854,24 @@ function extractPlaceFilter(
     // Require a location preposition for 2-letter codes like "sf" or "la" so phrases like "a la carte" stay visual
     const re =
       term.length < 3
-        ? new RegExp(`\\b(?:in|at|near|around|from)\\s+${escapeRegex(term)}(?:\\b|$)`, 'i')
-        : new RegExp(`(?:^|\\b)${escapeRegex(term)}(?:\\b|$)`, 'i')
-    if (re.test(text)) {
+        ? new RegExp(
+            `(?<![\\p{L}\\p{N}])(?:in|at|near|around|from)\\s+${escapeRegex(term)}(?![\\p{L}\\p{N}])`,
+            'iu'
+          )
+        : new RegExp(`(?<![\\p{L}\\p{N}])${escapeRegex(term)}(?![\\p{L}\\p{N}])`, 'iu')
+    const match = re.exec(text)
+    if (match) {
       const resolved = resolveOfflinePlace(term, savedPlaces)
-      const prepRe = new RegExp(`(?:\\b(?:in|at|near|around|from)\\s+)?${escapeRegex(term)}`, 'i')
-      const remainingText = text.replace(prepRe, ' ')
+      const prepRe = new RegExp(
+        term.length < 3
+          ? `(?<![\\p{L}\\p{N}])(?:in|at|near|around|from)\\s+${escapeRegex(term)}(?![\\p{L}\\p{N}])`
+          : `(?:(?<![\\p{L}\\p{N}])(?:in|at|near|around|from)\\s+)?(?<![\\p{L}\\p{N}])${escapeRegex(term)}(?![\\p{L}\\p{N}])`,
+        'iu'
+      )
+      const prepMatch = prepRe.exec(text)
+      const remainingText = prepMatch
+        ? removeMatchSpan(text, prepMatch)
+        : removeMatchSpan(text, match)
       if (resolved.status === 'resolved') {
         return {
           remainingText,
@@ -744,16 +907,16 @@ function extractPlaceFilter(
   }
 
   // 2. Explicit "in <unknown place>" phrasing when not a visual/environmental word or determiner+visual phrase
-  const explicitPrepositionMatch = /\b(?:in|at|near)\s+([A-Za-z][A-Za-z\s,'-]{1,48})$/i.exec(
-    text.trim()
-  )
+  const trimmedText = text.trim()
+  const explicitPrepositionMatch =
+    /(?<![\p{L}\p{N}])(?:in|at|near)\s+(\p{L}[\p{L}\s,'-]{1,48})$/iu.exec(trimmedText)
   if (explicitPrepositionMatch && explicitPrepositionMatch[1]) {
     const rawCandidate = explicitPrepositionMatch[1].trim()
     const normalizedCandidate = normalizePlaceTerm(rawCandidate)
     if (normalizedCandidate && !isLikelyVisualContextCandidate(rawCandidate, normalizedCandidate)) {
       const resolution = resolveOfflinePlace(rawCandidate, savedPlaces)
       if (resolution.status === 'not_found') {
-        const remainingText = removeMatchedSpan(text, explicitPrepositionMatch[0])
+        const remainingText = removeMatchSpan(trimmedText, explicitPrepositionMatch)
         return {
           remainingText,
           place: null,
@@ -790,6 +953,18 @@ export function interpretPhotoQuery(input: InterpretPhotoQueryInput): InterpretP
   }
 
   const dateResult = extractDateFilter(normalizedQuery, input.savedEvents, input.referenceDate)
+  if (dateResult.invalidDate) {
+    return {
+      interpretedFilters: {
+        place: null,
+        date: null,
+        camera: null,
+        visualTerms: null
+      },
+      clarification: null,
+      invalidDate: true
+    }
+  }
   if (dateResult.clarification) {
     return {
       interpretedFilters: {

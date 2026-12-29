@@ -33,6 +33,7 @@ import type {
   PhotosSearchModelStatus
 } from '../components/PhotosSearchBar'
 import { allocateSearchOwnerGen } from './search-owner'
+import { sanitizeDiagnosticDetail } from '../utils/processing-errors'
 
 export const PHOTO_BOUNDS = {
   PAGE_SIZE: 50,
@@ -825,7 +826,7 @@ export function usePhotos(): UsePhotosResult {
           ) {
             const isSearchLoad = Boolean(query || hasFilterOverrides)
             setError(formatPhotoLoadError(rawMsg, isSearchLoad))
-            setErrorDetails(rawMsg)
+            setErrorDetails(sanitizeDiagnosticDetail(rawMsg))
             if (pageIndex === 0) {
               const lastGood = lastGoodViewRef.current
               if (lastGood && lastGood.pages.size > 0) {
@@ -1503,6 +1504,9 @@ export function usePhotos(): UsePhotosResult {
     pageLruRef.current = []
     pagePhotoIdsRef.current.clear()
     inFlightPagesRef.current.clear()
+    for (const locId of inFlightThumbsRef.current.keys()) {
+      void window.api?.cancelThumbnail?.({ locationId: locId, queuedOnly: true })?.catch?.(() => {})
+    }
     inFlightThumbsRef.current.clear()
     thumbnailRevisionsRef.current.clear()
     setPages(new Map())
@@ -1712,7 +1716,7 @@ export function usePhotos(): UsePhotosResult {
     }
   }, [])
 
-  const photos = Array.from(pages.values()).flat()
+  const photos = useMemo(() => Array.from(pages.values()).flat(), [pages])
   const selectedPhoto =
     photos.find((p) => p.id === selectedId) ??
     (fallbackSelectedPhoto?.id === selectedId ? fallbackSelectedPhoto : null)

@@ -269,9 +269,9 @@ describe('Stage 7D Slice 3 — DocumentsPanel Semantic Search & Indexing UI', ()
     fireEvent.change(input, { target: { value: 'boom' } })
     fireEvent.submit(form)
     await waitFor(() => {
-      expect(screen.getByTestId('doc-semantic-search-error').textContent).toContain(
-        'Search worker timed out'
-      )
+      const msg = screen.getByTestId('doc-semantic-search-error').textContent ?? ''
+      expect(msg).toContain('Document search took too long right now')
+      expect(msg).not.toContain('Search worker timed out')
     })
 
     fireEvent.change(input, { target: { value: 'nonexistent' } })

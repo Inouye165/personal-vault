@@ -1,0 +1,168 @@
+{
+  "schemaVersion": 1,
+  "completedAtIso": "2026-12-29T08:09:05.813Z",
+  "requestedActiveMin": 125,
+  "requestedIdleMin": 5,
+  "actualElapsedSec": 7800,
+  "telemetrySampleCount": 125,
+  "activeSampleCount": 115,
+  "midIdleSampleCount": 3,
+  "idleRecoverySampleCount": 6,
+  "counts": {
+    "filesAdded": 250,
+    "duplicatesAdded": 25,
+    "imports": 250,
+    "queries": 13725,
+    "documentQueries": 915,
+    "thumbnailOps": 350,
+    "backups": 915,
+    "verifications": 915,
+    "restores": 458,
+    "cancellations": 457,
+    "restarts": 915,
+    "walCheckpoints": 915,
+    "errors": 0
+  },
+  "errorSamples": [],
+  "invariants": {
+    "originalFilesVerified": 250,
+    "originalMismatches": 0,
+    "catalogIntegrityOk": true,
+    "foreignKeyViolations": 0,
+    "latestSnapshotId": "2026-12-29T08-04-03-449Z_08a32bac"
+  },
+  "resourceTrends": {
+    "rssMB": {
+      "start": 136.2,
+      "peak": 195.3,
+      "midIdleEnd": 182.3,
+      "idleRecoveryEnd": 194.4,
+      "final": 194.4
+    },
+    "heapUsedMB": {
+      "start": 56.6,
+      "peak": 61.7,
+      "midIdleEnd": 55.8,
+      "idleRecoveryEnd": 57,
+      "final": 57.3
+    },
+    "externalMB": {
+      "peak": 5.7,
+      "idleRecoveryEnd": 2.9
+    },
+    "dbSizeMB": {
+      "start": 0,
+      "max": 1.46,
+      "final": 1.46
+    },
+    "walSizeMB": {
+      "maxSteadyState": 0,
+      "maxOverall": 2.76,
+      "final": 0
+    },
+    "eventLoopDelayMsActive": {
+      "medianP50": 15.12,
+      "medianP95": 16.07,
+      "worstP95": 16.4,
+      "maxSingle": 427.56
+    }
+  },
+  "checkpoints": [
+    {
+      "targetMin": 0,
+      "elapsedSec": 1,
+      "phase": "active",
+      "rssMB": 136.2,
+      "heapUsedMB": 56.6,
+      "externalMB": 5.7,
+      "cpuPct": 109.8,
+      "dbSizeMB": 0,
+      "walSizeMB": 2.76,
+      "elP50": 11.68,
+      "elP95": 16.22,
+      "elMax": 24.67,
+      "backups": 0,
+      "errors": 0
+    },
+    {
+      "targetMin": 30,
+      "elapsedSec": 1821,
+      "phase": "active",
+      "rssMB": 174.8,
+      "heapUsedMB": 55.4,
+      "externalMB": 3,
+      "cpuPct": 30.5,
+      "dbSizeMB": 1.46,
+      "walSizeMB": 0,
+      "elP50": 15.15,
+      "elP95": 16.07,
+      "elMax": 124.52,
+      "backups": 225,
+      "errors": 0
+    },
+    {
+      "targetMin": 60,
+      "elapsedSec": 3572,
+      "phase": "active",
+      "rssMB": 186,
+      "heapUsedMB": 53.6,
+      "externalMB": 3.3,
+      "cpuPct": 28.1,
+      "dbSizeMB": 1.46,
+      "walSizeMB": 0,
+      "elP50": 15.12,
+      "elP95": 16.06,
+      "elMax": 122.88,
+      "backups": 430,
+      "errors": 0
+    },
+    {
+      "targetMin": 90,
+      "elapsedSec": 5388,
+      "phase": "active",
+      "rssMB": 188.6,
+      "heapUsedMB": 55.8,
+      "externalMB": 3.4,
+      "cpuPct": 29.6,
+      "dbSizeMB": 1.46,
+      "walSizeMB": 0,
+      "elP50": 15.11,
+      "elP95": 16.07,
+      "elMax": 123.21,
+      "backups": 646,
+      "errors": 0
+    },
+    {
+      "targetMin": 120,
+      "elapsedSec": 7211,
+      "phase": "active",
+      "rssMB": 195,
+      "heapUsedMB": 54.3,
+      "externalMB": 3.3,
+      "cpuPct": 29.1,
+      "dbSizeMB": 1.46,
+      "walSizeMB": 0,
+      "elP50": 15.14,
+      "elP95": 16.07,
+      "elMax": 146.67,
+      "backups": 878,
+      "errors": 0
+    }
+  ],
+  "midIdleWindow": {
+    "startSec": 3758,
+    "endSec": 3878,
+    "rssStart": 181.9,
+    "rssEnd": 182.3,
+    "heapEnd": 55.8
+  },
+  "idleRecoveryWindow": {
+    "startSec": 7502,
+    "endSec": 7800,
+    "rssStart": 194.4,
+    "rssEnd": 194.4,
+    "heapStart": 55.9,
+    "heapEnd": 57,
+    "cpuEndPct": 0.1
+  }
+}

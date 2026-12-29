@@ -15,6 +15,7 @@ import {
   readFileSync,
   realpathSync
 } from 'node:fs'
+import { lstat as lstatAsync } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join, normalize, resolve } from 'node:path'
 import type { BackupInspectLocalDestinationResponse } from '../../../shared/validation/backup-ipc-schemas'
@@ -1006,4 +1007,270 @@ export function assertContainedBackupReadPath(
   }
 
   return curr
+}
+
+export interface ValidatedLocalBackupReadContext {
+  readonly canonicalRepoDir: string
+  readonly exists: boolean
+  assertContainedPath(
+    relativeSegments: readonly string[],
+    expectedKind: 'file' | 'dir',
+    options?: { readonly allowMissing?: boolean }
+  ): string | null
+  assertContainedPathAsync(
+    relativeSegments: readonly string[],
+    expectedKind: 'file' | 'dir',
+    options?: { readonly allowMissing?: boolean }
+  ): Promise<string | null>
+  invalidateDir(relativeSegments: readonly string[]): void
+}
+
+export interface CreateValidatedLocalBackupReadContextOptions {
+  readonly cacheMissingDirs?: boolean
+  readonly lstatSyncFn?: typeof lstatSync
+}
+
+function validateRelativeSegment(seg: string): void {
+  if (
+    !seg ||
+    seg === '.' ||
+    seg === '..' ||
+    seg.includes('/') ||
+    seg.includes('\\') ||
+    seg.includes(':') ||
+    seg.includes('\0')
+  ) {
+    throw new BackupContainmentError(`Invalid backup relative path segment: "${String(seg)}"`)
+  }
+}
+
+/**
+ * Validates the canonical repository root and its ancestor chain ONCE for a run,
+ * caches validated subdirectory segments (e.g. `objects/<xx>`, `snapshots/<id>`),
+ * and STILL inspects every target leaf with `lstat` against symlinks/junctions.
+ */
+export function createValidatedLocalBackupReadContext(
+  repoDir: string,
+  ctxOptions?: CreateValidatedLocalBackupReadContextOptions
+): ValidatedLocalBackupReadContext {
+  const validatedRoot = resolveValidatedLocalBackupRepoDir(repoDir)
+  const rootCanonical = validatedRoot.canonicalDir
+  const cacheMissingDirs = ctxOptions?.cacheMissingDirs ?? false
+  const lstatFn = ctxOptions?.lstatSyncFn ?? lstatSync
+  const dirCache = new Map<string, string | null>()
+  dirCache.set('', validatedRoot.exists ? rootCanonical : null)
+
+  const assertContainedPath = (
+    relativeSegments: readonly string[],
+    expectedKind: 'file' | 'dir',
+    options?: { readonly allowMissing?: boolean }
+  ): string | null => {
+    if (!validatedRoot.exists) {
+      if (options?.allowMissing) return null
+      throw new BackupContainmentError('Backup repository directory does not exist')
+    }
+    if (relativeSegments.length === 0) {
+      if (expectedKind !== 'dir') {
+        throw new BackupContainmentError('Expected regular backup file at repository root')
+      }
+      return rootCanonical
+    }
+
+    let curr = rootCanonical
+    let keyPrefix = ''
+    for (let i = 0; i < relativeSegments.length; i++) {
+      const seg = relativeSegments[i]!
+      validateRelativeSegment(seg)
+      const isLast = i === relativeSegments.length - 1
+      const isDirStep = !isLast || expectedKind === 'dir'
+      const nextKey = keyPrefix ? `${keyPrefix}/${seg}` : seg
+
+      if (isDirStep && dirCache.has(nextKey)) {
+        const cached = dirCache.get(nextKey)
+        if (cached === null) {
+          if (options?.allowMissing) return null
+          throw new BackupContainmentError(
+            `Backup path cannot be read safely: ${relativeSegments.slice(0, i + 1).join('/')}`
+          )
+        }
+        curr = cached!
+        keyPrefix = nextKey
+        continue
+      }
+
+      const candidate = join(curr, seg)
+      let st: ReturnType<typeof lstatSync>
+      try {
+        st = lstatFn(candidate)
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException | undefined)?.code
+        if (code === 'ENOENT') {
+          if (isDirStep && cacheMissingDirs) {
+            dirCache.set(nextKey, null)
+          }
+          if (options?.allowMissing) {
+            return null
+          }
+        }
+        throw new BackupContainmentError(
+          `Backup path cannot be read safely: ${relativeSegments.slice(0, i + 1).join('/')}`
+        )
+      }
+
+      if (st.isSymbolicLink()) {
+        throw new BackupContainmentError(
+          `Symlinks and junctions are not permitted inside a backup repository: ${relativeSegments.slice(0, i + 1).join('/')}`
+        )
+      }
+
+      if (isDirStep) {
+        if (!st.isDirectory()) {
+          throw new BackupContainmentError(
+            `Expected backup directory at ${relativeSegments.slice(0, i + 1).join('/')}`
+          )
+        }
+        const canonicalCurr = isUncPath(candidate) ? resolve(candidate) : realpathSync(candidate)
+        if (!isSameOrDescendantPath(rootCanonical, canonicalCurr)) {
+          throw new BackupContainmentError(
+            `Backup path escaped repository boundary: ${relativeSegments.slice(0, i + 1).join('/')}`
+          )
+        }
+        dirCache.set(nextKey, canonicalCurr)
+        curr = canonicalCurr
+        keyPrefix = nextKey
+      } else {
+        if (!st.isFile()) {
+          throw new BackupContainmentError(
+            `Expected regular backup file at ${relativeSegments.slice(0, i + 1).join('/')}`
+          )
+        }
+        if (!isSameOrDescendantPath(rootCanonical, candidate)) {
+          throw new BackupContainmentError(
+            `Backup path escaped repository boundary: ${relativeSegments.slice(0, i + 1).join('/')}`
+          )
+        }
+        curr = candidate
+      }
+    }
+
+    return curr
+  }
+
+  const assertContainedPathAsync = async (
+    relativeSegments: readonly string[],
+    expectedKind: 'file' | 'dir',
+    options?: { readonly allowMissing?: boolean }
+  ): Promise<string | null> => {
+    if (!validatedRoot.exists) {
+      if (options?.allowMissing) return null
+      throw new BackupContainmentError('Backup repository directory does not exist')
+    }
+    if (relativeSegments.length === 0) {
+      if (expectedKind !== 'dir') {
+        throw new BackupContainmentError('Expected regular backup file at repository root')
+      }
+      return rootCanonical
+    }
+
+    let curr = rootCanonical
+    let keyPrefix = ''
+    for (let i = 0; i < relativeSegments.length; i++) {
+      const seg = relativeSegments[i]!
+      validateRelativeSegment(seg)
+      const isLast = i === relativeSegments.length - 1
+      const isDirStep = !isLast || expectedKind === 'dir'
+      const nextKey = keyPrefix ? `${keyPrefix}/${seg}` : seg
+
+      if (isDirStep && dirCache.has(nextKey)) {
+        const cached = dirCache.get(nextKey)
+        if (cached === null) {
+          if (options?.allowMissing) return null
+          throw new BackupContainmentError(
+            `Backup path cannot be read safely: ${relativeSegments.slice(0, i + 1).join('/')}`
+          )
+        }
+        curr = cached!
+        keyPrefix = nextKey
+        continue
+      }
+
+      const candidate = join(curr, seg)
+      let st: Awaited<ReturnType<typeof lstatAsync>>
+      try {
+        st = await lstatAsync(candidate)
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException | undefined)?.code
+        if (code === 'ENOENT') {
+          if (isDirStep && cacheMissingDirs) {
+            dirCache.set(nextKey, null)
+          }
+          if (options?.allowMissing) {
+            return null
+          }
+        }
+        throw new BackupContainmentError(
+          `Backup path cannot be read safely: ${relativeSegments.slice(0, i + 1).join('/')}`
+        )
+      }
+
+      if (st.isSymbolicLink()) {
+        throw new BackupContainmentError(
+          `Symlinks and junctions are not permitted inside a backup repository: ${relativeSegments.slice(0, i + 1).join('/')}`
+        )
+      }
+
+      if (isDirStep) {
+        if (!st.isDirectory()) {
+          throw new BackupContainmentError(
+            `Expected backup directory at ${relativeSegments.slice(0, i + 1).join('/')}`
+          )
+        }
+        const canonicalCurr = isUncPath(candidate) ? resolve(candidate) : realpathSync(candidate)
+        if (!isSameOrDescendantPath(rootCanonical, canonicalCurr)) {
+          throw new BackupContainmentError(
+            `Backup path escaped repository boundary: ${relativeSegments.slice(0, i + 1).join('/')}`
+          )
+        }
+        dirCache.set(nextKey, canonicalCurr)
+        curr = canonicalCurr
+        keyPrefix = nextKey
+      } else {
+        if (!st.isFile()) {
+          throw new BackupContainmentError(
+            `Expected regular backup file at ${relativeSegments.slice(0, i + 1).join('/')}`
+          )
+        }
+        if (!isSameOrDescendantPath(rootCanonical, candidate)) {
+          throw new BackupContainmentError(
+            `Backup path escaped repository boundary: ${relativeSegments.slice(0, i + 1).join('/')}`
+          )
+        }
+        curr = candidate
+      }
+    }
+
+    return curr
+  }
+
+  const invalidateDir = (relativeSegments: readonly string[]): void => {
+    const key = relativeSegments.join('/')
+    if (!key) {
+      return
+    }
+    dirCache.delete(key)
+    const prefix = `${key}/`
+    for (const k of Array.from(dirCache.keys())) {
+      if (k.startsWith(prefix)) {
+        dirCache.delete(k)
+      }
+    }
+  }
+
+  return {
+    canonicalRepoDir: rootCanonical,
+    exists: validatedRoot.exists,
+    assertContainedPath,
+    assertContainedPathAsync,
+    invalidateDir
+  }
 }

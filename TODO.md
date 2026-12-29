@@ -2,6 +2,31 @@
 
 This roadmap documents the staged implementation plan for Personal Vault (`personal-vault`).
 
+> **Comprehensive Audit Remediation — Batches 1–4 Status**: See [docs/audit-remediation-tracker.md](docs/audit-remediation-tracker.md) and [docs/audit-branch-inclusion.md](docs/audit-branch-inclusion.md).
+>
+> - [x] **Batch 1 (PR `#37`, `f0644038`)**: Data integrity, backup reliability, recovery safety, updater/shutdown safety — Windows CI **PASS**.
+> - [x] **Batch 2 (PR `#38`, `7250d7a7`)**: Video metadata policy, search correctness, Migration 33/34, pagination, closeout A1–A8 — Windows CI **PASS**.
+> - [x] **Batch 3 (PR `#39`, `41e65092`)**: Consumer UX, onboarding recovery, Activity, Backup self-test coordinator, A1–A5 closeout — Windows CI **PASS**.
+> - [x] **Batch 4 (`perf/audit-batch4-responsiveness-and-stress`, stacked on `audit-batch4-base`)**: Async restore/off-main SQLite validation, `VideoKeyframeVectorCache`, Migration 35, `AppWorkerBudget` priority queues, incremental `ThumbnailDiskCache`, Drive prefix cache, permanent stress harnesses (`perf:quick` in CI), 20/20 unpacked verifiers, `3,100` tests PASS, 24/24 review findings closed.
+> - [x] **Batch 4 final gate**: Genuine 2-hour sustained concurrent stress run (`7,800s`, `125m` active + `5m` idle) **PASS** (`915` backups, `458` restores, `457` cancellations, `915` restarts, `13,725` queries, `errors: 0`, `250/250` originals invariant, heap `56.6 → 57.0 MB`, active EL `worst p95 16.40 ms`).
+> - [ ] **Batch 5 (Deferred)**: Live Google Drive OAuth, live USB/NAS hardware, Windows code signing, production-readiness acceptance.
+>
+> - [x] **WS1**: Backup integrity failure remediated (`engine.ts`, `transport.ts` — transient read errors never escalate to destructive replacement; `expectedCorruptSha256`, same-dir reversible backup-swap, hardened `writeSnapshotManifest`, anchored `cleanupJobTempFiles`, missing `repository.json` guard).
+> - [x] **WS2**: Vault no-overwrite race remediated (`copier.ts`, `manifest.ts` — `linkSync` → `O_EXCL`+`fstatSync`+`fsyncSync`, single-read `readVaultManifestWithHash`, `ino === 0n` fail-closed cleanup).
+> - [x] **WS3**: Restore & catalog recovery hardened (`catalog-recovery.ts`, `restore.ts`, typed progress/cancel IPC/preload).
+> - [x] **WS4**: Update, shutdown & active-job safety (`BackupOperationsCoordinator`, nested target locks, `teardownStarted`/`requiresRestart`, journal & recovery-index drains).
+> - [x] **WS5**: Google Drive resilience (timeouts, stalled-body abort, single-flight refresh, `authGeneration` expiry bump, `parents` validation; OAuth gate untouched; live testing deferred to Batch 5).
+> - [x] **WS6**: Plain-language safety & recovery messages (`backup-utils.ts`, `BackupRestorePanel.tsx`, `GuidedRestoreWizard.tsx`, `UpdateBanner.tsx`).
+> - [x] **WS7**: Permanent regression/acceptance suites, CI wiring, 8,000-item synthetic benchmark, and 3-pass independent reviews.
+> - [x] **A1–A7 Follow-Up Closeout**: Fixed `PV_TEST_ROOT` launcher generator & verifier, hex-encoded per-job temp dir ownership (`transport.ts`), catalog recovery progress/cancel UI (`BackupRestorePanel.tsx`), stateless 401 refresh & single bandwidth reservation (`google-drive-transport.ts`), deterministic synthetic fixture for `verify:restored-media:unpacked` (in PR CI), and permanent opt-in `npm run benchmark:integrity` (`2,048` unique copies / `1,080 MiB` acceptance run).
+> - [ ] **Batches 2–5**: Deferred (Batch 2: video metadata/search/People & Pets/pagination; Batch 3: broad UX overhaul; Batch 4: performance/cloud redesign; Batch 5: live USB/NAS/Google Drive & production-readiness acceptance).
+
+> **Audit Remediation Batch 2 — Search Accuracy, Video Metadata, Migration 33 & Pagination** (`fix/audit-batch2-search-correctness`, independent of Batch 1 PR `#37`):
+>
+> - [x] **B1/B2**: Unified `video-metadata-policy.ts`, **Migration 33 (`CURRENT_SCHEMA_VERSION = 33`)** hash/observation binding + embedded capture dates + 9 indexes, stale metadata invalidation on file replacement, historical recovery `matchesCurrentFile`, `VideoThumbnail` `contentRevision`, and `photo-filter-sql.ts` `needsHashJoin`.
+> - [x] **B3–B7**: Filter-before-limit People & Pets search (chunked SQL-first, UUID-free `matchReason`, genuine capture-date puppy check), paginated `VideoSearchSection` & `DocVisualSearchSection` (`Show more`, counts, dedup, cancel, focus restore), Unified Search `ownerSurface`/`onlyIfStructuredOrSubject`/`invalidDate`/healthy-source isolation, Unicode/filename/date query parser hardening, and calm status/error notices.
+> - [x] **B8/B9**: Bounded `.all()` keyframe scans with abort checks (`5.6× / 13.9× / 12.0× p50` filtered embedding speedup, `-39%` heap at 30k), reproducible `scripts/benchmark-search-performance.mjs`, 4 new permanent regression suites, and full `npm test` green (`272 passed | 7 skipped`, `2,873 passed | 30 skipped`, `0 failed`). See `docs/audit-remediation-tracker.md` for deferred Batch 3/4/5 items.
+
 > **PR #35 — Operational Video Recovery, Video Intelligence, Document Visual Search & Batch 1B Closeout** (`feat/final-desktop-completion`):
 >
 > - Bundled FFmpeg/FFprobe 9.1 into `resources/bin/` via `scripts/fetch-ffmpeg-win-x64.mjs` (`fflate` + SHA-256 verification), verified standalone with `PATH=""`.

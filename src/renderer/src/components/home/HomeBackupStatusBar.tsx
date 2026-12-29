@@ -1,6 +1,7 @@
 import type { ReactElement } from 'react'
 import { AlertTriangle, Loader2, Shield, ShieldCheck } from 'lucide-react'
 import type { HomeBackupStatusDto } from '../../../../shared/validation/home-ipc-schemas'
+import { stripPosixErrorCodeTags } from '../backup/backup-utils'
 
 export interface HomeBackupStatusBarProps {
   readonly backupStatus: HomeBackupStatusDto
@@ -28,11 +29,16 @@ export function HomeBackupStatusBar({
     state === 'catalog_only_warning' ||
     state === 'partial_unprotected'
 
+  const isCritical = state === 'needs_attention'
+  const resolvedActionLabel =
+    isCritical && (!actionLabel || actionLabel === 'Backup & Restore') ? 'Fix backup' : actionLabel
+
   return (
     <section
       className={`home-backup-bar home-backup-bar--${state}`}
       data-testid="home-backup-status-bar"
       data-status-state={state}
+      role={isCritical ? 'alert' : undefined}
       aria-label="Backup status"
     >
       <div className="home-backup-bar-main">
@@ -50,7 +56,7 @@ export function HomeBackupStatusBar({
 
         <div className="home-backup-text">
           <strong className="home-backup-headline">{headline}</strong>
-          <p className="home-backup-detail">{detail}</p>
+          <p className="home-backup-detail">{stripPosixErrorCodeTags(detail)}</p>
           {catalogedItemCount > 0 && (
             <p className="home-backup-counts">
               <span>{catalogedItemCount} cataloged</span>
@@ -68,7 +74,7 @@ export function HomeBackupStatusBar({
         data-testid="home-open-backup-btn"
         onClick={onOpenBackupRestore}
       >
-        {actionLabel}
+        {resolvedActionLabel}
       </button>
     </section>
   )

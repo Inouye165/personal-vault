@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs'
 import type { CatalogDatabase } from '../catalog/database'
 import type { PhotoItem } from '../../../shared/validation/ipc-schemas'
+import { CURRENT_IDENTITY_OBSERVATION_O_SQL } from '../people/identity-observation-policy'
 import {
   buildHomeTechMetaJoin,
   generateDeterministicMemories,
@@ -107,18 +108,13 @@ export class HomeService {
       .prepare(
         `
         SELECT
-          COUNT(DISTINCT CASE
-            WHEN EXISTS (
-              SELECT 1 FROM vault_copies vc
-              JOIN vaults v ON v.vault_id = vc.vault_id AND v.is_active = 1
-              WHERE vc.sha256 = h.sha256 AND vc.byte_size = d.byte_size
-            ) THEN f.id
-          END) as vault_covered_count,
+          COUNT(DISTINCT CASE WHEN v_all.vault_id IS NOT NULL THEN f.id END) as vault_covered_count,
           MAX(vc_all.verified_at_ms) as latest_vault_verified_at_ms
         FROM file_locations f
         JOIN discovery_observations d ON d.file_location_id = f.id AND d.is_current = 1
         LEFT JOIN hash_observations h ON h.discovery_observation_id = d.id AND h.is_active = 1
         LEFT JOIN vault_copies vc_all ON vc_all.sha256 = h.sha256 AND vc_all.byte_size = d.byte_size
+        LEFT JOIN vaults v_all ON v_all.vault_id = vc_all.vault_id AND v_all.is_active = 1
         WHERE f.category IN ('photo', 'document');
       `
       )
@@ -212,15 +208,49 @@ export class HomeService {
         interrupted: 'Review backup',
         failed: 'Review backup'
       }
+      const rawErr = latestJob.errorMessage?.trim() ?? ''
+      const plainDetail = (() => {
+        if (latestJob.status === 'paused') {
+          return 'This backup is paused. Open Backup & Restore to resume when you are ready.'
+        }
+        if (latestJob.status === 'queued_destination_unavailable') {
+          return 'Your backup destination is unavailable right now. Reconnect it and open Backup & Restore.'
+        }
+        if (latestJob.status === 'cancelled') {
+          return 'The most recent backup was cancelled before it finished. Open Backup & Restore to start a new backup.'
+        }
+        if (/ENOSPC|no space left|disk full/i.test(rawErr)) {
+          return 'Your backup drive is full. Free up space or choose another destination in Backup & Restore.'
+        }
+        if (/EACCES|EPERM|permission denied|access denied/i.test(rawErr)) {
+          return 'Personal Vault does not have permission to write to your backup destination. Check folder permissions in Backup & Restore.'
+        }
+        if (/EROFS|read-only/i.test(rawErr)) {
+          return 'Your backup destination is read-only. Choose a writable folder or drive in Backup & Restore.'
+        }
+        if (/ENOENT|no such file|not found|unavailable|disconnected/i.test(rawErr)) {
+          return 'Your backup destination could not be reached. Reconnect it and open Backup & Restore.'
+        }
+        if (/EBUSY|SQLITE_BUSY|database is locked/i.test(rawErr)) {
+          return 'Your library or backup drive was busy. Wait a moment and try again in Backup & Restore.'
+        }
+        if (
+          rawErr &&
+          !/[A-Za-z]:[\\/]|\\\\|\/[a-z0-9_.-]+\/|\b(SQLITE_[A-Z_]+|E[A-Z]{3,}|Error:|TypeError|ReferenceError)\b/i.test(
+            rawErr
+          )
+        ) {
+          return rawErr
+        }
+        return 'The most recent backup did not finish cleanly. Open Backup & Restore to resume or check your destination.'
+      })()
       return {
         state: 'needs_attention',
         headline:
           latestJob.status === 'failed' || latestJob.status === 'interrupted'
             ? 'Your backup needs attention'
             : (headlineByStatus[latestJob.status] ?? 'Your backup needs attention'),
-        detail:
-          latestJob.errorMessage ||
-          'The most recent backup did not finish cleanly. Open Backup & Restore to resume or check your destination.',
+        detail: plainDetail,
         actionLabel: actionByStatus[latestJob.status] ?? 'Review backup',
         catalogedItemCount,
         verifiedVaultCopyCount,
@@ -552,9 +582,12 @@ export class HomeService {
         `
         SELECT COUNT(*) as cnt
         FROM identity_observations o
+        JOIN discovery_observations d ON d.file_location_id = o.file_location_id AND d.is_current = 1
+        LEFT JOIN hash_observations h ON h.discovery_observation_id = d.id AND h.is_active = 1
         LEFT JOIN identities i ON i.id = o.identity_id
         LEFT JOIN identities si ON si.id = o.suggested_identity_id
         WHERE o.is_active = 1
+          AND ${CURRENT_IDENTITY_OBSERVATION_O_SQL}
           AND o.assignment_state = 'needs_review'
           AND (o.identity_id IS NULL OR (i.is_hidden = 0 AND i.is_ignored_unknown = 0 AND i.merged_into_identity_id IS NULL))
           AND (o.suggested_identity_id IS NULL OR (si.is_hidden = 0 AND si.is_ignored_unknown = 0 AND si.merged_into_identity_id IS NULL));

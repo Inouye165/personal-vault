@@ -21,6 +21,7 @@ import type {
   BackupGoogleDriveAuthStatusDto,
   BackupGoogleDriveFolderDto,
   BackupRecoveryPointSummary,
+  BackupRestoreProgressEvent,
   BackupRestoreResponse
 } from '../../../../shared/validation/backup-ipc-schemas'
 import {
@@ -90,6 +91,9 @@ export function GuidedRestoreWizard({
   const [targetVaultDir, setTargetVaultDir] = useState('')
   const [useDefaultLocation, setUseDefaultLocation] = useState(true)
   const [restoreResult, setRestoreResult] = useState<BackupRestoreResponse | null>(null)
+  const [restoreProgress, setRestoreProgress] = useState<BackupRestoreProgressEvent | null>(null)
+  const [isCancellingRestore, setIsCancellingRestore] = useState(false)
+  const [wasRestoreCancelled, setWasRestoreCancelled] = useState(false)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
   const [errorDetail, setErrorDetail] = useState<string | null>(null)
   const keyCheckRequestIdRef = useRef(0)
@@ -98,10 +102,19 @@ export function GuidedRestoreWizard({
 
   useEffect(() => {
     isMountedRef.current = true
+    const unsubscribeRestore = window.api?.onBackupRestoreProgress?.((evt) => {
+      if (!isMountedRef.current) return
+      if (evt.phase === 'completed' || evt.phase === 'failed' || evt.phase === 'cancelled') {
+        setRestoreProgress(null)
+      } else {
+        setRestoreProgress(evt)
+      }
+    })
     return () => {
       isMountedRef.current = false
       keyCheckRequestIdRef.current += 1
       loadListRequestIdRef.current += 1
+      unsubscribeRestore?.()
     }
   }, [])
 
@@ -183,8 +196,15 @@ export function GuidedRestoreWizard({
   }, [driveFolderId, googleDriveAuth?.status, isDriveSimulated, sourceKind])
 
   const setFormattedError = useCallback(
-    (err: unknown): void => {
-      const f = formatBackupError(err)
+    (err: unknown, operation: 'restore' | 'setup' = 'restore'): void => {
+      const f = formatBackupError(err, { operation })
+      if (f.isCancelled) {
+        setWasRestoreCancelled(true)
+        setErrorMsg(null)
+        setErrorDetail(null)
+        return
+      }
+      setWasRestoreCancelled(false)
       setErrorMsg(redactSecretFromText(f.message, recoverySecret))
       setErrorDetail(
         f.technicalDetail ? redactSecretFromText(f.technicalDetail, recoverySecret) : null
@@ -196,6 +216,7 @@ export function GuidedRestoreWizard({
   const clearError = (): void => {
     setErrorMsg(null)
     setErrorDetail(null)
+    setWasRestoreCancelled(false)
   }
 
   const loadRecoveryPoints = async (): Promise<boolean> => {
@@ -327,6 +348,8 @@ export function GuidedRestoreWizard({
       return
     }
     clearError()
+    setRestoreProgress(null)
+    setIsCancellingRestore(false)
     setStep('restoring')
     try {
       const hasVault =
@@ -351,14 +374,28 @@ export function GuidedRestoreWizard({
       })
       if (isMountedRef.current) {
         setRecoverySecret('')
+        setRestoreProgress(null)
+        setIsCancellingRestore(false)
         setRestoreResult(res)
         setStep('done')
       }
     } catch (err) {
       if (isMountedRef.current) {
-        setFormattedError(err)
+        setRestoreProgress(null)
+        setIsCancellingRestore(false)
+        setFormattedError(err, 'restore')
         setStep('review')
       }
+    }
+  }
+
+  const handleCancelRestore = async (): Promise<void> => {
+    if (isCancellingRestore) return
+    setIsCancellingRestore(true)
+    try {
+      await window.api.cancelRestore?.({})
+    } catch {
+      // Restore promise rejection will surface any status cleanly.
     }
   }
 
@@ -408,8 +445,8 @@ export function GuidedRestoreWizard({
         <div>
           <h3 id="guided-restore-heading">Restore from a backup</h3>
           <p className="backup-card-subtitle">
-            Personal Vault restores into a separate safe folder so your current library and original
-            files are never overwritten.
+            Personal Vault restores your saved copies and library details into a separate safe
+            folder so your current library and original files are never overwritten.
           </p>
         </div>
         <button
@@ -448,6 +485,19 @@ export function GuidedRestoreWizard({
           )
         })}
       </ol>
+
+      {wasRestoreCancelled && (
+        <div
+          className="notice backup-callout backup-callout-warning"
+          role="status"
+          data-testid="guided-restore-cancelled"
+        >
+          <AlertTriangle size={18} aria-hidden="true" />
+          <div style={{ flex: 1 }}>
+            Restore cancelled. Your existing library hasn&apos;t been changed.
+          </div>
+        </div>
+      )}
 
       {errorMsg && (
         <div
@@ -1113,12 +1163,33 @@ export function GuidedRestoreWizard({
         <div className="backup-wizard-body" data-testid="restore-step-restoring" aria-live="polite">
           <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
             <Loader2 size={20} className="spin" aria-hidden="true" />
-            <strong>Restoring and verifying your files…</strong>
+            <strong>{restoreProgress?.statusText ?? 'Restoring and verifying your files…'}</strong>
           </div>
+          {restoreProgress && restoreProgress.totalCount && restoreProgress.totalCount > 0 && (
+            <progress
+              className="update-banner-progress-bar"
+              aria-label="Restore progress"
+              max={restoreProgress.totalCount}
+              value={Math.min(restoreProgress.completedCount, restoreProgress.totalCount)}
+            />
+          )}
           <p className="backup-card-subtitle">
             Every restored file is checked against its recorded fingerprint before completion. Your
             current library and original files remain untouched.
           </p>
+          {typeof window.api?.cancelRestore === 'function' && (
+            <div className="backup-wizard-actions">
+              <button
+                type="button"
+                className="btn btn-secondary"
+                data-testid="guided-restore-cancel-btn"
+                disabled={isCancellingRestore}
+                onClick={() => void handleCancelRestore()}
+              >
+                {isCancellingRestore ? 'Cancelling…' : 'Cancel restore'}
+              </button>
+            </div>
+          )}
         </div>
       )}
 

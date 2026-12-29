@@ -315,7 +315,11 @@ describe('UpdateCoordinator & feed resolution', () => {
 
     expect(coordinator.getState().activeJobs).toEqual({
       vaultImportActive: true,
-      backupActive: true
+      backupActive: true,
+      restoreActive: false,
+      recoveryActive: false,
+      verificationActive: false,
+      exportActive: false
     })
     expect(vaultPendingBlocked).toBe(true)
     expect(backupPendingBlocked).toBe(true)
@@ -327,7 +331,11 @@ describe('UpdateCoordinator & feed resolution', () => {
     await vi.waitFor(() => {
       expect(coordinator.getState().activeJobs).toEqual({
         vaultImportActive: false,
-        backupActive: true
+        backupActive: true,
+        restoreActive: false,
+        recoveryActive: false,
+        verificationActive: false,
+        exportActive: false
       })
     })
     expect(adapter.quitAndInstallCalls).toHaveLength(0)

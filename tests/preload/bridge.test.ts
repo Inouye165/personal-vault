@@ -42,6 +42,7 @@ describe('preload bridge', () => {
       [
         'getAppInfo',
         'getVaultStatus',
+        'getOnboardingSummary',
         'setTab',
         'selectRoots',
         'startScan',
@@ -210,6 +211,7 @@ describe('preload bridge', () => {
         'getBackupJob',
         'listRecoveryPoints',
         'verifyRecoveryPoint',
+        'testBackupRecoveryPoint',
         'restoreRecoveryPoint',
         'recoverCatalogFromVault',
         'getGoogleDriveAuthStatus',
@@ -231,6 +233,11 @@ describe('preload bridge', () => {
         'openRecoveredLibrary',
         'onBackupProgress',
         'onBackupVerifyProgress',
+        'cancelBackupVerify',
+        'cancelRestore',
+        'onBackupRestoreProgress',
+        'cancelCatalogRecovery',
+        'onCatalogRecoveryProgress',
         'getUpdateState',
         'checkForUpdates',
         'installUpdateNow',
@@ -299,7 +306,10 @@ describe('preload bridge', () => {
         'prepareDerivedVideoPlayback',
         'getDocVisualCoverage',
         'indexDocVisualPending',
-        'searchDocumentsVisual'
+        'searchDocumentsVisual',
+        'cancelDocVisualOperation',
+        'cancelBackupSelfTest',
+        'onBackupSelfTestProgress'
       ].sort()
     )
   })

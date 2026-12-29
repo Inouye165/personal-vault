@@ -289,6 +289,15 @@ export const CatalogRecoveryInProgressMarkerV1Schema = z
     sourceVaultDir: z.string().min(1),
     targetProfileDir: z.string().min(1),
     stagedCatalogSha256: BackupSha256HexSchema.nullable(),
+    publishMethod: z.enum(['hardlink', 'exclusive_copy']).optional(),
+    publishedFileIdentity: z
+      .object({
+        dev: z.string().min(1),
+        ino: z.string().min(1)
+      })
+      .strict()
+      .nullable()
+      .optional(),
     startedAtMs: z.number().int().positive()
   })
   .strict()

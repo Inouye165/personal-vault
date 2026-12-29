@@ -48,6 +48,7 @@ export interface EncodedBackupChunk {
 export interface BackupObjectCodec {
   readonly encryptionMode: BackupEncryptionMode
   readonly manifestFileName: string
+  computeObjectId(plaintextChunk: Buffer, plaintextSha256: string): string
   encodeChunk(plaintextChunk: Buffer, plaintextSha256: string): Promise<EncodedBackupChunk>
   decodeChunk(
     storedBytes: Buffer,
@@ -175,12 +176,16 @@ export class PlaintextObjectCodec implements BackupObjectCodec {
   public readonly encryptionMode: BackupEncryptionMode = 'none'
   public readonly manifestFileName: string = BACKUP_SNAPSHOT_MANIFEST_FILE
 
+  public computeObjectId(_plaintextChunk: Buffer, plaintextSha256: string): string {
+    return plaintextSha256.toLowerCase()
+  }
+
   public async encodeChunk(
     plaintextChunk: Buffer,
     plaintextSha256: string
   ): Promise<EncodedBackupChunk> {
     return {
-      objectId: plaintextSha256.toLowerCase(),
+      objectId: this.computeObjectId(plaintextChunk, plaintextSha256),
       storedBytes: plaintextChunk
     }
   }
@@ -416,8 +421,12 @@ export class Aes256GcmObjectCodec implements BackupObjectCodec {
     }
   }
 
+  public computeObjectId(plaintextChunk: Buffer): string {
+    return createHmac('sha256', this.dedupSubkey).update(plaintextChunk).digest('hex')
+  }
+
   public async encodeChunk(plaintextChunk: Buffer): Promise<EncodedBackupChunk> {
-    const objectId = createHmac('sha256', this.dedupSubkey).update(plaintextChunk).digest('hex')
+    const objectId = this.computeObjectId(plaintextChunk)
     const aad = Buffer.from(
       `pv-chunk-v1:${this.repositoryId}:${objectId}:${plaintextChunk.length}`,
       'utf8'

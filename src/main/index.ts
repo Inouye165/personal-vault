@@ -53,6 +53,9 @@ import { UnifiedSearchCoordinator } from './services/unified-search'
 import { PhotoSearchCoordinator } from './services/search'
 import { ExportCoordinator } from './services/export'
 import { BackupCoordinator } from './services/backup/coordinator'
+import { BackupOperationsCoordinator } from './services/backup/operations-coordinator'
+import { drainRecoveredLibraryIndexWrites } from './ipc/backup-handlers'
+import { BackupSelfTestCoordinator } from './services/backup/self-test-coordinator'
 import { GoogleDriveAuthService } from './services/backup/google-drive-auth'
 import {
   isSimulatedGoogleDriveFolderId,
@@ -194,7 +197,11 @@ let documentClassificationCoordinator: DocumentClassificationCoordinator | null 
 let documentGalleryPreviewCoordinator: DocumentGalleryPreviewCoordinator | null = null
 let exportCoordinator: ExportCoordinator | null = null
 let backupCoordinator: BackupCoordinator | null = null
+let backupOperationsCoordinator: BackupOperationsCoordinator | null = null
+let annotationJournal: AnnotationJournal | null = null
+let backupSelfTestCoordinator: BackupSelfTestCoordinator | null = null
 let updateCoordinator: UpdateCoordinator | null = null
+let simulatedGoogleDrive: SimulatedGoogleDriveService | undefined = undefined
 let videoPlaybackCoordinator: VideoPlaybackCoordinator | null = null
 let onnxMediaWorkerClient: OnnxMediaWorkerClient | null = null
 let videoRecoveryService: VideoRecoveryService | null = null
@@ -474,12 +481,39 @@ if (testModeFatalError) {
           await exportCoordinator.shutdown()
           logStartup('export coordinator shutdown done')
         }
+        if (backupOperationsCoordinator) {
+          logStartup('shutting down backup operations coordinator')
+          await backupOperationsCoordinator.shutdown()
+          logStartup('backup operations coordinator shutdown done')
+        }
+        if (backupSelfTestCoordinator) {
+          logStartup('shutting down backup self-test coordinator')
+          await backupSelfTestCoordinator.shutdown()
+          logStartup('backup self-test coordinator shutdown done')
+        }
         if (backupCoordinator) {
           logStartup('shutting down backup coordinator')
           await backupCoordinator.shutdown()
           logStartup('backup coordinator shutdown done')
         }
+        if (annotationJournal) {
+          logStartup('draining annotation journal writes')
+          await annotationJournal.drainPendingWrites()
+          logStartup('annotation journal writes drained')
+        }
+        logStartup('draining recovered library index writes')
+        await drainRecoveredLibraryIndexWrites()
+        logStartup('recovered library index writes drained')
       } finally {
+        if (simulatedGoogleDrive) {
+          try {
+            simulatedGoogleDrive.flushState()
+          } catch (err) {
+            logStartup(
+              `failed to flush simulated Google Drive state: ${err instanceof Error ? err.message : String(err)}`
+            )
+          }
+        }
         if (catalog && !catalog.isClosed()) {
           logStartup('closing catalog')
           catalog.close()
@@ -502,13 +536,13 @@ if (testModeFatalError) {
       logStartup('setupSecurityPolicies completed')
 
       const userDataDir = app.getPath('userData')
-      const restoreStatus = inspectRestoredProfileStatus(userDataDir)
-      if (restoreStatus.status === 'interrupted' || restoreStatus.status === 'corrupt') {
-        throw new RestoreIncompleteError(
-          `Refusing startup: restored profile at "${userDataDir}" is ${restoreStatus.status}${restoreStatus.reason ? ` (${restoreStatus.reason})` : ''}`
-        )
-      }
       const openedCatalog = await withProfileStartupCoordination(userDataDir, async () => {
+        const restoreStatus = inspectRestoredProfileStatus(userDataDir)
+        if (restoreStatus.status === 'interrupted' || restoreStatus.status === 'corrupt') {
+          throw new RestoreIncompleteError(
+            `Refusing startup: restored profile at "${userDataDir}" is ${restoreStatus.status}${restoreStatus.reason ? ` (${restoreStatus.reason})` : ''}`
+          )
+        }
         const catalogPath = join(userDataDir, 'vault-catalog.db')
         logStartup(`Opening catalog at ${catalogPath}`)
         const db = CatalogDatabase.open({ catalogPath })
@@ -550,6 +584,7 @@ if (testModeFatalError) {
         })
         await journal.initialize()
         logStartup('journal.initialize completed')
+        annotationJournal = journal
 
         db.setJournal(journal)
         logStartup('catalog.setJournal completed with startup reconciliation')
@@ -811,6 +846,9 @@ if (testModeFatalError) {
         semanticModelManager: docSemanticModelManager,
         isCatalogClosed: () => !catalog || catalog.isClosed(),
         isDisabled: () => process.env.PV_DISABLE_AUTO_DOCUMENT_PROCESSING === '1',
+        shouldYield: () =>
+          Boolean(thumbnailCoordinator?.hasInteractiveWorkPending()) ||
+          Boolean(semanticSearchCoordinator?.hasActiveSearch()),
         log: logStartup
       })
       disposeAutoDocumentScheduler = attachedDocScheduler.dispose
@@ -867,9 +905,10 @@ if (testModeFatalError) {
       const recoveredExportJobs = exportCoordinator.initialize()
       logStartup(`exportCoordinator initialized (recovered=${recoveredExportJobs})`)
 
-      const simulatedGoogleDrive = testModeConfig.enabled
+      const activeSimulatedDrive = testModeConfig.enabled
         ? new SimulatedGoogleDriveService({ testModeConfig })
         : undefined
+      simulatedGoogleDrive = activeSimulatedDrive
       const googleDriveAuth = testModeConfig.enabled
         ? undefined
         : new GoogleDriveAuthService({
@@ -884,29 +923,54 @@ if (testModeFatalError) {
         vaultImportCoordinator: vaultCoordinator,
         appPath: app.getAppPath(),
         isPackaged: app.isPackaged,
-        googleDrive: simulatedGoogleDrive
+        googleDrive: activeSimulatedDrive
           ? {
-              getAccessToken: () => simulatedGoogleDrive.getAccessToken(),
-              fetchFn: simulatedGoogleDrive.createFetch(),
+              getAccessToken: () => activeSimulatedDrive.getAccessToken(),
+              fetchFn: activeSimulatedDrive.createFetch(),
               apiBaseUrl: SIMULATED_DRIVE_API_BASE_URL,
               uploadBaseUrl: SIMULATED_DRIVE_UPLOAD_BASE_URL,
               retryDelaysMs: [0],
-              isAvailable: () => simulatedGoogleDrive.getStatus().status === 'connected'
+              isAvailable: () => activeSimulatedDrive.getStatus().status === 'connected'
             }
           : googleDriveAuth
             ? {
                 getAccessToken: () => googleDriveAuth.getAccessToken(),
+                forceRefreshAccessToken: () =>
+                  googleDriveAuth.getAccessToken({ forceRefresh: true }),
+                onAuthExpired: (reason) => googleDriveAuth.markAuthorizationExpired(reason),
                 isAvailable: () => googleDriveAuth.getStatus().status === 'connected'
               }
             : undefined
       })
       const backupInit = backupCoordinator.initialize()
+      backupOperationsCoordinator = new BackupOperationsCoordinator()
       logStartup(
         `backupCoordinator initialized (interrupted=${backupInit.interruptedCount}, cleanedStaging=${backupInit.cleanedStagingDirs.length})`
       )
+      backupSelfTestCoordinator = new BackupSelfTestCoordinator({
+        isConflictingBackupActive: (expectedRepositoryId) => {
+          const active = backupCoordinator?.getActiveBackupJob() ?? null
+          if (!active) return false
+          if (!expectedRepositoryId) return true
+          return (
+            !active.repositoryId ||
+            active.repositoryId.toLowerCase() === expectedRepositoryId.toLowerCase()
+          )
+        }
+      })
+      const orphanSelfTestSweep = backupSelfTestCoordinator.initialize(userDataDir)
+      if (orphanSelfTestSweep.removed.length > 0 || orphanSelfTestSweep.skipped.length > 0) {
+        logStartup(
+          `backupSelfTestCoordinator sweep (removed=${orphanSelfTestSweep.removed.length}, skipped=${orphanSelfTestSweep.skipped.length})`
+        )
+      }
+      const activeBackupSelfTestCoordinator = backupSelfTestCoordinator
 
       const activeVaultCoordinator = vaultCoordinator
       const activeBackupCoordinator = backupCoordinator
+      const activeBackupOperationsCoordinator = backupOperationsCoordinator
+      const activeExportCoordinator = exportCoordinator
+      const activeAnnotationJournal = annotationJournal
       videoPlaybackCoordinator = new VideoPlaybackCoordinator({
         catalog,
         userDataDir,
@@ -1007,7 +1071,23 @@ if (testModeFatalError) {
         currentVersion: app.getVersion(),
         isPackaged: app.isPackaged,
         vaultDrain: activeVaultCoordinator,
-        backupDrain: activeBackupCoordinator,
+        backupDrain: {
+          isRunningJob: () =>
+            activeBackupCoordinator.isRunningJob() || activeBackupSelfTestCoordinator.isActive(),
+          waitForActiveJobToFinish: async () => {
+            await Promise.all([
+              activeBackupCoordinator.waitForActiveJobToFinish(),
+              activeBackupSelfTestCoordinator.waitForCompletion()
+            ])
+          },
+          setUpdateInstallPending: (pending: boolean) => {
+            activeBackupCoordinator.setUpdateInstallPending(pending)
+            activeBackupSelfTestCoordinator.setUpdateInstallPending(pending)
+          }
+        },
+        backupOperationsDrain: activeBackupOperationsCoordinator,
+        exportDrain: activeExportCoordinator,
+        journalDrain: activeAnnotationJournal ?? undefined,
         prepareForUpdateQuit: async () => {
           isQuitting = true
           await shutdownServicesForQuit({ skipUpdaterShutdown: true })
@@ -1067,6 +1147,9 @@ if (testModeFatalError) {
         videoVisualIndexService,
         batchSize: 3,
         idleIntervalMs: 2_000,
+        shouldYield: () =>
+          Boolean(thumbnailCoordinator?.hasInteractiveWorkPending()) ||
+          Boolean(semanticSearchCoordinator?.hasActiveSearch()),
         log: logStartup
       })
       if (process.env.PV_DISABLE_AUTO_VIDEO_INDEX !== '1') {
@@ -1137,6 +1220,8 @@ if (testModeFatalError) {
         documentGalleryPreviewCoordinator,
         exportCoordinator,
         backupCoordinator,
+        backupOperationsCoordinator,
+        backupSelfTestCoordinator,
         videoPlaybackCoordinator,
         googleDriveAuth,
         simulatedGoogleDrive,

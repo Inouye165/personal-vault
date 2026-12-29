@@ -19,6 +19,8 @@ export type BackupSnapshotErrorCode =
   | 'destination_collision'
   | 'recovery_secret_required'
   | 'wrong_recovery_secret'
+  | 'insufficient_space'
+  | 'source_unavailable'
   | 'daily_budget_exhausted'
   | 'snapshot_id_invalid'
   | 'backup_cancelled'
@@ -47,6 +49,10 @@ export type BackupRestoreErrorCode =
   | 'repository_mismatch'
   | 'recovery_secret_required'
   | 'wrong_recovery_secret'
+  | 'insufficient_space'
+  | 'source_unavailable'
+  | 'destination_unavailable'
+  | 'rate_limited'
 
 export class BackupRestoreError extends Error {
   public readonly code: BackupRestoreErrorCode
@@ -77,6 +83,9 @@ export type CatalogRecoveryErrorCode =
   | 'recovery_incomplete'
   | 'recovery_cancelled'
   | 'recovery_cleanup_refused'
+  | 'recovery_insufficient_space'
+  | 'recovery_source_unavailable'
+  | 'recovery_target_unavailable'
 
 export class CatalogRecoveryError extends Error {
   public readonly code: CatalogRecoveryErrorCode

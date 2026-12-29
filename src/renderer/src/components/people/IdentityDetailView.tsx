@@ -144,6 +144,8 @@ export function IdentityDetailView({
   const [quickNameError, setQuickNameError] = useState<string | null>(null)
   const [editingNamedTitle, setEditingNamedTitle] = useState(false)
   const quickInputRef = useRef<HTMLInputElement | null>(null)
+  const quickSubmitInFlightRef = useRef(false)
+  const profileSaveInFlightRef = useRef(false)
 
   // Advanced details ("Edit profile") state
   const [showProfileEditor, setShowProfileEditor] = useState(false)
@@ -165,6 +167,8 @@ export function IdentityDetailView({
   const [splitMode, setSplitMode] = useState(false)
   const [splitObsIds, setSplitObsIds] = useState<readonly string[]>([])
   const [splitNewName, setSplitNewName] = useState('')
+  const [splitSaving, setSplitSaving] = useState(false)
+  const splitInFlightRef = useRef(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [mergeIntoId, setMergeIntoId] = useState('')
   const [showCorrectionModal, setShowCorrectionModal] = useState(false)
@@ -214,7 +218,10 @@ export function IdentityDetailView({
     [allIdentities, detail.id]
   )
 
-  const nameLabel = getIdentityHeading(detail)
+  const rawHeading = getIdentityHeading(detail)
+  const isSuggestionOnly =
+    detail.isNamed && detail.confirmedCount === 0 && detail.needsReviewCount > 0
+  const nameLabel = isSuggestionOnly ? `Might be ${rawHeading}?` : rawHeading
   const shortTargetName = detail.isNamed && detail.displayName ? detail.displayName : 'this profile'
   const subjectNoun = getSubjectNoun(detail.kind, detail.species)
   const birthdaySummary = formatBirthdaySummary(detail.birthday)
@@ -222,13 +229,14 @@ export function IdentityDetailView({
 
   const handleQuickNameSubmit = async (e: React.FormEvent): Promise<void> => {
     e.preventDefault()
-    if (quickSaving) return
+    if (quickSaving || quickSubmitInFlightRef.current) return
     const trimmed = quickName.trim().replace(/\s+/g, ' ')
     if (!trimmed) {
       setQuickNameError('Please enter a name.')
       quickInputRef.current?.focus()
       return
     }
+    quickSubmitInFlightRef.current = true
     setQuickSaving(true)
     setQuickNameError(null)
     try {
@@ -237,89 +245,98 @@ export function IdentityDetailView({
         setEditingNamedTitle(false)
       }
     } finally {
+      quickSubmitInFlightRef.current = false
       setQuickSaving(false)
     }
   }
 
   const handleSaveProfileEdit = async (e: React.FormEvent): Promise<void> => {
     e.preventDefault()
-    const aliases = editAliasesText
-      .split(',')
-      .map((s) => s.trim())
-      .filter((s) => s.length > 0)
-    const parsedYear = editBirthdayYear.trim() ? Number.parseInt(editBirthdayYear.trim(), 10) : null
-    const validYear =
-      parsedYear !== null &&
-      Number.isInteger(parsedYear) &&
-      parsedYear >= 1800 &&
-      parsedYear <= 2100
-        ? parsedYear
+    if (profileSaveInFlightRef.current) return
+    profileSaveInFlightRef.current = true
+    try {
+      const aliases = editAliasesText
+        .split(',')
+        .map((s) => s.trim())
+        .filter((s) => s.length > 0)
+      const parsedYear = editBirthdayYear.trim()
+        ? Number.parseInt(editBirthdayYear.trim(), 10)
         : null
-    const birthday: BirthdaySpec =
-      editBirthdayPrecision === 'exact' || editBirthdayPrecision === 'approximate'
-        ? {
-            precision: editBirthdayPrecision,
-            isoDate: editBirthdayIso.trim() || null
-          }
-        : editBirthdayPrecision === 'year'
+      const validYear =
+        parsedYear !== null &&
+        Number.isInteger(parsedYear) &&
+        parsedYear >= 1800 &&
+        parsedYear <= 2100
+          ? parsedYear
+          : null
+      const birthday: BirthdaySpec =
+        editBirthdayPrecision === 'exact' || editBirthdayPrecision === 'approximate'
           ? {
-              precision: 'year',
-              year: validYear
+              precision: editBirthdayPrecision,
+              isoDate: editBirthdayIso.trim() || null
             }
-          : { precision: 'unknown' }
+          : editBirthdayPrecision === 'year'
+            ? {
+                precision: 'year',
+                year: validYear
+              }
+            : { precision: 'unknown' }
 
-    const cleanName = editName.trim().replace(/\s+/g, ' ')
-    const updateReq: PeopleUpdateIdentityRequest = {
-      identityId: detail.id,
-      kind: editKind,
-      species: editKind === 'person' ? 'human' : editSpecies.trim() || 'pet',
-      displayName: cleanName || null,
-      aliases,
-      birthday,
-      deathDateIso: editDeathDate.trim() || null
-    }
-
-    const nameOrKindChanged =
-      normalizeProfileName(cleanName) !== normalizeProfileName(detail.displayName ?? '') ||
-      editKind !== detail.kind
-
-    if (cleanName && nameOrKindChanged) {
-      const duplicate = await lookupDuplicateNamedIdentity(
-        allIdentities,
-        cleanName,
-        detail.id,
-        editKind
-      )
-      if (duplicate) {
-        setPendingDup({
-          proposedName: cleanName,
-          sourceIdentity: detail,
-          existingIdentity: duplicate,
-          onCombine: async () => {
-            const mergeRes = await onMergeIdentities({
-              sourceIdentityId: detail.id,
-              targetIdentityId: duplicate.id
-            })
-            setPendingDup(null)
-            if (mergeRes?.success) {
-              setShowProfileEditor(false)
-            }
-          },
-          onKeepSeparate: async () => {
-            const res = await onUpdateIdentity(updateReq)
-            setPendingDup(null)
-            if (res?.success) {
-              setShowProfileEditor(false)
-            }
-          }
-        })
-        return
+      const cleanName = editName.trim().replace(/\s+/g, ' ')
+      const updateReq: PeopleUpdateIdentityRequest = {
+        identityId: detail.id,
+        kind: editKind,
+        species: editKind === 'person' ? 'human' : editSpecies.trim() || 'pet',
+        displayName: cleanName || null,
+        aliases,
+        birthday,
+        deathDateIso: editDeathDate.trim() || null
       }
-    }
 
-    const res = await onUpdateIdentity(updateReq)
-    if (res?.success) {
-      setShowProfileEditor(false)
+      const nameOrKindChanged =
+        normalizeProfileName(cleanName) !== normalizeProfileName(detail.displayName ?? '') ||
+        editKind !== detail.kind
+
+      if (cleanName && nameOrKindChanged) {
+        const duplicate = await lookupDuplicateNamedIdentity(
+          allIdentities,
+          cleanName,
+          detail.id,
+          editKind
+        )
+        if (duplicate) {
+          setPendingDup({
+            proposedName: cleanName,
+            sourceIdentity: detail,
+            existingIdentity: duplicate,
+            onCombine: async () => {
+              const mergeRes = await onMergeIdentities({
+                sourceIdentityId: detail.id,
+                targetIdentityId: duplicate.id
+              })
+              setPendingDup(null)
+              if (mergeRes?.success) {
+                setShowProfileEditor(false)
+              }
+            },
+            onKeepSeparate: async () => {
+              const res = await onUpdateIdentity(updateReq)
+              setPendingDup(null)
+              if (res?.success) {
+                setShowProfileEditor(false)
+              }
+            }
+          })
+          return
+        }
+      }
+
+      const res = await onUpdateIdentity(updateReq)
+      if (res?.success) {
+        setShowProfileEditor(false)
+      }
+    } finally {
+      profileSaveInFlightRef.current = false
     }
   }
 
@@ -1422,7 +1439,11 @@ export function IdentityDetailView({
                   type="button"
                   className="btn btn-primary btn-sm"
                   data-testid="people-split-submit-btn"
+                  disabled={splitSaving}
                   onClick={() => {
+                    if (splitSaving || splitInFlightRef.current) return
+                    splitInFlightRef.current = true
+                    setSplitSaving(true)
                     const cleanName = splitNewName.trim().replace(/\s+/g, ' ')
                     const runSplit = async (): Promise<void> => {
                       const res = await onSplitObservations({
@@ -1488,7 +1509,10 @@ export function IdentityDetailView({
                         }
                       }
                       await runSplit()
-                    })()
+                    })().finally(() => {
+                      splitInFlightRef.current = false
+                      setSplitSaving(false)
+                    })
                   }}
                 >
                   Move {splitObsIds.length} to new profile

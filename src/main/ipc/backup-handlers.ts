@@ -10,15 +10,20 @@ import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import {
   accessSync,
+  closeSync,
   constants,
   existsSync,
+  fsyncSync,
   lstatSync,
   mkdirSync,
+  openSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   statfsSync,
-  writeFileSync
+  writeFileSync,
+  writeSync
 } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join, parse, resolve } from 'node:path'
@@ -26,6 +31,8 @@ import { DatabaseSync } from 'node:sqlite'
 import { app, dialog, shell, type BrowserWindow } from 'electron'
 import { IPC_CHANNELS } from '../../shared/contracts/channels'
 import {
+  BackupCancelOperationRequestSchema,
+  BackupCancelOperationResponseSchema,
   BackupCheckRecoveryKeyRequestSchema,
   BackupCheckRecoveryKeyResponseSchema,
   BackupConfigureDestinationRequestSchema,
@@ -60,12 +67,18 @@ import {
   BackupProgressEventSchema,
   BackupRecoverCatalogRequestSchema,
   BackupRecoverCatalogResponseSchema,
+  BackupRestoreProgressEventSchema,
   BackupRestoreRequestSchema,
   BackupRestoreResponseSchema,
   BackupSaveRecoveryKeyFileRequestSchema,
   BackupSaveRecoveryKeyFileResponseSchema,
   BackupSelectDirectoryRequestSchema,
   BackupSelectDirectoryResponseSchema,
+  BackupCancelSelfTestRequestSchema,
+  BackupCancelSelfTestResponseSchema,
+  BackupSelfTestProgressEventSchema,
+  BackupSelfTestRequestSchema,
+  BackupSelfTestResultSchema,
   BackupSetVaultCopyExclusionRequestSchema,
   BackupSetVaultCopyExclusionResponseSchema,
   BackupShowItemInFolderRequestSchema,
@@ -75,8 +88,11 @@ import {
   BackupVerifyProgressEventSchema,
   BackupVerifyRecoveryPointRequestSchema,
   BackupVerifyRecoveryPointResponseSchema,
+  CatalogRecoveryProgressEventSchema,
   type BackupRecoveryKeySaveWarning,
+  type BackupRestoreProgressEvent,
   type BackupVerifyProgressEvent,
+  type CatalogRecoveryProgressEvent,
   type RecoveredLibraryEntryDto
 } from '../../shared/validation/backup-ipc-schemas'
 import { BackupRestoreCompleteMarkerV1Schema } from '../../shared/validation/backup-schemas'
@@ -115,11 +131,16 @@ import {
   verifyRecoveryPoint,
   verifyRemoteRecoveryPoint
 } from '../services/backup/restore'
-import { recoverCatalogFromVaultManifests } from '../services/backup/catalog-recovery'
+import {
+  recoverCatalogFromVaultManifests,
+  type CatalogRecoveryProgress
+} from '../services/backup/catalog-recovery'
+import { BackupOperationsCoordinator } from '../services/backup/operations-coordinator'
 import {
   computeRecommendedCopyFolderPath,
   inspectLocalBackupDestination
 } from '../services/backup/containment'
+import { BackupSelfTestCoordinator } from '../services/backup/self-test-coordinator'
 import type { CatalogDatabase } from '../services/catalog'
 import {
   isSameOrDescendantPath,
@@ -185,6 +206,8 @@ type RegisterHandleFn = (
 export interface BackupIpcHandlerDeps {
   readonly handle: RegisterHandleFn
   readonly backupCoordinator?: BackupCoordinator
+  readonly backupOperationsCoordinator?: BackupOperationsCoordinator
+  readonly backupSelfTestCoordinator?: BackupSelfTestCoordinator
   readonly googleDriveAuth?: GoogleDriveAuthService
   readonly simulatedGoogleDrive?: SimulatedGoogleDriveService
   readonly createGoogleDriveTransport?: (
@@ -392,30 +415,63 @@ function resolveDefaultRestoreDirs(
 
 const RECOVERED_LIBRARIES_INDEX_FILE = 'recovered-libraries-index.json'
 
+let indexWriteChain: Promise<void> = Promise.resolve()
+
+export async function drainRecoveredLibraryIndexWrites(): Promise<void> {
+  await indexWriteChain.catch(() => undefined)
+}
+
 function recordRecoveredLibraryIndexEntry(
   userDataDir: string | undefined,
   profileDir: string
 ): void {
   if (!userDataDir) return
-  try {
-    const indexPath = join(userDataDir, RECOVERED_LIBRARIES_INDEX_FILE)
-    let paths: string[] = []
-    if (existsSync(indexPath)) {
-      const raw: unknown = JSON.parse(readFileSync(indexPath, 'utf8'))
-      if (Array.isArray(raw)) {
-        paths = raw.filter((item): item is string => typeof item === 'string' && item.length > 0)
+  indexWriteChain = indexWriteChain
+    .catch(() => undefined)
+    .then(() => {
+      try {
+        const indexPath = join(userDataDir, RECOVERED_LIBRARIES_INDEX_FILE)
+        let paths: string[] = []
+        if (existsSync(indexPath)) {
+          const raw: unknown = JSON.parse(readFileSync(indexPath, 'utf8'))
+          if (Array.isArray(raw)) {
+            paths = raw.filter(
+              (item): item is string => typeof item === 'string' && item.length > 0
+            )
+          }
+        }
+        const resolvedPath = resolve(profileDir)
+        const lowerSet = new Set(paths.map((p) => resolve(p).toLowerCase()))
+        if (!lowerSet.has(resolvedPath.toLowerCase())) {
+          paths.unshift(resolvedPath)
+        }
+        mkdirSync(userDataDir, { recursive: true })
+        const tempPath = join(userDataDir, `${RECOVERED_LIBRARIES_INDEX_FILE}.${randomUUID()}.tmp`)
+        const bytes = Buffer.from(JSON.stringify(paths.slice(0, 50), null, 2), 'utf8')
+        const fd = openSync(tempPath, 'wx')
+        try {
+          let offset = 0
+          while (offset < bytes.length) {
+            offset += writeSync(fd, bytes, offset, bytes.length - offset)
+          }
+          fsyncSync(fd)
+        } finally {
+          closeSync(fd)
+        }
+        try {
+          renameSync(tempPath, indexPath)
+        } catch (err) {
+          try {
+            if (existsSync(tempPath)) rmSync(tempPath, { force: true })
+          } catch {
+            // ignore cleanup
+          }
+          throw err
+        }
+      } catch {
+        // Best effort index write
       }
-    }
-    const resolvedPath = resolve(profileDir)
-    const lowerSet = new Set(paths.map((p) => resolve(p).toLowerCase()))
-    if (!lowerSet.has(resolvedPath.toLowerCase())) {
-      paths.unshift(resolvedPath)
-    }
-    mkdirSync(userDataDir, { recursive: true })
-    writeFileSync(indexPath, JSON.stringify(paths.slice(0, 50), null, 2), 'utf8')
-  } catch {
-    // Best effort index write
-  }
+    })
 }
 
 function readRestoredMediaCounts(restoredProfilePath: string): {
@@ -569,6 +625,7 @@ export function registerBackupIpcHandlers(deps: BackupIpcHandlerDeps): void {
   const {
     handle,
     backupCoordinator,
+    backupOperationsCoordinator = new BackupOperationsCoordinator(),
     googleDriveAuth,
     simulatedGoogleDrive,
     createGoogleDriveTransport,
@@ -583,6 +640,20 @@ export function registerBackupIpcHandlers(deps: BackupIpcHandlerDeps): void {
     listUsbDrives,
     detectDriveInfo
   } = deps
+
+  const effectiveSelfTestCoordinator =
+    deps.backupSelfTestCoordinator ??
+    new BackupSelfTestCoordinator({
+      isConflictingBackupActive: (expectedRepositoryId) => {
+        const active = backupCoordinator?.getActiveBackupJob() ?? null
+        if (!active) return false
+        if (!expectedRepositoryId) return true
+        return (
+          !active.repositoryId ||
+          active.repositoryId.toLowerCase() === expectedRepositoryId.toLowerCase()
+        )
+      }
+    })
 
   const activeSimDrive = testModeConfig?.enabled ? simulatedGoogleDrive : undefined
   const activeDriveService = activeSimDrive ?? googleDriveAuth
@@ -627,6 +698,8 @@ export function registerBackupIpcHandlers(deps: BackupIpcHandlerDeps): void {
     return new GoogleDriveTransport({
       rootFolderId: folderId,
       getAccessToken: () => googleDriveAuth.getAccessToken(),
+      forceRefreshAccessToken: () => googleDriveAuth.getAccessToken({ forceRefresh: true }),
+      onAuthExpired: (reason) => googleDriveAuth.markAuthorizationExpired(reason),
       onRetry: options?.onRetry
     })
   }
@@ -637,6 +710,24 @@ export function registerBackupIpcHandlers(deps: BackupIpcHandlerDeps): void {
     const parsed = BackupVerifyProgressEventSchema.safeParse(progress)
     if (parsed.success) {
       win.webContents.send(IPC_CHANNELS.BACKUP_VERIFY_PROGRESS_EVENT, parsed.data)
+    }
+  }
+
+  const emitRestoreProgress = (progress: BackupRestoreProgressEvent): void => {
+    const win = getMainWindow?.()
+    if (!win || win.isDestroyed()) return
+    const parsed = BackupRestoreProgressEventSchema.safeParse(progress)
+    if (parsed.success) {
+      win.webContents.send(IPC_CHANNELS.BACKUP_RESTORE_PROGRESS_EVENT, parsed.data)
+    }
+  }
+
+  const emitCatalogRecoveryProgress = (progress: CatalogRecoveryProgressEvent): void => {
+    const win = getMainWindow?.()
+    if (!win || win.isDestroyed()) return
+    const parsed = CatalogRecoveryProgressEventSchema.safeParse(progress)
+    if (parsed.success) {
+      win.webContents.send(IPC_CHANNELS.BACKUP_CATALOG_RECOVERY_PROGRESS_EVENT, parsed.data)
     }
   }
 
@@ -784,6 +875,11 @@ export function registerBackupIpcHandlers(deps: BackupIpcHandlerDeps): void {
       throw new Error('BackupCoordinator is not initialized')
     }
     const req = BackupConfigureDestinationRequestSchema.parse(rawPayload)
+    if (effectiveSelfTestCoordinator.isActive() || backupOperationsCoordinator.isSelfTestActive()) {
+      throw new Error(
+        'Cannot change backup destination settings while a backup test is running. Wait for it to finish or cancel it first.'
+      )
+    }
     if (testModeConfig?.enabled && req.kind === 'google_drive' && !createGoogleDriveTransport) {
       assertGoogleDriveAllowed(req.targetPath)
     }
@@ -1006,69 +1102,90 @@ export function registerBackupIpcHandlers(deps: BackupIpcHandlerDeps): void {
       lastProgress = progress
       emitVerifyProgress(progress)
     }
-    try {
-      if (req.destinationKind === 'google_drive') {
-        if (!req.driveFolderId) {
-          throw new Error('driveFolderId is required when verifying Google Drive recovery point')
-        }
-        const transport = resolveDriveTransport(req.driveFolderId, {
-          onRetry: ({ attempt, delayMs }) => {
-            emitVerifyProgress({
-              ...lastProgress,
-              phase: 'retrying',
-              statusText: `Connection paused — retrying check (attempt ${attempt})…`,
-              retryAttempt: attempt,
-              retryDelayMs: delayMs
+    return await backupOperationsCoordinator.runVerification({
+      snapshotId: req.snapshotId,
+      execute: async ({ signal }) => {
+        try {
+          if (req.destinationKind === 'google_drive') {
+            if (!req.driveFolderId) {
+              throw new Error(
+                'driveFolderId is required when verifying Google Drive recovery point'
+              )
+            }
+            const transport = resolveDriveTransport(req.driveFolderId, {
+              onRetry: ({ attempt, delayMs }) => {
+                emitVerifyProgress({
+                  ...lastProgress,
+                  phase: 'retrying',
+                  statusText: `Connection paused — retrying check (attempt ${attempt})…`,
+                  retryAttempt: attempt,
+                  retryDelayMs: delayMs
+                })
+              }
             })
-          }
-        })
-        const result = await verifyRemoteRecoveryPoint({
-          transport,
-          snapshotId: req.snapshotId,
-          expectedRepositoryId,
-          recoverySecret: req.recoverySecret,
-          onProgress: handleProgress
-        })
-        const verifiedAtMs = backupCoordinator
-          ? backupCoordinator.recordSnapshotVerification({
-              destinationKind: 'google_drive',
-              targetPath: req.driveFolderId,
+            const result = await verifyRemoteRecoveryPoint({
+              transport,
               snapshotId: req.snapshotId,
-              repositoryId: result.repositoryId
+              expectedRepositoryId,
+              recoverySecret: req.recoverySecret,
+              signal,
+              onProgress: handleProgress
             })
-          : Date.now()
-        return BackupVerifyRecoveryPointResponseSchema.parse({ ...result, verifiedAtMs })
-      }
-      if (!req.backupRepoDir) {
-        throw new Error('backupRepoDir is required for local recovery point verification')
-      }
-      if (testModeConfig?.enabled) {
-        testModeConfig.assertPathAllowed(req.backupRepoDir, 'backup repository')
-      }
-      const result = await verifyRecoveryPoint({
-        backupRepoDir: req.backupRepoDir,
-        snapshotId: req.snapshotId,
-        expectedRepositoryId,
-        recoverySecret: req.recoverySecret,
-        onProgress: handleProgress
-      })
-      const verifiedAtMs = backupCoordinator
-        ? backupCoordinator.recordSnapshotVerification({
-            destinationKind: 'local_fs',
-            targetPath: req.backupRepoDir,
+            const verifiedAtMs =
+              backupCoordinator && !catalog?.isClosed()
+                ? backupCoordinator.recordSnapshotVerification({
+                    destinationKind: 'google_drive',
+                    targetPath: req.driveFolderId,
+                    snapshotId: req.snapshotId,
+                    repositoryId: result.repositoryId
+                  })
+                : Date.now()
+            return BackupVerifyRecoveryPointResponseSchema.parse({ ...result, verifiedAtMs })
+          }
+          if (!req.backupRepoDir) {
+            throw new Error('backupRepoDir is required for local recovery point verification')
+          }
+          if (testModeConfig?.enabled) {
+            testModeConfig.assertPathAllowed(req.backupRepoDir, 'backup repository')
+          }
+          const result = await verifyRecoveryPoint({
+            backupRepoDir: req.backupRepoDir,
             snapshotId: req.snapshotId,
-            repositoryId: result.repositoryId
+            expectedRepositoryId,
+            recoverySecret: req.recoverySecret,
+            signal,
+            onProgress: handleProgress
           })
-        : Date.now()
-      return BackupVerifyRecoveryPointResponseSchema.parse({ ...result, verifiedAtMs })
-    } catch (err) {
-      emitVerifyProgress({
-        ...lastProgress,
-        phase: 'failed',
-        statusText: 'Could not verify this backup.'
-      })
-      throw err
-    }
+          const verifiedAtMs =
+            backupCoordinator && !catalog?.isClosed()
+              ? backupCoordinator.recordSnapshotVerification({
+                  destinationKind: 'local_fs',
+                  targetPath: req.backupRepoDir,
+                  snapshotId: req.snapshotId,
+                  repositoryId: result.repositoryId
+                })
+              : Date.now()
+          return BackupVerifyRecoveryPointResponseSchema.parse({ ...result, verifiedAtMs })
+        } catch (err) {
+          const isCancelled =
+            signal.aborted ||
+            (err instanceof BackupRestoreError && err.code === 'restore_cancelled') ||
+            (err instanceof BackupSnapshotError && err.code === 'backup_cancelled')
+          emitVerifyProgress({
+            ...lastProgress,
+            phase: isCancelled ? 'cancelled' : 'failed',
+            statusText: isCancelled ? 'Backup check cancelled.' : 'Could not verify this backup.'
+          })
+          throw err
+        }
+      }
+    })
+  })
+
+  handle(IPC_CHANNELS.BACKUP_CANCEL_VERIFY, async (rawPayload) => {
+    const req = rawPayload === undefined ? {} : BackupCancelOperationRequestSchema.parse(rawPayload)
+    const result = await backupOperationsCoordinator.cancelVerification(req.id)
+    return BackupCancelOperationResponseSchema.parse(result)
   })
 
   handle(IPC_CHANNELS.BACKUP_CHECK_RECOVERY_KEY, async (rawPayload) => {
@@ -1166,54 +1283,94 @@ export function registerBackupIpcHandlers(deps: BackupIpcHandlerDeps): void {
     })()
 
     const expectedRepositoryId = resolveExpectedRepositoryId(req, backupCoordinator)
-    if (req.destinationKind === 'google_drive') {
-      if (!req.driveFolderId) {
-        throw new Error('driveFolderId is required when restoring Google Drive recovery point')
-      }
-      const transport = resolveDriveTransport(req.driveFolderId)
-      const result = await restoreRemoteRecoveryPointToIsolatedProfile({
-        transport,
-        snapshotId: req.snapshotId,
-        expectedRepositoryId,
-        targetProfileDir,
-        targetVaultDir,
-        activeUserDataDir: userDataDir,
-        activeSourceRoots: catalog && !catalog.isClosed() ? catalog.getAllSourceRoots() : [],
-        activeVaultRoots: getAllRegisteredVaultRoots(catalog),
-        recoverySecret: req.recoverySecret,
-        sourceLabel: resolvedSourceLabel,
-        backupDateMs: req.backupDateMs ?? null
-      })
-      recordRecoveredLibraryIndexEntry(userDataDir, result.restoredProfilePath)
-      return BackupRestoreResponseSchema.parse({
-        ...result,
-        ...readRestoredMediaCounts(result.restoredProfilePath)
-      })
-    }
-    if (!req.backupRepoDir) {
-      throw new Error('backupRepoDir is required for local recovery point restore')
-    }
-    if (testModeConfig?.enabled) {
-      testModeConfig.assertPathAllowed(req.backupRepoDir, 'backup repository')
-    }
-    const result = await restoreRecoveryPointToIsolatedProfile({
-      backupRepoDir: req.backupRepoDir,
+    return await backupOperationsCoordinator.runRestore({
       snapshotId: req.snapshotId,
-      expectedRepositoryId,
       targetProfileDir,
       targetVaultDir,
-      activeUserDataDir: userDataDir,
-      activeSourceRoots: catalog && !catalog.isClosed() ? catalog.getAllSourceRoots() : [],
-      activeVaultRoots: getAllRegisteredVaultRoots(catalog),
-      recoverySecret: req.recoverySecret,
-      sourceLabel: resolvedSourceLabel,
-      backupDateMs: req.backupDateMs ?? null
+      execute: async ({ restoreJobId, signal }) => {
+        try {
+          if (req.destinationKind === 'google_drive') {
+            if (!req.driveFolderId) {
+              throw new Error(
+                'driveFolderId is required when restoring Google Drive recovery point'
+              )
+            }
+            const transport = resolveDriveTransport(req.driveFolderId)
+            const result = await restoreRemoteRecoveryPointToIsolatedProfile({
+              transport,
+              snapshotId: req.snapshotId,
+              expectedRepositoryId,
+              targetProfileDir,
+              targetVaultDir,
+              activeUserDataDir: userDataDir,
+              activeSourceRoots: catalog && !catalog.isClosed() ? catalog.getAllSourceRoots() : [],
+              activeVaultRoots: getAllRegisteredVaultRoots(catalog),
+              restoreJobId,
+              signal,
+              recoverySecret: req.recoverySecret,
+              sourceLabel: resolvedSourceLabel,
+              backupDateMs: req.backupDateMs ?? null,
+              onProgress: emitRestoreProgress
+            })
+            recordRecoveredLibraryIndexEntry(userDataDir, result.restoredProfilePath)
+            return BackupRestoreResponseSchema.parse({
+              ...result,
+              ...readRestoredMediaCounts(result.restoredProfilePath)
+            })
+          }
+          if (!req.backupRepoDir) {
+            throw new Error('backupRepoDir is required for local recovery point restore')
+          }
+          if (testModeConfig?.enabled) {
+            testModeConfig.assertPathAllowed(req.backupRepoDir, 'backup repository')
+          }
+          const result = await restoreRecoveryPointToIsolatedProfile({
+            backupRepoDir: req.backupRepoDir,
+            snapshotId: req.snapshotId,
+            expectedRepositoryId,
+            targetProfileDir,
+            targetVaultDir,
+            activeUserDataDir: userDataDir,
+            activeSourceRoots: catalog && !catalog.isClosed() ? catalog.getAllSourceRoots() : [],
+            activeVaultRoots: getAllRegisteredVaultRoots(catalog),
+            restoreJobId,
+            signal,
+            recoverySecret: req.recoverySecret,
+            sourceLabel: resolvedSourceLabel,
+            backupDateMs: req.backupDateMs ?? null,
+            onProgress: emitRestoreProgress
+          })
+          recordRecoveredLibraryIndexEntry(userDataDir, result.restoredProfilePath)
+          return BackupRestoreResponseSchema.parse({
+            ...result,
+            ...readRestoredMediaCounts(result.restoredProfilePath)
+          })
+        } catch (err) {
+          const isCancelled =
+            signal.aborted ||
+            (err instanceof BackupRestoreError && err.code === 'restore_cancelled') ||
+            (err instanceof BackupSnapshotError && err.code === 'backup_cancelled')
+          emitRestoreProgress({
+            snapshotId: req.snapshotId,
+            phase: isCancelled ? 'cancelled' : 'failed',
+            statusText: isCancelled
+              ? 'Restore cancelled. Your existing library hasn’t been changed.'
+              : 'We couldn’t finish restoring your files. Your existing library hasn’t been changed.',
+            completedCount: 0,
+            totalCount: null,
+            restoredBytes: 0,
+            totalBytes: null
+          })
+          throw err
+        }
+      }
     })
-    recordRecoveredLibraryIndexEntry(userDataDir, result.restoredProfilePath)
-    return BackupRestoreResponseSchema.parse({
-      ...result,
-      ...readRestoredMediaCounts(result.restoredProfilePath)
-    })
+  })
+
+  handle(IPC_CHANNELS.BACKUP_CANCEL_RESTORE, async (rawPayload) => {
+    const req = rawPayload === undefined ? {} : BackupCancelOperationRequestSchema.parse(rawPayload)
+    const result = await backupOperationsCoordinator.cancelRestore(req.id)
+    return BackupCancelOperationResponseSchema.parse(result)
   })
 
   handle(IPC_CHANNELS.BACKUP_LIST_RECOVERED_LIBRARIES, () => {
@@ -1499,21 +1656,151 @@ export function registerBackupIpcHandlers(deps: BackupIpcHandlerDeps): void {
       testModeConfig.assertPathAllowed(req.sourceVaultDir, 'vault recovery source')
       testModeConfig.assertPathAllowed(req.targetProfileDir, 'catalog recovery target profile')
     }
-    const result = await recoverCatalogFromVaultManifests({
-      sourceVaultDir: req.sourceVaultDir,
+    return await backupOperationsCoordinator.runCatalogRecovery({
       targetProfileDir: req.targetProfileDir,
-      activeUserDataDir: userDataDir,
-      activeSourceRoots: catalog && !catalog.isClosed() ? catalog.getAllSourceRoots() : [],
-      activeVaultPaths: getAllRegisteredVaultRoots(catalog)
+      execute: async ({ recoveryJobId, signal }) => {
+        try {
+          const result = await recoverCatalogFromVaultManifests({
+            sourceVaultDir: req.sourceVaultDir,
+            targetProfileDir: req.targetProfileDir,
+            activeUserDataDir: userDataDir,
+            activeSourceRoots: catalog && !catalog.isClosed() ? catalog.getAllSourceRoots() : [],
+            activeVaultPaths: getAllRegisteredVaultRoots(catalog),
+            recoveryJobId,
+            signal,
+            onProgress: (p: CatalogRecoveryProgress) => {
+              emitCatalogRecoveryProgress(p)
+            }
+          })
+          return BackupRecoverCatalogResponseSchema.parse(result)
+        } catch (err) {
+          const isCancelled =
+            signal.aborted ||
+            (err instanceof Error &&
+              'code' in err &&
+              (err as { code?: unknown }).code === 'recovery_cancelled')
+          emitCatalogRecoveryProgress({
+            phase: isCancelled ? 'cancelled' : 'failed',
+            statusText: isCancelled
+              ? 'Recovery cancelled. Your vault and existing library haven’t been changed.'
+              : 'We couldn’t finish recovering your library catalog.',
+            completedCount: 0,
+            totalCount: null
+          })
+          throw err
+        }
+      }
     })
-    return BackupRecoverCatalogResponseSchema.parse(result)
   })
+
+  handle(IPC_CHANNELS.BACKUP_CANCEL_CATALOG_RECOVERY, async (rawPayload) => {
+    const req = rawPayload === undefined ? {} : BackupCancelOperationRequestSchema.parse(rawPayload)
+    const result = await backupOperationsCoordinator.cancelCatalogRecovery(req.id)
+    return BackupCancelOperationResponseSchema.parse(result)
+  })
+
+  handle(IPC_CHANNELS.BACKUP_TEST_RECOVERY_POINT, async (rawPayload) => {
+    const req = BackupSelfTestRequestSchema.parse(rawPayload)
+    if (!userDataDir) {
+      throw new Error('App profile directory is not available for running a backup test.')
+    }
+    const expectedRepositoryId = resolveExpectedRepositoryId(req, backupCoordinator)
+    const activeSourceRoots = catalog && !catalog.isClosed() ? catalog.getAllSourceRoots() : []
+    const activeVaultRoots = getAllRegisteredVaultRoots(catalog)
+    return await backupOperationsCoordinator.runSelfTest({
+      snapshotId: req.snapshotId,
+      execute: async ({ runId, signal }) => {
+        const onAbort = (): void => {
+          effectiveSelfTestCoordinator.cancelSelfTest(runId)
+        }
+        signal.addEventListener('abort', onAbort, { once: true })
+        try {
+          if (req.destinationKind === 'google_drive') {
+            if (!req.driveFolderId) {
+              throw new Error(
+                'driveFolderId is required when testing a Google Drive recovery point'
+              )
+            }
+            const transport = resolveDriveTransport(req.driveFolderId)
+            const result = await effectiveSelfTestCoordinator.runSelfTest({
+              runId,
+              userDataDir,
+              snapshotId: req.snapshotId,
+              transport,
+              expectedRepositoryId,
+              activeSourceRoots,
+              activeVaultRoots,
+              recoverySecret: req.recoverySecret
+            })
+            return BackupSelfTestResultSchema.parse(result)
+          }
+          if (!req.backupRepoDir) {
+            throw new Error('backupRepoDir is required for local recovery point self-test')
+          }
+          if (testModeConfig?.enabled) {
+            testModeConfig.assertPathAllowed(req.backupRepoDir, 'backup repository')
+          }
+          const result = await effectiveSelfTestCoordinator.runSelfTest({
+            runId,
+            userDataDir,
+            snapshotId: req.snapshotId,
+            backupRepoDir: req.backupRepoDir,
+            expectedRepositoryId,
+            activeSourceRoots,
+            activeVaultRoots,
+            recoverySecret: req.recoverySecret
+          })
+          return BackupSelfTestResultSchema.parse(result)
+        } finally {
+          signal.removeEventListener('abort', onAbort)
+        }
+      }
+    })
+  })
+
+  handle(IPC_CHANNELS.BACKUP_CANCEL_SELF_TEST, async (rawPayload) => {
+    const req = rawPayload === undefined ? {} : BackupCancelSelfTestRequestSchema.parse(rawPayload)
+    const coordRes = await backupOperationsCoordinator.cancelSelfTest(req.runId)
+    if (coordRes.cancelled) {
+      return BackupCancelSelfTestResponseSchema.parse({
+        cancelled: true,
+        runId: coordRes.runId ?? req.runId ?? null,
+        message: coordRes.message
+      })
+    }
+    const res = effectiveSelfTestCoordinator.cancelSelfTest(req.runId)
+    return BackupCancelSelfTestResponseSchema.parse(res)
+  })
+
+  handle(IPC_CHANNELS.BACKUP_SELF_TEST_PROGRESS_EVENT, (): never => {
+    throw new Error('Event-only channel cannot be invoked')
+  })
+
+  if (getMainWindow) {
+    effectiveSelfTestCoordinator.onProgress((event) => {
+      const win = getMainWindow()
+      if (win && !win.isDestroyed()) {
+        const parsed = BackupSelfTestProgressEventSchema.safeParse(event)
+        if (parsed.success) {
+          win.webContents.send(IPC_CHANNELS.BACKUP_SELF_TEST_PROGRESS_EVENT, parsed.data)
+        }
+      }
+    })
+  }
 
   handle(IPC_CHANNELS.BACKUP_PROGRESS_EVENT, (): never => {
     throw new Error('Event-only channel cannot be invoked')
   })
 
   handle(IPC_CHANNELS.BACKUP_VERIFY_PROGRESS_EVENT, (): never => {
+    throw new Error('Event-only channel cannot be invoked')
+  })
+
+  handle(IPC_CHANNELS.BACKUP_RESTORE_PROGRESS_EVENT, (): never => {
+    throw new Error('Event-only channel cannot be invoked')
+  })
+
+  handle(IPC_CHANNELS.BACKUP_CATALOG_RECOVERY_PROGRESS_EVENT, (): never => {
     throw new Error('Event-only channel cannot be invoked')
   })
 

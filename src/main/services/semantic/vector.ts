@@ -125,6 +125,98 @@ export function tryDeserializeEmbeddingVector(
   }
 }
 
+/**
+ * Checks whether an existing Float32Array embedding vector contains only finite values
+ * and is approximately unit-normalized (L2 norm ~= 1.0) without allocating a copy.
+ */
+export function isValidUnitEmbeddingVector(
+  vector: Float32Array,
+  expectedDimensions = SEMANTIC_EMBEDDING_DIMENSIONS
+): boolean {
+  if (vector.length !== expectedDimensions) {
+    return false
+  }
+  let sumSq = 0
+  for (let i = 0; i < expectedDimensions; i++) {
+    const v = vector[i]!
+    if (!Number.isFinite(v)) {
+      return false
+    }
+    sumSq += v * v
+  }
+  const norm = Math.sqrt(sumSq)
+  return Number.isFinite(norm) && norm > 1e-12 && Math.abs(norm - 1.0) <= NORM_TOLERANCE
+}
+
+/**
+ * Returns a zero-copy Float32Array view over an embedding blob when `byteOffset % 4 === 0`
+ * and byte length matches `expectedDimensions * 4`. Falls back to an aligned copy only
+ * when the underlying buffer slice is unaligned.
+ *
+ * Unlike `tryDeserializeEmbeddingVector`, this does NOT re-check L2 normalization or finiteness;
+ * callers that read untrusted blobs directly from storage should either validate once at load
+ * time or call `isValidUnitEmbeddingVector(vec)`.
+ */
+export function tryViewAlignedEmbeddingVector(
+  blob: unknown,
+  expectedDimensions = SEMANTIC_EMBEDDING_DIMENSIONS
+): Float32Array | null {
+  if (!blob || !(blob instanceof Uint8Array || Buffer.isBuffer(blob))) {
+    return null
+  }
+
+  const expectedByteLength =
+    expectedDimensions === SEMANTIC_EMBEDDING_DIMENSIONS
+      ? SEMANTIC_EMBEDDING_BYTE_LENGTH
+      : expectedDimensions * 4
+
+  if (blob.byteLength !== expectedByteLength) {
+    return null
+  }
+
+  try {
+    if ((blob.byteOffset & 3) === 0) {
+      return new Float32Array(blob.buffer, blob.byteOffset, expectedDimensions)
+    }
+
+    const copy = new Uint8Array(expectedByteLength)
+    copy.set(new Uint8Array(blob.buffer, blob.byteOffset, expectedByteLength))
+    return new Float32Array(copy.buffer, copy.byteOffset, expectedDimensions)
+  } catch {
+    return null
+  }
+}
+
+/**
+ * 4-way unrolled dot product with zero per-element bounds/nullish overhead.
+ * Supports scanning directly into a packed contiguous Float32Array via `offsetB`.
+ */
+export function fastDotProduct(a: Float32Array, b: Float32Array, offsetB = 0): number {
+  const n = a.length
+  if (offsetB < 0 || offsetB >= b.length) {
+    return 0
+  }
+  const safeN = offsetB + n <= b.length ? n : Math.min(n, b.length - offsetB)
+  const limit = safeN - (safeN & 3)
+  let s0 = 0
+  let s1 = 0
+  let s2 = 0
+  let s3 = 0
+  let i = 0
+  let j = offsetB
+  for (; i < limit; i += 4, j += 4) {
+    s0 += a[i]! * b[j]!
+    s1 += a[i + 1]! * b[j + 1]!
+    s2 += a[i + 2]! * b[j + 2]!
+    s3 += a[i + 3]! * b[j + 3]!
+  }
+  let sum = s0 + s1 + s2 + s3
+  for (; i < safeN; i++, j++) {
+    sum += a[i]! * b[j]!
+  }
+  return sum
+}
+
 export function deserializeEmbeddingVector(
   blob: Buffer | Uint8Array,
   expectedDimensions = SEMANTIC_EMBEDDING_DIMENSIONS
