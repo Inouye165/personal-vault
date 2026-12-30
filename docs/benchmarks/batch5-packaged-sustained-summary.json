@@ -1,0 +1,306 @@
+{
+  "passed": true,
+  "startedAtIso": "2026-12-30T13:46:54.478Z",
+  "finishedAtIso": "2026-12-30T15:56:56.394Z",
+  "actualElapsedMinutes": 130.03,
+  "targetActiveMinutes": 120,
+  "targetIdleMinutes": 10,
+  "sandboxMode": "enabled (production default, no --no-sandbox)",
+  "stagedRealModels": {
+    "clip": true,
+    "bge": true,
+    "ocr": true,
+    "peopleModelsCopiedFixtures": 4,
+    "peopleIndexingStarted": false
+  },
+  "counts": {
+    "cycles": 2289,
+    "scans": 21,
+    "imports": 21,
+    "modelIndexes": 1,
+    "peopleIndexingStarted": false,
+    "navSwitches": 1527,
+    "galleryScrolls": 1145,
+    "photoOpens": 1145,
+    "videoPlays": 163,
+    "docOpens": 763,
+    "searches": 2289,
+    "semanticSearchesWithResults": 1908,
+    "backupsCompleted": 191,
+    "backupsVerified": 191,
+    "restoresCompleted": 64,
+    "backupCancellationsAccepted": 48,
+    "backupCancellationsAttempted": 48,
+    "restarts": 5,
+    "errors": 0,
+    "crashes": 0,
+    "unhandledErrors": 0
+  },
+  "navLatencyMs": {
+    "p50": 8.8,
+    "p95": 14.2,
+    "max": 36.7,
+    "count": 1527
+  },
+  "searchLatencyMs": {
+    "p50": 516.9,
+    "p95": 534.8,
+    "max": 704.1,
+    "count": 2289
+  },
+  "integrity": {
+    "originalsChecked": 20,
+    "originalMismatches": 0,
+    "catalogIntegrity": "ok",
+    "foreignKeyViolations": 0,
+    "telemetrySamplesOk": 127,
+    "maxActiveChildFfmpeg": 0,
+    "maxIdleChildFfmpeg": 0
+  },
+  "errorMessages": [],
+  "unhandledErrorDetails": [],
+  "buckets": {
+    "early": {
+      "samples": 38,
+      "telemetryOkSamples": 38,
+      "mainRssMB": {
+        "p50": 529.9,
+        "p95": 579.2,
+        "max": 583.6,
+        "count": 38
+      },
+      "rendererRssMB": {
+        "p50": 185.9,
+        "p95": 193.2,
+        "max": 195.4,
+        "count": 38
+      },
+      "gpuRssMB": {
+        "p50": 193.2,
+        "p95": 236.9,
+        "max": 247.2,
+        "count": 38
+      },
+      "totalRssMB": {
+        "p50": 960.4,
+        "p95": 1030.9,
+        "max": 1032.5,
+        "count": 38
+      },
+      "rendererHeapMB": {
+        "p50": 22,
+        "p95": 27.1,
+        "max": 27.3,
+        "count": 38
+      },
+      "handles": {
+        "p50": 2747,
+        "p95": 2768,
+        "max": 2772,
+        "count": 38
+      },
+      "dbSizeMB": {
+        "p50": 2.23,
+        "p95": 3.16,
+        "max": 3.21,
+        "count": 38
+      },
+      "walSizeMB": {
+        "p50": 3.94,
+        "p95": 3.95,
+        "max": 3.95,
+        "count": 38
+      },
+      "eventLoopMaxMs": {
+        "p50": 727.19,
+        "p95": 886.05,
+        "max": 5129.63,
+        "count": 38
+      },
+      "childFfmpegMax": 0,
+      "maxWorkerCount": 1
+    },
+    "middle": {
+      "samples": 38,
+      "telemetryOkSamples": 38,
+      "mainRssMB": {
+        "p50": 472.6,
+        "p95": 487.8,
+        "max": 496.5,
+        "count": 38
+      },
+      "rendererRssMB": {
+        "p50": 179.4,
+        "p95": 187.8,
+        "max": 191.1,
+        "count": 38
+      },
+      "gpuRssMB": {
+        "p50": 188.8,
+        "p95": 237,
+        "max": 239.2,
+        "count": 38
+      },
+      "totalRssMB": {
+        "p50": 896.2,
+        "p95": 960.4,
+        "max": 961.8,
+        "count": 38
+      },
+      "rendererHeapMB": {
+        "p50": 21.5,
+        "p95": 26.2,
+        "max": 27.2,
+        "count": 38
+      },
+      "handles": {
+        "p50": 2730,
+        "p95": 2748,
+        "max": 2751,
+        "count": 38
+      },
+      "dbSizeMB": {
+        "p50": 4.31,
+        "p95": 5.21,
+        "max": 5.27,
+        "count": 38
+      },
+      "walSizeMB": {
+        "p50": 3.95,
+        "p95": 3.95,
+        "max": 3.95,
+        "count": 38
+      },
+      "eventLoopMaxMs": {
+        "p50": 710.93,
+        "p95": 741.34,
+        "max": 795.34,
+        "count": 38
+      },
+      "childFfmpegMax": 0,
+      "maxWorkerCount": 1
+    },
+    "late": {
+      "samples": 40,
+      "telemetryOkSamples": 40,
+      "mainRssMB": {
+        "p50": 479.1,
+        "p95": 491.3,
+        "max": 491.7,
+        "count": 40
+      },
+      "rendererRssMB": {
+        "p50": 182.7,
+        "p95": 192.6,
+        "max": 198.4,
+        "count": 40
+      },
+      "gpuRssMB": {
+        "p50": 189.3,
+        "p95": 236.2,
+        "max": 238.7,
+        "count": 40
+      },
+      "totalRssMB": {
+        "p50": 906.7,
+        "p95": 960.2,
+        "max": 969.2,
+        "count": 40
+      },
+      "rendererHeapMB": {
+        "p50": 21.8,
+        "p95": 27.8,
+        "max": 27.8,
+        "count": 40
+      },
+      "handles": {
+        "p50": 2738,
+        "p95": 2776,
+        "max": 2780,
+        "count": 40
+      },
+      "dbSizeMB": {
+        "p50": 6.37,
+        "p95": 7.36,
+        "max": 7.41,
+        "count": 40
+      },
+      "walSizeMB": {
+        "p50": 3.97,
+        "p95": 3.97,
+        "max": 3.97,
+        "count": 40
+      },
+      "eventLoopMaxMs": {
+        "p50": 713.56,
+        "p95": 786.96,
+        "max": 792.2,
+        "count": 40
+      },
+      "childFfmpegMax": 0,
+      "maxWorkerCount": 1
+    },
+    "idle": {
+      "samples": 11,
+      "telemetryOkSamples": 11,
+      "mainRssMB": {
+        "p50": 263.3,
+        "p95": 479.8,
+        "max": 479.8,
+        "count": 11
+      },
+      "rendererRssMB": {
+        "p50": 175.9,
+        "p95": 182.2,
+        "max": 182.2,
+        "count": 11
+      },
+      "gpuRssMB": {
+        "p50": 159.5,
+        "p95": 188.5,
+        "max": 188.5,
+        "count": 11
+      },
+      "totalRssMB": {
+        "p50": 651.3,
+        "p95": 903.2,
+        "max": 903.2,
+        "count": 11
+      },
+      "rendererHeapMB": {
+        "p50": 23.5,
+        "p95": 23.6,
+        "max": 23.6,
+        "count": 11
+      },
+      "handles": {
+        "p50": 2726,
+        "p95": 2755,
+        "max": 2755,
+        "count": 11
+      },
+      "dbSizeMB": {
+        "p50": 7.41,
+        "p95": 7.41,
+        "max": 7.41,
+        "count": 11
+      },
+      "walSizeMB": {
+        "p50": 3.97,
+        "p95": 3.97,
+        "max": 3.97,
+        "count": 11
+      },
+      "eventLoopMaxMs": {
+        "p50": 32.75,
+        "p95": 702.02,
+        "max": 702.02,
+        "count": 11
+      },
+      "childFfmpegMax": 0,
+      "maxWorkerCount": 1
+    }
+  },
+  "samplesCount": 127,
+  "jsonlPath": "D:\\workspace\\pv-audit-batch5-acceptance\\temp\\batch5-packaged-sustained-samples.jsonl"
+}

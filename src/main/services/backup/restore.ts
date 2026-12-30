@@ -63,6 +63,7 @@ import { CURRENT_SCHEMA_VERSION } from '../catalog/migrations'
 import { normalizePathForLookup } from '../catalog/path-normalization'
 import { assertPathContainedInVault } from '../vault/containment'
 import { VaultManifestSchema } from '../vault/manifest-schema'
+import { resolveMainWorkerScriptPath } from '../worker-path'
 import { acquireOsProfileLock, computeProfileLockKey } from './catalog-recovery'
 import { Aes256GcmObjectCodec, PlaintextObjectCodec, type BackupObjectCodec } from './codec'
 import {
@@ -79,6 +80,14 @@ import {
   type RecoveryPointIntegrityStatus
 } from './engine'
 import { BackupContainmentError, BackupRestoreError, BackupSnapshotError } from './errors'
+import {
+  readCatalogMediaCountsSync,
+  rebindCatalogSqliteSync,
+  type CatalogMediaCounts,
+  type RestoreRebindVaultInfo,
+  type RestoreRebindWorkerRequest,
+  type RestoreRebindWorkerResponse
+} from './restore-rebind-worker'
 import {
   findSymlinkOrJunctionInChain,
   safeRemoveContainedEntry,
@@ -98,21 +107,6 @@ import {
 export const RESTORE_IN_PROGRESS_FILE = '.pv-restore-in-progress.json'
 export const RESTORE_COMPLETE_FILE = '.pv-restore-complete.json'
 export const RESTORE_TEMP_DIR = '.pv-restore-temp'
-
-const JOB_TABLES_WITH_INTERRUPTED_STATUS = [
-  'scan_jobs',
-  'vault_imports',
-  'similarity_jobs',
-  'semantic_index_jobs',
-  'photo_metadata_jobs',
-  'document_extraction_jobs',
-  'document_ocr_jobs',
-  'document_semantic_jobs',
-  'document_classification_jobs',
-  'export_jobs',
-  'backup_jobs',
-  'identity_index_jobs'
-] as const
 
 export interface LocalRestoreTestHooks {
   readonly onDuringVaultStaging?: () => Promise<void> | void
@@ -459,15 +453,6 @@ function writeBufferSyncFsync(targetPath: string, data: Buffer, flag: 'wx' | 'w'
       }
       offset += written
     }
-    fsyncSync(fd)
-  } finally {
-    closeSync(fd)
-  }
-}
-
-function fsyncExistingFile(filePath: string): void {
-  const fd = openSync(filePath, 'r+')
-  try {
     fsyncSync(fd)
   } finally {
     closeSync(fd)
@@ -1412,102 +1397,176 @@ function validateVaultManifestBytes(
   }
 }
 
-function rebindRestoredCatalogSqlite(
+function resolveRestoreRebindWorkerPath(customPath?: string): string {
+  return resolveMainWorkerScriptPath({
+    workerFileName: 'backup_restore_rebind_worker.js',
+    sourceEntryPath: resolve(__dirname, 'restore-rebind-worker.ts'),
+    customPath,
+    esbuildExternals: ['electron', 'esbuild']
+  })
+}
+
+function runRestoreRebindWorker(
+  request: RestoreRebindWorkerRequest,
+  signal?: AbortSignal
+): Promise<RestoreRebindWorkerResponse & { readonly ok: true }> {
+  checkCancelled(signal)
+  return new Promise((resolvePromise, rejectPromise) => {
+    let settled = false
+    let hasExited = false
+    let worker: Worker
+    try {
+      const workerScriptPath = resolveRestoreRebindWorkerPath()
+      worker = new Worker(workerScriptPath)
+    } catch (err) {
+      rejectPromise(
+        new BackupRestoreError(
+          'catalog_corrupt',
+          `Failed to start restore rebind worker: ${err instanceof Error ? err.message : String(err)}`
+        )
+      )
+      return
+    }
+
+    const cleanupAbort = (): void => {
+      if (signal) {
+        signal.removeEventListener('abort', onAbort)
+      }
+    }
+
+    const onAbort = (): void => {
+      if (settled) return
+      settled = true
+      cleanupAbort()
+      const exited = new Promise<void>((resolveExit) => {
+        if (hasExited) {
+          resolveExit()
+          return
+        }
+        worker.once('exit', () => resolveExit())
+      })
+      try {
+        worker.postMessage({ action: 'cancel' } satisfies RestoreRebindWorkerRequest)
+      } catch {
+        // worker may already be closing or exited
+      }
+      let terminateTimer: ReturnType<typeof setTimeout> | undefined
+      const waitForGracefulExit = new Promise<boolean>((resolveGraceful) => {
+        terminateTimer = setTimeout(() => resolveGraceful(false), 250)
+        terminateTimer.unref?.()
+        void exited.then(() => resolveGraceful(true))
+      })
+      void waitForGracefulExit
+        .then((exitedGracefully) => {
+          if (terminateTimer) {
+            clearTimeout(terminateTimer)
+            terminateTimer = undefined
+          }
+          if (exitedGracefully || hasExited) {
+            return
+          }
+          return worker.terminate().then(
+            () => exited,
+            () => exited
+          )
+        })
+        .finally(() => {
+          rejectPromise(new BackupRestoreError('restore_cancelled', 'Restore operation cancelled'))
+        })
+    }
+
+    if (signal) {
+      signal.addEventListener('abort', onAbort, { once: true })
+    }
+
+    worker.on('message', (msg: RestoreRebindWorkerResponse) => {
+      if (settled) return
+      settled = true
+      cleanupAbort()
+      if (msg.ok) {
+        resolvePromise(msg)
+      } else if (msg.code === 'restore_cancelled') {
+        rejectPromise(new BackupRestoreError('restore_cancelled', msg.message))
+      } else {
+        rejectPromise(new BackupRestoreError('catalog_corrupt', msg.message))
+      }
+    })
+
+    worker.on('error', (err) => {
+      if (settled) return
+      settled = true
+      cleanupAbort()
+      rejectPromise(
+        new BackupRestoreError(
+          'catalog_corrupt',
+          `Restore rebind worker error: ${err instanceof Error ? err.message : String(err)}`
+        )
+      )
+    })
+
+    worker.on('exit', (code) => {
+      hasExited = true
+      if (settled) return
+      settled = true
+      cleanupAbort()
+      rejectPromise(
+        new BackupRestoreError(
+          'catalog_corrupt',
+          `Restore rebind worker exited unexpectedly with code ${code}`
+        )
+      )
+    })
+
+    worker.postMessage(request)
+  })
+}
+
+export function rebindRestoredCatalogSqlite(
   stagedDbPath: string,
   canonicalTargetVaultDir: string | null,
   expectedVaultId: string | null
 ): void {
-  const db = new DatabaseSync(stagedDbPath)
   try {
-    db.exec('PRAGMA foreign_keys = ON;')
-    db.exec('PRAGMA journal_mode = DELETE;')
-    db.exec('BEGIN IMMEDIATE;')
-    try {
-      const now = Date.now()
-      if (canonicalTargetVaultDir !== null && expectedVaultId !== null) {
-        const res = db
-          .prepare(
-            `UPDATE vaults
-             SET vault_path = ?, normalized_vault_path = ?, updated_at_ms = ?
-             WHERE vault_id = ?`
-          )
-          .run(
-            canonicalTargetVaultDir,
-            normalizePathForLookup(canonicalTargetVaultDir),
-            now,
-            expectedVaultId
-          )
-        if (res.changes !== 1) {
-          throw new BackupRestoreError(
-            'catalog_corrupt',
-            `Expected 1 vault row for vault_id "${expectedVaultId}", updated ${res.changes}`
-          )
-        }
-      }
-
-      const existingTables = new Set(
-        (
-          db.prepare("SELECT name FROM sqlite_master WHERE type = 'table';").all() as Array<{
-            name: string
-          }>
-        ).map((r) => r.name)
-      )
-
-      for (const table of JOB_TABLES_WITH_INTERRUPTED_STATUS) {
-        if (existingTables.has(table)) {
-          db.prepare(
-            `UPDATE ${table} SET status = 'interrupted' WHERE status IN ('running', 'paused')`
-          ).run()
-        }
-      }
-
-      // Derived media cache (`derived-media/`) is regenerable and intentionally excluded
-      // from backup snapshots. Clear stale original-environment paths so restored records
-      // never silently point to inaccessible profile directories.
-      if (existingTables.has('video_recovery_records')) {
-        db.prepare(
-          `UPDATE video_recovery_records
-           SET derived_path = NULL
-           WHERE derived_path IS NOT NULL`
-        ).run()
-      }
-
-      db.exec('COMMIT;')
-    } catch (err) {
-      db.exec('ROLLBACK;')
-      throw err
-    }
-
-    const integrity = db.prepare('PRAGMA integrity_check;').get() as
-      { integrity_check?: string } | undefined
-    if (!integrity || integrity.integrity_check !== 'ok') {
-      throw new BackupRestoreError(
-        'catalog_corrupt',
-        'Rebound SQLite catalog failed post-rebind integrity_check'
-      )
-    }
-    const fkRows = db.prepare('PRAGMA foreign_key_check;').all()
-    if (fkRows.length > 0) {
-      throw new BackupRestoreError(
-        'catalog_corrupt',
-        'Rebound SQLite catalog failed post-rebind foreign_key_check'
-      )
-    }
-  } finally {
-    db.close()
+    rebindCatalogSqliteSync(stagedDbPath, canonicalTargetVaultDir, expectedVaultId)
+  } catch (err) {
+    if (err instanceof BackupRestoreError) throw err
+    throw new BackupRestoreError(
+      'catalog_corrupt',
+      err instanceof Error ? err.message : String(err)
+    )
   }
-  fsyncExistingFile(stagedDbPath)
 }
 
-function readCatalogMediaCounts(
+export async function rebindRestoredCatalogSqliteAsync(
+  stagedDbPath: string,
+  canonicalTargetVaultDir: string | null,
+  expectedVaultId: string | null,
+  signal?: AbortSignal
+): Promise<void> {
+  await runRestoreRebindWorker(
+    {
+      action: 'rebind',
+      stagedDbPath,
+      canonicalTargetVaultDir,
+      expectedVaultId
+    },
+    signal
+  )
+}
+
+export function readCatalogMediaCounts(
   dbPath: string,
-  vaultInfo: { readonly vaultId: string; readonly copyCount: number } | null
-): {
-  readonly verifiedPhotoCount: number
-  readonly verifiedVideoCount: number
-  readonly verifiedDocumentCount: number
-  readonly hasOnlyPhotos: boolean
-} {
+  vaultInfo: RestoreRebindVaultInfo | null
+): CatalogMediaCounts {
+  return readCatalogMediaCountsSync(dbPath, vaultInfo)
+}
+
+export async function readCatalogMediaCountsAsync(
+  dbPath: string,
+  vaultInfo: RestoreRebindVaultInfo | null,
+  signal?: AbortSignal
+): Promise<CatalogMediaCounts> {
+  checkCancelled(signal)
   if (!vaultInfo) {
     return {
       verifiedPhotoCount: 0,
@@ -1516,67 +1575,21 @@ function readCatalogMediaCounts(
       hasOnlyPhotos: false
     }
   }
-  let db: DatabaseSync | null = null
-  try {
-    db = new DatabaseSync(dbPath, { readOnly: true })
-    const rows = db
-      .prepare(
-        `SELECT COALESCE(fl.media_kind, fl.category) AS media_kind, COUNT(*) AS cnt
-         FROM file_locations fl
-         JOIN discovery_observations d ON d.file_location_id = fl.id AND d.is_current = 1
-         JOIN hash_observations h
-           ON h.discovery_observation_id = d.id
-          AND h.is_active = 1
-          AND h.observed_byte_size = d.byte_size
-         WHERE EXISTS (
-           SELECT 1 FROM vault_copies vc
-           WHERE vc.vault_id = ?
-             AND LOWER(vc.sha256) = LOWER(h.sha256)
-             AND vc.byte_size = d.byte_size
-         )
-         GROUP BY COALESCE(fl.media_kind, fl.category)`
-      )
-      .all(vaultInfo.vaultId) as Array<{ media_kind: string; cnt: number }>
-
-    let photoCount = 0
-    let videoCount = 0
-    let documentCount = 0
-    for (const row of rows) {
-      const n = Number(row.cnt ?? 0)
-      if (row.media_kind === 'video') videoCount += n
-      else if (row.media_kind === 'document') documentCount += n
-      else photoCount += n
-    }
-    if (photoCount + videoCount + documentCount === 0 && vaultInfo.copyCount > 0) {
-      return {
-        verifiedPhotoCount: vaultInfo.copyCount,
-        verifiedVideoCount: 0,
-        verifiedDocumentCount: 0,
-        hasOnlyPhotos: false
-      }
-    }
-    return {
-      verifiedPhotoCount: photoCount,
-      verifiedVideoCount: videoCount,
-      verifiedDocumentCount: documentCount,
-      hasOnlyPhotos: photoCount > 0 && videoCount === 0 && documentCount === 0
-    }
-  } catch {
-    return {
-      verifiedPhotoCount: vaultInfo.copyCount,
-      verifiedVideoCount: 0,
-      verifiedDocumentCount: 0,
-      hasOnlyPhotos: false
-    }
-  } finally {
-    if (db) {
-      try {
-        db.close()
-      } catch {
-        // ignore
-      }
-    }
+  const response = await runRestoreRebindWorker(
+    {
+      action: 'count',
+      dbPath,
+      vaultInfo
+    },
+    signal
+  )
+  if (response.action !== 'count') {
+    throw new BackupRestoreError(
+      'catalog_corrupt',
+      `Unexpected restore rebind worker response action: ${response.action}`
+    )
   }
+  return response.counts
 }
 
 export async function verifyLocalRecoveryPointWithManifest(
@@ -1689,11 +1702,12 @@ async function verifyRecoveryPointFromLoaded(
       }
     )
     await validateCatalogSqliteFileAsync(tempDbPath, manifest.schemaVersion, signal)
-    const mediaCounts = readCatalogMediaCounts(
+    const mediaCounts = await readCatalogMediaCountsAsync(
       tempDbPath,
       manifest.vault
         ? { vaultId: manifest.vault.vaultId, copyCount: manifest.vault.copies.length }
-        : null
+        : null,
+      signal
     )
     if (totalCopyCount > 0) {
       activeUnit = mediaCounts.hasOnlyPhotos ? 'photos' : 'items'
@@ -2065,7 +2079,12 @@ async function restoreRecoveryPointFromLoaded(
     }
   )
   await validateCatalogSqliteFileAsync(stagedCatalogPath, manifest.schemaVersion, options.signal)
-  rebindRestoredCatalogSqlite(stagedCatalogPath, targetVaultDir, manifest.vault?.vaultId ?? null)
+  await rebindRestoredCatalogSqliteAsync(
+    stagedCatalogPath,
+    targetVaultDir,
+    manifest.vault?.vaultId ?? null,
+    options.signal
+  )
   verifiedFileCount += 1
 
   let stagedAnnotationsDir: string | null = null

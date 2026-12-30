@@ -37,7 +37,7 @@ import type {
 } from '../../../shared/validation/document-schemas'
 import type { AnnotationJournal } from '../annotations/journal'
 import { DETERMINISTIC_RULE_VERSION } from '../documents/classification/rules'
-import { AppWorkerBudget, type WorkerBudgetReservation } from '../worker-budget'
+import { AppWorkerBudget, acquireWorkerBudgetSlot } from '../worker-budget'
 import { resolveMainWorkerScriptPath } from '../worker-path'
 import {
   DOCUMENT_CLASSIFICATION_CANDIDATE_SELECT,
@@ -1856,18 +1856,14 @@ export class DocumentClassificationRepository {
     readonly appPath?: string | null
     readonly isPackaged?: boolean
   }): Promise<number> {
-    let reservation: WorkerBudgetReservation
-    for (;;) {
-      if (params.shouldCancel?.()) {
-        throw new Error('CANCELLED: Document classification snapshot cancelled')
-      }
-      const acquired = params.workerBudget.tryReserve(params.getExternalLiveWorkers)
-      if (acquired) {
-        reservation = acquired
-        break
-      }
-      await new Promise((r) => setTimeout(r, 15))
-    }
+    const reservation = await acquireWorkerBudgetSlot({
+      budget: params.workerBudget,
+      priority: 'background',
+      label: 'doc-classify-snapshot',
+      getExternalLiveWorkers: params.getExternalLiveWorkers,
+      shouldCancel: params.shouldCancel,
+      createCancelledError: () => new Error('CANCELLED: Document classification snapshot cancelled')
+    })
 
     let worker: Worker
     try {

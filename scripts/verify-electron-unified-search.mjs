@@ -280,23 +280,84 @@ async function waitForCdpTarget(port, timeoutMs = 25000) {
   throw new Error(`Timed out waiting for CDP target on port ${port}`)
 }
 
-async function connectCdp(wsUrl) {
+async function connectCdp(wsUrl, childProc = null) {
   const ws = new WebSocket(wsUrl)
   await new Promise((res, rej) => {
     ws.addEventListener('open', res, { once: true })
     ws.addEventListener('error', rej, { once: true })
   })
   let msgId = 1
+  let fatalError = null
   const pending = new Map()
   const runtimeErrors = []
-  const rejectAll = (reason) => {
+  const diagnostics = {
+    ipcErrors: [],
+    workerFailures: [],
+    crashSignals: [],
+    childExit: null
+  }
+  const classifyDiagnostic = (text) => {
+    if (!text) return
+    if (/Error occurred in handler for/i.test(text)) {
+      diagnostics.ipcErrors.push(text.slice(0, 500))
+      if (diagnostics.ipcErrors.length > 50) diagnostics.ipcErrors.shift()
+    }
+    if (
+      /Search worker failed|worker exited|WORKER_INTERNAL_ERROR|MODEL_CORRUPT|onnxruntime|INFERENCE_FAILED/i.test(
+        text
+      )
+    ) {
+      diagnostics.workerFailures.push(text.slice(0, 500))
+      if (diagnostics.workerFailures.length > 50) diagnostics.workerFailures.shift()
+    }
+    if (/crashpad|not connected|target crashed|Aw, Snap|renderer.*terminated|FATAL:/i.test(text)) {
+      diagnostics.crashSignals.push(text.slice(0, 500))
+      if (diagnostics.crashSignals.length > 30) diagnostics.crashSignals.shift()
+    }
+  }
+  const buildClassifiedError = (category, detail) => {
+    const err = new Error(`[${category}] ${detail}`)
+    err.category = category
+    return err
+  }
+  const rejectAll = (category, reason) => {
+    const err = buildClassifiedError(category, reason)
+    if (!fatalError) fatalError = err
     for (const { reject: pReject } of pending.values()) {
-      pReject(new Error(reason))
+      pReject(err)
     }
     pending.clear()
   }
-  ws.addEventListener('close', () => rejectAll('CDP WebSocket closed'))
-  ws.addEventListener('error', () => rejectAll('CDP WebSocket error'))
+  if (childProc) {
+    childProc.onDiagnosticLine = classifyDiagnostic
+    childProc.once('exit', (code, signal) => {
+      diagnostics.childExit = { code, signal }
+      if (!childProc.__expectedStop) {
+        rejectAll(
+          'APP_CRASH',
+          `Electron process exited unexpectedly (code=${code}, signal=${signal})`
+        )
+      }
+    })
+    childProc.once('error', (err) => {
+      if (!childProc.__expectedStop) {
+        rejectAll('APP_CRASH', `Electron process error: ${err.message}`)
+      }
+    })
+  }
+  ws.addEventListener('close', (evt) => {
+    if (!childProc?.__expectedStop) {
+      rejectAll(
+        diagnostics.childExit ? 'APP_CRASH' : 'CDP_DISCONNECTED',
+        `CDP WebSocket closed (code=${evt.code}, reason=${evt.reason || 'none'})`
+      )
+    } else {
+      rejectAll('CDP_DISCONNECTED', 'CDP WebSocket closed')
+    }
+  })
+  ws.addEventListener('error', () => {
+    rejectAll('CDP_DISCONNECTED', 'CDP WebSocket error')
+  })
   ws.onmessage = (evt) => {
     const data = JSON.parse(String(evt.data))
     if (data.id && pending.has(data.id)) {
@@ -304,24 +365,36 @@ async function connectCdp(wsUrl) {
       pending.delete(data.id)
       if (data.error) pReject(new Error(data.error.message))
       else pResolve(data.result)
+    } else if (data.method === 'Inspector.targetCrashed') {
+      const detail = `Renderer target crashed (${data.method}): ${JSON.stringify(data.params ?? {})}`
+      classifyDiagnostic(detail)
+      rejectAll('RENDERER_CRASH', detail)
     } else if (data.method === 'Runtime.exceptionThrown') {
-      runtimeErrors.push(JSON.stringify(data.params?.exceptionDetails ?? data.params))
+      const text = JSON.stringify(data.params?.exceptionDetails ?? data.params)
+      runtimeErrors.push(text)
+      classifyDiagnostic(text)
     } else if (data.method === 'Runtime.consoleAPICalled' && data.params?.type === 'error') {
-      runtimeErrors.push(
-        `console.error: ${JSON.stringify(data.params.args?.map((a) => a.value ?? a.description))}`
-      )
+      const text = `console.error: ${JSON.stringify(data.params.args?.map((a) => a.value ?? a.description))}`
+      runtimeErrors.push(text)
+      classifyDiagnostic(text)
+    } else if (data.method === 'Log.entryAdded' && data.params?.entry?.level === 'error') {
+      classifyDiagnostic(`Log.error: ${data.params.entry.text ?? ''}`)
     }
   }
-  const call = (method, params = {}) => {
+  const call = (method, params = {}, timeoutMs = 60000) => {
+    if (fatalError) return Promise.reject(fatalError)
     const id = msgId++
-    const callerErr = new Error(`CDP call timed out: ${method}`)
+    const callerErr = buildClassifiedError(
+      'VERIFIER_TIMEOUT',
+      `CDP call timed out after ${timeoutMs}ms: ${method}`
+    )
     return new Promise((res, rej) => {
       const timer = setTimeout(() => {
         if (pending.has(id)) {
           pending.delete(id)
           rej(callerErr)
         }
-      }, 60000)
+      }, timeoutMs)
       pending.set(id, {
         resolve: (v) => {
           clearTimeout(timer)
@@ -332,24 +405,69 @@ async function connectCdp(wsUrl) {
           rej(e)
         }
       })
-      ws.send(JSON.stringify({ id, method, params }))
+      try {
+        ws.send(JSON.stringify({ id, method, params }))
+      } catch (sendErr) {
+        clearTimeout(timer)
+        pending.delete(id)
+        rej(buildClassifiedError('CDP_DISCONNECTED', `CDP send failed: ${sendErr.message}`))
+      }
     })
   }
-  const evaluate = async (expression) => {
-    const res = await call('Runtime.evaluate', {
-      expression,
-      awaitPromise: true,
-      returnByValue: true
-    })
+  const evaluate = async (expression, timeoutMs = 60000) => {
+    const res = await call(
+      'Runtime.evaluate',
+      {
+        expression,
+        awaitPromise: true,
+        returnByValue: true
+      },
+      timeoutMs
+    )
     if (res.exceptionDetails) {
-      throw new Error(
-        `Renderer evaluation error: ${res.exceptionDetails.text} ${JSON.stringify(res.exceptionDetails.exception)}`
-      )
+      const text = `Renderer evaluation error: ${res.exceptionDetails.text} ${JSON.stringify(res.exceptionDetails.exception)}`
+      classifyDiagnostic(text)
+      const isIpc = /Error occurred in handler for/i.test(text)
+      throw buildClassifiedError(isIpc ? 'IPC_ERROR' : 'RENDERER_ERROR', text)
     }
     return res.result?.value
   }
   await call('Runtime.enable')
-  return { ws, call, evaluate, runtimeErrors }
+  try {
+    await call('Log.enable')
+  } catch {
+    // Log domain optional
+  }
+  try {
+    await call('Inspector.enable')
+  } catch {
+    // Inspector domain optional
+  }
+  const formatDiagnostics = () => {
+    const parts = []
+    if (diagnostics.childExit) {
+      parts.push(`childExit=${JSON.stringify(diagnostics.childExit)}`)
+    }
+    if (diagnostics.crashSignals.length > 0) {
+      parts.push(`crashSignals=${JSON.stringify(diagnostics.crashSignals)}`)
+    }
+    if (diagnostics.ipcErrors.length > 0) {
+      parts.push(`ipcErrors=${JSON.stringify(diagnostics.ipcErrors.slice(-10))}`)
+    }
+    if (diagnostics.workerFailures.length > 0) {
+      parts.push(`workerFailures=${JSON.stringify(diagnostics.workerFailures.slice(-10))}`)
+    }
+    return parts.join('\n')
+  }
+  return {
+    ws,
+    call,
+    evaluate,
+    runtimeErrors,
+    diagnostics,
+    getFatalError: () => fatalError,
+    formatDiagnostics
+  }
 }
 
 function stageModelDirIfNeeded(srcDir, destDir) {
@@ -409,16 +527,19 @@ function launchElectron(userDataDir, port, extraEnv = {}) {
     if (!text) return
     for (const line of text.split(/\r?\n/)) {
       tailLines.push(`[${streamName}] ${line}`)
-      if (tailLines.length > 60) tailLines.shift()
+      if (tailLines.length > 80) tailLines.shift()
+      child.onDiagnosticLine?.(`[${streamName}] ${line}`)
     }
   }
   child.stdout?.on('data', (d) => appendTail('stdout', d))
   child.stderr?.on('data', (d) => appendTail('stderr', d))
   child.getTailLog = () => tailLines.join('\n')
+  child.__expectedStop = false
   return child
 }
 
 async function stopElectron(proc, ws) {
+  if (proc) proc.__expectedStop = true
   try {
     ws?.close()
   } catch {
@@ -436,18 +557,29 @@ async function stopElectron(proc, ws) {
 async function waitForCondition(evaluate, expr, description, timeoutMs = 30000) {
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
-    const val = await evaluate(expr)
+    const remaining = Math.max(250, Math.min(15000, deadline - Date.now()))
+    const val = await evaluate(expr, remaining)
     if (val) return val
     await sleep(100)
   }
-  throw new Error(`Timed out waiting for: ${description}`)
+  const err = new Error(`[VERIFIER_TIMEOUT] Timed out waiting for: ${description}`)
+  err.category = 'VERIFIER_TIMEOUT'
+  throw err
 }
 
-async function waitForFile(filePath, description, timeoutMs = 15000) {
+async function waitForFile(filePath, description, timeoutMs = 15000, cdp = null) {
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
+    const fatal = cdp?.getFatalError?.()
+    if (fatal) {
+      throw fatal
+    }
     if (existsSync(filePath)) return
     await sleep(25)
+  }
+  const fatal = cdp?.getFatalError?.()
+  if (fatal) {
+    throw fatal
   }
   throw new Error(`Timed out waiting for file (${description}): ${filePath}`)
 }
@@ -724,7 +856,7 @@ async function main() {
     const port1 = await getFreePort()
     proc = launchElectron(userDataDir, port1, { PV_TEST_SEARCH_BARRIER_DIR: barrierDir })
     const target1 = await waitForCdpTarget(port1)
-    cdp = await connectCdp(target1.webSocketDebuggerUrl)
+    cdp = await connectCdp(target1.webSocketDebuggerUrl, proc)
 
     await waitForCondition(
       cdp.evaluate,
@@ -977,7 +1109,7 @@ async function main() {
       'utf8'
     )
     await submitHeaderQuery(cdp.evaluate, 'mountain')
-    await waitForFile(bgeMtnReady, 'bge mountain barrier entry')
+    await waitForFile(bgeMtnReady, 'bge mountain barrier entry', 15000, cdp)
     await waitForCondition(
       cdp.evaluate,
       `Boolean(document.querySelector('[data-testid="unified-photos-grid"]')) && (document.querySelector('[data-testid="unified-search-panel"]')?.textContent ?? '').includes('Searching inside documents')`,
@@ -1001,7 +1133,7 @@ async function main() {
       'utf8'
     )
     await submitHeaderQuery(cdp.evaluate, 'bicycle')
-    await waitForFile(clipBikeReady, 'clip bicycle barrier entry')
+    await waitForFile(clipBikeReady, 'clip bicycle barrier entry', 15000, cdp)
     await waitForCondition(
       cdp.evaluate,
       `Boolean(document.querySelector('[data-testid="unified-docs-grid"]')) && (document.querySelector('[data-testid="unified-search-panel"]')?.textContent ?? '').includes('Searching photo contents')`,
@@ -1379,8 +1511,8 @@ async function main() {
       'utf8'
     )
     await submitHeaderQuery(cdp.evaluate, 'slow race query')
-    await waitForFile(r1ClipReady, 'slow race clip ready')
-    await waitForFile(r1BgeReady, 'slow race bge ready')
+    await waitForFile(r1ClipReady, 'slow race clip ready', 15000, cdp)
+    await waitForFile(r1BgeReady, 'slow race bge ready', 15000, cdp)
     await submitHeaderQuery(cdp.evaluate, 'bicycle')
     await waitForCondition(
       cdp.evaluate,
@@ -1411,8 +1543,8 @@ async function main() {
       'utf8'
     )
     await submitHeaderQuery(cdp.evaluate, 'slow clear query')
-    await waitForFile(r2ClipReady, 'slow clear clip ready')
-    await waitForFile(r2BgeReady, 'slow clear bge ready')
+    await waitForFile(r2ClipReady, 'slow clear clip ready', 15000, cdp)
+    await waitForFile(r2BgeReady, 'slow clear bge ready', 15000, cdp)
     await cdp.evaluate(
       `document.querySelector('[data-testid="unified-search-clear-btn"]')?.click()`
     )
@@ -1451,8 +1583,8 @@ async function main() {
       'utf8'
     )
     await submitHeaderQuery(cdp.evaluate, 'slow escape query')
-    await waitForFile(r3ClipReady, 'slow escape clip ready')
-    await waitForFile(r3BgeReady, 'slow escape bge ready')
+    await waitForFile(r3ClipReady, 'slow escape clip ready', 15000, cdp)
+    await waitForFile(r3BgeReady, 'slow escape bge ready', 15000, cdp)
     await cdp.evaluate(`(() => {
       const input = document.querySelector('header input[type="search"]');
       input.focus();
@@ -1493,8 +1625,8 @@ async function main() {
       'utf8'
     )
     await submitHeaderQuery(cdp.evaluate, 'slow nav query')
-    await waitForFile(r4ClipReady, 'slow nav clip ready')
-    await waitForFile(r4BgeReady, 'slow nav bge ready')
+    await waitForFile(r4ClipReady, 'slow nav clip ready', 15000, cdp)
+    await waitForFile(r4BgeReady, 'slow nav bge ready', 15000, cdp)
     await cdp.evaluate(`(() => {
       const btn = Array.from(document.querySelectorAll('.nav-item')).find((b) => b.textContent?.includes('Photos'));
       btn?.click();
@@ -1808,7 +1940,7 @@ async function main() {
     const port2 = await getFreePort()
     proc = launchElectron(userDataDir, port2, { PV_TEST_SEARCH_BARRIER_DIR: barrierDir })
     const target2 = await waitForCdpTarget(port2)
-    const cdp2 = await connectCdp(target2.webSocketDebuggerUrl)
+    const cdp2 = await connectCdp(target2.webSocketDebuggerUrl, proc)
     cdp = cdp2
 
     await waitForCondition(
@@ -1934,7 +2066,7 @@ async function main() {
       }
       return Promise.all(reqs);
     })()`)
-    await waitForFile(ovReady, 'overload probe barrier entry')
+    await waitForFile(ovReady, 'overload probe barrier entry', 15000, cdp2)
     await sleep(150)
     writeFileSync(ovGate, 'go', 'utf8')
     const overloadRes = await overloadPromise
@@ -1963,6 +2095,8 @@ async function main() {
     )
     console.log(`\n[verify-unified-search] ALL REAL-ELECTRON CHECKS PASSED (${mode}).`)
   } catch (err) {
+    const diagText = cdp?.formatDiagnostics?.()
+    if (diagText) console.error('[Diagnostic classification]\n' + diagText)
     if (proc?.getTailLog) {
       const log = proc.getTailLog()
       if (log) console.error('[Electron tail log]\n' + log)

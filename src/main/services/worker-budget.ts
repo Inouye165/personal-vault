@@ -58,9 +58,25 @@ interface SlotWaiter {
   onAbort?: () => void
 }
 
-function createAbortError(message = 'Worker budget acquisition aborted'): Error {
-  const err = new Error(message)
+export interface WorkerBudgetError extends Error {
+  code: string
+}
+
+function createAbortError(
+  message = 'Worker budget acquisition aborted',
+  code?: string
+): WorkerBudgetError {
+  const err = new Error(message) as WorkerBudgetError
   err.name = 'AbortError'
+  if (code) {
+    err.code = code
+  }
+  return err
+}
+
+function createOverloadError(message: string): WorkerBudgetError {
+  const err = new Error(message) as WorkerBudgetError
+  err.code = 'WORKER_BUDGET_OVERLOAD'
   return err
 }
 
@@ -69,6 +85,7 @@ export class AppWorkerBudget {
   private readonly maxQueued: number
   private readonly maxInteractiveConsecutive: number
   private readonly reservations = new Set<symbol>()
+  private readonly reservationExternalCounters = new Map<symbol, () => number>()
   private readonly liveWorkers = new Set<Worker>()
   private readonly interactiveWaiters: SlotWaiter[] = []
   private readonly backgroundWaiters: SlotWaiter[] = []
@@ -144,6 +161,9 @@ export class AppWorkerBudget {
     }
     const id = Symbol('worker-budget-slot')
     this.reservations.add(id)
+    if (getExternalLiveWorkers) {
+      this.reservationExternalCounters.set(id, getExternalLiveWorkers)
+    }
     this.recordPeak(getExternalLiveWorkers)
     return { id }
   }
@@ -156,11 +176,15 @@ export class AppWorkerBudget {
       return Promise.reject(createAbortError())
     }
 
+    const antiStarvationBlocksInteractive =
+      priority === 'interactive' &&
+      this.backgroundWaiters.length > 0 &&
+      this.consecutiveInteractive >= this.maxInteractiveConsecutive
+
     const canGrantInteractiveFast =
       priority === 'interactive' &&
       this.interactiveWaiters.length === 0 &&
-      (this.backgroundWaiters.length === 0 ||
-        this.consecutiveInteractive < this.maxInteractiveConsecutive) &&
+      !antiStarvationBlocksInteractive &&
       this.getLiveCount(getExternalLiveWorkers) < this.maxLiveWorkers
 
     const canGrantBackgroundFast =
@@ -176,7 +200,7 @@ export class AppWorkerBudget {
     if (totalWaiting >= this.maxQueued) {
       this.rejectedCount++
       return Promise.reject(
-        new Error(`Worker budget queue full (${this.maxQueued} pending requests)`)
+        createOverloadError(`Worker budget queue full (${this.maxQueued} pending requests)`)
       )
     }
 
@@ -205,6 +229,10 @@ export class AppWorkerBudget {
       } else {
         this.backgroundWaiters.push(waiter)
       }
+
+      if (antiStarvationBlocksInteractive) {
+        this.drainWaiters()
+      }
     })
   }
 
@@ -216,20 +244,44 @@ export class AppWorkerBudget {
     if (!this.reservations.has(reservation.id)) {
       return
     }
+    const getExternalLiveWorkers = this.reservationExternalCounters.get(reservation.id)
+    this.reservationExternalCounters.delete(reservation.id)
     this.reservations.delete(reservation.id)
     this.liveWorkers.add(worker)
-    this.recordPeak()
+    this.recordPeak(getExternalLiveWorkers)
     worker.once('exit', () => {
       this.liveWorkers.delete(worker)
       this.drainWaiters()
     })
   }
 
-  public releaseReservation(reservation: WorkerBudgetReservation): void {
+  public releaseReservation(
+    reservation: WorkerBudgetReservation,
+    options?: { readonly aborted?: boolean }
+  ): void {
+    this.reservationExternalCounters.delete(reservation.id)
     const deleted = this.reservations.delete(reservation.id)
     if (deleted) {
+      if (options?.aborted && reservation.priority === 'interactive') {
+        this.consecutiveInteractive = Math.max(0, this.consecutiveInteractive - 1)
+      }
       this.drainWaiters()
     }
+  }
+
+  /**
+   * Rejects all currently queued interactive and background waiters with an
+   * AbortError and removes their abort listeners. Does not release active
+   * reservations or live workers owned by callers.
+   */
+  public drain(reason = 'Worker budget drained'): number {
+    const err = createAbortError(reason, 'WORKER_BUDGET_CANCELLED')
+    const waiters = [...this.interactiveWaiters.splice(0), ...this.backgroundWaiters.splice(0)]
+    for (const waiter of waiters) {
+      this.cleanupWaiterAbort(waiter)
+      waiter.reject(err)
+    }
+    return waiters.length
   }
 
   private recordPeak(getExternalLiveWorkers?: () => number): void {
@@ -265,6 +317,9 @@ export class AppWorkerBudget {
   ): WorkerBudgetReservation {
     const id = Symbol('worker-budget-slot')
     this.reservations.add(id)
+    if (getExternalLiveWorkers) {
+      this.reservationExternalCounters.set(id, getExternalLiveWorkers)
+    }
     if (priority === 'interactive') {
       this.totalGrantedInteractive++
       this.consecutiveInteractive++
@@ -289,8 +344,43 @@ export class AppWorkerBudget {
     }
   }
 
+  private pickEligibleWaiter(
+    queue: SlotWaiter[],
+    checkInteractiveReserve: boolean
+  ): { readonly selected?: SlotWaiter; readonly rejected?: boolean } {
+    for (let i = 0; i < queue.length; i++) {
+      const candidate = queue[i]!
+      const ext = this.readExternalLiveWorkers(candidate.getExternalLiveWorkers)
+      if (!ext.ok) {
+        queue.splice(i, 1)
+        this.cleanupWaiterAbort(candidate)
+        candidate.reject(ext.error)
+        return { rejected: true }
+      }
+      const live = this.reservations.size + this.liveWorkers.size + ext.count
+      if (live >= this.maxLiveWorkers) {
+        continue
+      }
+      if (
+        checkInteractiveReserve &&
+        this.maxLiveWorkers >= 3 &&
+        this.interactiveWaiters.length > 0 &&
+        live >= this.maxLiveWorkers - 1
+      ) {
+        continue
+      }
+      queue.splice(i, 1)
+      return { selected: candidate }
+    }
+    return {}
+  }
+
   private drainWaiters(): void {
     while (this.interactiveWaiters.length > 0 || this.backgroundWaiters.length > 0) {
+      if (this.reservations.size + this.liveWorkers.size >= this.maxLiveWorkers) {
+        break
+      }
+
       const hasInteractive = this.interactiveWaiters.length > 0
       const hasBackground = this.backgroundWaiters.length > 0
       const forceBackgroundForFairness =
@@ -300,48 +390,27 @@ export class AppWorkerBudget {
 
       let selected: SlotWaiter | undefined
       if (forceBackgroundForFairness) {
-        const candidate = this.backgroundWaiters[0]!
-        const ext = this.readExternalLiveWorkers(candidate.getExternalLiveWorkers)
-        if (!ext.ok) {
-          this.backgroundWaiters.shift()
-          this.cleanupWaiterAbort(candidate)
-          candidate.reject(ext.error)
-          continue
-        }
-        const live = this.reservations.size + this.liveWorkers.size + ext.count
-        if (live < this.maxLiveWorkers) {
-          selected = this.backgroundWaiters.shift()
+        const bgPick = this.pickEligibleWaiter(this.backgroundWaiters, false)
+        if (bgPick.rejected) continue
+        selected = bgPick.selected
+        if (!selected) {
+          const intPick = this.pickEligibleWaiter(this.interactiveWaiters, false)
+          if (intPick.rejected) continue
+          selected = intPick.selected
         }
       } else if (hasInteractive) {
-        const candidate = this.interactiveWaiters[0]!
-        const ext = this.readExternalLiveWorkers(candidate.getExternalLiveWorkers)
-        if (!ext.ok) {
-          this.interactiveWaiters.shift()
-          this.cleanupWaiterAbort(candidate)
-          candidate.reject(ext.error)
-          continue
-        }
-        const live = this.reservations.size + this.liveWorkers.size + ext.count
-        if (live < this.maxLiveWorkers) {
-          selected = this.interactiveWaiters.shift()
+        const intPick = this.pickEligibleWaiter(this.interactiveWaiters, false)
+        if (intPick.rejected) continue
+        selected = intPick.selected
+        if (!selected && hasBackground) {
+          const bgPick = this.pickEligibleWaiter(this.backgroundWaiters, true)
+          if (bgPick.rejected) continue
+          selected = bgPick.selected
         }
       } else if (hasBackground) {
-        const candidate = this.backgroundWaiters[0]!
-        const ext = this.readExternalLiveWorkers(candidate.getExternalLiveWorkers)
-        if (!ext.ok) {
-          this.backgroundWaiters.shift()
-          this.cleanupWaiterAbort(candidate)
-          candidate.reject(ext.error)
-          continue
-        }
-        const live = this.reservations.size + this.liveWorkers.size + ext.count
-        const reservedForInteractive =
-          this.maxLiveWorkers >= 3 &&
-          this.interactiveWaiters.length > 0 &&
-          live >= this.maxLiveWorkers - 1
-        if (live < this.maxLiveWorkers && !reservedForInteractive) {
-          selected = this.backgroundWaiters.shift()
-        }
+        const bgPick = this.pickEligibleWaiter(this.backgroundWaiters, true)
+        if (bgPick.rejected) continue
+        selected = bgPick.selected
       }
 
       if (!selected) {
@@ -367,6 +436,156 @@ export class AppWorkerBudget {
     if (waiter.signal && waiter.onAbort) {
       waiter.signal.removeEventListener('abort', waiter.onAbort)
       waiter.onAbort = undefined
+    }
+  }
+}
+
+export interface AcquireWorkerBudgetSlotOptions {
+  readonly budget: AppWorkerBudget
+  readonly priority: WorkerBudgetPriority
+  readonly label: string
+  readonly signal?: AbortSignal
+  readonly getExternalLiveWorkers?: () => number
+  readonly tryReleaseExternalIdleWorker?: () => Promise<boolean>
+  readonly shouldCancel?: () => boolean
+  readonly timeoutMs?: number
+  readonly externalPollIntervalMs?: number
+  readonly createCancelledError?: () => Error
+  readonly createTimeoutError?: () => Error
+}
+
+/**
+ * Acquires a priority-aware slot from `AppWorkerBudget.acquireSlot(...)` while:
+ * - Trying fast idle reclamation (`tryReleaseExternalIdleWorker`) when full before blocking.
+ * - Wiring `AbortSignal`, optional `shouldCancel` polling, and optional admission timeout.
+ * - Polling briefly ONLY when external workers (not tracked by `AppWorkerBudget`'s own exit
+ *   listeners) occupy capacity, keeping pure event-driven FIFO/priority fairness when budget
+ *   capacity is held internally.
+ */
+export async function acquireWorkerBudgetSlot(
+  options: AcquireWorkerBudgetSlotOptions
+): Promise<WorkerBudgetReservation> {
+  const {
+    budget,
+    priority,
+    label,
+    signal,
+    getExternalLiveWorkers,
+    tryReleaseExternalIdleWorker,
+    shouldCancel,
+    timeoutMs,
+    externalPollIntervalMs = 25,
+    createCancelledError = () => createAbortError(`Worker budget acquisition cancelled (${label})`),
+    createTimeoutError = () =>
+      new Error(`WORKER_BUDGET_EXHAUSTED: Timed out waiting for worker budget slot (${label})`)
+  } = options
+
+  const isAborted = (): boolean => Boolean(signal?.aborted || shouldCancel?.())
+  const deadline = timeoutMs !== undefined ? Date.now() + Math.max(0, timeoutMs) : undefined
+  let evictAttempts = 0
+
+  for (;;) {
+    if (isAborted()) {
+      throw createCancelledError()
+    }
+
+    if (
+      tryReleaseExternalIdleWorker &&
+      evictAttempts < 2 &&
+      budget.getLiveCount(getExternalLiveWorkers) >= budget.getMaxLiveWorkers()
+    ) {
+      evictAttempts += 1
+      const released = await tryReleaseExternalIdleWorker()
+      if (isAborted()) {
+        throw createCancelledError()
+      }
+      if (!released) {
+        evictAttempts = 2
+      }
+    }
+
+    const isFullNow = budget.getLiveCount(getExternalLiveWorkers) >= budget.getMaxLiveWorkers()
+    if (deadline !== undefined && Date.now() >= deadline && isFullNow) {
+      throw createTimeoutError()
+    }
+
+    const remainingMs = deadline !== undefined ? Math.max(1, deadline - Date.now()) : undefined
+    const blockedByExternal =
+      Boolean(getExternalLiveWorkers) &&
+      isFullNow &&
+      budget.getWorkerCount() + budget.getReservedCount() < budget.getMaxLiveWorkers()
+
+    const pollMs = blockedByExternal
+      ? remainingMs !== undefined
+        ? Math.min(remainingMs, externalPollIntervalMs)
+        : externalPollIntervalMs
+      : remainingMs
+
+    const attemptAc = new AbortController()
+    let timedOut = false
+    let polledExternal = false
+    let externalAbortListener: (() => void) | undefined
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let cancelPollTimer: ReturnType<typeof setInterval> | undefined
+
+    if (signal) {
+      if (signal.aborted) {
+        throw createCancelledError()
+      }
+      externalAbortListener = () => attemptAc.abort()
+      signal.addEventListener('abort', externalAbortListener, { once: true })
+    }
+
+    if (pollMs !== undefined) {
+      timer = setTimeout(() => {
+        if (blockedByExternal && (remainingMs === undefined || pollMs < remainingMs)) {
+          polledExternal = true
+        } else {
+          timedOut = true
+        }
+        attemptAc.abort()
+      }, pollMs)
+      timer.unref?.()
+    }
+
+    if (shouldCancel) {
+      cancelPollTimer = setInterval(() => {
+        if (shouldCancel()) {
+          attemptAc.abort()
+        }
+      }, 25)
+      cancelPollTimer.unref?.()
+    }
+
+    try {
+      const reservation = await budget.acquireSlot({
+        priority,
+        signal: attemptAc.signal,
+        label,
+        getExternalLiveWorkers
+      })
+      if (isAborted()) {
+        budget.releaseReservation(reservation, { aborted: true })
+        throw createCancelledError()
+      }
+      return reservation
+    } catch (err) {
+      if (isAborted()) {
+        throw createCancelledError()
+      }
+      if (timedOut) {
+        throw createTimeoutError()
+      }
+      if (polledExternal) {
+        continue
+      }
+      throw err
+    } finally {
+      if (timer) clearTimeout(timer)
+      if (cancelPollTimer) clearInterval(cancelPollTimer)
+      if (signal && externalAbortListener) {
+        signal.removeEventListener('abort', externalAbortListener)
+      }
     }
   }
 }

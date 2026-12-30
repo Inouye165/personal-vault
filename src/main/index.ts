@@ -218,6 +218,7 @@ let disposeScanPeopleAuto: (() => void) | null = null
 let disposeImportPeopleAuto: (() => void) | null = null
 let disposeSemanticVideoAuto: (() => void) | null = null
 let disposePeopleVideoAuto: (() => void) | null = null
+let activeAppWorkerBudget: AppWorkerBudget | null = null
 
 function createWindow(): BrowserWindow {
   logStartup('createWindow: initializing BrowserWindow')
@@ -310,6 +311,11 @@ if (testModeFatalError) {
     }
     shutdownPromise = (async () => {
       try {
+        if (activeAppWorkerBudget) {
+          logStartup('draining app worker budget')
+          activeAppWorkerBudget.drain('Application shutting down')
+          logStartup('app worker budget drained')
+        }
         if (updateCoordinator && !options?.skipUpdaterShutdown) {
           logStartup('shutting down update coordinator')
           updateCoordinator.shutdown()
@@ -621,6 +627,7 @@ if (testModeFatalError) {
       logStartup('vaultCoordinator.initialize completed')
 
       const appWorkerBudget = new AppWorkerBudget(3)
+      activeAppWorkerBudget = appWorkerBudget
       let releasingExternalIdle = false
       const tryReleaseExternalIdleWorker = async (
         exclude?: 'semantic-search' | 'doc-search'

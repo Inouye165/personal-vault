@@ -46,7 +46,7 @@ export function formatExtractionStatusLabel(status: DocumentExtractionStatus): s
     case 'extracted':
       return 'Extracted'
     case 'no_text_ocr_required':
-      return 'No text / OCR required'
+      return 'No embedded text (scanned)'
     case 'password_protected':
       return 'Password protected'
     case 'unsupported':
@@ -67,7 +67,7 @@ export function formatOcrStatusLabel(status: DocumentOcrStatusDto): string {
     case 'processing':
       return 'Processing'
     case 'extracted':
-      return 'OCR Extracted'
+      return 'Scanned text read'
     case 'ocr_no_text':
       return 'No text recognized'
     case 'truncated':
@@ -105,7 +105,7 @@ function formatPurposeSummary(cls: DocumentEffectiveClassificationSummary | unde
       .join(', ')
   }
   if (cls.effectivePurposeStatus === 'other') return 'Other / No structured match'
-  return 'Unclassified / Needs text extraction or OCR'
+  return 'Unclassified / Needs text reading'
 }
 
 function formatOriginSummary(cls: DocumentEffectiveClassificationSummary | undefined): string {
@@ -633,7 +633,7 @@ export function DocumentsPanel({ scanJobs }: { readonly scanJobs?: ScanJobsPanel
                     : ''}
                 </option>
                 <option value="unknown">
-                  Unclassified / Needs text extraction or OCR
+                  Unclassified / Needs text reading
                   {docs.classificationFacets
                     ? ` (${docs.classificationFacets.purposeCounts.unknown})`
                     : ''}
@@ -1189,8 +1189,8 @@ export function DocumentsPanel({ scanJobs }: { readonly scanJobs?: ScanJobsPanel
           data-testid="documents-hidden-clutter-banner"
         >
           <span>
-            {docs.hiddenClutterCount} clutter{' '}
-            {docs.hiddenClutterCount === 1 ? 'document' : 'documents'} hidden in this view.
+            {docs.hiddenClutterCount} background {docs.hiddenClutterCount === 1 ? 'file' : 'files'}{' '}
+            hidden in this view.
           </span>
           <div className="documents-clutter-banner-actions">
             <button
@@ -1219,7 +1219,7 @@ export function DocumentsPanel({ scanJobs }: { readonly scanJobs?: ScanJobsPanel
           role="status"
           data-testid="documents-inspect-hidden-banner"
         >
-          <span>Inspecting hidden clutter documents only.</span>
+          <span>Showing background files only.</span>
           <button
             type="button"
             className="btn btn-secondary"
@@ -2148,11 +2148,11 @@ export function DocumentsPanel({ scanJobs }: { readonly scanJobs?: ScanJobsPanel
 
                     <section
                       className="documents-preview-section"
-                      aria-label="OCR text (machine-recognized)"
+                      aria-label="Text from scanned pages"
                       data-testid="document-ocr-section"
                     >
                       <div className="documents-preview-header">
-                        <h4>OCR text (machine-recognized)</h4>
+                        <h4>Text from scanned pages</h4>
                         {docs.ocrPreview && docs.ocrPreview.extractedCharCount > 0 && (
                           <span className="documents-preview-meta">
                             {docs.ocrPreview.previewCharCount.toLocaleString()} /{' '}
@@ -2162,63 +2162,78 @@ export function DocumentsPanel({ scanJobs }: { readonly scanJobs?: ScanJobsPanel
                       </div>
 
                       {docs.ocrState && (
-                        <dl className="documents-detail-list" data-testid="document-ocr-provenance">
-                          <div className="documents-detail-row">
-                            <dt>OCR Status</dt>
-                            <dd data-testid="document-detail-ocr-status">
-                              {formatOcrStatusLabel(docs.ocrState.ocrStatus)}
-                            </dd>
-                          </div>
-                          {docs.ocrState.ocrModelId && (
+                        <div data-testid="document-ocr-provenance">
+                          <dl className="documents-detail-list">
                             <div className="documents-detail-row">
-                              <dt>OCR Model</dt>
-                              <dd>
-                                {docs.ocrState.ocrModelId} ({docs.ocrState.ocrLanguage ?? 'eng'})
-                                {docs.ocrState.recipeVersion
-                                  ? ` · ${docs.ocrState.recipeVersion}`
-                                  : ''}
+                              <dt>Status</dt>
+                              <dd data-testid="document-detail-ocr-status">
+                                {formatOcrStatusLabel(docs.ocrState.ocrStatus)}
                               </dd>
                             </div>
-                          )}
-                          {docs.ocrState.extractionMethod &&
-                            docs.ocrState.extractionMethod !== 'none' && (
+                            {docs.ocrState.pageCount !== null && (
                               <div className="documents-detail-row">
-                                <dt>OCR Method</dt>
-                                <dd>{docs.ocrState.extractionMethod}</dd>
+                                <dt>Pages read</dt>
+                                <dd>
+                                  {docs.ocrState.ocrPageCount} scanned / {docs.ocrState.pageCount}{' '}
+                                  total
+                                  {docs.ocrState.nativeOnlyPageCount > 0
+                                    ? ` (${docs.ocrState.nativeOnlyPageCount} with embedded text)`
+                                    : ''}
+                                  {docs.ocrState.skippedBlankPageCount > 0
+                                    ? ` (${docs.ocrState.skippedBlankPageCount} blank skipped)`
+                                    : ''}
+                                </dd>
                               </div>
                             )}
-                          {docs.ocrState.pageCount !== null && (
-                            <div className="documents-detail-row">
-                              <dt>OCR Pages</dt>
-                              <dd>
-                                {docs.ocrState.ocrPageCount} OCR / {docs.ocrState.pageCount} total
-                                {docs.ocrState.nativeOnlyPageCount > 0
-                                  ? ` (${docs.ocrState.nativeOnlyPageCount} native-only)`
-                                  : ''}
-                                {docs.ocrState.skippedBlankPageCount > 0
-                                  ? ` (${docs.ocrState.skippedBlankPageCount} blank skipped)`
-                                  : ''}
-                              </dd>
-                            </div>
+                          </dl>
+                          {(docs.ocrState.ocrModelId ||
+                            (docs.ocrState.extractionMethod &&
+                              docs.ocrState.extractionMethod !== 'none') ||
+                            docs.ocrState.meanConfidence !== null ||
+                            docs.ocrState.extractedAtMs) && (
+                            <details className="documents-disclosure-inline">
+                              <summary>Recognition details</summary>
+                              <dl className="documents-detail-list">
+                                {docs.ocrState.ocrModelId && (
+                                  <div className="documents-detail-row">
+                                    <dt>Model</dt>
+                                    <dd>
+                                      {docs.ocrState.ocrModelId} (
+                                      {docs.ocrState.ocrLanguage ?? 'eng'})
+                                      {docs.ocrState.recipeVersion
+                                        ? ` · ${docs.ocrState.recipeVersion}`
+                                        : ''}
+                                    </dd>
+                                  </div>
+                                )}
+                                {docs.ocrState.extractionMethod &&
+                                  docs.ocrState.extractionMethod !== 'none' && (
+                                    <div className="documents-detail-row">
+                                      <dt>Method</dt>
+                                      <dd>{docs.ocrState.extractionMethod}</dd>
+                                    </div>
+                                  )}
+                                {docs.ocrState.meanConfidence !== null && (
+                                  <div className="documents-detail-row">
+                                    <dt>Average confidence</dt>
+                                    <dd>{Math.round(docs.ocrState.meanConfidence)}%</dd>
+                                  </div>
+                                )}
+                                {docs.ocrState.extractedAtMs && (
+                                  <div className="documents-detail-row">
+                                    <dt>Recorded</dt>
+                                    <dd>{formatTimestampOrUnknown(docs.ocrState.extractedAtMs)}</dd>
+                                  </div>
+                                )}
+                              </dl>
+                            </details>
                           )}
-                          {docs.ocrState.meanConfidence !== null && (
-                            <div className="documents-detail-row">
-                              <dt>Mean Confidence</dt>
-                              <dd>{Math.round(docs.ocrState.meanConfidence)}%</dd>
-                            </div>
-                          )}
-                          {docs.ocrState.extractedAtMs && (
-                            <div className="documents-detail-row">
-                              <dt>OCR Recorded</dt>
-                              <dd>{formatTimestampOrUnknown(docs.ocrState.extractedAtMs)}</dd>
-                            </div>
-                          )}
-                        </dl>
+                        </div>
                       )}
 
                       {docs.isOcrPreviewLoading && (
                         <p className="documents-detail-status" role="status">
-                          Loading OCR text…
+                          Loading scanned text…
                         </p>
                       )}
 
@@ -2238,7 +2253,7 @@ export function DocumentsPanel({ scanJobs }: { readonly scanJobs?: ScanJobsPanel
                             >
                               <strong>Truncated:</strong>{' '}
                               {docs.ocrPreview.truncationReason ??
-                                'OCR preview truncated to bounded display length.'}
+                                'Showing the beginning of the scanned text.'}
                             </div>
                           )}
 
@@ -2249,7 +2264,7 @@ export function DocumentsPanel({ scanJobs }: { readonly scanJobs?: ScanJobsPanel
                                 <CopyTextButton
                                   text={docs.ocrPreview.extractedText}
                                   testId="document-copy-ocr-text-btn"
-                                  ariaLabel="Copy document OCR text"
+                                  ariaLabel="Copy document scanned text"
                                 />
                               </div>
                               <pre
@@ -2266,8 +2281,8 @@ export function DocumentsPanel({ scanJobs }: { readonly scanJobs?: ScanJobsPanel
                             >
                               {docs.ocrPreview.statusDetail ??
                                 (docs.ocrPreview.ocrStatus === 'not_processed'
-                                  ? 'Not OCR-processed yet. Click "Run OCR" when the offline model is ready.'
-                                  : `No OCR text available (${formatOcrStatusLabel(docs.ocrPreview.ocrStatus)}).`)}
+                                  ? 'Scanned text has not been read yet. Use "Make documents searchable" with "Read scanned pages" enabled.'
+                                  : `No scanned text available (${formatOcrStatusLabel(docs.ocrPreview.ocrStatus)}).`)}
                             </p>
                           )}
                         </>

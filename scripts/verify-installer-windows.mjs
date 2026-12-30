@@ -36,6 +36,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { fileURLToPath } from 'node:url'
+import { listPackage } from '@electron/asar'
 import { createCanvas } from '@napi-rs/canvas'
 import sharp from 'sharp'
 
@@ -617,8 +618,20 @@ async function main() {
       'LICENSES.chromium.html missing in installDir'
     )
     assert(!existsSync(join(installDir, 'resources', 'spikes')), 'spikes/ must not be packaged')
+    const asarPath = join(installDir, 'resources', 'app.asar')
+    assert(existsSync(asarPath), `resources/app.asar missing at ${asarPath}`)
+    const asarEntries = listPackage(asarPath).map((entry) => entry.replace(/\\/g, '/'))
+    assert(
+      asarEntries.some((entry) => entry.endsWith('/out/main/backup_restore_rebind_worker.js')),
+      'resources/app.asar must contain out/main/backup_restore_rebind_worker.js'
+    )
+    const vitestBundles = asarEntries.filter((entry) => /\.vitest\..*\.cjs$/i.test(entry))
+    assert(
+      vitestBundles.length === 0,
+      `resources/app.asar must not contain *.vitest.*.cjs bundles, found: ${vitestBundles.join(', ')}`
+    )
     console.log(
-      `[PASS] 1. Isolated Windows NSIS install (${olderVersion}) & bundled notice/license layout verified`
+      `[PASS] 1. Isolated Windows NSIS install (${olderVersion}), app.asar worker/bundle checks & bundled notice/license layout verified`
     )
 
     // 2. Build disposable fixtures and seed catalog, annotation & vault on older installed version (0.0.9)
@@ -703,7 +716,7 @@ async function main() {
       await session.shutdown()
     }
 
-    // 3. Distinct-version installer upgrade (0.0.9 -> 0.1.0), then verify version, preservation, hashes, thumbnails, OCR, semantic search
+    // 3. Distinct-version installer upgrade (${olderVersion} -> ${pkg.version}), then verify version, preservation, hashes, thumbnails, OCR, semantic search
     runNsisInstaller(installerExe, installDir)
     session = await launchInstalledApp(installedExe, profileDir, workRoot)
     try {
@@ -743,7 +756,7 @@ async function main() {
         `[PASS] 2A. Distinct-version installer upgrade (${olderVersion} -> ${pkg.version}) preserved catalog, annotations, active vault, and exact SHA-256 vault/source hashes`
       )
 
-      // Verify thumbnail generation on upgraded 0.1.0 installed app
+      // Verify thumbnail generation on upgraded ${pkg.version} installed app
       const thumbRes = await session.cdp.evaluate(
         `window.api.getThumbnail(${JSON.stringify({ locationId: photoItem.id })})`
       )

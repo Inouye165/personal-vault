@@ -1,0 +1,119 @@
+{
+  "generatedAtIso": "2026-12-30T13:45:06.529Z",
+  "sandboxMode": "enabled (production default, no --no-sandbox)",
+  "scopeNote": "Small deterministic fixture (12 photos, 1 video, 2 docs), auto-indexing disabled.",
+  "fixtures": {
+    "photos": 12,
+    "videos": 1,
+    "documents": 2
+  },
+  "coldStartupMs": 1167,
+  "coldInteractiveShellMs": 1266,
+  "warmStartupMs": 475,
+  "warmInteractiveShellMs": 583,
+  "ipcRoundTripMs": {
+    "p50": 0.3,
+    "p95": 0.5,
+    "p99": 0.5,
+    "max": 0.5,
+    "count": 20
+  },
+  "clickAckMs": {
+    "p50": 0.2,
+    "p95": 0.3,
+    "p99": 0.5,
+    "max": 0.5,
+    "count": 25
+  },
+  "navigationMs": {
+    "p50": 5.5,
+    "p95": 15,
+    "p99": 16.5,
+    "max": 16.5,
+    "count": 25
+  },
+  "peopleOpenMs": {
+    "p50": 2.4,
+    "p95": 2.5,
+    "p99": 2.5,
+    "max": 2.5,
+    "count": 5
+  },
+  "galleryOpenMs": {
+    "p50": 25.5,
+    "p95": 29,
+    "p99": 29,
+    "max": 29,
+    "count": 3
+  },
+  "galleryScrollMs": {
+    "p50": 20.4,
+    "p95": 22.4,
+    "p99": 22.4,
+    "max": 22.4,
+    "count": 3
+  },
+  "fullPhotoOpenMs": {
+    "p50": 53.3,
+    "p95": 54.5,
+    "p99": 54.5,
+    "max": 54.5,
+    "count": 3
+  },
+  "videoPlayStartupMs": {
+    "p50": 15.7,
+    "p95": 31.8,
+    "p99": 31.8,
+    "max": 31.8,
+    "count": 3
+  },
+  "videoSeekMs": {
+    "p50": 26.8,
+    "p95": 30.3,
+    "p99": 30.3,
+    "max": 30.3,
+    "count": 3
+  },
+  "documentPreviewOpenMs": {
+    "p50": 3.5,
+    "p95": 5.2,
+    "p99": 5.2,
+    "max": 5.2,
+    "count": 3
+  },
+  "searchSubmitToVisibleMs": {
+    "p50": 8.5,
+    "p95": 14.6,
+    "p99": 14.6,
+    "max": 14.6,
+    "count": 3
+  },
+  "searchClearDismissMs": {
+    "p50": 2.9,
+    "p95": 3.3,
+    "p99": 3.3,
+    "max": 3.3,
+    "count": 3
+  },
+  "midFlightCancelAckMs": {
+    "p50": 0.1,
+    "p95": 0.1,
+    "p99": 0.1,
+    "max": 0.1,
+    "count": 3
+  },
+  "backupSummaryIpcMs": {
+    "p50": 2.5,
+    "p95": 3.3,
+    "p99": 3.3,
+    "max": 3.3,
+    "count": 5
+  },
+  "rendererHeapMB": 22,
+  "runtimeErrorCount": 0,
+  "mainProcessEventLoopMs": {
+    "p50Median": 31.15,
+    "worstP95": 33.62,
+    "max": 317.46
+  }
+}

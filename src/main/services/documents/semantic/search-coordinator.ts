@@ -30,7 +30,11 @@ import type {
   DocSemanticCompatibilitySpec,
   DocTextSourceKind
 } from '../../catalog/document-semantic-snapshot-query'
-import { AppWorkerBudget, type WorkerBudgetReservation } from '../../worker-budget'
+import {
+  AppWorkerBudget,
+  acquireWorkerBudgetSlot,
+  type WorkerBudgetReservation
+} from '../../worker-budget'
 import { resolveMainWorkerScriptPath } from '../../worker-path'
 import type { DocumentSemanticCoordinator } from './coordinator'
 import { DOC_SEMANTIC_MODEL_COMMIT, DOC_SEMANTIC_MODEL_ID } from './manifest'
@@ -167,6 +171,7 @@ export class DocumentSearchCoordinator {
    * inherit an older query's generation cancellation.
    */
   private spawnEpoch = 0
+  private admissionAbortController = new AbortController()
   private staleRetryCount = 0
   private readonly terminatingWorkers = new Set<Worker>()
   private readonly activeTerminations = new Map<Worker, Promise<void>>()
@@ -441,6 +446,9 @@ export class DocumentSearchCoordinator {
     this.clearIdleTimer()
     this.currentGeneration += 1
     this.spawnEpoch += 1
+    const prevAdmission = this.admissionAbortController
+    this.admissionAbortController = new AbortController()
+    prevAdmission.abort()
     this.currentQueryKey = null
     const cancelledSpawn = this.activeSpawn
     this.activeSpawn = null
@@ -519,42 +527,43 @@ export class DocumentSearchCoordinator {
     })
   }
 
-  private async reserveBudgetSlot(isCancelled: () => boolean): Promise<WorkerBudgetReservation> {
+  private async reserveBudgetSlot(
+    isCancelled: () => boolean,
+    signal: AbortSignal
+  ): Promise<WorkerBudgetReservation> {
     while (this.terminatingWorkers.size > 0) {
       if (isCancelled()) throw new DocSearchCancelledError()
       await Promise.all(Array.from(this.terminatingWorkers).map((w) => this.waitForWorkerExit(w)))
       if (isCancelled()) throw new DocSearchCancelledError()
     }
 
-    const deadline = Date.now() + this.admissionTimeoutMs
-    while (true) {
-      if (isCancelled()) throw new DocSearchCancelledError()
-      let reservation = this.workerBudget.tryReserve(this.getExternalLiveWorkers)
-      if (reservation) {
-        if (isCancelled()) {
-          this.workerBudget.releaseReservation(reservation)
-          throw new DocSearchCancelledError()
-        }
-        return reservation
+    try {
+      return await acquireWorkerBudgetSlot({
+        budget: this.workerBudget,
+        priority: 'interactive',
+        label: 'doc-semantic-search',
+        signal,
+        getExternalLiveWorkers: this.getExternalLiveWorkers,
+        tryReleaseExternalIdleWorker: this.tryReleaseExternalIdleWorker,
+        shouldCancel: isCancelled,
+        timeoutMs: this.admissionTimeoutMs,
+        createCancelledError: () => new DocSearchCancelledError(),
+        createTimeoutError: () =>
+          new DocSearchOverloadError('AppWorkerBudget exhausted for document search worker')
+      })
+    } catch (err) {
+      const code = (err as { code?: string } | null)?.code
+      if (code === 'WORKER_BUDGET_OVERLOAD') {
+        throw new DocSearchOverloadError(
+          err instanceof Error ? err.message : 'Too many concurrent document search requests'
+        )
       }
-      if (this.tryReleaseExternalIdleWorker) {
-        const released = await this.tryReleaseExternalIdleWorker()
-        if (isCancelled()) throw new DocSearchCancelledError()
-        if (released) {
-          reservation = this.workerBudget.tryReserve(this.getExternalLiveWorkers)
-          if (reservation) {
-            if (isCancelled()) {
-              this.workerBudget.releaseReservation(reservation)
-              throw new DocSearchCancelledError()
-            }
-            return reservation
-          }
-        }
+      if (code === 'WORKER_BUDGET_CANCELLED') {
+        throw new DocSearchCancelledError(
+          err instanceof Error ? err.message : 'Document semantic search cancelled'
+        )
       }
-      if (Date.now() >= deadline) {
-        throw new DocSearchOverloadError('AppWorkerBudget exhausted for document search worker')
-      }
-      await new Promise((r) => setTimeout(r, 25))
+      throw err
     }
   }
 
@@ -564,6 +573,7 @@ export class DocumentSearchCoordinator {
     const isCallerCancelled = (): boolean =>
       this.isShutdown || this.catalog.isClosed() || this.currentGeneration !== expectedGeneration
     const epochAtSpawn = this.spawnEpoch
+    const admissionSignal = this.admissionAbortController.signal
     const isSpawnCancelled = (): boolean =>
       this.isShutdown || this.catalog.isClosed() || this.spawnEpoch !== epochAtSpawn
 
@@ -582,7 +592,7 @@ export class DocumentSearchCoordinator {
     }
 
     const spawnPromise = (async () => {
-      const reservation = await this.reserveBudgetSlot(isSpawnCancelled)
+      const reservation = await this.reserveBudgetSlot(isSpawnCancelled, admissionSignal)
       let spawned: Worker | null = null
       try {
         if (isSpawnCancelled()) throw new DocSearchCancelledError()

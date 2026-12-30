@@ -7,7 +7,11 @@ import type {
 } from '../../../shared/validation/people-ipc-schemas'
 import { resolveReadableFileLocation } from '../backup/recovered-file-resolver'
 import type { CatalogDatabase } from '../catalog/database'
-import type { AppWorkerBudget, WorkerBudgetReservation } from '../worker-budget'
+import {
+  acquireWorkerBudgetSlot,
+  type AppWorkerBudget,
+  type WorkerBudgetReservation
+} from '../worker-budget'
 import { resolveMainWorkerScriptPath } from '../worker-path'
 import { recalculateMatchesAndClusters } from './clustering'
 import { HUMAN_RECOGNITION_VERSION, PET_RECOGNITION_VERSION } from './manifest'
@@ -63,11 +67,13 @@ export class PeopleRecognitionCoordinator {
   private pauseRequested = false
   private cancelRequested = false
   private isShutdown = false
+  private admissionAbortController = new AbortController()
   private isStarting = false
   private executionProviderUsed: string | null = null
   private listeners = new Set<(p: PeopleRecognitionProgressDto) => void>()
 
   private worker: Worker | null = null
+  private spawningWorkerPromise: Promise<Worker> | null = null
   private workerRequestSeq = 0
   private workerPending = new Map<
     number,
@@ -284,6 +290,7 @@ export class PeopleRecognitionCoordinator {
       this.activeJobId = job.id
       this.pauseRequested = false
       this.cancelRequested = false
+      this.resetAdmissionAbortController()
       this.loopPromise = this.runJobLoop(job.id, humanVer, petVer).finally(() => {
         if (this.activeJobId === job.id) {
           this.activeJobId = null
@@ -298,9 +305,22 @@ export class PeopleRecognitionCoordinator {
     }
   }
 
+  private resetAdmissionAbortController(): void {
+    if (this.admissionAbortController.signal.aborted) {
+      this.admissionAbortController = new AbortController()
+    }
+  }
+
+  private abortAdmission(): void {
+    const prev = this.admissionAbortController
+    this.admissionAbortController = new AbortController()
+    prev.abort()
+  }
+
   public async pause(): Promise<PeopleRecognitionProgressDto> {
     if (!this.activeJobId) return this.getProgress()
     this.pauseRequested = true
+    this.abortAdmission()
     if (!this.catalog.isClosed()) {
       this.catalog.getPeopleRepository().updateRecognitionJobStatus(this.activeJobId, 'paused')
       this.emitProgress()
@@ -346,6 +366,7 @@ export class PeopleRecognitionCoordinator {
     this.activeJobId = latest.id
     this.pauseRequested = false
     this.cancelRequested = false
+    this.resetAdmissionAbortController()
     this.loopPromise = this.runJobLoop(latest.id, humanVer, petVer).finally(() => {
       if (this.activeJobId === latest.id) {
         this.activeJobId = null
@@ -365,6 +386,7 @@ export class PeopleRecognitionCoordinator {
       ? repo.getRecognitionJob(this.activeJobId)
       : repo.getLatestRecognitionJob()
     this.cancelRequested = true
+    this.abortAdmission()
     if (
       latest &&
       (latest.status === 'running' || latest.status === 'paused' || latest.status === 'interrupted')
@@ -785,27 +807,48 @@ export class PeopleRecognitionCoordinator {
 
   private async reserveWorkerBudget(): Promise<WorkerBudgetReservation | null> {
     if (!this.workerBudget) return null
-    for (let attempt = 0; attempt < 25; attempt++) {
-      if (this.isShutdown || this.cancelRequested || this.pauseRequested) {
-        throw new Error('Recognition job paused or cancelled while waiting for worker slot')
-      }
-      const token = this.workerBudget.tryReserve()
-      if (token) return token
-      await this.tryReleaseExternalIdleWorker?.()
-      const afterRelease = this.workerBudget.tryReserve()
-      if (afterRelease) return afterRelease
-      await new Promise((r) => setTimeout(r, 80))
-    }
-    throw new Error('Background worker budget busy; please resume in a moment')
+    const admissionSignal = this.admissionAbortController.signal
+    return acquireWorkerBudgetSlot({
+      budget: this.workerBudget,
+      priority: 'background',
+      label: 'people-recognition',
+      signal: admissionSignal,
+      tryReleaseExternalIdleWorker: this.tryReleaseExternalIdleWorker,
+      shouldCancel: () => this.isShutdown || this.cancelRequested || this.pauseRequested,
+      timeoutMs: 10_000,
+      createCancelledError: () =>
+        new Error('Recognition job paused or cancelled while waiting for worker slot'),
+      createTimeoutError: () =>
+        new Error('Background worker budget busy; please resume in a moment')
+    })
   }
 
   private async ensureWorker(): Promise<Worker> {
     if (this.worker) return this.worker
+    if (this.spawningWorkerPromise) {
+      return this.spawningWorkerPromise
+    }
+    const spawnPromise = this.spawnWorker().finally(() => {
+      if (this.spawningWorkerPromise === spawnPromise) {
+        this.spawningWorkerPromise = null
+      }
+    })
+    this.spawningWorkerPromise = spawnPromise
+    return spawnPromise
+  }
+
+  private async spawnWorker(): Promise<Worker> {
     const workerScript = this.resolveWorkerPath()
     if (!existsSync(workerScript)) {
       throw new Error(`Recognition worker script missing at ${workerScript}`)
     }
     const token = await this.reserveWorkerBudget()
+    if (this.isShutdown || this.cancelRequested || this.pauseRequested) {
+      if (this.workerBudget && token) {
+        this.workerBudget.releaseReservation(token, { aborted: true })
+      }
+      throw new Error('Recognition job paused or cancelled while waiting for worker slot')
+    }
     try {
       const worker = new Worker(workerScript)
       worker.on('message', (msg: { type: string; requestId: number; result?: unknown }) => {
@@ -905,6 +948,7 @@ export class PeopleRecognitionCoordinator {
   public async shutdown(): Promise<void> {
     this.isShutdown = true
     this.pauseRequested = true
+    this.abortAdmission()
     await this.waitForIdle()
     await this.forceTerminateWorker()
   }

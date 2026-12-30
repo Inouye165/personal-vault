@@ -33,7 +33,11 @@ import {
   tryDeserializeDocEmbeddingVector,
   validateAndSerializeDocEmbeddingVector
 } from '../documents/semantic/vector'
-import { AppWorkerBudget, type WorkerBudgetReservation } from '../worker-budget'
+import {
+  AppWorkerBudget,
+  acquireWorkerBudgetSlot,
+  type WorkerBudgetReservation
+} from '../worker-budget'
 import { resolveMainWorkerScriptPath } from '../worker-path'
 import {
   DEFAULT_DOC_SEMANTIC_COMPATIBILITY_SPEC,
@@ -703,36 +707,25 @@ export class DocumentSemanticRepository {
     budget: AppWorkerBudget,
     options: SnapshotCreationOptions
   ): Promise<WorkerBudgetReservation> {
-    const deadline = Date.now() + 30_000
-    while (true) {
-      if (options.shouldCancel?.()) {
+    return acquireWorkerBudgetSlot({
+      budget,
+      priority: 'background',
+      label: 'doc-semantic-snapshot',
+      getExternalLiveWorkers: options.getExternalLiveWorkers,
+      tryReleaseExternalIdleWorker: options.tryReleaseExternalIdleWorker,
+      shouldCancel: options.shouldCancel,
+      timeoutMs: 30_000,
+      createCancelledError: () => {
         const err = new Error('CANCELLED: Document semantic snapshot admission cancelled')
         ;(err as Error & { code?: string }).code = 'CANCELLED'
-        throw err
-      }
-      let reservation = budget.tryReserve(options.getExternalLiveWorkers)
-      if (reservation) return reservation
-
-      if (options.tryReleaseExternalIdleWorker) {
-        const released = await options.tryReleaseExternalIdleWorker()
-        if (options.shouldCancel?.()) {
-          const err = new Error('CANCELLED: Document semantic snapshot admission cancelled')
-          ;(err as Error & { code?: string }).code = 'CANCELLED'
-          throw err
-        }
-        if (released) {
-          reservation = budget.tryReserve(options.getExternalLiveWorkers)
-          if (reservation) return reservation
-        }
-      }
-
-      if (Date.now() >= deadline) {
+        return err
+      },
+      createTimeoutError: () => {
         const err = new Error('WORKER_BUDGET_EXHAUSTED: Document semantic snapshot timed out')
         ;(err as Error & { code?: string }).code = 'WORKER_BUDGET_EXHAUSTED'
-        throw err
+        return err
       }
-      await new Promise((r) => setTimeout(r, 25))
-    }
+    })
   }
 
   public getJob(jobId: string): DocSemanticJobRecord | null {

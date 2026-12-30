@@ -292,6 +292,57 @@ function getTrustedExpectedRepositoryId(
   return repoId && BACKUP_REPOSITORY_UUID_REGEX.test(repoId) ? repoId : undefined
 }
 
+function isDestinationDisconnectError(
+  errorMessage: string | null,
+  rawDetail?: string | null
+): boolean {
+  const combined = `${rawDetail ?? ''}\n${errorMessage ?? ''}`.toLowerCase()
+  if (!combined.trim()) return false
+
+  const isNonDisconnect =
+    /\b429\b/.test(combined) ||
+    combined.includes('rate_limit') ||
+    combined.includes('rate limit') ||
+    combined.includes('too many requests') ||
+    combined.includes('limiting requests') ||
+    /\b401\b/.test(combined) ||
+    combined.includes('expired') ||
+    combined.includes('unauthorized') ||
+    combined.includes('revoked') ||
+    combined.includes('sign-in') ||
+    combined.includes('google drive connection needs to be renewed') ||
+    combined.includes('eacces') ||
+    combined.includes('eperm') ||
+    combined.includes('permission denied') ||
+    combined.includes('does not have permission') ||
+    combined.includes('repository_invalid') ||
+    combined.includes('corrupt') ||
+    combined.includes('damaged') ||
+    combined.includes('repository_mismatch') ||
+    combined.includes('different personal vault') ||
+    combined.includes('encryption mismatch')
+
+  if (isNonDisconnect) return false
+
+  return (
+    combined.includes('enoent') ||
+    combined.includes('repository_missing') ||
+    combined.includes('destination_unavailable') ||
+    combined.includes('source_unavailable') ||
+    combined.includes('lost connection to your backup drive') ||
+    combined.includes('disconnected') ||
+    combined.includes('unreachable') ||
+    combined.includes('device is not ready') ||
+    combined.includes('cannot find the path') ||
+    combined.includes('no such file') ||
+    (combined.includes('missing') &&
+      (combined.includes('destination') ||
+        combined.includes('repository') ||
+        combined.includes('drive') ||
+        combined.includes('folder')))
+  )
+}
+
 function formatBackupError(
   err: unknown,
   fallback: string,
@@ -550,6 +601,7 @@ export function BackupRestorePanel({
   const [repoDir, setRepoDir] = useState<string>('')
   const [repoLoadState, setRepoLoadState] = useState<RepoLoadState>('idle')
   const [repoLoadError, setRepoLoadError] = useState<string | null>(null)
+  const [repoLoadErrorIsDisconnect, setRepoLoadErrorIsDisconnect] = useState(false)
   const [recoveryPoints, setRecoveryPoints] = useState<readonly BackupRecoveryPointSummary[]>([])
   const [verifiedByKey, setVerifiedByKey] = useState<Record<string, VerifiedSnapshotInfo>>({})
   const [failedVerifyByKey, setFailedVerifyByKey] = useState<Record<string, true>>({})
@@ -670,6 +722,7 @@ export function BackupRestorePanel({
           setRecoveryPoints([])
           setRepoLoadState('idle')
           setRepoLoadError(null)
+          setRepoLoadErrorIsDisconnect(false)
         }
         if (restoreSeq !== null && restoreSeq === restoreLoadSeqRef.current) {
           setRestoreRecoveryPoints([])
@@ -681,6 +734,7 @@ export function BackupRestorePanel({
       if (repoSeq !== null) {
         setRepoLoadState('loading')
         setRepoLoadError(null)
+        setRepoLoadErrorIsDisconnect(false)
       }
       try {
         const lookupKey = isDrive
@@ -703,6 +757,7 @@ export function BackupRestorePanel({
           setRecoveryPoints(res.recoveryPoints)
           setRepoLoadState('loaded')
           setRepoLoadError(null)
+          setRepoLoadErrorIsDisconnect(false)
         }
         if (restoreSeq !== null && restoreSeq === restoreLoadSeqRef.current) {
           setRestoreRecoveryPoints(res.recoveryPoints)
@@ -720,10 +775,15 @@ export function BackupRestorePanel({
         }
       } catch (err) {
         const formatted = formatBackupError(err, 'Backup destination cannot be read')
+        const rawForClassification =
+          formatted.rawDetail ?? (err instanceof Error ? err.message : String(err))
         if (repoSeq !== null && repoSeq === repoLoadSeqRef.current) {
           setRecoveryPoints([])
           setRepoLoadState('error')
           setRepoLoadError(formatted.message)
+          setRepoLoadErrorIsDisconnect(
+            isDestinationDisconnectError(formatted.message, rawForClassification)
+          )
         }
         if (restoreSeq !== null && restoreSeq === restoreLoadSeqRef.current) {
           setRestoreRecoveryPoints([])
@@ -2055,14 +2115,53 @@ export function BackupRestorePanel({
   const latestDestination =
     destinations.find((d) => d.id === latestJob?.destinationId) ?? selectedDestination
 
-  const isDestinationDisconnected = repoLoadState === 'error'
+  const isDestinationCheckError = repoLoadState === 'error'
+  const isDestinationDisconnected = isDestinationCheckError && repoLoadErrorIsDisconnect
+  const isDestinationOtherError = isDestinationCheckError && !repoLoadErrorIsDisconnect
   const isLatestSnapshotMissingFromRepo =
     isLatestCompleted && repoLoadState === 'loaded' && matchedLatestRecoveryPoint === null
 
   const latestVaultCopyCount: number | null =
-    isDestinationDisconnected || isLatestSnapshotMissingFromRepo
+    isDestinationCheckError || isLatestSnapshotMissingFromRepo
       ? null
       : (matchedLatestRecoveryPoint?.vaultCopyCount ?? null)
+
+  const verifyDisabled =
+    isBusy ||
+    selfTestRunning ||
+    !latestSnapshotId ||
+    !currentTargetKey ||
+    isDestinationCheckError ||
+    isLatestSnapshotMissingFromRepo
+  const verifyDisabledReason = !latestSnapshotId
+    ? 'Run a backup first before verifying it.'
+    : isDestinationDisconnected
+      ? 'Reconnect your backup drive to verify this backup.'
+      : isDestinationOtherError
+        ? 'Could not check your backup location right now. Review the message above and try again.'
+        : isLatestSnapshotMissingFromRepo
+          ? 'This backup snapshot was not found at the destination.'
+          : !currentTargetKey
+            ? 'Choose a backup destination to verify this backup.'
+            : null
+  const testDisabled =
+    isBusy ||
+    selfTestRunning ||
+    !latestSnapshotId ||
+    !currentTargetKey ||
+    isDestinationCheckError ||
+    isLatestSnapshotMissingFromRepo
+  const testDisabledReason = !latestSnapshotId
+    ? 'Run a backup first before testing it.'
+    : isDestinationDisconnected
+      ? 'Reconnect your backup destination to test it.'
+      : isDestinationOtherError
+        ? 'Could not check your backup location right now. Review the message above and try again.'
+        : isLatestSnapshotMissingFromRepo
+          ? 'This backup snapshot was not found at the destination.'
+          : !currentTargetKey
+            ? 'Choose a backup destination to test this backup.'
+            : null
 
   const latestTimestampMs =
     latestJob?.completedAtMs ??
@@ -2477,6 +2576,18 @@ export function BackupRestorePanel({
                       <AlertTriangle size={20} aria-hidden="true" />
                       <span>Reconnect your backup drive to verify or test this backup</span>
                     </div>
+                  ) : isLatestCompleted && isDestinationOtherError ? (
+                    <div
+                      className="backup-summary-headline backup-summary-headline-warn"
+                      role="alert"
+                      data-testid="backup-check-error-warning"
+                    >
+                      <AlertTriangle size={20} aria-hidden="true" />
+                      <span>
+                        Could not check your backup location
+                        {repoLoadError ? ` — ${repoLoadError}` : ''}
+                      </span>
+                    </div>
                   ) : latestJob ? (
                     <div
                       className={`backup-summary-headline backup-job-notice${
@@ -2516,7 +2627,7 @@ export function BackupRestorePanel({
                   {effectiveLatestVerifiedAtMs &&
                     !verifyProgress &&
                     isLatestCompleted &&
-                    !isDestinationDisconnected && (
+                    !isDestinationCheckError && (
                       <div
                         style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}
                         data-testid="backup-complete-verified-status"
@@ -2540,7 +2651,7 @@ export function BackupRestorePanel({
                     persistedLatestVerifiedAtMs &&
                     !verifyProgress &&
                     isLatestCompleted &&
-                    !isDestinationDisconnected && (
+                    !isDestinationCheckError && (
                       <div
                         style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}
                         data-testid="backup-previously-verified-status"
@@ -2766,22 +2877,15 @@ export function BackupRestorePanel({
                       <button
                         type="button"
                         className="btn btn-secondary"
-                        disabled={
-                          isBusy ||
-                          selfTestRunning ||
-                          !latestSnapshotId ||
-                          !currentTargetKey ||
-                          isDestinationDisconnected ||
-                          isLatestSnapshotMissingFromRepo
+                        disabled={verifyDisabled}
+                        aria-describedby={
+                          verifyDisabled && verifyDisabledReason
+                            ? 'backup-verify-unavailable-reason'
+                            : undefined
                         }
                         title={
-                          !latestSnapshotId
-                            ? 'Run a backup first before verifying it.'
-                            : isDestinationDisconnected
-                              ? 'Reconnect your backup drive to verify this backup.'
-                              : isLatestSnapshotMissingFromRepo
-                                ? 'This backup snapshot was not found at the destination.'
-                                : 'Check every saved file against its recorded fingerprint.'
+                          verifyDisabledReason ??
+                          'Check every saved file against its recorded fingerprint.'
                         }
                         onClick={() =>
                           latestSnapshotId && void handleVerifyRecoveryPoint(latestSnapshotId)
@@ -2794,22 +2898,15 @@ export function BackupRestorePanel({
                           type="button"
                           className="btn btn-secondary"
                           data-testid="backup-self-test-btn"
-                          disabled={
-                            isBusy ||
-                            selfTestRunning ||
-                            !latestSnapshotId ||
-                            !currentTargetKey ||
-                            isDestinationDisconnected ||
-                            isLatestSnapshotMissingFromRepo
+                          disabled={testDisabled}
+                          aria-describedby={
+                            testDisabled && testDisabledReason
+                              ? 'backup-test-unavailable-reason'
+                              : undefined
                           }
                           title={
-                            !latestSnapshotId
-                              ? 'Run a backup first before testing it.'
-                              : isDestinationDisconnected
-                                ? 'Reconnect your backup destination to test it.'
-                                : isLatestSnapshotMissingFromRepo
-                                  ? 'This backup snapshot was not found at the destination.'
-                                  : 'Restores into a safe temporary folder, checks readability, and cleans up automatically.'
+                            testDisabledReason ??
+                            'Restores into a safe temporary folder, checks readability, and cleans up automatically.'
                           }
                           onClick={() =>
                             latestSnapshotId && void handleTestBackup(latestSnapshotId)
@@ -2823,6 +2920,35 @@ export function BackupRestorePanel({
                           {selfTestRunning ? 'Testing backup…' : 'Test my backup'}
                         </button>
                       )}
+                      {verifyDisabled && verifyDisabledReason && (
+                        <span
+                          id="backup-verify-unavailable-reason"
+                          className="backup-metric-sub"
+                          data-testid="backup-verify-unavailable-reason"
+                        >
+                          Verify unavailable: {verifyDisabledReason}
+                        </span>
+                      )}
+                      {testBackupFn &&
+                        testDisabled &&
+                        testDisabledReason &&
+                        testDisabledReason !== verifyDisabledReason && (
+                          <span
+                            id="backup-test-unavailable-reason"
+                            className="backup-metric-sub"
+                            data-testid="backup-test-unavailable-reason"
+                          >
+                            Test unavailable: {testDisabledReason}
+                          </span>
+                        )}
+                      {testBackupFn &&
+                        testDisabled &&
+                        testDisabledReason &&
+                        testDisabledReason === verifyDisabledReason && (
+                          <span id="backup-test-unavailable-reason" className="visually-hidden">
+                            Test unavailable: {testDisabledReason}
+                          </span>
+                        )}
                     </>
                   )}
 
@@ -3022,18 +3148,20 @@ export function BackupRestorePanel({
 
                   <div className="backup-metric">
                     <span className="backup-metric-label">Vault files included</span>
-                    {isDestinationDisconnected || latestVaultCopyCount === null ? (
+                    {isDestinationCheckError || latestVaultCopyCount === null ? (
                       <>
                         <span className="backup-metric-value">File count unavailable</span>
                         <span className="backup-metric-sub">
                           {repoLoadState === 'loading'
                             ? 'Checking backup destination…'
-                            : !isDestinationDisconnected &&
+                            : !isDestinationCheckError &&
                                 isLockedEncryptedSnapshot(matchedLatestRecoveryPoint)
                               ? 'Encrypted backup is locked — enter your recovery key above and select Verify backup to inspect its saved files.'
                               : isDestinationDisconnected
                                 ? 'Destination is disconnected or cannot be read.'
-                                : 'File count is not available for this backup.'}
+                                : isDestinationOtherError
+                                  ? 'Could not check your backup location right now.'
+                                  : 'File count is not available for this backup.'}
                         </span>
                       </>
                     ) : (
@@ -3101,7 +3229,7 @@ export function BackupRestorePanel({
                 </div>
               )}
 
-              {isLatestCompleted && !isDestinationDisconnected && latestVaultCopyCount === 0 && (
+              {isLatestCompleted && !isDestinationCheckError && latestVaultCopyCount === 0 && (
                 <div className="backup-callout backup-callout-warning" role="status">
                   <AlertTriangle size={18} aria-hidden="true" />
                   <div>
@@ -3393,7 +3521,7 @@ export function BackupRestorePanel({
                   <div className="backup-metric">
                     <span className="backup-metric-label">Protected files</span>
                     <span className="backup-metric-value" style={{ fontSize: '15px' }}>
-                      {isDestinationDisconnected || latestVaultCopyCount === null
+                      {isDestinationCheckError || latestVaultCopyCount === null
                         ? backupSummary
                           ? `${backupSummary.vaultFileCount} ready`
                           : 'Unavailable'
@@ -4220,8 +4348,9 @@ export function BackupRestorePanel({
                 <div className="backup-callout backup-callout-warning">
                   <AlertTriangle size={16} aria-hidden="true" />
                   <span>
-                    Backup destination is disconnected or unavailable. {repoLoadError} Reconnect it
-                    to inspect saved file counts or verify backups.
+                    {isDestinationDisconnected
+                      ? `Backup destination is disconnected or unavailable. ${repoLoadError} Reconnect it to inspect saved file counts or verify backups.`
+                      : `Could not check your backup location. ${repoLoadError}`}
                   </span>
                 </div>
               )}

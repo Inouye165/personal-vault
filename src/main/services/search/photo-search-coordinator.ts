@@ -297,11 +297,12 @@ export class PhotoSearchCoordinator {
       interpretedFilters.excludeOtherDogs ||
       interpretedFilters.excludeOtherSubjects
     )
+    const hasParserStructuredFilters = Boolean(
+      interpretedFilters.place || interpretedFilters.date || interpretedFilters.camera
+    )
     const hasStructuredFilters = Boolean(
       hasSubjectConstraints ||
-      interpretedFilters.place ||
-      interpretedFilters.date ||
-      interpretedFilters.camera ||
+      hasParserStructuredFilters ||
       request.captureDateFrom ||
       request.captureDateTo ||
       request.cameraNormalized ||
@@ -420,7 +421,11 @@ export class PhotoSearchCoordinator {
     }
 
     // Early exit when Unified Search only wants to probe whether this query is structured/subject
-    if (request.onlyIfStructuredOrSubject && !hasStructuredFilters && !hasSubjectConstraints) {
+    if (
+      request.onlyIfStructuredOrSubject &&
+      !hasParserStructuredFilters &&
+      !hasSubjectConstraints
+    ) {
       return {
         mode: 'visual_only',
         items: [],

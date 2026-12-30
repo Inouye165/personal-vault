@@ -282,7 +282,11 @@ export function Header({
             <span id="search-help" className="visually-hidden">
               {searchAvailable
                 ? 'Press Enter to search across photos and documents.'
-                : 'Search is unavailable until a source has been connected.'}
+                : state.phase === 'loading'
+                  ? 'Loading your library…'
+                  : state.phase === 'error'
+                    ? 'Search is temporarily unavailable.'
+                    : 'Search is unavailable until a source folder has been connected.'}
             </span>
           </div>
           {onSelectIdentity && (

@@ -14,7 +14,11 @@
 import { existsSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { Worker } from 'node:worker_threads'
-import { AppWorkerBudget, type WorkerBudgetReservation } from '../../worker-budget'
+import {
+  AppWorkerBudget,
+  acquireWorkerBudgetSlot,
+  type WorkerBudgetReservation
+} from '../../worker-budget'
 import { resolveMainWorkerScriptPath } from '../../worker-path'
 import { REQUIRED_DOC_SEMANTIC_ARTIFACTS } from './manifest'
 import {
@@ -89,6 +93,7 @@ export class DocumentSemanticWorkerRunner {
   private activeDispatch = false
   private nextRequestId = 1
   private cancelGeneration = 0
+  private admissionAbortController = new AbortController()
   private lastCancelReason = 'CANCELLED: Document semantic task cancelled'
   private isShutdown = false
   private lastNestedWorkerAttempts = 0
@@ -253,6 +258,9 @@ export class DocumentSemanticWorkerRunner {
     reason = 'CANCELLED: Document semantic task cancelled'
   ): Promise<void> {
     this.cancelGeneration += 1
+    const prevAdmission = this.admissionAbortController
+    this.admissionAbortController = new AbortController()
+    prevAdmission.abort()
     this.lastCancelReason = reason
     this.rejectAllQueuedAndPending(reason, 'CANCELLED')
     const target = this.worker
@@ -452,7 +460,10 @@ export class DocumentSemanticWorkerRunner {
     })
   }
 
-  private async reserveBudgetSlot(isCancelled: () => boolean): Promise<WorkerBudgetReservation> {
+  private async reserveBudgetSlot(
+    isCancelled: () => boolean,
+    signal: AbortSignal
+  ): Promise<WorkerBudgetReservation> {
     while (this.terminatingWorkers.size > 0) {
       if (isCancelled()) {
         throw this.makeCancelledError()
@@ -463,48 +474,24 @@ export class DocumentSemanticWorkerRunner {
       }
     }
 
-    const deadline = Date.now() + this.admissionWaitTimeoutMs
-    while (true) {
-      if (isCancelled()) {
-        throw this.makeCancelledError()
-      }
-
-      let reservation = this.workerBudget.tryReserve(this.getExternalLiveWorkers)
-      if (reservation) {
-        if (isCancelled()) {
-          this.workerBudget.releaseReservation(reservation)
-          throw this.makeCancelledError()
-        }
-        return reservation
-      }
-
-      if (this.tryReleaseExternalIdleWorker) {
-        const released = await this.tryReleaseExternalIdleWorker()
-        if (isCancelled()) {
-          throw this.makeCancelledError()
-        }
-        if (released) {
-          reservation = this.workerBudget.tryReserve(this.getExternalLiveWorkers)
-          if (reservation) {
-            if (isCancelled()) {
-              this.workerBudget.releaseReservation(reservation)
-              throw this.makeCancelledError()
-            }
-            return reservation
-          }
-        }
-      }
-
-      if (Date.now() >= deadline) {
+    return acquireWorkerBudgetSlot({
+      budget: this.workerBudget,
+      priority: 'background',
+      label: 'doc-semantic',
+      signal,
+      getExternalLiveWorkers: this.getExternalLiveWorkers,
+      tryReleaseExternalIdleWorker: this.tryReleaseExternalIdleWorker,
+      shouldCancel: isCancelled,
+      timeoutMs: this.admissionWaitTimeoutMs,
+      createCancelledError: () => this.makeCancelledError(),
+      createTimeoutError: () => {
         const err = new Error(
           'WORKER_BUDGET_EXHAUSTED: Unable to reserve AppWorkerBudget slot for document semantic worker'
         )
         ;(err as Error & { code?: string }).code = 'WORKER_BUDGET_EXHAUSTED'
-        throw err
+        return err
       }
-
-      await new Promise((r) => setTimeout(r, 25))
-    }
+    })
   }
 
   private async ensureWorker(expectedGeneration?: number): Promise<Worker> {
@@ -531,8 +518,9 @@ export class DocumentSemanticWorkerRunner {
       return existing
     }
 
+    const admissionSignal = this.admissionAbortController.signal
     const spawnPromise = (async () => {
-      const reservation = await this.reserveBudgetSlot(isCancelled)
+      const reservation = await this.reserveBudgetSlot(isCancelled, admissionSignal)
       let spawned: Worker | null = null
       try {
         if (isCancelled()) {

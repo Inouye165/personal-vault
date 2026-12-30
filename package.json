@@ -87,6 +87,7 @@
     "benchmark:integrity": "node scripts/benchmark-integrity-stress.mjs",
     "perf:quick": "node scripts/perf-quick.mjs",
     "stress:sustained": "node scripts/run-sustained-stress.mjs",
+    "stress:packaged-sustained": "node scripts/run-packaged-sustained-stress.mjs",
     "stress:interruptions": "node scripts/run-interruption-stress.mjs",
     "verify:electron-responsiveness:unpacked": "node scripts/benchmark-electron-responsiveness.mjs",
     "audit:responsiveness": "node scripts/audit-packaged-responsiveness.mjs",
