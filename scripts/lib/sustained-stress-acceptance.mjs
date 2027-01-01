@@ -144,6 +144,49 @@ export const PRESET_REQUIREMENTS = {
     },
     minFfmpegSpawns: 4,
     minPeakLiveWorkers: 1
+  },
+  'endurance-8h': {
+    name: 'endurance-8h',
+    minActiveMinutes: 480,
+    minIdleMinutes: 30,
+    minTelemetryActiveSamples: 400,
+    minTelemetryIdleSamples: 25,
+    minTelemetrySuccessRatio: 0.9,
+    minOriginalsVerified: 1000,
+    minCatalogRows: {
+      photoSemanticEmbeddings: 200,
+      documentOcrResults: 15,
+      documentSemanticEmbeddings: 50,
+      identityObservations: 10,
+      identityEmbeddings: 10,
+      videoKeyframes: 12,
+      videoIdentityCompleted: 4,
+      vaultCopies: 500
+    },
+    minOperations: {
+      scans: 20,
+      vaultImports: 20,
+      photoSemanticIndex: 1,
+      docExtraction: 1,
+      docOcr: 1,
+      docSemanticIndex: 1,
+      peopleRecognition: 1,
+      videoProcessing: 1,
+      videoPlaybackAndSeek: 100,
+      photoOpenDecode: 400,
+      galleryScroll: 400,
+      docPreviewOpen: 200,
+      sectionNavigation: 800,
+      unifiedSearch: 800,
+      semanticSearchesWithResults: 500,
+      encryptedBackup: 60,
+      backupVerify: 60,
+      isolatedRestore: 24,
+      cancellationAndRecovery: 30,
+      appRestart: 8
+    },
+    minFfmpegSpawns: 4,
+    minPeakLiveWorkers: 1
   }
 }
 
@@ -193,6 +236,7 @@ export function evaluateSustainedStressAcceptance(input) {
     return {
       resultClassification: 'FAIL',
       qualifiesForFullAcceptance: false,
+      qualifiesForEightHourEndurance: false,
       preset: presetName,
       failureReasons: [`Unknown preset: ${presetName}`],
       incompleteReasons: [],
@@ -266,6 +310,9 @@ export function evaluateSustainedStressAcceptance(input) {
   }
 
   // 3. Duration & telemetry completeness checks
+  if (input.gracefulStopRequested === true) {
+    incompleteReasons.push('Graceful stop requested via --stop-file')
+  }
   const activeMinutes = Number(input.actualActiveMinutes ?? 0)
   const idleMinutes = Number(input.actualIdleMinutes ?? 0)
   if (activeMinutes < req.minActiveMinutes) {
@@ -348,7 +395,11 @@ export function evaluateSustainedStressAcceptance(input) {
 
   return {
     resultClassification,
-    qualifiesForFullAcceptance: presetName === 'full-acceptance' && resultClassification === 'PASS',
+    qualifiesForFullAcceptance:
+      (presetName === 'full-acceptance' || presetName === 'endurance-8h') &&
+      resultClassification === 'PASS',
+    qualifiesForEightHourEndurance:
+      presetName === 'endurance-8h' && resultClassification === 'PASS',
     preset: presetName,
     failureReasons,
     blockedReasons,

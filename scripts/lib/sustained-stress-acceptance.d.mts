@@ -36,6 +36,7 @@ export function createOperationMatrix(): OperationMatrix
 export function evaluateSustainedStressAcceptance(input: Record<string, unknown>): {
   resultClassification: 'PASS' | 'FAIL' | 'INCOMPLETE' | 'BLOCKED_EXTERNAL_DEPENDENCY'
   qualifiesForFullAcceptance: boolean
+  qualifiesForEightHourEndurance: boolean
   preset: string
   failureReasons: string[]
   blockedReasons: string[]

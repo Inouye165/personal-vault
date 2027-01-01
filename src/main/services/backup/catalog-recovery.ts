@@ -1436,9 +1436,23 @@ export async function cleanupInterruptedCatalogRecoveryTarget(params: {
       }
     }
 
+    const completeMarkerPath = join(canonicalTarget, RECOVERY_COMPLETE_MARKER)
+    let shouldRemoveCompleteMarker = false
+    if (existsSync(completeMarkerPath)) {
+      try {
+        const completeMarker = CatalogRecoveryCompleteMarkerV1Schema.parse(
+          JSON.parse(readFileSync(completeMarkerPath, 'utf8'))
+        )
+        shouldRemoveCompleteMarker = completeMarker.recoveryJobId === marker.recoveryJobId
+      } catch {
+        // Invalid/truncated complete marker left alongside this interrupted recovery; safe to clean.
+        shouldRemoveCompleteMarker = true
+      }
+    }
+
     const entriesToRemove = [
       RECOVERY_TEMP_DIR,
-      RECOVERY_COMPLETE_MARKER,
+      ...(shouldRemoveCompleteMarker ? [RECOVERY_COMPLETE_MARKER] : []),
       ...(isOwnedPublishedDb ? ['vault-catalog.db'] : []),
       RECOVERY_IN_PROGRESS_MARKER
     ]

@@ -22,12 +22,19 @@ const repoRoot = resolve(import.meta.dirname, '..')
 const outRoot = join(repoRoot, 'temp', 'expanded-identity-eval')
 const primaryDir = join(outRoot, 'primary')
 const stressDir = join(outRoot, 'optical-stress')
-const manifestOut = join(
-  repoRoot,
-  'docs',
-  'benchmarks',
-  'batch5b-recognition-dataset-manifest.json'
+const args = Object.fromEntries(
+  process.argv
+    .slice(2)
+    .filter((a) => a.startsWith('--'))
+    .map((a) => {
+      const eq = a.indexOf('=')
+      return eq === -1 ? [a.slice(2), 'true'] : [a.slice(2, eq), a.slice(eq + 1)]
+    })
 )
+const manifestOut = args.manifest
+  ? resolve(args.manifest)
+  : join(repoRoot, 'docs', 'benchmarks', 'batch5b-recognition-dataset-manifest.json')
+const includeCloseoutExtras = args['include-closeout-extras'] === 'true'
 
 const INDEP = join(repoRoot, 'temp', 'independent-identity-fixtures')
 const CACHE = 'D:\\workspace\\pv-people-pets-eval-cache\\dataset'
@@ -404,6 +411,110 @@ const RAW_ITEMS = [
   }
 ]
 
+const CLOSEOUT_EXTRA_ITEMS = [
+  // --- DOGS: Barney (Scottish Terrier) — Public Domain (US Gov) ---
+  {
+    id: 'barney_e1',
+    src: join(INDEP, 'barney_enroll_1.jpg'),
+    role: 'enroll',
+    cohort: 'dog',
+    subject: 'barney',
+    license: 'Public Domain (US Gov)'
+  },
+  {
+    id: 'barney_q1',
+    src: join(INDEP, 'barney_eval_1.jpg'),
+    role: 'eval',
+    cohort: 'dog',
+    subject: 'barney',
+    condition: 'group_with_people_and_dogs',
+    license: 'Public Domain (US Gov)'
+  },
+  {
+    id: 'barney_q2',
+    src: join(INDEP, 'barney_eval_2.jpg'),
+    role: 'eval',
+    cohort: 'dog',
+    subject: 'barney',
+    condition: 'action_with_person',
+    license: 'Public Domain (US Gov)'
+  },
+  // --- CATS: Socks extra independent eval captures — Public Domain (US Gov) ---
+  {
+    id: 'socks_q2',
+    src: join(INDEP, 'socks_eval_2.jpg'),
+    role: 'eval',
+    cohort: 'cat',
+    subject: 'socks',
+    condition: 'outdoor_exploring',
+    license: 'Public Domain (US Gov)'
+  },
+  {
+    id: 'socks_q3',
+    src: join(INDEP, 'socks_eval_3.jpg'),
+    role: 'eval',
+    cohort: 'cat',
+    subject: 'socks',
+    condition: 'different_pose_dpla',
+    license: 'Public Domain (US Gov)'
+  },
+  // --- CATS: Willow (White House Cat) — Public Domain (US Gov) ---
+  {
+    id: 'willow_e1',
+    src: join(INDEP, 'willow_enroll_1.jpg'),
+    role: 'enroll',
+    cohort: 'cat',
+    subject: 'willow',
+    license: 'Public Domain (US Gov)'
+  },
+  {
+    id: 'willow_e2',
+    src: join(INDEP, 'willow_enroll_2.jpg'),
+    role: 'enroll',
+    cohort: 'cat',
+    subject: 'willow',
+    license: 'Public Domain (US Gov)'
+  },
+  {
+    id: 'willow_q1',
+    src: join(INDEP, 'willow_eval_1.jpg'),
+    role: 'eval',
+    cohort: 'cat',
+    subject: 'willow',
+    condition: 'indoor_holiday_lighting',
+    license: 'Public Domain (US Gov)'
+  },
+  {
+    id: 'willow_q2',
+    src: join(INDEP, 'willow_eval_2.jpg'),
+    role: 'eval',
+    cohort: 'cat',
+    subject: 'willow',
+    condition: 'different_year_2023',
+    license: 'Public Domain (US Gov)'
+  },
+  // --- CATS: India (White House Cat) — Public Domain (US Gov) ---
+  {
+    id: 'india_e1',
+    src: join(INDEP, 'india_enroll_1.jpg'),
+    role: 'enroll',
+    cohort: 'cat',
+    subject: 'india',
+    license: 'Public Domain (US Gov)'
+  },
+  {
+    id: 'india_q1',
+    src: join(INDEP, 'india_eval_1.jpg'),
+    role: 'eval',
+    cohort: 'cat',
+    subject: 'india',
+    condition: 'person_holding_cat',
+    license: 'Public Domain (US Gov)'
+  }
+]
+
+const ACTIVE_ITEMS = includeCloseoutExtras ? [...RAW_ITEMS, ...CLOSEOUT_EXTRA_ITEMS] : RAW_ITEMS
+
 async function main() {
   rmSync(outRoot, { recursive: true, force: true })
   mkdirSync(primaryDir, { recursive: true })
@@ -413,7 +524,7 @@ async function main() {
   const seenPrimaryHashes = new Map()
   const entries = []
 
-  for (const item of RAW_ITEMS) {
+  for (const item of ACTIVE_ITEMS) {
     if (!existsSync(item.src)) {
       console.warn(`[skip missing] ${item.id}: ${item.src}`)
       continue
@@ -519,31 +630,54 @@ async function main() {
     })
   }
 
+  const countSubjectInstances = (list) =>
+    list.reduce(
+      (sum, e) => sum + (Array.isArray(e.expectedSubjects) ? e.expectedSubjects.length : 1),
+      0
+    )
+  const evalEntries = entries.filter((e) => e.role === 'eval')
+
   const summary = {
     primaryTotal: entries.length,
     enrollCount: entries.filter((e) => e.role === 'enroll').length,
-    primaryEvalPositive: entries.filter((e) => e.role === 'eval').length,
+    primaryEvalPositive: evalEntries.length,
+    evalPositiveFiles: evalEntries.length,
+    evalPositiveSubjectInstances: countSubjectInstances(evalEntries),
     primaryNegativeControls: entries.filter((e) => e.role === 'negative').length,
     opticalStressVariants: stressEntries.length,
     cohorts: {
       person: {
         enroll: entries.filter((e) => e.cohort === 'person' && e.role === 'enroll').length,
         evalPositive: entries.filter((e) => e.cohort === 'person' && e.role === 'eval').length,
+        evalPositiveSubjectInstances: countSubjectInstances(
+          entries.filter((e) => e.cohort === 'person' && e.role === 'eval')
+        ),
         negativeControls: entries.filter((e) => e.cohort === 'person' && e.role === 'negative')
           .length
       },
       dog: {
         enroll: entries.filter((e) => e.cohort === 'dog' && e.role === 'enroll').length,
         evalPositive: entries.filter((e) => e.cohort === 'dog' && e.role === 'eval').length,
+        evalPositiveSubjectInstances: countSubjectInstances(
+          entries.filter((e) => e.cohort === 'dog' && e.role === 'eval')
+        ),
         negativeControls: entries.filter((e) => e.cohort === 'dog' && e.role === 'negative').length
       },
       cat: {
         enroll: entries.filter((e) => e.cohort === 'cat' && e.role === 'enroll').length,
         evalPositive: entries.filter((e) => e.cohort === 'cat' && e.role === 'eval').length,
+        evalPositiveSubjectInstances: countSubjectInstances(
+          entries.filter((e) => e.cohort === 'cat' && e.role === 'eval')
+        ),
         negativeControls: entries.filter((e) => e.cohort === 'cat' && e.role === 'negative').length
       }
     },
-    realVideoPresent: existsSync(join(INDEP, 'elena_real_video.mp4'))
+    realVideoPresent: existsSync(join(INDEP, 'elena_real_video.mp4')),
+    multiSceneVideoCount: [
+      'elena_real_video.mp4',
+      'marcus_real_video.mp4',
+      'unknown_jessica_video.mp4'
+    ].filter((f) => existsSync(join(INDEP, f))).length
   }
 
   const manifest = {

@@ -208,6 +208,10 @@ async function run(): Promise<void> {
       stagedWritableDb.close()
     }
 
+    if (isCancelled(data)) {
+      throw new Error('Backup cancelled')
+    }
+
     stagedDb = new DatabaseSync(data.stagingCatalogPath, {
       readOnly: true,
       timeout: 5000,
@@ -220,6 +224,10 @@ async function run(): Promise<void> {
       throw new Error(
         `Staged catalog failed PRAGMA integrity_check: ${String(integrityRow?.integrity_check)}`
       )
+    }
+
+    if (isCancelled(data)) {
+      throw new Error('Backup cancelled')
     }
 
     const fkRows = stagedDb.prepare('PRAGMA foreign_key_check;').all()

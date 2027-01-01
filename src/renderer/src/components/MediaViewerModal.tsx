@@ -177,6 +177,8 @@ function MediaViewerItemContent({
   const frameRef = useRef<HTMLDivElement>(null)
   const videoContainerRef = useRef<HTMLDivElement>(null)
   const videoRef = useRef<HTMLVideoElement>(null)
+  const derivedTokensRef = useRef<Set<string>>(new Set())
+  const itemActiveRef = useRef(true)
   const dragRef = useRef<{
     active: boolean
     startX: number
@@ -304,6 +306,8 @@ function MediaViewerItemContent({
   useEffect(() => {
     let cancelled = false
     let issuedToken: string | null = null
+    itemActiveRef.current = true
+    const derivedTokens = derivedTokensRef.current
 
     if (isVideo) {
       if (window.api?.prepareVideoPlayback) {
@@ -353,20 +357,23 @@ function MediaViewerItemContent({
 
     return () => {
       cancelled = true
+      itemActiveRef.current = false
       if (issuedToken) {
         void window.api?.revokeVideoPlaybackToken?.({ token: issuedToken })
+      }
+      if (derivedTokens.size > 0) {
+        for (const token of derivedTokens) {
+          void window.api?.revokeVideoPlaybackToken?.({ token })
+        }
+        derivedTokens.clear()
       }
     }
   }, [item.id, isVideo])
 
   // Ensure mounted <video> stops and detaches its pv-media:// range stream on unmount or item switch
   const activeVideoStreamUrl =
-    !videoLoading && !runtimeVideoFailure
-      ? playingDerived && originalVideoResult?.status === 'ready'
-        ? originalVideoResult.streamUrl
-        : videoResult?.status === 'ready'
-          ? videoResult.streamUrl
-          : null
+    !videoLoading && !runtimeVideoFailure && videoResult?.status === 'ready'
+      ? videoResult.streamUrl
       : null
   useEffect(() => {
     const el = videoRef.current
@@ -907,19 +914,36 @@ function MediaViewerItemContent({
       setRuntimeVideoFailure(null)
       try {
         const derivedRes = await window.api.prepareDerivedVideoPlayback(item.id, recoveryId)
+        if (!itemActiveRef.current) {
+          if (derivedRes.status === 'ready') {
+            void window.api?.revokeVideoPlaybackToken?.({ token: derivedRes.token })
+          }
+          return
+        }
         if (derivedRes.status !== 'ready') {
           setVideoError(derivedRes.reason || 'Could not play recovered copy.')
           return
         }
+        for (const oldToken of derivedTokensRef.current) {
+          if (oldToken !== derivedRes.token) {
+            void window.api?.revokeVideoPlaybackToken?.({ token: oldToken })
+            derivedTokensRef.current.delete(oldToken)
+          }
+        }
+        derivedTokensRef.current.add(derivedRes.token)
         if (!playingDerived && videoResult) {
           setOriginalVideoResult(videoResult)
         }
         setVideoResult(derivedRes)
         setPlayingDerived(true)
       } catch {
-        setVideoError('Could not load the recovered video copy.')
+        if (itemActiveRef.current) {
+          setVideoError('Could not load the recovered video copy.')
+        }
       } finally {
-        setVideoLoading(false)
+        if (itemActiveRef.current) {
+          setVideoLoading(false)
+        }
       }
     },
     [item.id, playingDerived, videoResult]
@@ -1681,6 +1705,7 @@ function MediaViewerItemContent({
               <>
                 <div className="video-element-wrapper">
                   <video
+                    key={readyVideo.streamUrl}
                     ref={videoRef}
                     className="video-player-element"
                     data-testid="media-viewer-video"

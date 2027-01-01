@@ -31,7 +31,9 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
+  statfsSync,
   statSync,
   writeFileSync
 } from 'node:fs'
@@ -196,6 +198,34 @@ function getFileSizeMB(filePath) {
   } catch {
     return 0
   }
+}
+
+function getFreeDiskGB(dirPath) {
+  try {
+    const st = statfsSync(dirPath)
+    return Number(((st.bavail * st.bsize) / (1024 * 1024 * 1024)).toFixed(2))
+  } catch {
+    return -1
+  }
+}
+
+function writeJsonAtomic(filePath, data) {
+  if (!filePath) return
+  try {
+    mkdirSync(dirname(filePath), { recursive: true })
+    const tmp = `${filePath}.tmp`
+    writeFileSync(tmp, JSON.stringify(data, null, 2), 'utf8')
+    renameSync(tmp, filePath)
+  } catch {
+    // non-fatal telemetry write error
+  }
+}
+
+function getIntensityProfile(elapsedMinutes) {
+  const slot = Math.floor(Math.max(0, elapsedMinutes) / 15) % 3
+  if (slot === 0) return { mode: 'burst', cycleSleepMs: 0 }
+  if (slot === 1) return { mode: 'steady', cycleSleepMs: 200 }
+  return { mode: 'light', cycleSleepMs: 350 }
 }
 
 function countIncompleteMarkers(dirs) {
@@ -550,9 +580,44 @@ function summarizeBucket(rows) {
     handles: stats(okRows.map((r) => r.handles)),
     dbSizeMB: stats(rows.map((r) => r.dbSizeMB)),
     walSizeMB: stats(rows.map((r) => r.walSizeMB)),
+    freeDiskGB: stats(rows.filter((r) => (r.freeDiskGB ?? -1) >= 0).map((r) => r.freeDiskGB)),
     eventLoopMaxMs: stats(rows.map((r) => r.eventLoopMaxMs)),
+    workerQueueWaitingMax: Math.max(...rows.map((r) => r.workerQueueWaiting ?? 0)),
     childFfmpegMax: okRows.length ? Math.max(...okRows.map((r) => r.childFfmpegCount ?? 0)) : 0,
     maxWorkerCount: Math.max(...rows.map((r) => r.appLiveWorkers ?? 0))
+  }
+}
+
+function summarizeHourlyTrends(activeRows, idleRows, latencyEvents) {
+  const makeHourBucket = (label, minStart, minEnd, rows) => {
+    if (!rows.length) return null
+    const latInRange = (arr) =>
+      stats((arr ?? []).filter((e) => e.m >= minStart && e.m < minEnd).map((e) => e.ms))
+    return {
+      label,
+      rangeMinutes: [minStart, minEnd],
+      ...summarizeBucket(rows),
+      latenciesMs: {
+        galleryScroll: latInRange(latencyEvents.galleryScroll),
+        photoOpen: latInRange(latencyEvents.photoOpen),
+        videoPlayStart: latInRange(latencyEvents.videoPlayStart),
+        unifiedSearch: latInRange(latencyEvents.unifiedSearch),
+        sectionSwitch: latInRange(latencyEvents.sectionSwitch)
+      }
+    }
+  }
+  const byWindow = (startMin, endMin) =>
+    activeRows.filter((r) => r.elapsedMinutes >= startMin && r.elapsedMinutes < endMin)
+  return {
+    hour1: makeHourBucket('hour1', 0, 60, byWindow(0, 60)),
+    hour2: makeHourBucket('hour2', 60, 120, byWindow(60, 120)),
+    hour3: makeHourBucket('hour3', 120, 180, byWindow(120, 180)),
+    hour4: makeHourBucket('hour4', 180, 240, byWindow(180, 240)),
+    hour5: makeHourBucket('hour5', 240, 300, byWindow(240, 300)),
+    hour6: makeHourBucket('hour6', 300, 360, byWindow(300, 360)),
+    hour7: makeHourBucket('hour7', 360, 420, byWindow(360, 420)),
+    hour8: makeHourBucket('hour8', 420, 485, byWindow(420, 485)),
+    idleRecovery: summarizeBucket(idleRows)
   }
 }
 
@@ -609,14 +674,17 @@ async function main() {
   const repoRoot = resolve(import.meta.dirname, '..')
   const preset = args.preset ?? (args['dry-run'] ? 'smoke' : 'full-acceptance')
   const requireFullAcceptance = args['require-full-acceptance'] === 'true'
-  if (!['smoke', 'rehearsal', 'full-acceptance'].includes(preset)) {
-    throw new Error(`Invalid --preset=${preset}. Expected smoke|rehearsal|full-acceptance.`)
+  if (!['smoke', 'rehearsal', 'full-acceptance', 'endurance-8h'].includes(preset)) {
+    throw new Error(
+      `Invalid --preset=${preset}. Expected smoke|rehearsal|full-acceptance|endurance-8h.`
+    )
   }
 
   const defaultsByPreset = {
     smoke: { dur: 1.5, idle: 0.4, sample: 10, restart: 0.6 },
     rehearsal: { dur: 6, idle: 2, sample: 15, restart: 2.5 },
-    'full-acceptance': { dur: 120, idle: 10, sample: 60, restart: 22 }
+    'full-acceptance': { dur: 120, idle: 10, sample: 60, restart: 22 },
+    'endurance-8h': { dur: 480, idle: 30, sample: 60, restart: 50 }
   }
   const pd = defaultsByPreset[preset]
   const durationMinutes = Number(args['duration-minutes'] ?? pd.dur)
@@ -630,6 +698,8 @@ async function main() {
   const jsonlPath = args.jsonl
     ? resolve(args.jsonl)
     : resolve(repoRoot, 'temp', 'batch5b-packaged-sustained-samples.jsonl')
+  const statusFilePath = args['status-file'] ? resolve(args['status-file']) : null
+  const stopFilePath = args['stop-file'] ? resolve(args['stop-file']) : null
 
   const unpackedDir = resolve(process.env.PV_UNPACKED_DIR ?? join(repoRoot, 'dist', 'win-unpacked'))
   const exe = join(unpackedDir, 'Personal Vault.exe')
@@ -666,7 +736,8 @@ async function main() {
   )
 
   const stagedModels = stageVerifiedModels(repoRoot, workRoot)
-  const libPreset = preset === 'full-acceptance' ? 'physical-1k' : preset
+  const libPreset =
+    preset === 'full-acceptance' || preset === 'endurance-8h' ? 'physical-1k' : preset
   const fixtures = await generateRealisticLibrary({
     repoRoot,
     targetDir: mediaDir,
@@ -693,6 +764,7 @@ async function main() {
     peakAppLiveWorkers: 0,
     lastWorkerBreakdown: null,
     lastSubprocessMetrics: null,
+    lastWorkerQueueWaiting: 0,
     sessionFfmpegSpawns: 0,
     accumulatedFfmpegSpawns: 0
   }
@@ -707,6 +779,14 @@ async function main() {
     sectionSwitch: [],
     cancelOp: []
   }
+  const latencyEvents = {
+    galleryScroll: [],
+    photoOpen: [],
+    videoPlayStart: [],
+    unifiedSearch: [],
+    sectionSwitch: []
+  }
+  let gracefulStopRequested = false
 
   const samples = []
   const recoverySecret = 'Batch5B-Sustained-Test-Key-2026-DoNotUseInProd!'
@@ -756,6 +836,10 @@ async function main() {
           const ffTotal = Number(diag.subprocessMetrics.totalFfmpegSpawns ?? 0)
           workerTracker.sessionFfmpegSpawns = Math.max(workerTracker.sessionFfmpegSpawns, ffTotal)
         }
+        workerTracker.lastWorkerQueueWaiting =
+          Number(diag.workerBreakdown?.budgetWaitingInteractive ?? 0) +
+          Number(diag.workerBreakdown?.budgetWaitingBackground ?? 0) +
+          Number(diag.subprocessMetrics?.waitingFfmpeg ?? 0)
         return live
       }
     } catch {
@@ -795,10 +879,15 @@ async function main() {
       appLiveWorkers = await updateWorkerDiagnostics()
     }
     const perf = readLatestMainPerf(perfLogPath, now - sampleSeconds * 1000 - 2000)
+    const elapsedMinutes = Number(((now - startedMs) / 60_000).toFixed(2))
+    const intensity =
+      phase === 'idle' ? { mode: 'idle', cycleSleepMs: 0 } : getIntensityProfile(elapsedMinutes)
+    const freeDiskGB = getFreeDiskGB(workRoot)
     const row = {
       ts: new Date(now).toISOString(),
-      elapsedMinutes: Number(((now - startedMs) / 60_000).toFixed(2)),
+      elapsedMinutes,
       phase,
+      intensityMode: intensity.mode,
       telemetryOk: tree.telemetryOk,
       mainRssMB: tree.mainRssMB,
       rendererRssMB: tree.rendererRssMB,
@@ -813,6 +902,7 @@ async function main() {
       domNodes,
       eventListeners,
       appLiveWorkers,
+      workerQueueWaiting: workerTracker.lastWorkerQueueWaiting,
       peakAppLiveWorkers: workerTracker.peakAppLiveWorkers,
       totalFfmpegSpawnsSoFar:
         workerTracker.accumulatedFfmpegSpawns + workerTracker.sessionFfmpegSpawns,
@@ -822,6 +912,7 @@ async function main() {
       eventLoopMaxMs: perf?.eventLoopMaxMs ?? 0,
       dbSizeMB: getFileSizeMB(catalogPath),
       walSizeMB: getFileSizeMB(walPath),
+      freeDiskGB,
       cycles: counts.cycles,
       searches: operations.unifiedSearch.succeeded,
       backupsCompleted: operations.encryptedBackup.succeeded,
@@ -831,8 +922,26 @@ async function main() {
     }
     samples.push(row)
     appendFileSync(jsonlPath, `${JSON.stringify(row)}\n`, 'utf8')
+    writeJsonAtomic(statusFilePath, {
+      state: 'running',
+      preset,
+      startedAtIso,
+      updatedAtIso: row.ts,
+      targetActiveMinutes: durationMinutes,
+      targetIdleMinutes: idleMinutes,
+      phase,
+      intensityMode: intensity.mode,
+      elapsedMinutes: row.elapsedMinutes,
+      gracefulStopRequested,
+      latestSample: row,
+      counts,
+      operations,
+      workRoot,
+      jsonlPath,
+      outputPath
+    })
     console.log(
-      `[sample ${row.elapsedMinutes}m ${phase}] totalRSS=${row.totalRssMB}MB main=${row.mainRssMB}MB rend=${row.rendererRssMB}MB gpu=${row.gpuRssMB}MB heap=${row.rendererHeapMB}MB elMax=${row.eventLoopMaxMs}ms wk=${row.appLiveWorkers}/${row.peakAppLiveWorkers} ffTotal=${row.totalFfmpegSpawnsSoFar} childFF=${row.childFfmpegCount} cycles=${row.cycles} searches=${row.searches} bkp=${row.backupsCompleted} err=${row.errors}`
+      `[sample ${row.elapsedMinutes}m ${phase}/${row.intensityMode}] totalRSS=${row.totalRssMB}MB main=${row.mainRssMB}MB rend=${row.rendererRssMB}MB gpu=${row.gpuRssMB}MB heap=${row.rendererHeapMB}MB elMax=${row.eventLoopMaxMs}ms wk=${row.appLiveWorkers}/${row.peakAppLiveWorkers} q=${row.workerQueueWaiting} ffTotal=${row.totalFfmpegSpawnsSoFar} childFF=${row.childFfmpegCount} freeGB=${row.freeDiskGB} cycles=${row.cycles} searches=${row.searches} bkp=${row.backupsCompleted} err=${row.errors}`
     )
     lastSampleTs = now
   }
@@ -1248,7 +1357,13 @@ async function main() {
     ]
 
     // Ensure at least minimum active ops run across presets even on short smoke/rehearsal runs
+    const isLongPreset = preset === 'full-acceptance' || preset === 'endurance-8h'
     while (Date.now() < activeEndMs) {
+      if (stopFilePath && existsSync(stopFilePath)) {
+        gracefulStopRequested = true
+        console.log(`[packaged-sustained] Stop file detected (${stopFilePath}); stopping cleanly.`)
+        break
+      }
       try {
         if (Date.now() - lastRestartMs >= restartIntervalMinutes * 60_000) {
           operations.appRestart.attempted += 1
@@ -1282,14 +1397,15 @@ async function main() {
         )
         if (typeof navMs === 'number') {
           latencies.sectionSwitch.push(navMs)
+          latencyEvents.sectionSwitch.push({ m: (Date.now() - startedMs) / 60_000, ms: navMs })
           if (target.isPeople) latencies.openPeople.push(navMs)
           operations.sectionNavigation.succeeded += 1
         } else {
           operations.sectionNavigation.incomplete += 1
         }
 
-        // 2. Gallery scroll & Opening photos (run every cycle on smoke/rehearsal, every 2 on full)
-        if (preset !== 'full-acceptance' || c % 2 === 0) {
+        // 2. Gallery scroll & Opening photos (run every cycle on smoke/rehearsal, every 2 on full/endurance)
+        if (!isLongPreset || c % 2 === 0) {
           await cdp.evaluate(`document.querySelector('[data-testid="nav-photos"]')?.click()`)
           await sleep(100)
           operations.galleryScroll.attempted += 1
@@ -1305,6 +1421,7 @@ async function main() {
           })()`)
           if (typeof scrollMs === 'number') {
             latencies.galleryScroll.push(scrollMs)
+            latencyEvents.galleryScroll.push({ m: (Date.now() - startedMs) / 60_000, ms: scrollMs })
             operations.galleryScroll.succeeded += 1
           } else {
             operations.galleryScroll.incomplete += 1
@@ -1372,6 +1489,10 @@ async function main() {
           })()`)
           if (openOut?.ok && typeof openOut.elapsed === 'number') {
             latencies.photoOpen.push(openOut.elapsed)
+            latencyEvents.photoOpen.push({
+              m: (Date.now() - startedMs) / 60_000,
+              ms: openOut.elapsed
+            })
             operations.photoOpenDecode.succeeded += 1
           } else {
             operations.photoOpenDecode.incomplete += 1
@@ -1382,7 +1503,7 @@ async function main() {
         }
 
         // 3. Real video playback start + seek verification (deterministically switch virtualized Photos filter to Videos)
-        if (fixtures.hasVideo && (preset !== 'full-acceptance' || c % 4 === 0)) {
+        if (fixtures.hasVideo && (!isLongPreset || c % 4 === 0)) {
           await cdp.evaluate(`document.querySelector('[data-testid="nav-photos"]')?.click()`)
           await sleep(100)
           operations.videoPlaybackAndSeek.attempted += 1
@@ -1436,6 +1557,10 @@ async function main() {
           )
           if (vRes?.ok) {
             latencies.videoPlayStart.push(vRes.playMs)
+            latencyEvents.videoPlayStart.push({
+              m: (Date.now() - startedMs) / 60_000,
+              ms: vRes.playMs
+            })
             latencies.videoSeek.push(vRes.seekMs)
             operations.videoPlaybackAndSeek.succeeded += 1
           } else {
@@ -1444,7 +1569,7 @@ async function main() {
         }
 
         // 4. Document preview cycle
-        if (preset !== 'full-acceptance' || c % 3 === 0) {
+        if (!isLongPreset || c % 3 === 0) {
           await cdp.evaluate(`document.querySelector('[data-testid="nav-documents"]')?.click()`)
           await sleep(100)
           operations.docPreviewOpen.attempted += 1
@@ -1502,6 +1627,10 @@ async function main() {
         })()`)
         if (sOut && typeof sOut.elapsed === 'number') {
           latencies.unifiedSearch.push(sOut.elapsed)
+          latencyEvents.unifiedSearch.push({
+            m: (Date.now() - startedMs) / 60_000,
+            ms: sOut.elapsed
+          })
           operations.unifiedSearch.succeeded += 1
           if (sOut.matchedCards > 0) counts.semanticSearchesWithResults += 1
         } else {
@@ -1509,8 +1638,10 @@ async function main() {
         }
 
         // 6. Periodic incremental scan + vault import
-        const incMod = preset === 'smoke' ? 2 : preset === 'rehearsal' ? 3 : 10
-        if (c > 0 && c % incMod === 0 && dynamicFileCounter < 20) {
+        const incMod =
+          preset === 'smoke' ? 2 : preset === 'rehearsal' ? 3 : preset === 'endurance-8h' ? 50 : 10
+        const maxDynFiles = preset === 'endurance-8h' ? 25 : 20
+        if (c > 0 && c % incMod === 0 && dynamicFileCounter < maxDynFiles) {
           dynamicFileCounter += 1
           const dynPath = join(mediaDir, 'edge-cases', `incremental_note_${dynamicFileCounter}.txt`)
           writeFileSync(
@@ -1561,7 +1692,8 @@ async function main() {
         }
 
         // 7. Periodic real encrypted backup + full verification
-        const bkMod = preset === 'smoke' ? 1 : preset === 'rehearsal' ? 2 : 12
+        const bkMod =
+          preset === 'smoke' ? 1 : preset === 'rehearsal' ? 2 : preset === 'endurance-8h' ? 20 : 12
         if (backupDestinationId && (c === 0 || c % bkMod === 1)) {
           operations.encryptedBackup.attempted += 1
           const bkRes = await cdp.evaluate(
@@ -1612,7 +1744,8 @@ async function main() {
         }
 
         // 8. Periodic isolated restore with independent disk SHA-256 payload verification
-        const rstMod = preset === 'smoke' ? 1 : preset === 'rehearsal' ? 3 : 30
+        const rstMod =
+          preset === 'smoke' ? 1 : preset === 'rehearsal' ? 3 : preset === 'endurance-8h' ? 45 : 30
         if (lastSnapshotId && (c === 1 || c % rstMod === 2)) {
           const iterRestoreDir = join(restoreDir, `run-${c}-${Date.now()}`)
           const iterProfile = join(iterRestoreDir, 'profile')
@@ -1662,7 +1795,8 @@ async function main() {
         }
 
         // 9. Periodic cancellation & recovery verification
-        const cancelMod = preset === 'smoke' ? 2 : preset === 'rehearsal' ? 3 : 28
+        const cancelMod =
+          preset === 'smoke' ? 2 : preset === 'rehearsal' ? 3 : preset === 'endurance-8h' ? 40 : 28
         if (backupDestinationId && (c === 2 || (c > 2 && c % cancelMod === 0))) {
           operations.cancellationAndRecovery.attempted += 1
           const cancelRes = await cdp.evaluate(
@@ -1708,7 +1842,11 @@ async function main() {
         counts.cycles += 1
         consecutiveCdpTimeouts = 0
         await maybeSample('active')
-        await sleep(200)
+        const cycleSleep =
+          preset === 'endurance-8h'
+            ? getIntensityProfile((Date.now() - startedMs) / 60_000).cycleSleepMs
+            : 200
+        if (cycleSleep > 0) await sleep(cycleSleep)
       } catch (err) {
         const msg = String(err?.message ?? err)
         recordError(`cycle-${counts.cycles}`, msg)
@@ -1738,12 +1876,19 @@ async function main() {
     // Idle recovery period (zero injected operations)
     const idleStartMs = Date.now()
     const idleTargetEndMs = idleStartMs + idleMinutes * 60_000
-    console.log(`[packaged-sustained] Entering ${idleMinutes}m idle recovery period...`)
-    await recordSample('idle')
-    while (Date.now() < idleTargetEndMs) {
-      const remaining = idleTargetEndMs - Date.now()
-      await sleep(Math.min(remaining + 250, sampleSeconds * 1000))
+    if (!gracefulStopRequested) {
+      console.log(`[packaged-sustained] Entering ${idleMinutes}m idle recovery period...`)
       await recordSample('idle')
+      while (Date.now() < idleTargetEndMs) {
+        if (stopFilePath && existsSync(stopFilePath)) {
+          gracefulStopRequested = true
+          console.log(`[packaged-sustained] Stop file detected during idle; stopping cleanly.`)
+          break
+        }
+        const remaining = idleTargetEndMs - Date.now()
+        await sleep(Math.min(remaining + 250, sampleSeconds * 1000))
+        await recordSample('idle')
+      }
     }
 
     await stopSession()
@@ -1816,6 +1961,7 @@ async function main() {
 
   const acceptanceEvaluation = evaluateSustainedStressAcceptance({
     preset,
+    gracefulStopRequested,
     dependencies: stagedModels.availability,
     counts: {
       crashes: counts.crashes,
@@ -1850,11 +1996,14 @@ async function main() {
   })
 
   const stallAttribution = summarizeMainPerfStalls(perfLogPath)
+  const hourlyTrends = summarizeHourlyTrends(activeRows, idleRows, latencyEvents)
   const summary = {
     resultClassification: acceptanceEvaluation.resultClassification,
     qualifiesForFullAcceptance: acceptanceEvaluation.qualifiesForFullAcceptance,
+    qualifiesForEightHourEndurance: Boolean(acceptanceEvaluation.qualifiesForEightHourEndurance),
     passed: acceptanceEvaluation.resultClassification === 'PASS',
     preset,
+    gracefulStopRequested,
     acceptanceEvaluation,
     startedAtIso,
     finishedAtIso: new Date().toISOString(),
@@ -1888,6 +2037,7 @@ async function main() {
     interactionLatenciesMs: Object.fromEntries(
       Object.entries(latencies).map(([k, arr]) => [k, stats(arr)])
     ),
+    hourlyTrends,
     stallAttribution,
     integrity: {
       originalsChecked,
@@ -1914,6 +2064,21 @@ async function main() {
   }
 
   writeFileSync(outputPath, JSON.stringify(summary, null, 2), 'utf8')
+  writeJsonAtomic(statusFilePath, {
+    state: 'completed',
+    resultClassification: summary.resultClassification,
+    qualifiesForFullAcceptance: summary.qualifiesForFullAcceptance,
+    qualifiesForEightHourEndurance: summary.qualifiesForEightHourEndurance,
+    preset,
+    gracefulStopRequested,
+    startedAtIso,
+    finishedAtIso: summary.finishedAtIso,
+    actualActiveMinutes,
+    actualIdleMinutes,
+    counts,
+    outputPath,
+    jsonlPath
+  })
   console.log(
     `[packaged-sustained] COMPLETE classification=${summary.resultClassification} qualifiesForFullAcceptance=${summary.qualifiesForFullAcceptance} summary=${outputPath}`
   )

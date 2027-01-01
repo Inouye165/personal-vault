@@ -149,12 +149,24 @@ function getStartupLogPath(): string {
   return join(app.getPath('userData'), 'startup.log')
 }
 
+function redactStartupLogSecrets(message: string): string {
+  return message
+    .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer [REDACTED]')
+    .replace(/\bya29\.[A-Za-z0-9._-]+/g, '[REDACTED_OAUTH_TOKEN]')
+    .replace(/\b1\/\/[A-Za-z0-9._-]+/g, '[REDACTED_REFRESH_TOKEN]')
+    .replace(
+      /(["']?(?:access_token|refresh_token|client_secret|recoverySecret|recoveryKey|recovery_key|id_token)["']?\s*[:=]\s*["']?)[^"',\s&]+/gi,
+      '$1[REDACTED]'
+    )
+    .replace(/\b[A-Z0-9]{4}(?:-[A-Z0-9]{4}){3,}\b/gi, '[REDACTED_KEY]')
+}
+
 function logStartup(message: string): void {
   try {
     const logPath = getStartupLogPath()
     appendFileSync(
       logPath,
-      `[${new Date().toISOString()}] [PID:${process.pid}] ${message}\n`,
+      `[${new Date().toISOString()}] [PID:${process.pid}] ${redactStartupLogSecrets(message)}\n`,
       'utf8'
     )
   } catch {
@@ -167,14 +179,18 @@ if (!testModeFatalError) {
     `Process start: version=${app.getVersion()}, isPackaged=${app.isPackaged}, execPath=${process.execPath}, argv=${JSON.stringify(process.argv)}`
   )
   process.on('uncaughtExceptionMonitor', (err, origin) => {
-    const detail = err instanceof Error ? (err.stack ?? err.message) : String(err)
+    const detail = redactStartupLogSecrets(
+      err instanceof Error ? (err.stack ?? err.message) : String(err)
+    )
     logStartup(`UNCAUGHT_EXCEPTION (${origin}): ${detail}`)
     if (process.env.PV_TEST_MODE === '1') {
       console.error(`[MAIN UNCAUGHT_EXCEPTION] (${origin}) ${detail}`)
     }
   })
   process.on('unhandledRejection', (reason) => {
-    const detail = reason instanceof Error ? (reason.stack ?? reason.message) : String(reason)
+    const detail = redactStartupLogSecrets(
+      reason instanceof Error ? (reason.stack ?? reason.message) : String(reason)
+    )
     logStartup(`UNHANDLED_REJECTION: ${detail}`)
     if (process.env.PV_TEST_MODE === '1') {
       console.error(`[MAIN UNHANDLED_REJECTION] ${detail}`)
@@ -1231,6 +1247,14 @@ if (testModeFatalError) {
         shouldYield: () =>
           Boolean(thumbnailCoordinator?.hasInteractiveWorkPending()) ||
           Boolean(semanticSearchCoordinator?.hasActiveSearch()),
+        onBatchIndexed: () => {
+          const win = mainWindow
+          if (win && !win.isDestroyed()) {
+            win.webContents.send(IPC_CHANNELS.MEDIA_LIBRARY_UPDATED_EVENT, {
+              reclassifiedCount: 0
+            })
+          }
+        },
         log: logStartup
       })
       if (process.env.PV_DISABLE_AUTO_VIDEO_INDEX !== '1') {

@@ -400,10 +400,16 @@ export async function probeVideoWithFfprobe(
     let stdout = ''
     let stderr = ''
     let settled = false
+    let timedOutOutcome: FfprobeMediaSummary | null = null
+    let killFallbackTimer: ReturnType<typeof setTimeout> | null = null
     const finish = (summary: FfprobeMediaSummary) => {
       if (settled) return
       settled = true
       clearTimeout(timer)
+      if (killFallbackTimer) {
+        clearTimeout(killFallbackTimer)
+        killFallbackTimer = null
+      }
       releaseLimiter?.()
       releaseLimiter = null
       resolvePromise(summary)
@@ -435,12 +441,7 @@ export async function probeVideoWithFfprobe(
     }
 
     const timer = setTimeout(() => {
-      try {
-        child.kill('SIGKILL')
-      } catch {
-        // ignore
-      }
-      finish({
+      timedOutOutcome = {
         containerReadable: false,
         formatName: null,
         durationMs: null,
@@ -453,7 +454,17 @@ export async function probeVideoWithFfprobe(
         rotationDeg: null,
         frameRateFps: null,
         rawError: 'ffprobe_timeout'
-      })
+      }
+      try {
+        child.kill('SIGKILL')
+      } catch {
+        // ignore
+      }
+      // Defer limiter release until child emits 'close'/'error' (bounded safety fallback).
+      killFallbackTimer = setTimeout(() => {
+        if (timedOutOutcome) finish(timedOutOutcome)
+      }, 2_000)
+      killFallbackTimer.unref?.()
     }, timeoutMs)
 
     child.stdout?.on('data', (chunk) => {
@@ -463,6 +474,10 @@ export async function probeVideoWithFfprobe(
       if (stderr.length < 2048) stderr += String(chunk)
     })
     child.on('error', (err) => {
+      if (timedOutOutcome) {
+        finish(timedOutOutcome)
+        return
+      }
       finish({
         containerReadable: false,
         formatName: null,
@@ -479,6 +494,10 @@ export async function probeVideoWithFfprobe(
       })
     })
     child.on('close', (code) => {
+      if (timedOutOutcome) {
+        finish(timedOutOutcome)
+        return
+      }
       if (code !== 0 || !stdout.trim()) {
         finish({
           containerReadable: false,

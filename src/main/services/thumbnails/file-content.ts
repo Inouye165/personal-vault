@@ -232,11 +232,11 @@ export function hasValidSharpRasterHeader(buf: Buffer | Uint8Array): boolean {
 
   // TIFF / BigTIFF (excluding Canon CR2 RAW)
   if (b.length >= 16) {
-    const isLittleTiff =
+    const isLittleEndianTiff =
       b[0] === 0x49 && b[1] === 0x49 && (b[2] === 0x2a || b[2] === 0x2b) && b[3] === 0x00
-    const isBigTiff =
+    const isBigEndianTiff =
       b[0] === 0x4d && b[1] === 0x4d && b[2] === 0x00 && (b[3] === 0x2a || b[3] === 0x2b)
-    if (isLittleTiff || isBigTiff) {
+    if (isLittleEndianTiff || isBigEndianTiff) {
       const isCr2 = b[8] === 0x43 && b[9] === 0x52 && b[10] === 0x02 && b[11] === 0x00
       return !isCr2
     }

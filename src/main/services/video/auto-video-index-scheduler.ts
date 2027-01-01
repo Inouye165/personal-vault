@@ -8,7 +8,7 @@
  * - Prevents overlapping runs and respects anti-starvation skipping.
  */
 
-import type { VideoVisualIndexService } from './video-visual-index-service'
+import type { VideoVisualIndexService, VideoVisualIndexSummary } from './video-visual-index-service'
 
 export interface AutoVideoIndexSchedulerOptions {
   readonly videoVisualIndexService: VideoVisualIndexService
@@ -16,6 +16,7 @@ export interface AutoVideoIndexSchedulerOptions {
   readonly idleIntervalMs?: number
   readonly yieldDelayMs?: number
   readonly shouldYield?: () => boolean
+  readonly onBatchIndexed?: (summary: VideoVisualIndexSummary) => void
   readonly log?: (message: string) => void
 }
 
@@ -25,6 +26,7 @@ export class AutoVideoIndexScheduler {
   private readonly idleIntervalMs: number
   private readonly yieldDelayMs: number
   private readonly shouldYield?: () => boolean
+  private readonly onBatchIndexed?: (summary: VideoVisualIndexSummary) => void
   private readonly log?: (message: string) => void
 
   private timer: ReturnType<typeof setTimeout> | null = null
@@ -40,6 +42,7 @@ export class AutoVideoIndexScheduler {
     this.idleIntervalMs = Math.max(50, options.idleIntervalMs ?? 2_000)
     this.yieldDelayMs = Math.max(50, options.yieldDelayMs ?? this.idleIntervalMs)
     this.shouldYield = options.shouldYield
+    this.onBatchIndexed = options.onBatchIndexed
     this.log = options.log
   }
 
@@ -102,6 +105,13 @@ export class AutoVideoIndexScheduler {
         })
         totalIndexed += res.indexedVideos
         totalSkipped += res.skippedVideos
+        if (res.indexedVideos > 0) {
+          try {
+            this.onBatchIndexed?.(res)
+          } catch {
+            // keep background scheduler resilient to listener errors
+          }
+        }
 
         if (!res.toolsAvailable || !res.modelReady) {
           return {

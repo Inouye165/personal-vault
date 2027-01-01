@@ -520,13 +520,36 @@ describe('Video Search Constraint Enforcement & Adaptive Sampling', () => {
         expect(detectSpy).not.toHaveBeenCalled()
 
         // Removing the durable processing state (e.g. model upgrade/reprocess) and resetting tracking allows clean re-run
+        // AND concurrent callers coalesce on the active run instead of receiving premature processedVideos: 0.
         db.prepare(`UPDATE identity_observations SET is_active = 0 WHERE file_location_id = ?`).run(
           locId
         )
         db.prepare(`DELETE FROM video_identity_processing WHERE file_location_id = ?`).run(locId)
         service.resetIdentityBackfillTracking()
-        const rerun = await service.indexPendingVideos({ limit: 5, maxFramesPerVideo: 2 })
-        expect(rerun.processedVideos).toBe(1)
+        detectSpy.mockImplementationOnce(async () => {
+          await new Promise((r) => setTimeout(r, 80))
+          return [
+            {
+              timestampMs: 500,
+              subjectKind: 'pet' as const,
+              species: 'dog',
+              bbox: { x: 0.1, y: 0.1, w: 0.4, h: 0.4 },
+              detectionConfidence: 0.9,
+              qualityScore: 0.85,
+              embedding: null
+            }
+          ]
+        })
+        const aborted = new AbortController()
+        aborted.abort()
+        const [firstCall, secondCall, abortedCall] = await Promise.all([
+          service.indexPendingVideos({ limit: 5, maxFramesPerVideo: 2 }),
+          service.indexPendingVideos({ limit: 5, maxFramesPerVideo: 2 }),
+          service.indexPendingVideos({ limit: 5, maxFramesPerVideo: 2, signal: aborted.signal })
+        ])
+        expect(firstCall.processedVideos).toBe(1)
+        expect(secondCall.processedVideos).toBe(1)
+        expect(abortedCall.processedVideos).toBe(0)
         expect(detectSpy).toHaveBeenCalled()
       } finally {
         catalog.close()

@@ -36,12 +36,9 @@ const args = Object.fromEntries(
 
 const repoRoot = resolve(import.meta.dirname, '..')
 const datasetRoot = join(repoRoot, 'temp', 'expanded-identity-eval')
-const manifestPath = join(
-  repoRoot,
-  'docs',
-  'benchmarks',
-  'batch5b-recognition-dataset-manifest.json'
-)
+const manifestPath = args.manifest
+  ? resolve(args.manifest)
+  : join(repoRoot, 'docs', 'benchmarks', 'batch5b-recognition-dataset-manifest.json')
 const modelsRoot = join(repoRoot, 'temp', 'fresh-verified-models', 'people-models', 'active')
 const yunetPath = join(modelsRoot, 'yunet', 'face_detection_yunet_2023mar.onnx')
 const sfacePath = join(modelsRoot, 'sface', 'face_recognition_sface_2021dec.onnx')
@@ -397,91 +394,186 @@ async function main() {
     )
     await scoreSet(manifest.stressEntries ?? [], true)
 
-    // Independent video scene evaluation (real FFmpeg keyframes from NASA elena_real_video.mp4)
+    // Independent multi-scene video evaluation (real FFmpeg keyframes from NASA PD clips)
+    const videoSpecs = [
+      {
+        file: 'elena_real_video.mp4',
+        expectedSubject: 'elena',
+        role: 'positive',
+        timestampsSec: [1, 3, 5]
+      },
+      {
+        file: 'marcus_real_video.mp4',
+        expectedSubject: 'marcus',
+        role: 'positive',
+        timestampsSec: [1, 4, 8]
+      },
+      {
+        file: 'unknown_jessica_video.mp4',
+        expectedSubject: null,
+        role: 'negative',
+        timestampsSec: [1, 4, 8]
+      }
+    ]
     const videoScenes = {
       sourceVideo: 'temp/independent-identity-fixtures/elena_real_video.mp4',
+      sourceVideos: videoSpecs.map((s) => `temp/independent-identity-fixtures/${s.file}`),
       available: false,
+      clipsEvaluated: 0,
+      positiveClips: 0,
+      negativeClips: 0,
       framesEvaluated: 0,
       framesDetected: 0,
+      positiveFrames: 0,
+      negativeFrames: 0,
       autoCorrect: 0,
       needsReviewCorrect: 0,
       incorrect: 0,
       missed: 0,
+      negativeFalseAutoMatch: 0,
+      negativeSentToReview: 0,
+      negativeCorrectlyUnknown: 0,
+      clips: [],
       details: []
     }
-    const elenaVideoPath = join(
-      repoRoot,
-      'temp',
-      'independent-identity-fixtures',
-      'elena_real_video.mp4'
-    )
     const ffmpegExe = join(repoRoot, 'build', 'ffmpeg-win-x64', 'ffmpeg.exe')
-    if (existsSync(elenaVideoPath) && existsSync(ffmpegExe)) {
+    if (existsSync(ffmpegExe)) {
       const frameDir = mkdtempSync(join(tmpdir(), 'pv-rec-vid-'))
       try {
-        videoScenes.available = true
-        const timestampsSec = [1, 3, 5]
-        for (const ts of timestampsSec) {
-          const outJpg = join(frameDir, `frame_${ts}s.jpg`)
-          const ex = spawnSync(
-            ffmpegExe,
-            [
-              '-y',
-              '-loglevel',
-              'error',
-              '-ss',
-              String(ts),
-              '-i',
-              elenaVideoPath,
-              '-frames:v',
-              '1',
-              '-q:v',
-              '2',
-              outJpg
-            ],
-            { stdio: 'ignore', windowsHide: true }
-          )
-          if (ex.status !== 0 || !existsSync(outJpg)) continue
-          videoScenes.framesEvaluated += 1
-          const { rgb, width, height } = await decodeRgb(outJpg)
-          const faces = await humanAdapter.detectAndEmbed(rgb, width, height)
-          if (faces.length === 0) {
-            videoScenes.missed += 1
-            videoScenes.details.push({ timestampSec: ts, detCount: 0, outcome: 'missed_detection' })
-            continue
+        for (const vSpec of videoSpecs) {
+          const videoPath = join(repoRoot, 'temp', 'independent-identity-fixtures', vSpec.file)
+          if (!existsSync(videoPath)) continue
+          videoScenes.available = true
+          videoScenes.clipsEvaluated += 1
+          if (vSpec.role === 'positive') videoScenes.positiveClips += 1
+          else videoScenes.negativeClips += 1
+          const clipSummary = {
+            file: vSpec.file,
+            role: vSpec.role,
+            expectedSubject: vSpec.expectedSubject,
+            framesEvaluated: 0,
+            framesDetected: 0,
+            outcomes: {}
           }
-          videoScenes.framesDetected += 1
-          const { results } = evalDetections(
-            { expectedSubjects: ['elena'] },
-            faces,
-            humanRefs,
-            'human_face',
-            thresholdsAll.human,
-            matchingCore,
-            humanLookalikes
-          )
-          const picked = pickBestDecisionForSubject(results, 'elena')
-          const d = picked?.decision
-          let outcome = 'missed_id'
-          if (d?.assignmentState === 'auto_matched') {
-            outcome = d.identityId === 'elena' ? 'auto_correct' : 'auto_incorrect'
-          } else if (d?.assignmentState === 'needs_review') {
-            outcome = d.suggestedIdentityId === 'elena' ? 'review_correct' : 'review_incorrect'
+          for (const ts of vSpec.timestampsSec) {
+            const outJpg = join(frameDir, `${vSpec.file}_${ts}s.jpg`)
+            const ex = spawnSync(
+              ffmpegExe,
+              [
+                '-y',
+                '-loglevel',
+                'error',
+                '-ss',
+                String(ts),
+                '-i',
+                videoPath,
+                '-frames:v',
+                '1',
+                '-q:v',
+                '2',
+                outJpg
+              ],
+              { stdio: 'ignore', windowsHide: true }
+            )
+            if (ex.status !== 0 || !existsSync(outJpg)) continue
+            videoScenes.framesEvaluated += 1
+            clipSummary.framesEvaluated += 1
+            if (vSpec.role === 'positive') videoScenes.positiveFrames += 1
+            else videoScenes.negativeFrames += 1
+            const { rgb, width, height } = await decodeRgb(outJpg)
+            const faces = await humanAdapter.detectAndEmbed(rgb, width, height)
+            if (faces.length === 0) {
+              if (vSpec.role === 'positive') {
+                videoScenes.missed += 1
+                clipSummary.outcomes.missed_detection =
+                  (clipSummary.outcomes.missed_detection ?? 0) + 1
+                videoScenes.details.push({
+                  clip: vSpec.file,
+                  timestampSec: ts,
+                  detCount: 0,
+                  outcome: 'missed_detection'
+                })
+              } else {
+                videoScenes.negativeCorrectlyUnknown += 1
+                clipSummary.outcomes.unknown_no_face =
+                  (clipSummary.outcomes.unknown_no_face ?? 0) + 1
+                videoScenes.details.push({
+                  clip: vSpec.file,
+                  timestampSec: ts,
+                  detCount: 0,
+                  outcome: 'unknown_no_face'
+                })
+              }
+              continue
+            }
+            videoScenes.framesDetected += 1
+            clipSummary.framesDetected += 1
+            const { results } = evalDetections(
+              { expectedSubjects: vSpec.expectedSubject ? [vSpec.expectedSubject] : [] },
+              faces,
+              humanRefs,
+              'human_face',
+              thresholdsAll.human,
+              matchingCore,
+              humanLookalikes
+            )
+            if (vSpec.role === 'negative') {
+              const anyFalseAuto = results.some(
+                (r) => r.decision.assignmentState === 'auto_matched'
+              )
+              const anyReview = results.some((r) => r.decision.assignmentState === 'needs_review')
+              const outcome = anyFalseAuto ? 'FALSE_AUTO' : anyReview ? 'review' : 'unknown_ok'
+              if (anyFalseAuto) videoScenes.negativeFalseAutoMatch += 1
+              else if (anyReview) videoScenes.negativeSentToReview += 1
+              else videoScenes.negativeCorrectlyUnknown += 1
+              clipSummary.outcomes[outcome] = (clipSummary.outcomes[outcome] ?? 0) + 1
+              const top = [...results].sort(
+                (a, b) => (b.decision.suggestionScore ?? -1) - (a.decision.suggestionScore ?? -1)
+              )[0]
+              videoScenes.details.push({
+                clip: vSpec.file,
+                role: 'negative',
+                timestampSec: ts,
+                detCount: faces.length,
+                outcome,
+                topCandidate: top?.decision.identityId ?? top?.decision.suggestedIdentityId ?? null,
+                topScore:
+                  top?.decision.suggestionScore != null
+                    ? Number(top.decision.suggestionScore.toFixed(4))
+                    : null
+              })
+              continue
+            }
+            const picked = pickBestDecisionForSubject(results, vSpec.expectedSubject)
+            const d = picked?.decision
+            let outcome = 'missed_id'
+            if (d?.assignmentState === 'auto_matched') {
+              outcome = d.identityId === vSpec.expectedSubject ? 'auto_correct' : 'auto_incorrect'
+            } else if (d?.assignmentState === 'needs_review') {
+              outcome =
+                d.suggestedIdentityId === vSpec.expectedSubject
+                  ? 'review_correct'
+                  : 'review_incorrect'
+            }
+            if (outcome === 'auto_correct') videoScenes.autoCorrect += 1
+            else if (outcome === 'review_correct') videoScenes.needsReviewCorrect += 1
+            else if (outcome === 'auto_incorrect' || outcome === 'review_incorrect')
+              videoScenes.incorrect += 1
+            else videoScenes.missed += 1
+            clipSummary.outcomes[outcome] = (clipSummary.outcomes[outcome] ?? 0) + 1
+            videoScenes.details.push({
+              clip: vSpec.file,
+              role: 'positive',
+              timestampSec: ts,
+              detCount: faces.length,
+              qualityScore: picked?.qualityScore ?? null,
+              outcome,
+              assigned: d?.identityId ?? d?.suggestedIdentityId ?? null,
+              score: d?.suggestionScore != null ? Number(d.suggestionScore.toFixed(4)) : null,
+              margin: d?.suggestionMargin != null ? Number(d.suggestionMargin.toFixed(4)) : null
+            })
           }
-          if (outcome === 'auto_correct') videoScenes.autoCorrect += 1
-          else if (outcome === 'review_correct') videoScenes.needsReviewCorrect += 1
-          else if (outcome === 'auto_incorrect' || outcome === 'review_incorrect')
-            videoScenes.incorrect += 1
-          else videoScenes.missed += 1
-          videoScenes.details.push({
-            timestampSec: ts,
-            detCount: faces.length,
-            qualityScore: picked?.qualityScore ?? null,
-            outcome,
-            assigned: d?.identityId ?? d?.suggestedIdentityId ?? null,
-            score: d?.suggestionScore != null ? Number(d.suggestionScore.toFixed(4)) : null,
-            margin: d?.suggestionMargin != null ? Number(d.suggestionMargin.toFixed(4)) : null
-          })
+          videoScenes.clips.push(clipSummary)
         }
       } finally {
         rmSync(frameDir, { recursive: true, force: true })
@@ -664,6 +756,7 @@ async function main() {
   } finally {
     await humanAdapter.dispose()
     await petAdapter.dispose()
+    rmSync(join(repoRoot, 'temp', 'rec-eval-build'), { recursive: true, force: true })
   }
 }
 

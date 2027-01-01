@@ -2,7 +2,7 @@
  * Personal Vault — Vault Path Containment & Security (Stage 4)
  */
 
-import { existsSync, lstatSync, realpathSync } from 'node:fs'
+import { lstatSync, realpathSync } from 'node:fs'
 import { lstat, realpath } from 'node:fs/promises'
 import { relative, resolve, sep } from 'node:path'
 import { isPathContainedInRoot } from '../hashing/path-security'
@@ -19,7 +19,7 @@ export function assertPathContainedInVault(
 ): void {
   let canonicalVault: string
   try {
-    canonicalVault = realpathSync(vaultPath)
+    canonicalVault = realpathSync.native(vaultPath)
   } catch {
     canonicalVault = resolve(vaultPath)
   }
@@ -44,25 +44,30 @@ export function assertPathContainedInVault(
     let current = canonicalVault
     for (const part of parts) {
       current = resolve(current, part)
-      if (existsSync(current)) {
-        try {
-          const st = lstatSync(current)
-          if (st.isSymbolicLink()) {
-            throw new VaultOverlapError(
-              `Symlink or junction redirection rejected inside vault for ${contextDesc}: "${current}"`
-            )
-          }
-
-          // Verify realpath of existing directory/file doesn't redirect outside vault root
-          const realCurrent = realpathSync(current)
-          if (!isPathContainedInRoot(canonicalVault, realCurrent)) {
-            throw new VaultOverlapError(
-              `Path redirection rejected inside vault: "${current}" resolves outside vault boundary`
-            )
-          }
-        } catch (err) {
-          if (err instanceof VaultOverlapError) throw err
+      try {
+        const st = lstatSync(current)
+        if (st.isSymbolicLink()) {
+          throw new VaultOverlapError(
+            `Symlink or junction redirection rejected inside vault for ${contextDesc}: "${current}"`
+          )
         }
+
+        // Verify realpath of existing directory/file doesn't redirect outside vault root
+        const realCurrent = realpathSync.native(current)
+        if (!isPathContainedInRoot(canonicalVault, realCurrent)) {
+          throw new VaultOverlapError(
+            `Path redirection rejected inside vault: "${current}" resolves outside vault boundary`
+          )
+        }
+      } catch (err) {
+        if (err instanceof VaultOverlapError) throw err
+        const code = (err as NodeJS.ErrnoException | undefined)?.code
+        if (code === 'ENOENT' || code === 'ENOTDIR') {
+          continue
+        }
+        throw new VaultOverlapError(
+          `Cannot verify containment for ${contextDesc} at "${current}": ${(err as Error).message}`
+        )
       }
     }
   }
@@ -128,6 +133,9 @@ export async function assertPathContainedInVaultAsync(
         if (code === 'ENOENT' || code === 'ENOTDIR') {
           continue
         }
+        throw new VaultOverlapError(
+          `Cannot verify containment for ${contextDesc} at "${current}": ${(err as Error).message}`
+        )
       }
     }
   }

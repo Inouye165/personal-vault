@@ -1612,12 +1612,12 @@ export function registerIpcHandlers({
     const budgetLive = budgetMetrics ? budgetMetrics.liveWorkers : trackedCoordSum
     const totalAppLiveWorkers =
       Math.max(budgetLive, trackedCoordSum) + backupMetrics.active + snapshotMetrics.active
-    const peakFromLimiters =
-      (budgetMetrics?.peakLiveWorkers ?? 0) + backupMetrics.peak + snapshotMetrics.peak
     peakAppLiveWorkersObserved = Math.max(
       peakAppLiveWorkersObserved,
       totalAppLiveWorkers,
-      peakFromLimiters
+      budgetMetrics?.peakLiveWorkers ?? 0,
+      backupMetrics.peak,
+      snapshotMetrics.peak
     )
 
     const combinedDiag = {
@@ -2954,7 +2954,11 @@ export function registerIpcHandlers({
           (!app.isPackaged || testModeConfig?.enabled) &&
           process.env.PV_TEST_PEOPLE_MODEL_IMPORT_DIR
         ) {
-          return process.env.PV_TEST_PEOPLE_MODEL_IMPORT_DIR
+          const envDir = process.env.PV_TEST_PEOPLE_MODEL_IMPORT_DIR
+          if (testModeConfig?.enabled) {
+            testModeConfig.assertPathAllowed(envDir, 'People & Pets offline model folder')
+          }
+          return envDir
         }
         const win = getMainWindow?.() ?? null
         const opts = {

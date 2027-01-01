@@ -529,7 +529,7 @@ export class VideoVisualIndexService {
   private visionSession: OrtType.InferenceSession | null = null
   private visionSessionPath: string | null = null
   private visionSessionPromise: Promise<OrtType.InferenceSession | null> | null = null
-  private isIndexing = false
+  private activeIndexRun: Promise<VideoVisualIndexSummary> | null = null
   private readonly skippedVideoHashes = new Set<string>()
   private readonly sessionFailedIdentityKeys = new Set<string>()
 
@@ -950,20 +950,22 @@ export class VideoVisualIndexService {
       }
     }
 
-    if (this.isIndexing) {
-      return {
-        processedVideos: 0,
-        indexedVideos: 0,
-        skippedVideos: 0,
-        keyframesStored: 0,
-        duplicatesSuppressed: 0,
-        toolsAvailable: true,
-        modelReady: true,
-        coverage: this.getCoverage()
+    if (this.activeIndexRun !== null) {
+      if (options.signal?.aborted) {
+        return {
+          processedVideos: 0,
+          indexedVideos: 0,
+          skippedVideos: 0,
+          keyframesStored: 0,
+          duplicatesSuppressed: 0,
+          toolsAvailable: true,
+          modelReady: true,
+          coverage: this.getCoverage()
+        }
       }
+      return await this.activeIndexRun
     }
-    this.isIndexing = true
-    try {
+    const run = (async (): Promise<VideoVisualIndexSummary> => {
       const safeLimit = Math.max(1, Math.min(100, Math.floor(options.limit ?? 10)))
       const avail = this.getEffectiveModalityAvailability()
       const hasIdentityCallback = Boolean(
@@ -1636,8 +1638,14 @@ export class VideoVisualIndexService {
         modelReady: true,
         coverage: this.getCoverage()
       }
+    })()
+    this.activeIndexRun = run
+    try {
+      return await run
     } finally {
-      this.isIndexing = false
+      if (this.activeIndexRun === run) {
+        this.activeIndexRun = null
+      }
     }
   }
 
@@ -2775,6 +2783,9 @@ export class VideoVisualIndexService {
   }
 
   public async dispose(): Promise<void> {
+    if (this.activeIndexRun) {
+      await this.activeIndexRun.catch(() => null)
+    }
     if (this.visionSessionPromise) {
       await this.visionSessionPromise.catch(() => null)
     }

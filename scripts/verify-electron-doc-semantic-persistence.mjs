@@ -44,6 +44,20 @@ const unpackedOutputDirName = outputDirArg
   : 'dist-stage-7d-persistence-verify'
 const unpackedOutputRoot = resolve(rootDir, unpackedOutputDirName)
 
+function readExpectedSchemaVersionFromSource() {
+  const migrationsPath = join(rootDir, 'src', 'main', 'services', 'catalog', 'migrations.ts')
+  const source = readFileSync(migrationsPath, 'utf8')
+  const match = source.match(/export\s+const\s+CURRENT_SCHEMA_VERSION\s*=\s*(\d+)/)
+  if (!match) {
+    throw new Error(`Could not determine CURRENT_SCHEMA_VERSION from ${migrationsPath}`)
+  }
+  const version = Number(match[1])
+  if (!Number.isInteger(version) || version < 15) {
+    throw new Error(`Unexpected CURRENT_SCHEMA_VERSION in source: ${match[1]}`)
+  }
+  return version
+}
+
 function getDefaultModelDir() {
   if (modelDirArg) {
     return resolve(modelDirArg.slice('--model-dir='.length))
@@ -51,7 +65,25 @@ function getDefaultModelDir() {
   if (process.env.PV_DOC_SEMANTIC_MODEL_DIR) {
     return resolve(process.env.PV_DOC_SEMANTIC_MODEL_DIR)
   }
-  return join(rootDir, 'spikes', 'doc-semantic-eval', '.model-cache', 'bge-small-en-v1.5')
+  const spikePath = join(
+    rootDir,
+    'spikes',
+    'doc-semantic-eval',
+    '.model-cache',
+    'bge-small-en-v1.5'
+  )
+  if (existsSync(spikePath)) {
+    return spikePath
+  }
+  const fallback = join(
+    rootDir,
+    'temp',
+    'fresh-verified-models',
+    'models',
+    'doc-semantic',
+    'Xenova--bge-small-en-v1.5@ea104dac'
+  )
+  return existsSync(fallback) ? fallback : spikePath
 }
 
 function getUnpackedExecutablePath(outRoot) {
@@ -60,6 +92,14 @@ function getUnpackedExecutablePath(outRoot) {
       ? executableArg.slice('--exe='.length)
       : executableArg.slice('--executable='.length)
     return resolve(val)
+  }
+  if (process.env.PV_UNPACKED_DIR) {
+    const base = resolve(process.env.PV_UNPACKED_DIR)
+    if (process.platform === 'win32') return join(base, 'Personal Vault.exe')
+    if (process.platform === 'darwin') {
+      return join(base, 'Personal Vault.app', 'Contents', 'MacOS', 'Personal Vault')
+    }
+    return join(base, 'personal-vault')
   }
   if (process.platform === 'win32') {
     return join(outRoot, 'win-unpacked', 'Personal Vault.exe')
@@ -260,14 +300,23 @@ async function runInnerVerification() {
   }
 
   try {
-    recordCheck('1. Sandboxed preload & Migration 14 check', `schema=${CURRENT_SCHEMA_VERSION}`)
+    const expectedSchemaVersion = readExpectedSchemaVersionFromSource()
     assertCondition(
-      CURRENT_SCHEMA_VERSION === 14,
-      `Expected schema 14, got ${CURRENT_SCHEMA_VERSION}`
+      CURRENT_SCHEMA_VERSION === expectedSchemaVersion,
+      `Expected schema ${expectedSchemaVersion} from migrations.ts, got ${CURRENT_SCHEMA_VERSION}`
     )
 
     catalog = CatalogDatabase.open({ catalogPath: dbPath })
     const raw = catalog.getRawDatabaseForTesting()
+    const appliedRow = raw.prepare('SELECT MAX(version) AS v FROM schema_migrations').get()
+    assertCondition(
+      Number(appliedRow?.v) === expectedSchemaVersion,
+      `Expected applied schema_migrations MAX(version) === ${expectedSchemaVersion}, got ${String(appliedRow?.v)}`
+    )
+    recordCheck(
+      '1. Sandboxed preload & current schema migration check',
+      `schema=${CURRENT_SCHEMA_VERSION}, applied=${appliedRow?.v}`
+    )
     const now = Date.now()
     const srcRes = raw
       .prepare(

@@ -257,4 +257,91 @@ describe('Batch 5B: Sustained stress acceptance criteria regression suite', () =
       expect(res.qualifiesForFullAcceptance).toBe(false)
     }
   })
+
+  it('enforces strict endurance-8h acceptance thresholds (480m active + 30m idle + scaled counts)', () => {
+    const makePassing8h = () => {
+      const ops = createOperationMatrix()
+      ops.scans.succeeded = 25
+      ops.vaultImports.succeeded = 25
+      ops.photoSemanticIndex.succeeded = 1
+      ops.docExtraction.succeeded = 1
+      ops.docOcr.succeeded = 1
+      ops.docSemanticIndex.succeeded = 1
+      ops.peopleRecognition.succeeded = 1
+      ops.videoProcessing.succeeded = 1
+      ops.videoPlaybackAndSeek.succeeded = 120
+      ops.photoOpenDecode.succeeded = 500
+      ops.galleryScroll.succeeded = 500
+      ops.docPreviewOpen.succeeded = 250
+      ops.sectionNavigation.succeeded = 900
+      ops.unifiedSearch.succeeded = 900
+      ops.encryptedBackup.succeeded = 70
+      ops.backupVerify.succeeded = 70
+      ops.isolatedRestore.succeeded = 30
+      ops.cancellationAndRecovery.succeeded = 35
+      ops.appRestart.succeeded = 9
+      return {
+        ...makePassingFullAcceptanceInput(),
+        preset: 'endurance-8h',
+        actualActiveMinutes: 480.2,
+        actualIdleMinutes: 30.1,
+        counts: {
+          errors: 0,
+          crashes: 0,
+          unhandledErrors: 0,
+          semanticSearchesWithResults: 600
+        },
+        operations: ops,
+        telemetry: {
+          activeSamplesOk: 450,
+          idleSamplesOk: 30,
+          totalSamples: 480
+        }
+      }
+    }
+
+    const pass = evaluateSustainedStressAcceptance(makePassing8h())
+    expect(pass.resultClassification).toBe('PASS')
+    expect(pass.qualifiesForFullAcceptance).toBe(true)
+    expect(pass.qualifiesForEightHourEndurance).toBe(true)
+
+    const shortActive = makePassing8h()
+    shortActive.actualActiveMinutes = 479.5
+    const rActive = evaluateSustainedStressAcceptance(shortActive)
+    expect(rActive.resultClassification).toBe('INCOMPLETE')
+    expect(rActive.qualifiesForEightHourEndurance).toBe(false)
+
+    const shortIdle = makePassing8h()
+    shortIdle.actualIdleMinutes = 29
+    const rIdle = evaluateSustainedStressAcceptance(shortIdle)
+    expect(rIdle.resultClassification).toBe('INCOMPLETE')
+    expect(rIdle.qualifiesForEightHourEndurance).toBe(false)
+
+    const lowBackups = makePassing8h()
+    lowBackups.operations.encryptedBackup.succeeded = 59
+    expect(evaluateSustainedStressAcceptance(lowBackups).resultClassification).toBe('INCOMPLETE')
+    expect(evaluateSustainedStressAcceptance(lowBackups).qualifiesForEightHourEndurance).toBe(false)
+
+    // full-acceptance (120m) never sets qualifiesForEightHourEndurance
+    const full120 = evaluateSustainedStressAcceptance(makePassingFullAcceptanceInput())
+    expect(full120.qualifiesForFullAcceptance).toBe(true)
+    expect(full120.qualifiesForEightHourEndurance).toBe(false)
+
+    // gracefulStopRequested downgrades even complete metrics to INCOMPLETE
+    const stopped = evaluateSustainedStressAcceptance({
+      ...makePassing8h(),
+      gracefulStopRequested: true
+    })
+    expect(stopped.resultClassification).toBe('INCOMPLETE')
+    expect(stopped.qualifiesForFullAcceptance).toBe(false)
+    expect(stopped.qualifiesForEightHourEndurance).toBe(false)
+
+    // unknown preset always returns qualifiesForEightHourEndurance: false
+    const unknownPreset = evaluateSustainedStressAcceptance({
+      ...makePassing8h(),
+      preset: 'nonexistent'
+    })
+    expect(unknownPreset.resultClassification).toBe('FAIL')
+    expect(unknownPreset.qualifiesForEightHourEndurance).toBe(false)
+  })
 })

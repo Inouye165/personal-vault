@@ -184,6 +184,8 @@ export class OnnxMediaWorkerClient {
       return this.current
     }
     if (this.activeSpawnPromise) {
+      // Deferred Low (Reviewer C-L2): single shared ONNX worker reuses an in-flight cold spawn
+      // rather than aborting/re-queuing it, avoiding cancellation races with waiting callers.
       return await this.activeSpawnPromise
     }
 

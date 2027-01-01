@@ -21,12 +21,11 @@ import {
   readFileSync,
   realpathSync,
   renameSync,
-  rmSync,
   statfsSync,
   unlinkSync,
   writeSync
 } from 'node:fs'
-import { mkdir, open, readFile, rename } from 'node:fs/promises'
+import { mkdir, open, readFile, rename, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -1857,7 +1856,7 @@ async function verifyRecoveryPointFromLoaded(
       verifiedDocumentCount: mediaCounts.verifiedDocumentCount
     }
   } finally {
-    rmSync(tempDir, { recursive: true, force: true })
+    await rm(tempDir, { recursive: true, force: true }).catch(() => {})
   }
 }
 

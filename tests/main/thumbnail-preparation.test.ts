@@ -13,7 +13,10 @@ import { CatalogDatabase } from '../../src/main/services/catalog'
 import { ThumbnailCoordinator } from '../../src/main/services/thumbnails/coordinator'
 import { ThumbnailPrepCoordinator } from '../../src/main/services/thumbnails/prep-coordinator'
 import { THUMBNAIL_LIMITS } from '../../src/main/services/thumbnails/types'
-import { assertPathContainedInVaultAsync } from '../../src/main/services/vault/containment'
+import {
+  assertPathContainedInVault,
+  assertPathContainedInVaultAsync
+} from '../../src/main/services/vault/containment'
 import { VaultImportCoordinator } from '../../src/main/services/vault/coordinator'
 import { initializeVault } from '../../src/main/services/vault/identity'
 
@@ -508,7 +511,13 @@ describe('Thumbnail Coalescing, Unavailable Originals & Background Preparation',
     })
     catalog.setActiveVault(shortVaultDir)
 
-    // Direct containment check accepts child under 8.3 alias and rejects outside path
+    // Direct containment check (sync & async) accepts child under 8.3 alias and rejects outside path
+    expect(() =>
+      assertPathContainedInVault(shortVaultDir, join(shortVaultDir, 'files'), 'vault files')
+    ).not.toThrow()
+    expect(() =>
+      assertPathContainedInVault(shortVaultDir, join(tempDir, 'outside.jpg'), 'outside path')
+    ).toThrow(/outside vault boundary/i)
     await expect(
       assertPathContainedInVaultAsync(shortVaultDir, join(shortVaultDir, 'files'), 'vault files')
     ).resolves.toBeUndefined()
