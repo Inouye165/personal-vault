@@ -20,7 +20,7 @@ These procedures are for **authorized manual acceptance testing** on disposable 
 
 ### Code Changes Since December 26 Requiring Re-Verification
 
-Because Batches 1–5B changed backup transport, OAuth refresh coalescing, prefix listing caches, catalog schema (`32 → 35` current), and off-main-thread restore rebind/validation (while keeping the encrypted `.pvchunk` transport envelope format unchanged so restored `schema 32` backups still migrate cleanly under `CURRENT_SCHEMA_VERSION`), the following checks **must** be re-run against a disposable live Google Drive account before claiming live Drive parity on schema 35:
+Because Batches 1–5B (through candidate `57c0091352c971b9218411c98475c59848e587fb`) changed backup transport, OAuth refresh coalescing, prefix listing caches, catalog schema (`32 → 35` current), async `rm` temp cleanup, `snapshot-worker` cancellation guards, `catalog-recovery` marker ownership checks, and off-main-thread restore rebind/validation (while keeping the encrypted `.pvchunk` transport envelope format unchanged so restored `schema 32` backups still migrate cleanly under `CURRENT_SCHEMA_VERSION = 35`), the following checks **must** be re-run against a disposable live Google Drive account before claiming live Drive parity on schema 35:
 
 1. **Initial encrypted backup** with newly generated recovery key into a fresh disposable folder (verify key-file exclusion from uploads).
 2. **Schema 35 recovery point verification** (`verify backup` reads back encrypted objects and reports `schemaVersion: 35`).
