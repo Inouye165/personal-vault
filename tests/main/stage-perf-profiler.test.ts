@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { performance } from 'node:perf_hooks'
 import { describe, expect, it } from 'vitest'
 import {
   sanitizeStageName,
@@ -30,12 +31,12 @@ describe('StagePerfProfiler (B12 privacy-preserving observability)', () => {
     expect(fastResult).toBe(42)
 
     await profiler.measure('sync_block', async () => {
-      await new Promise<void>((resolve) => setTimeout(resolve, 15))
-      const end = Date.now() + 80
-      while (Date.now() < end) {
+      await new Promise<void>((resolve) => setTimeout(resolve, 25))
+      const end = performance.now() + 80
+      while (performance.now() < end) {
         // intentional short sync spin to verify histogram attribution
       }
-      await new Promise<void>((resolve) => setTimeout(resolve, 15))
+      await new Promise<void>((resolve) => setTimeout(resolve, 35))
     })
 
     const summary = profiler.getSummary()
@@ -45,6 +46,7 @@ describe('StagePerfProfiler (B12 privacy-preserving observability)', () => {
     expect(summary.stages[0]?.byteCount).toBe(1024)
     expect(summary.stages[1]?.stage).toBe('sync_block')
     expect(summary.stages[1]?.durationMs).toBeGreaterThanOrEqual(60)
+    expect(summary.stages[1]?.effectiveMaxBlockMs).toBeGreaterThanOrEqual(50)
     expect(summary.stages[1]?.eventLoopDelayMs.max).toBeGreaterThanOrEqual(50)
     expect(summary.worstStage).not.toBeNull()
 

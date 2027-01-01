@@ -202,6 +202,8 @@ describe('preload bridge', () => {
         'configureBackupDestination',
         'listBackupDestinations',
         'getBackupSummary',
+        'getBackupStorageOverview',
+        'previewBackupRetention',
         'startBackup',
         'pauseBackup',
         'resumeBackup',

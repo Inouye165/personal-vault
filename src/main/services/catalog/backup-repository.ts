@@ -986,12 +986,15 @@ export class BackupRepository {
               { completed_at_ms: number | null } | undefined)
           : undefined
 
-      const targetOrderMs = targetJob?.completed_at_ms ?? now
+      const targetOrderMs =
+        targetJob?.completed_at_ms !== null && targetJob?.completed_at_ms !== undefined
+          ? targetJob.completed_at_ms
+          : null
       const currentOrderMs = currentVerifiedJob?.completed_at_ms ?? dest.lastVerifiedAtMs ?? 0
       const shouldAdvanceLatest =
         !dest.lastVerifiedSnapshotId ||
         dest.lastVerifiedSnapshotId === input.snapshotId ||
-        targetOrderMs >= currentOrderMs
+        (targetOrderMs !== null && targetOrderMs >= currentOrderMs)
 
       if (shouldAdvanceLatest) {
         const nextFingerprint = targetJob
@@ -1245,5 +1248,172 @@ export class BackupRepository {
         'DELETE FROM backup_drive_upload_state WHERE destination_id = ? AND resource_key = ?'
       )
       .run(destinationId, resourceKey)
+  }
+
+  // ---------------------------------------------------------------------------
+  // Bounded Operational Record Retention (Storage Growth Control)
+  // ---------------------------------------------------------------------------
+
+  /**
+   * Transactionally and idempotently prunes transient operational rows for
+   * TERMINAL jobs only.
+   *
+   * Safety guarantees:
+   * - Never deletes `backup_job_units` for non-terminal jobs (queued, capturing,
+   *   running, paused, or interrupted).
+   * - Never deletes non-terminal `backup_jobs`.
+   * - Never deletes a job referenced by `backup_destinations.last_verified_snapshot_id`.
+   * - Never touches `backup_destinations`, `backup_snapshot_verifications`,
+   *   `backup_destination_objects`, `backup_excluded_vault_copies`, or any user/media/
+   *   identity/document/vault/journal tables.
+   */
+  private ensurePruningIndexes(): void {
+    this.db.exec(`
+      CREATE INDEX IF NOT EXISTS idx_backup_bandwidth_ledger_unit_id
+        ON backup_bandwidth_ledger(unit_id);
+      CREATE INDEX IF NOT EXISTS idx_backup_bandwidth_ledger_job_id
+        ON backup_bandwidth_ledger(job_id);
+      CREATE INDEX IF NOT EXISTS idx_backup_bandwidth_ledger_recorded_at
+        ON backup_bandwidth_ledger(recorded_at_ms);
+    `)
+    const driveTable = this.db
+      .prepare(
+        "SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = 'backup_drive_upload_state'"
+      )
+      .get() as { ok?: number } | undefined
+    if (driveTable?.ok === 1) {
+      this.db.exec(`
+        CREATE INDEX IF NOT EXISTS idx_backup_drive_upload_state_job_id
+          ON backup_drive_upload_state(job_id);
+      `)
+    }
+  }
+
+  public pruneTerminalOperationalRecords(options?: {
+    readonly keepRecentTerminalJobsPerDestination?: number
+    readonly keepRecentTerminalJobUnitsPerDestination?: number
+    readonly bandwidthRetentionMs?: number
+    readonly nowMs?: number
+  }): {
+    readonly deletedJobUnits: number
+    readonly deletedJobs: number
+    readonly deletedBandwidthRows: number
+    readonly deletedDriveUploadStates: number
+  } {
+    const keepRecent = Math.max(1, options?.keepRecentTerminalJobsPerDestination ?? 200)
+    const keepRecentUnits = Math.max(0, options?.keepRecentTerminalJobUnitsPerDestination ?? 1)
+    const bandwidthRetentionMs = Math.max(
+      86_400_000,
+      options?.bandwidthRetentionMs ?? 7 * 86_400_000
+    )
+    const nowMs = options?.nowMs ?? Date.now()
+    const bandwidthCutoff = nowMs - bandwidthRetentionMs
+
+    this.ensurePruningIndexes()
+
+    return this.runInTransaction(() => {
+      const destinations = this.db
+        .prepare('SELECT id, last_verified_snapshot_id FROM backup_destinations')
+        .all() as Array<{ id: string; last_verified_snapshot_id: string | null }>
+
+      // 1. Prune expired bandwidth ledger rows FIRST to shrink FK checks on units/jobs.
+      const bwRes = this.db
+        .prepare('DELETE FROM backup_bandwidth_ledger WHERE recorded_at_ms < ?')
+        .run(bandwidthCutoff)
+      const deletedBandwidthRows = Number(bwRes.changes)
+
+      // 2. Prune Drive upload session states for terminal jobs (or stale unattached rows)
+      //    BEFORE deleting terminal jobs.
+      const driveTable = this.db
+        .prepare(
+          "SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = 'backup_drive_upload_state'"
+        )
+        .get() as { ok?: number } | undefined
+      let deletedDriveUploadStates = 0
+      if (driveTable?.ok === 1) {
+        const driveRes = this.db
+          .prepare(
+            `DELETE FROM backup_drive_upload_state
+             WHERE (job_id IS NULL AND updated_at_ms < ?)
+                OR job_id IN (
+                  SELECT id FROM backup_jobs
+                  WHERE status IN ('completed', 'cancelled', 'failed', 'abandoned')
+                )`
+          )
+          .run(bandwidthCutoff)
+        deletedDriveUploadStates = Number(driveRes.changes)
+      }
+
+      // 3. Delete transient unit rows for terminal jobs ONLY, keeping at most
+      //    `keepRecentUnits` newest terminal jobs' units per destination so
+      //    O(1) crash-window reconciliation stays intact while DB size stays flat.
+      let deletedJobUnits = 0
+      if (keepRecentUnits === 0) {
+        const unitsRes = this.db
+          .prepare(
+            `DELETE FROM backup_job_units
+             WHERE job_id IN (
+               SELECT id FROM backup_jobs
+               WHERE status IN ('completed', 'cancelled', 'failed', 'abandoned')
+             )`
+          )
+          .run()
+        deletedJobUnits = Number(unitsRes.changes)
+      } else {
+        const deleteUnitsStmt = this.db.prepare(
+          `DELETE FROM backup_job_units
+           WHERE job_id IN (
+             SELECT id FROM backup_jobs
+             WHERE destination_id = ?
+               AND status IN ('completed', 'cancelled', 'failed', 'abandoned')
+               AND id NOT IN (
+                 SELECT id FROM backup_jobs
+                 WHERE destination_id = ?
+                   AND status IN ('completed', 'cancelled', 'failed', 'abandoned')
+                 ORDER BY created_at_ms DESC, id DESC
+                 LIMIT ?
+               )
+           )`
+        )
+        for (const dest of destinations) {
+          const res = deleteUnitsStmt.run(dest.id, dest.id, keepRecentUnits)
+          deletedJobUnits += Number(res.changes)
+        }
+      }
+
+      // 4. Keep the newest `keepRecent` terminal jobs per destination AND any job
+      //    matching `backup_destinations.last_verified_snapshot_id`.
+      let deletedJobs = 0
+      const deleteExcessStmt = this.db.prepare(
+        `DELETE FROM backup_jobs
+         WHERE destination_id = ?
+           AND status IN ('completed', 'cancelled', 'failed', 'abandoned')
+           AND (? IS NULL OR snapshot_id != ?)
+           AND id NOT IN (
+             SELECT id FROM backup_jobs
+             WHERE destination_id = ?
+               AND status IN ('completed', 'cancelled', 'failed', 'abandoned')
+             ORDER BY created_at_ms DESC, id DESC
+             LIMIT ?
+           )`
+      )
+      for (const dest of destinations) {
+        const res = deleteExcessStmt.run(
+          dest.id,
+          dest.last_verified_snapshot_id,
+          dest.last_verified_snapshot_id,
+          dest.id,
+          keepRecent
+        )
+        deletedJobs += Number(res.changes)
+      }
+
+      return {
+        deletedJobUnits,
+        deletedJobs,
+        deletedBandwidthRows,
+        deletedDriveUploadStates
+      }
+    })
   }
 }

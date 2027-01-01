@@ -166,7 +166,16 @@ async function run(): Promise<void> {
         ...excludedRows.map((row) => row.sha256),
         ...recoveryKeyFiles.flatMap((file) => (file.sha256 ? [file.sha256] : []))
       ])
-      if (excludedShas.size > 0 || recoveryKeyFiles.length > 0) {
+      const needsExclusionCleanup = excludedShas.size > 0 || recoveryKeyFiles.length > 0
+      const hasTable = (tableName: string): boolean => {
+        const row = stagedWritableDb
+          .prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = ?;")
+          .get(tableName) as { ok?: number } | undefined
+        return row?.ok === 1
+      }
+      let strippedOperationalRows = 0
+
+      if (needsExclusionCleanup) {
         stagedWritableDb.exec('PRAGMA secure_delete = ON; BEGIN IMMEDIATE;')
         try {
           const deleteLocation = stagedWritableDb.prepare(
@@ -202,6 +211,59 @@ async function run(): Promise<void> {
           stagedWritableDb.exec('ROLLBACK;')
           throw err
         }
+      }
+
+      // Strip transient backup operational history from the STAGED catalog snapshot only.
+      // Preserves `backup_destinations`, `backup_excluded_vault_copies`,
+      // `backup_snapshot_verifications`, non-terminal `backup_jobs`, and every user/media/
+      // identity/document/vault/journal table so snapshots stay constant-size O(library)
+      // instead of growing quadratically O(N^2) with backup count.
+      const transientBackupTables = [
+        'backup_bandwidth_ledger',
+        'backup_drive_upload_state',
+        'backup_job_units',
+        'backup_destination_objects'
+      ].filter(hasTable)
+      const hasBackupJobsTable = hasTable('backup_jobs')
+      if (transientBackupTables.length > 0 || hasBackupJobsTable) {
+        stagedWritableDb.exec('BEGIN IMMEDIATE;')
+        try {
+          for (const tbl of transientBackupTables) {
+            const res = stagedWritableDb.prepare(`DELETE FROM ${tbl};`).run()
+            strippedOperationalRows += Number(res.changes)
+          }
+          if (hasBackupJobsTable) {
+            const hasDestinationsTable = hasTable('backup_destinations')
+            const res = hasDestinationsTable
+              ? stagedWritableDb
+                  .prepare(
+                    `DELETE FROM backup_jobs
+                     WHERE status IN ('completed', 'cancelled', 'failed', 'abandoned')
+                       AND NOT (
+                         status = 'completed'
+                         AND EXISTS (
+                           SELECT 1 FROM backup_destinations d
+                           WHERE d.id = backup_jobs.destination_id
+                             AND d.last_verified_snapshot_id = backup_jobs.snapshot_id
+                         )
+                       );`
+                  )
+                  .run()
+              : stagedWritableDb
+                  .prepare(
+                    "DELETE FROM backup_jobs WHERE status IN ('completed', 'cancelled', 'failed', 'abandoned');"
+                  )
+                  .run()
+            strippedOperationalRows += Number(res.changes)
+          }
+          stagedWritableDb.exec('COMMIT;')
+        } catch (err) {
+          stagedWritableDb.exec('ROLLBACK;')
+          throw err
+        }
+      }
+
+      if (needsExclusionCleanup || strippedOperationalRows > 0) {
         stagedWritableDb.exec('VACUUM;')
       }
     } finally {

@@ -53,6 +53,7 @@ import { UnifiedSearchCoordinator } from './services/unified-search'
 import { PhotoSearchCoordinator } from './services/search'
 import { ExportCoordinator } from './services/export'
 import { BackupCoordinator } from './services/backup/coordinator'
+import { AutoBackupScheduler } from './services/backup/auto-backup-scheduler'
 import { BackupOperationsCoordinator } from './services/backup/operations-coordinator'
 import { drainRecoveredLibraryIndexWrites } from './ipc/backup-handlers'
 import { BackupSelfTestCoordinator } from './services/backup/self-test-coordinator'
@@ -242,6 +243,7 @@ let documentClassificationCoordinator: DocumentClassificationCoordinator | null 
 let documentGalleryPreviewCoordinator: DocumentGalleryPreviewCoordinator | null = null
 let exportCoordinator: ExportCoordinator | null = null
 let backupCoordinator: BackupCoordinator | null = null
+let autoBackupScheduler: AutoBackupScheduler | null = null
 let backupOperationsCoordinator: BackupOperationsCoordinator | null = null
 let annotationJournal: AnnotationJournal | null = null
 let backupSelfTestCoordinator: BackupSelfTestCoordinator | null = null
@@ -547,6 +549,12 @@ if (testModeFatalError) {
           logStartup('shutting down backup self-test coordinator')
           await backupSelfTestCoordinator.shutdown()
           logStartup('backup self-test coordinator shutdown done')
+        }
+        if (autoBackupScheduler) {
+          logStartup('shutting down auto backup scheduler')
+          autoBackupScheduler.shutdown()
+          autoBackupScheduler = null
+          logStartup('auto backup scheduler shutdown done')
         }
         if (backupCoordinator) {
           logStartup('shutting down backup coordinator')
@@ -1035,6 +1043,51 @@ if (testModeFatalError) {
             : undefined
       })
       const backupInit = backupCoordinator.initialize()
+      // Strictly opt-in per destination (empty set by default: zero unrequested auto backups).
+      const enabledAutoBackupDestinationIds = new Set<string>()
+      const activeBackupCoordForScheduler = backupCoordinator
+      autoBackupScheduler = new AutoBackupScheduler({
+        isDestinationEnabled: (destinationId) => enabledAutoBackupDestinationIds.has(destinationId),
+        listDestinationStatuses: () => activeBackupCoordForScheduler.getDestinationStatusesAsync(),
+        hasUnprotectedChanges: (destinationId) => {
+          const dest = activeBackupCoordForScheduler.getDestination(destinationId)
+          if (!dest || !dest.isEnabled) return false
+          if (!dest.lastVerifiedSnapshotId || !dest.lastVerifiedFingerprint) return true
+          return (
+            dest.lastVerifiedFingerprint !==
+            activeBackupCoordForScheduler.computeCurrentLibraryFingerprint()
+          )
+        },
+        canStartBackup: (destinationId) => {
+          const dest = activeBackupCoordForScheduler.getDestination(destinationId)
+          if (!dest || !dest.isEnabled) return { ok: false, reason: 'disabled' }
+          if (activeBackupCoordForScheduler.getActiveBackupJob())
+            return { ok: false, reason: 'busy' }
+          if (dest.encryptionMode === 'aes-256-gcm-v1')
+            return { ok: false, reason: 'waiting_for_key' }
+          return { ok: true }
+        },
+        startBackup: async (destinationId) => {
+          const job = await activeBackupCoordForScheduler.startBackup(destinationId)
+          return { status: job.status, errorCode: job.errorCode }
+        },
+        isBackupActive: (destinationId) => {
+          const active = activeBackupCoordForScheduler.getActiveBackupJob()
+          return Boolean(active && active.destinationId === destinationId)
+        },
+        log: logStartup
+      })
+      const activeSchedulerForProgress = autoBackupScheduler
+      activeBackupCoordForScheduler.onProgress((job) => {
+        if (
+          job.status === 'completed' ||
+          job.status === 'cancelled' ||
+          job.status === 'failed' ||
+          job.status === 'abandoned'
+        ) {
+          activeSchedulerForProgress.notifyBackupFinished(job.destinationId)
+        }
+      })
       backupOperationsCoordinator = new BackupOperationsCoordinator()
       logStartup(
         `backupCoordinator initialized (interrupted=${backupInit.interruptedCount}, cleanedStaging=${backupInit.cleanedStagingDirs.length})`
@@ -1143,8 +1196,14 @@ if (testModeFatalError) {
       peopleRecognitionCoordinator.initialize()
 
       disposeScanPeopleAuto = coordinator.onProgress((progress) => {
-        if (progress.status === 'completed' && process.env.PV_DISABLE_AUTO_PEOPLE_INDEX !== '1') {
-          void peopleRecognitionCoordinator?.triggerAutoIncrementalIfOptedIn()
+        if (progress.status === 'completed') {
+          if (process.env.PV_DISABLE_AUTO_PEOPLE_INDEX !== '1') {
+            void peopleRecognitionCoordinator?.triggerAutoIncrementalIfOptedIn()
+          }
+          if (autoBackupScheduler && backupCoordinator) {
+            const ids = backupCoordinator.listDestinations({ enabledOnly: true }).map((d) => d.id)
+            autoBackupScheduler.notifyAllDestinations(ids, 'scan_completed')
+          }
         }
       })
       disposeImportPeopleAuto = vaultCoordinator.onProgress((progress) => {
@@ -1154,6 +1213,10 @@ if (testModeFatalError) {
           }
           if (process.env.PV_DISABLE_AUTO_VIDEO_INDEX !== '1') {
             autoVideoIndexScheduler?.schedule(5_000)
+          }
+          if (autoBackupScheduler && backupCoordinator) {
+            const ids = backupCoordinator.listDestinations({ enabledOnly: true }).map((d) => d.id)
+            autoBackupScheduler.notifyAllDestinations(ids, 'vault_import_completed')
           }
         }
       })
@@ -1325,6 +1388,7 @@ if (testModeFatalError) {
         documentGalleryPreviewCoordinator,
         exportCoordinator,
         backupCoordinator,
+        autoBackupScheduler,
         backupOperationsCoordinator,
         backupSelfTestCoordinator,
         videoPlaybackCoordinator,

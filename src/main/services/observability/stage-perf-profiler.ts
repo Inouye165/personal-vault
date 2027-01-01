@@ -156,12 +156,14 @@ export class StagePerfProfiler {
     let externalPeak = memStart.external
     let stallsOver50Ms = 0
     let stallsOver250Ms = 0
+    let maxObservedTickStallMs = 0
     let lastTickMs = performance.now()
 
     const timer = setInterval(() => {
       const now = performance.now()
       const delta = now - lastTickMs
       const stallMs = delta - this.memSampleIntervalMs
+      if (stallMs > maxObservedTickStallMs) maxObservedTickStallMs = stallMs
       if (stallMs >= 250) stallsOver250Ms += 1
       if (stallMs >= 50) stallsOver50Ms += 1
       lastTickMs = now
@@ -185,13 +187,18 @@ export class StagePerfProfiler {
       if (memEnd.external > externalPeak) externalPeak = memEnd.external
 
       const finalStallMs = performance.now() - lastTickMs - this.memSampleIntervalMs
+      if (finalStallMs > maxObservedTickStallMs) maxObservedTickStallMs = finalStallMs
       if (finalStallMs >= 250) stallsOver250Ms += 1
       if (finalStallMs >= 50) stallsOver50Ms += 1
 
       const eld = readHistogram(hist)
       const zeroTickStage = eld.sampleCount === 0
       const syncBlockedFullStage = zeroTickStage && durationMs >= this.resolutionMs
-      const effectiveMaxBlockMs = Math.max(eld.max, syncBlockedFullStage ? durationMs : 0)
+      const effectiveMaxBlockMs = Math.max(
+        eld.max,
+        syncBlockedFullStage ? durationMs : 0,
+        Number(Math.max(0, maxObservedTickStallMs).toFixed(2))
+      )
 
       if (effectiveMaxBlockMs >= 50) stallsOver50Ms = Math.max(stallsOver50Ms, 1)
       if (effectiveMaxBlockMs >= 250) stallsOver250Ms = Math.max(stallsOver250Ms, 1)

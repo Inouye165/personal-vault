@@ -359,6 +359,7 @@ export class BackupCoordinator {
   public initialize(): BackupInitializeSummary {
     const repo = this.catalog.getBackupRepository()
     const interruptedCount = repo.markRunningJobsAsInterrupted()
+    this.pruneTerminalOperationalRecordsSafe()
 
     const cleanedStagingDirs: string[] = []
     const refusedStagingDirs: string[] = []
@@ -437,6 +438,14 @@ export class BackupCoordinator {
     }
 
     return { interruptedCount, cleanedStagingDirs, refusedStagingDirs }
+  }
+
+  private pruneTerminalOperationalRecordsSafe(): void {
+    try {
+      this.catalog.getBackupRepository().pruneTerminalOperationalRecords()
+    } catch {
+      // Non-fatal maintenance: never fail backup completion/cancellation/startup
+    }
   }
 
   public setUpdateInstallPending(pending: boolean): void {
@@ -1321,6 +1330,7 @@ export class BackupCoordinator {
           ) ??
           repo.getJob(current.id) ??
           current)
+      this.pruneTerminalOperationalRecordsSafe()
       this.emitProgress(cancelled)
       return cancelled
     }
@@ -1717,6 +1727,7 @@ export class BackupCoordinator {
       snapshotId: job.snapshotId,
       recordedStagingDir: job.stagingDir
     })
+    this.pruneTerminalOperationalRecordsSafe()
     this.emitProgress(reconciled)
     return reconciled
   }
@@ -1935,6 +1946,7 @@ export class BackupCoordinator {
           snapshotId: job.snapshotId,
           recordedStagingDir: job.stagingDir
         })
+        this.pruneTerminalOperationalRecordsSafe()
 
         const newJobId = randomUUID()
         const newSnapshotId = options?.snapshotId ?? generateSnapshotId()
@@ -2056,6 +2068,17 @@ export class BackupCoordinator {
     let reusedChunks = 0
     let transferredBytes = 0
     const signal = op.abortController.signal
+    // Capture the library fingerprint at snapshot time (T0) so edits made during upload
+    // are never stamped as already backed up (prevents dropped coalesced follow-ups).
+    const snapshotFingerprintT0 =
+      initialJob.lastVerifiedFingerprint ??
+      (() => {
+        try {
+          return this.computeCurrentLibraryFingerprint()
+        } catch {
+          return null
+        }
+      })()
 
     let result: RunLocalBackupResult
     try {
@@ -2201,6 +2224,7 @@ export class BackupCoordinator {
           errorMessage: 'Backup cancelled by user',
           completedAtMs: Date.now()
         })
+        this.pruneTerminalOperationalRecordsSafe()
         this.emitProgress(cancelled)
         return cancelled
       }
@@ -2282,17 +2306,10 @@ export class BackupCoordinator {
         errorMessage: message,
         completedAtMs: Date.now()
       })
+      this.pruneTerminalOperationalRecordsSafe()
       this.emitProgress(failed)
       return failed
     }
-
-    const completedFingerprint = (() => {
-      try {
-        return this.computeCurrentLibraryFingerprint()
-      } catch {
-        return null
-      }
-    })()
 
     const completed = repo.completeJobAndUpdateDestinationAtomically({
       jobId: initialJob.id,
@@ -2307,9 +2324,10 @@ export class BackupCoordinator {
       totalStoredBytes: result.totalStoredBytes,
       manifestSha256: result.manifestSha256,
       completedAtMs: Date.now(),
-      lastVerifiedFingerprint: completedFingerprint
+      lastVerifiedFingerprint: snapshotFingerprintT0
     })
     this.secretCache.delete(dest.id)
+    this.pruneTerminalOperationalRecordsSafe()
     this.emitProgress(completed)
     return completed
   }
@@ -2361,6 +2379,7 @@ export class BackupCoordinator {
         recordedStagingDir: job.stagingDir
       })
       this.secretCache.delete(job.destinationId)
+      this.pruneTerminalOperationalRecordsSafe()
       this.emitProgress(cancelled)
       return true
     }

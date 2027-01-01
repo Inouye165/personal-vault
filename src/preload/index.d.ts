@@ -73,6 +73,10 @@ import type {
   BackupShowItemInFolderRequest,
   BackupShowItemInFolderResponse,
   BackupStartRequest,
+  BackupStorageOverviewRequest,
+  BackupStorageOverviewDto,
+  BackupPreviewRetentionRequest,
+  BackupPreviewRetentionResponse,
   BackupSummaryDto,
   BackupVerifyProgressEvent,
   BackupVerifyRecoveryPointRequest,
@@ -500,6 +504,12 @@ export interface VaultApi extends PeopleApi {
     request?: BackupListDestinationsRequest
   ) => Promise<BackupListDestinationsResponse>
   getBackupSummary: () => Promise<BackupSummaryDto>
+  getBackupStorageOverview: (
+    request?: BackupStorageOverviewRequest
+  ) => Promise<BackupStorageOverviewDto>
+  previewBackupRetention: (
+    request: BackupPreviewRetentionRequest
+  ) => Promise<BackupPreviewRetentionResponse>
   startBackup: (request: BackupStartRequest) => Promise<BackupJobRecordDto>
   pauseBackup: (jobId: string) => Promise<BackupJobActionResponse>
   resumeBackup: (jobId: string, recoverySecret?: string) => Promise<BackupJobRecordDto>

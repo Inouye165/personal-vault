@@ -194,7 +194,8 @@ select {
 
 button:focus-visible,
 input:focus-visible,
-select:focus-visible {
+select:focus-visible,
+summary:focus-visible {
   outline: none;
   box-shadow: var(--focus-ring);
 }

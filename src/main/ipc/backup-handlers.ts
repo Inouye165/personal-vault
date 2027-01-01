@@ -25,6 +25,11 @@ import {
   writeFileSync,
   writeSync
 } from 'node:fs'
+import {
+  lstat as lstatAsync,
+  readdir as readdirAsync,
+  statfs as statfsAsync
+} from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join, parse, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -84,6 +89,10 @@ import {
   BackupShowItemInFolderRequestSchema,
   BackupShowItemInFolderResponseSchema,
   BackupStartRequestSchema,
+  BackupStorageOverviewRequestSchema,
+  BackupStorageOverviewResponseSchema,
+  BackupPreviewRetentionRequestSchema,
+  BackupPreviewRetentionResponseSchema,
   BackupSummarySchema,
   BackupVerifyProgressEventSchema,
   BackupVerifyRecoveryPointRequestSchema,
@@ -98,6 +107,12 @@ import {
 import { BackupRestoreCompleteMarkerV1Schema } from '../../shared/validation/backup-schemas'
 import { canonicalizeWithAncestorPolicySync } from '../services/annotations/journal'
 import type { BackupCoordinator } from '../services/backup/coordinator'
+import type { AutoBackupScheduler } from '../services/backup/auto-backup-scheduler'
+import {
+  DEFAULT_BACKUP_RETENTION_POLICY,
+  previewRecoveryPointRetention
+} from '../services/backup/retention'
+import { BACKUP_SNAPSHOT_COMPLETE_FILE } from '../services/backup/transport'
 import { BackupRestoreError, BackupSnapshotError } from '../services/backup/errors'
 import type { GoogleDriveAuthService } from '../services/backup/google-drive-auth'
 import {
@@ -206,6 +221,7 @@ type RegisterHandleFn = (
 export interface BackupIpcHandlerDeps {
   readonly handle: RegisterHandleFn
   readonly backupCoordinator?: BackupCoordinator
+  readonly autoBackupScheduler?: AutoBackupScheduler
   readonly backupOperationsCoordinator?: BackupOperationsCoordinator
   readonly backupSelfTestCoordinator?: BackupSelfTestCoordinator
   readonly googleDriveAuth?: GoogleDriveAuthService
@@ -625,6 +641,7 @@ export function registerBackupIpcHandlers(deps: BackupIpcHandlerDeps): void {
   const {
     handle,
     backupCoordinator,
+    autoBackupScheduler,
     backupOperationsCoordinator = new BackupOperationsCoordinator(),
     googleDriveAuth,
     simulatedGoogleDrive,
@@ -968,6 +985,260 @@ export function registerBackupIpcHandlers(deps: BackupIpcHandlerDeps): void {
       })
     }
     return BackupSummarySchema.parse(backupCoordinator.getBackupSummary())
+  })
+
+  const measureLocalRepoDiskUsage = async (
+    repoPath: string
+  ): Promise<{
+    recoveryPointCount: number
+    repositoryPhysicalBytes: number | null
+    destinationFreeBytes: number | null
+    destinationTotalBytes: number | null
+  }> => {
+    let rootStat: import('node:fs').Stats
+    try {
+      rootStat = await lstatAsync(repoPath)
+    } catch {
+      return {
+        recoveryPointCount: 0,
+        repositoryPhysicalBytes: null,
+        destinationFreeBytes: null,
+        destinationTotalBytes: null
+      }
+    }
+    if (!rootStat.isDirectory() || rootStat.isSymbolicLink()) {
+      return {
+        recoveryPointCount: 0,
+        repositoryPhysicalBytes: null,
+        destinationFreeBytes: null,
+        destinationTotalBytes: null
+      }
+    }
+
+    let destinationFreeBytes: number | null = null
+    let destinationTotalBytes: number | null = null
+    try {
+      const fsStat = await statfsAsync(repoPath)
+      const bsize = Number(fsStat.bsize)
+      if (Number.isFinite(bsize) && bsize > 0) {
+        destinationFreeBytes = Math.max(0, Math.floor(Number(fsStat.bavail) * bsize))
+        destinationTotalBytes = Math.max(0, Math.floor(Number(fsStat.blocks) * bsize))
+      }
+    } catch {
+      // Destination volume stats unavailable
+    }
+
+    let recoveryPointCount = 0
+    const snapDir = join(repoPath, 'snapshots')
+    try {
+      const snapEntries = await readdirAsync(snapDir, { withFileTypes: true })
+      for (const ent of snapEntries) {
+        if (!ent.isDirectory() || ent.isSymbolicLink()) continue
+        try {
+          const st = await lstatAsync(join(snapDir, ent.name, BACKUP_SNAPSHOT_COMPLETE_FILE))
+          if (st.isFile() && !st.isSymbolicLink()) recoveryPointCount += 1
+        } catch {
+          // Incomplete snapshot — do not count as a recovery point
+        }
+      }
+    } catch {
+      // Non-fatal
+    }
+
+    let repositoryPhysicalBytes = 0
+    let walkFailed = false
+    let visited = 0
+    const stack: Array<{ dir: string; depth: number }> = [{ dir: repoPath, depth: 0 }]
+    while (stack.length > 0) {
+      const current = stack.pop()!
+      if (current.depth > 6) continue
+      let entries: import('node:fs').Dirent[]
+      try {
+        entries = await readdirAsync(current.dir, { withFileTypes: true })
+      } catch {
+        walkFailed = true
+        continue
+      }
+      for (const ent of entries) {
+        if (ent.isSymbolicLink()) continue
+        const full = join(current.dir, ent.name)
+        if (ent.isDirectory()) {
+          stack.push({ dir: full, depth: current.depth + 1 })
+        } else if (ent.isFile()) {
+          try {
+            repositoryPhysicalBytes += (await lstatAsync(full)).size
+          } catch {
+            walkFailed = true
+          }
+        }
+        visited += 1
+        if (visited % 256 === 0) {
+          await new Promise<void>((r) => setImmediate(r))
+        }
+      }
+    }
+
+    return {
+      recoveryPointCount,
+      repositoryPhysicalBytes:
+        walkFailed && repositoryPhysicalBytes === 0 ? null : repositoryPhysicalBytes,
+      destinationFreeBytes,
+      destinationTotalBytes
+    }
+  }
+
+  handle(IPC_CHANNELS.BACKUP_GET_STORAGE_OVERVIEW, async (rawPayload) => {
+    const req = rawPayload === undefined ? {} : BackupStorageOverviewRequestSchema.parse(rawPayload)
+    if (!backupCoordinator) {
+      return BackupStorageOverviewResponseSchema.parse({
+        destinationId: null,
+        freshnessStatus: 'never_backed_up',
+        lastSuccessfulBackupAtMs: null,
+        lastVerifiedAtMs: null,
+        recoveryPointCount: 0,
+        repositoryPhysicalBytes: null,
+        destinationFreeBytes: null,
+        destinationTotalBytes: null,
+        scheduleState: 'disabled',
+        nextScheduledAtMs: null,
+        needsAttention: false,
+        attentionMessage: null,
+        retentionMode: 'keep_all',
+        isEncrypted: false
+      })
+    }
+
+    const statuses = await backupCoordinator.getDestinationStatusesAsync()
+    const chosen =
+      (req.destinationId
+        ? statuses.find((s) => s.destinationId === req.destinationId)
+        : statuses[0]) ?? null
+
+    if (!chosen) {
+      return BackupStorageOverviewResponseSchema.parse({
+        destinationId: null,
+        freshnessStatus: 'never_backed_up',
+        lastSuccessfulBackupAtMs: null,
+        lastVerifiedAtMs: null,
+        recoveryPointCount: 0,
+        repositoryPhysicalBytes: null,
+        destinationFreeBytes: null,
+        destinationTotalBytes: null,
+        scheduleState: 'disabled',
+        nextScheduledAtMs: null,
+        needsAttention: false,
+        attentionMessage: null,
+        retentionMode: 'keep_all',
+        isEncrypted: false
+      })
+    }
+
+    const sched = autoBackupScheduler?.getScheduleStatus(chosen.destinationId) ?? null
+    const localStats =
+      chosen.kind !== 'google_drive' && chosen.isConnected && chosen.targetPath
+        ? await measureLocalRepoDiskUsage(chosen.targetPath)
+        : {
+            recoveryPointCount: 0,
+            repositoryPhysicalBytes: null,
+            destinationFreeBytes: null,
+            destinationTotalBytes: null
+          }
+
+    let needsAttention = false
+    let attentionMessage: string | null = null
+    if (chosen.freshnessStatus === 'disconnected' || !chosen.isConnected) {
+      needsAttention = true
+      attentionMessage =
+        'Your backup location is disconnected. Connect it to keep your library protected.'
+    } else if (sched?.state === 'waiting_for_key') {
+      needsAttention = true
+      attentionMessage = 'Your recovery key is needed to run encrypted automatic backups.'
+    } else if (chosen.latestJobStatus === 'failed' || chosen.latestJobStatus === 'interrupted') {
+      needsAttention = true
+      attentionMessage =
+        chosen.latestJobStatus === 'interrupted'
+          ? 'The last backup was interrupted and can be resumed.'
+          : 'The last backup did not finish. Check the backup location and try again.'
+    } else if (chosen.freshnessStatus === 'never_backed_up') {
+      needsAttention = true
+      attentionMessage = 'Your library has not been backed up to this location yet.'
+    }
+
+    return BackupStorageOverviewResponseSchema.parse({
+      destinationId: chosen.destinationId,
+      freshnessStatus: chosen.freshnessStatus,
+      lastSuccessfulBackupAtMs: chosen.lastVerifiedAtMs,
+      lastVerifiedAtMs: chosen.lastVerifiedAtMs,
+      recoveryPointCount: localStats.recoveryPointCount,
+      repositoryPhysicalBytes: localStats.repositoryPhysicalBytes,
+      destinationFreeBytes: localStats.destinationFreeBytes,
+      destinationTotalBytes: localStats.destinationTotalBytes,
+      scheduleState: sched?.state ?? 'disabled',
+      nextScheduledAtMs: sched?.nextRunAtMs ?? null,
+      needsAttention,
+      attentionMessage,
+      retentionMode: DEFAULT_BACKUP_RETENTION_POLICY.mode,
+      isEncrypted: chosen.encryptionMode === 'aes-256-gcm-v1'
+    })
+  })
+
+  handle(IPC_CHANNELS.BACKUP_PREVIEW_RETENTION, async (rawPayload) => {
+    const req = BackupPreviewRetentionRequestSchema.parse(rawPayload)
+    if (testModeConfig?.enabled) {
+      testModeConfig.assertPathAllowed(req.backupRepoDir, 'backup retention preview')
+    }
+    const matchingDest = backupCoordinator
+      ?.listDestinations({ enabledOnly: false })
+      .find(
+        (d) =>
+          (d.kind === 'local_fs' || d.kind === 'drive_for_desktop') &&
+          d.targetPath &&
+          normalizePathForLookup(d.targetPath) === normalizePathForLookup(req.backupRepoDir)
+      )
+    const verifiedSnapshotIds = new Set<string>(Object.keys(matchingDest?.verifiedSnapshots ?? {}))
+    const hasActiveOperation = Boolean(
+      backupCoordinator?.getActiveBackupJob() ||
+      effectiveSelfTestCoordinator.isActive() ||
+      backupOperationsCoordinator.hasActiveOperation()
+    )
+    const preview = await previewRecoveryPointRetention({
+      backupRepoDir: req.backupRepoDir,
+      policy: req.policy,
+      recoverySecret: req.recoverySecret,
+      verifiedSnapshotIds,
+      hasActiveOperation
+    })
+    const mapEntry = (item: (typeof preview.retainedSnapshots)[number]) => ({
+      snapshotId: item.snapshotId,
+      createdAtMs: item.createdAtMs,
+      isComplete: item.isComplete,
+      isVerified: item.isVerified,
+      isEncrypted: item.isEncrypted,
+      decision: item.decision,
+      reasons: [...item.reasons],
+      exclusiveReclaimableBytes: item.exclusiveReclaimableBytes
+    })
+    return BackupPreviewRetentionResponseSchema.parse({
+      backupRepoDir: preview.backupRepoDir,
+      policy: {
+        mode: preview.policy.mode,
+        keepRecentCount: preview.policy.keepRecentCount,
+        keepDailyDays: preview.policy.keepDailyDays,
+        keepWeeklyWeeks: preview.policy.keepWeeklyWeeks,
+        keepMonthlyMonths: preview.policy.keepMonthlyMonths,
+        protectedSnapshotIds: [...preview.policy.protectedSnapshotIds]
+      },
+      recoveryPointCount: preview.recoveryPointCount,
+      totalPhysicalBytes: preview.totalPhysicalBytes,
+      estimatedReclaimableBytes: preview.estimatedReclaimableBytes,
+      reclaimableUncertain: preview.reclaimableUncertain,
+      canSafelyPrune: preview.canSafelyPrune,
+      blockingReason: preview.blockingReason,
+      retainedCount: preview.retainedSnapshots.length,
+      proposedRemovalCount: preview.proposedRemovalSnapshots.length,
+      retainedSnapshots: preview.retainedSnapshots.map(mapEntry),
+      proposedRemovalSnapshots: preview.proposedRemovalSnapshots.map(mapEntry)
+    })
   })
 
   handle(IPC_CHANNELS.BACKUP_START, async (rawPayload) => {

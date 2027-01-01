@@ -102,7 +102,15 @@ import {
   BackupShowItemInFolderRequestSchema,
   BackupShowItemInFolderResponseSchema,
   BackupStartRequestSchema,
+  BackupStorageOverviewRequestSchema,
+  BackupStorageOverviewResponseSchema,
+  BackupPreviewRetentionRequestSchema,
+  BackupPreviewRetentionResponseSchema,
   BackupSummarySchema,
+  type BackupStorageOverviewRequest,
+  type BackupStorageOverviewDto,
+  type BackupPreviewRetentionRequest,
+  type BackupPreviewRetentionResponse,
   BackupCancelOperationRequestSchema,
   BackupCancelOperationResponseSchema,
   BackupRestoreProgressEventSchema,
@@ -2538,6 +2546,39 @@ const api: VaultApi = {
     const result = validatePayload(BackupSummarySchema, raw)
     if (!result.success) {
       throw new Error(`Invalid getBackupSummary response from main: ${result.error}`)
+    }
+    return result.data
+  },
+
+  async getBackupStorageOverview(
+    request?: BackupStorageOverviewRequest
+  ): Promise<BackupStorageOverviewDto> {
+    const parsed =
+      request === undefined
+        ? { success: true as const, data: {} }
+        : validatePayload(BackupStorageOverviewRequestSchema, request)
+    if (!parsed.success) {
+      throw new Error(`Invalid getBackupStorageOverview request: ${parsed.error}`)
+    }
+    const raw = await ipcRenderer.invoke(IPC_CHANNELS.BACKUP_GET_STORAGE_OVERVIEW, parsed.data)
+    const result = validatePayload(BackupStorageOverviewResponseSchema, raw)
+    if (!result.success) {
+      throw new Error(`Invalid getBackupStorageOverview response from main: ${result.error}`)
+    }
+    return result.data
+  },
+
+  async previewBackupRetention(
+    request: BackupPreviewRetentionRequest
+  ): Promise<BackupPreviewRetentionResponse> {
+    const parsed = validatePayload(BackupPreviewRetentionRequestSchema, request)
+    if (!parsed.success) {
+      throw new Error(`Invalid previewBackupRetention request: ${parsed.error}`)
+    }
+    const raw = await ipcRenderer.invoke(IPC_CHANNELS.BACKUP_PREVIEW_RETENTION, parsed.data)
+    const result = validatePayload(BackupPreviewRetentionResponseSchema, raw)
+    if (!result.success) {
+      throw new Error(`Invalid previewBackupRetention response from main: ${result.error}`)
     }
     return result.data
   },

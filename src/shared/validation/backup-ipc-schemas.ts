@@ -905,3 +905,112 @@ export const BackupSelfTestResultSchema = z
   })
   .strict()
 export type BackupSelfTestResult = z.infer<typeof BackupSelfTestResultSchema>
+
+export const BackupAutoScheduleStateSchema = z.enum([
+  'disabled',
+  'idle_protected',
+  'idle_unprotected',
+  'scheduled',
+  'running',
+  'pending_after_active',
+  'waiting_for_key',
+  'retry_backoff',
+  'disconnected'
+])
+export type BackupAutoScheduleState = z.infer<typeof BackupAutoScheduleStateSchema>
+
+export const BackupStorageOverviewRequestSchema = z
+  .object({
+    destinationId: z.string().min(1).optional()
+  })
+  .strict()
+export type BackupStorageOverviewRequest = z.infer<typeof BackupStorageOverviewRequestSchema>
+
+export const BackupStorageOverviewResponseSchema = z
+  .object({
+    destinationId: z.string().nullable(),
+    freshnessStatus: z.enum([
+      'up_to_date',
+      'changes_to_back_up',
+      'never_backed_up',
+      'disconnected',
+      'unknown'
+    ]),
+    lastSuccessfulBackupAtMs: z.number().int().nonnegative().nullable(),
+    lastVerifiedAtMs: z.number().int().nonnegative().nullable(),
+    recoveryPointCount: z.number().int().nonnegative(),
+    repositoryPhysicalBytes: z.number().int().nonnegative().nullable(),
+    destinationFreeBytes: z.number().int().nonnegative().nullable(),
+    destinationTotalBytes: z.number().int().nonnegative().nullable(),
+    scheduleState: BackupAutoScheduleStateSchema,
+    nextScheduledAtMs: z.number().int().nonnegative().nullable(),
+    needsAttention: z.boolean(),
+    attentionMessage: z.string().nullable(),
+    retentionMode: z.enum(['keep_all', 'gfs_tiered']),
+    isEncrypted: z.boolean()
+  })
+  .strict()
+export type BackupStorageOverviewDto = z.infer<typeof BackupStorageOverviewResponseSchema>
+
+export const BackupRetentionPolicySchema = z
+  .object({
+    mode: z.enum(['keep_all', 'gfs_tiered']).default('keep_all'),
+    keepRecentCount: z.number().int().min(1).max(1000).default(5),
+    keepDailyDays: z.number().int().min(0).max(3650).default(30),
+    keepWeeklyWeeks: z.number().int().min(0).max(520).default(12),
+    keepMonthlyMonths: z.number().int().min(0).max(240).default(12),
+    protectedSnapshotIds: z.array(BackupSnapshotIdSchema).default([])
+  })
+  .strict()
+export type BackupRetentionPolicyDto = z.infer<typeof BackupRetentionPolicySchema>
+
+export const BackupPreviewRetentionRequestSchema = z
+  .object({
+    backupRepoDir: z.string().trim().min(1),
+    policy: BackupRetentionPolicySchema.optional(),
+    recoverySecret: z.string().min(1).optional()
+  })
+  .strict()
+export type BackupPreviewRetentionRequest = z.input<typeof BackupPreviewRetentionRequestSchema>
+
+export const BackupRetentionSnapshotEntrySchema = z
+  .object({
+    snapshotId: BackupSnapshotIdSchema,
+    createdAtMs: z.number().int().nonnegative(),
+    isComplete: z.boolean(),
+    isVerified: z.boolean(),
+    isEncrypted: z.boolean(),
+    decision: z.enum(['retain', 'remove']),
+    reasons: z.array(
+      z.enum([
+        'keep_all_policy',
+        'newest_verified',
+        'manually_protected',
+        'recent_window',
+        'daily_tier',
+        'weekly_tier',
+        'monthly_tier',
+        'incomplete_or_unreadable'
+      ])
+    ),
+    exclusiveReclaimableBytes: z.number().int().nonnegative()
+  })
+  .strict()
+
+export const BackupPreviewRetentionResponseSchema = z
+  .object({
+    backupRepoDir: z.string().min(1),
+    policy: BackupRetentionPolicySchema,
+    recoveryPointCount: z.number().int().nonnegative(),
+    totalPhysicalBytes: z.number().int().nonnegative(),
+    estimatedReclaimableBytes: z.number().int().nonnegative(),
+    reclaimableUncertain: z.boolean(),
+    canSafelyPrune: z.boolean(),
+    blockingReason: z.string().nullable(),
+    retainedCount: z.number().int().nonnegative(),
+    proposedRemovalCount: z.number().int().nonnegative(),
+    retainedSnapshots: z.array(BackupRetentionSnapshotEntrySchema),
+    proposedRemovalSnapshots: z.array(BackupRetentionSnapshotEntrySchema)
+  })
+  .strict()
+export type BackupPreviewRetentionResponse = z.infer<typeof BackupPreviewRetentionResponseSchema>

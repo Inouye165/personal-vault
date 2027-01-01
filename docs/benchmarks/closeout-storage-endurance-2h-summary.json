@@ -1,0 +1,1146 @@
+{
+  "resultClassification": "PASS",
+  "qualifiesForFullAcceptance": true,
+  "qualifiesForEightHourEndurance": false,
+  "passed": true,
+  "preset": "full-acceptance",
+  "gracefulStopRequested": false,
+  "acceptanceEvaluation": {
+    "resultClassification": "PASS",
+    "qualifiesForFullAcceptance": true,
+    "qualifiesForEightHourEndurance": false,
+    "preset": "full-acceptance",
+    "failureReasons": [],
+    "blockedReasons": [],
+    "incompleteReasons": []
+  },
+  "startedAtIso": "2027-01-01T19:20:23.377Z",
+  "finishedAtIso": "2027-01-01T21:30:53.589Z",
+  "actualActiveMinutes": 120.28,
+  "actualIdleMinutes": 10,
+  "actualElapsedMinutes": 130.5,
+  "targetActiveMinutes": 120,
+  "targetIdleMinutes": 10,
+  "sandboxMode": "enabled (production default, no --no-sandbox)",
+  "libraryStats": {
+    "preset": "physical-1k",
+    "physicalFiles": 1110,
+    "uniquePayloads": 1034,
+    "logicalCatalogEntries": 1110,
+    "totalLogicalMB": 22.96,
+    "uniqueStorageMB": 21.97,
+    "generatedFixturesCount": 1095,
+    "realLicensedMediaCount": 15,
+    "videoCount": 12
+  },
+  "dependencies": {
+    "clipReady": true,
+    "bgeReady": true,
+    "ocrReady": true,
+    "peopleReady": true,
+    "ffmpegAvailable": true
+  },
+  "counts": {
+    "cycles": 2894,
+    "semanticSearchesWithResults": 1929,
+    "errors": 0,
+    "crashes": 0,
+    "unhandledErrors": 0
+  },
+  "operations": {
+    "scans": {
+      "attempted": 21,
+      "succeeded": 21,
+      "failed": 0,
+      "cancelled": 0,
+      "skipped": 0,
+      "incomplete": 0
+    },
+    "vaultImports": {
+      "attempted": 21,
+      "succeeded": 21,
+      "failed": 0,
+      "cancelled": 0,
+      "skipped": 0,
+      "incomplete": 0
+    },
+    "photoSemanticIndex": {
+      "attempted": 1,
+      "succeeded": 1,
+      "failed": 0,
+      "cancelled": 0,
+      "skipped": 0,
+      "incomplete": 0
+    },
+    "docExtraction": {
+      "attempted": 1,
+      "succeeded": 1,
+      "failed": 0,
+      "cancelled": 0,
+      "skipped": 0,
+      "incomplete": 0
+    },
+    "docOcr": {
+      "attempted": 1,
+      "succeeded": 1,
+      "failed": 0,
+      "cancelled": 0,
+      "skipped": 0,
+      "incomplete": 0
+    },
+    "docSemanticIndex": {
+      "attempted": 1,
+      "succeeded": 1,
+      "failed": 0,
+      "cancelled": 0,
+      "skipped": 0,
+      "incomplete": 0
+    },
+    "peopleRecognition": {
+      "attempted": 1,
+      "succeeded": 1,
+      "failed": 0,
+      "cancelled": 0,
+      "skipped": 0,
+      "incomplete": 0
+    },
+    "videoProcessing": {
+      "attempted": 1,
+      "succeeded": 1,
+      "failed": 0,
+      "cancelled": 0,
+      "skipped": 0,
+      "incomplete": 0
+    },
+    "videoPlaybackAndSeek": {
+      "attempted": 724,
+      "succeeded": 724,
+      "failed": 0,
+      "cancelled": 0,
+      "skipped": 0,
+      "incomplete": 0
+    },
+    "photoOpenDecode": {
+      "attempted": 1447,
+      "succeeded": 1447,
+      "failed": 0,
+      "cancelled": 0,
+      "skipped": 0,
+      "incomplete": 0
+    },
+    "galleryScroll": {
+      "attempted": 1447,
+      "succeeded": 1447,
+      "failed": 0,
+      "cancelled": 0,
+      "skipped": 0,
+      "incomplete": 0
+    },
+    "docPreviewOpen": {
+      "attempted": 965,
+      "succeeded": 965,
+      "failed": 0,
+      "cancelled": 0,
+      "skipped": 0,
+      "incomplete": 0
+    },
+    "sectionNavigation": {
+      "attempted": 2894,
+      "succeeded": 2894,
+      "failed": 0,
+      "cancelled": 0,
+      "skipped": 0,
+      "incomplete": 0
+    },
+    "unifiedSearch": {
+      "attempted": 2894,
+      "succeeded": 2894,
+      "failed": 0,
+      "cancelled": 0,
+      "skipped": 0,
+      "incomplete": 0
+    },
+    "encryptedBackup": {
+      "attempted": 243,
+      "succeeded": 243,
+      "failed": 0,
+      "cancelled": 0,
+      "skipped": 0,
+      "incomplete": 0
+    },
+    "backupVerify": {
+      "attempted": 243,
+      "succeeded": 243,
+      "failed": 0,
+      "cancelled": 0,
+      "skipped": 0,
+      "incomplete": 0
+    },
+    "isolatedRestore": {
+      "attempted": 98,
+      "succeeded": 98,
+      "failed": 0,
+      "cancelled": 0,
+      "skipped": 0,
+      "incomplete": 0
+    },
+    "cancellationAndRecovery": {
+      "attempted": 104,
+      "succeeded": 104,
+      "failed": 0,
+      "cancelled": 104,
+      "skipped": 0,
+      "incomplete": 0
+    },
+    "appRestart": {
+      "attempted": 5,
+      "succeeded": 5,
+      "failed": 0,
+      "cancelled": 0,
+      "skipped": 0,
+      "incomplete": 0
+    }
+  },
+  "catalogEvidence": {
+    "photoSemanticEmbeddings": 833,
+    "documentOcrResults": 81,
+    "documentSemanticEmbeddings": 321,
+    "identityObservations": 43,
+    "identityEmbeddings": 43,
+    "videoKeyframes": 21,
+    "videoIdentityCompleted": 24,
+    "vaultCopies": 1052,
+    "catalogIntegrity": "ok",
+    "foreignKeyViolations": 0
+  },
+  "workerEvidence": {
+    "peakAppLiveWorkers": 3,
+    "totalFfmpegSpawns": 60,
+    "lastWorkerBreakdown": {
+      "budgetLive": 0,
+      "budgetReserved": 0,
+      "budgetPeak": 3,
+      "budgetMaxLive": 3,
+      "budgetWaitingInteractive": 0,
+      "budgetWaitingBackground": 0,
+      "thumbnailLive": 0,
+      "semanticSearchLive": 0,
+      "docExtractionLive": 0,
+      "docOcrLive": 0,
+      "docSemanticLive": 0,
+      "docSearchLive": 0,
+      "docClassifyLive": 0,
+      "galleryPreviewLive": 0,
+      "peopleRecognitionLive": 0,
+      "onnxMediaLive": 0,
+      "backupWorkersLive": 0,
+      "backupWorkersPeak": 2,
+      "snapshotWorkersLive": 0,
+      "snapshotWorkersPeak": 0
+    },
+    "lastSubprocessMetrics": {
+      "activeFfmpeg": 0,
+      "liveFfmpegChildren": 0,
+      "peakFfmpeg": 1,
+      "totalFfmpegSpawns": 2,
+      "waitingFfmpeg": 0,
+      "maxConcurrentFfmpeg": 2
+    }
+  },
+  "interactionLatenciesMs": {
+    "galleryScroll": {
+      "p50": 11.2,
+      "p95": 15.2,
+      "p99": 24.3,
+      "max": 73.9,
+      "count": 1447
+    },
+    "photoOpen": {
+      "p50": 125.7,
+      "p95": 258,
+      "p99": 296.9,
+      "max": 423.2,
+      "count": 1447
+    },
+    "videoPlayStart": {
+      "p50": 83.2,
+      "p95": 85.2,
+      "p99": 93.2,
+      "max": 340.7,
+      "count": 724
+    },
+    "videoSeek": {
+      "p50": 5.1,
+      "p95": 6.5,
+      "p99": 8.5,
+      "max": 78.9,
+      "count": 724
+    },
+    "unifiedSearch": {
+      "p50": 187.1,
+      "p95": 557,
+      "p99": 744,
+      "max": 1000.2,
+      "count": 2894
+    },
+    "openPeople": {
+      "p50": 2.1,
+      "p95": 8.1,
+      "p99": 9.9,
+      "max": 10.9,
+      "count": 483
+    },
+    "sectionSwitch": {
+      "p50": 2.8,
+      "p95": 20,
+      "p99": 23.3,
+      "max": 66,
+      "count": 2894
+    },
+    "cancelOp": {
+      "p50": 0.4,
+      "p95": 1.4,
+      "p99": 2.3,
+      "max": 2.4,
+      "count": 104
+    }
+  },
+  "hourlyTrends": {
+    "hour1": {
+      "label": "hour1",
+      "rangeMinutes": [0, 60],
+      "samples": 55,
+      "telemetryOkSamples": 55,
+      "mainRssMB": {
+        "p50": 599,
+        "p95": 701.9,
+        "p99": 1175,
+        "max": 1175,
+        "count": 55
+      },
+      "rendererRssMB": {
+        "p50": 234.9,
+        "p95": 252.8,
+        "p99": 258.4,
+        "max": 258.4,
+        "count": 55
+      },
+      "gpuRssMB": {
+        "p50": 200,
+        "p95": 230.3,
+        "p99": 231.8,
+        "max": 231.8,
+        "count": 55
+      },
+      "totalRssMB": {
+        "p50": 1184.6,
+        "p95": 1288.4,
+        "p99": 1522.8,
+        "max": 1522.8,
+        "count": 55
+      },
+      "rendererHeapMB": {
+        "p50": 23.5,
+        "p95": 33.2,
+        "p99": 45.7,
+        "max": 45.7,
+        "count": 55
+      },
+      "handles": {
+        "p50": 3074,
+        "p95": 3176,
+        "p99": 3205,
+        "max": 3205,
+        "count": 55
+      },
+      "dbSizeMB": {
+        "p50": 14.28,
+        "p95": 14.39,
+        "p99": 14.39,
+        "max": 14.39,
+        "count": 55
+      },
+      "walSizeMB": {
+        "p50": 4.56,
+        "p95": 4.78,
+        "p99": 4.78,
+        "max": 4.78,
+        "count": 55
+      },
+      "freeDiskGB": {
+        "p50": 264.39,
+        "p95": 264.89,
+        "p99": 265.28,
+        "max": 265.28,
+        "count": 55
+      },
+      "eventLoopMaxMs": {
+        "p50": 319.03,
+        "p95": 428.34,
+        "p99": 448.79,
+        "max": 448.79,
+        "count": 55
+      },
+      "workerQueueWaitingMax": 0,
+      "childFfmpegMax": 0,
+      "maxWorkerCount": 3,
+      "latenciesMs": {
+        "galleryScroll": {
+          "p50": 11.4,
+          "p95": 15.8,
+          "p99": 27.4,
+          "max": 73.9,
+          "count": 681
+        },
+        "photoOpen": {
+          "p50": 125.8,
+          "p95": 257.6,
+          "p99": 296.9,
+          "max": 423.2,
+          "count": 680
+        },
+        "videoPlayStart": {
+          "p50": 83.2,
+          "p95": 85.2,
+          "p99": 94.4,
+          "max": 340.7,
+          "count": 340
+        },
+        "unifiedSearch": {
+          "p50": 189,
+          "p95": 559.3,
+          "p99": 747.3,
+          "max": 1000.2,
+          "count": 1360
+        },
+        "sectionSwitch": {
+          "p50": 3.3,
+          "p95": 20.7,
+          "p99": 23.3,
+          "max": 29.8,
+          "count": 1361
+        }
+      }
+    },
+    "hour2": {
+      "label": "hour2",
+      "rangeMinutes": [60, 120],
+      "samples": 52,
+      "telemetryOkSamples": 52,
+      "mainRssMB": {
+        "p50": 593.8,
+        "p95": 635.7,
+        "p99": 641.4,
+        "max": 641.4,
+        "count": 52
+      },
+      "rendererRssMB": {
+        "p50": 234.7,
+        "p95": 242.7,
+        "p99": 287.2,
+        "max": 287.2,
+        "count": 52
+      },
+      "gpuRssMB": {
+        "p50": 196.3,
+        "p95": 211.9,
+        "p99": 214.9,
+        "max": 214.9,
+        "count": 52
+      },
+      "totalRssMB": {
+        "p50": 1169.6,
+        "p95": 1223.8,
+        "p99": 1231.1,
+        "max": 1231.1,
+        "count": 52
+      },
+      "rendererHeapMB": {
+        "p50": 23.9,
+        "p95": 45.1,
+        "p99": 52.3,
+        "max": 52.3,
+        "count": 52
+      },
+      "handles": {
+        "p50": 3056,
+        "p95": 3096,
+        "p99": 3117,
+        "max": 3117,
+        "count": 52
+      },
+      "dbSizeMB": {
+        "p50": 14.51,
+        "p95": 14.55,
+        "p99": 14.55,
+        "max": 14.55,
+        "count": 52
+      },
+      "walSizeMB": {
+        "p50": 4.79,
+        "p95": 4.79,
+        "p99": 4.79,
+        "max": 4.79,
+        "count": 52
+      },
+      "freeDiskGB": {
+        "p50": 263.02,
+        "p95": 263.52,
+        "p99": 263.58,
+        "max": 263.58,
+        "count": 52
+      },
+      "eventLoopMaxMs": {
+        "p50": 316.93,
+        "p95": 422.05,
+        "p99": 434.37,
+        "max": 434.37,
+        "count": 52
+      },
+      "workerQueueWaitingMax": 0,
+      "childFfmpegMax": 0,
+      "maxWorkerCount": 3,
+      "latenciesMs": {
+        "galleryScroll": {
+          "p50": 11,
+          "p95": 14.5,
+          "p99": 24.2,
+          "max": 68.2,
+          "count": 761
+        },
+        "photoOpen": {
+          "p50": 125.6,
+          "p95": 258,
+          "p99": 299.4,
+          "max": 317.8,
+          "count": 762
+        },
+        "videoPlayStart": {
+          "p50": 83.2,
+          "p95": 85.2,
+          "p99": 89.5,
+          "max": 175.6,
+          "count": 381
+        },
+        "unifiedSearch": {
+          "p50": 186.5,
+          "p95": 506.9,
+          "p99": 578.4,
+          "max": 822.4,
+          "count": 1523
+        },
+        "sectionSwitch": {
+          "p50": 2.3,
+          "p95": 19.5,
+          "p99": 23,
+          "max": 66,
+          "count": 1522
+        }
+      }
+    },
+    "hour3": {
+      "label": "hour3",
+      "rangeMinutes": [120, 180],
+      "samples": 1,
+      "telemetryOkSamples": 1,
+      "mainRssMB": {
+        "p50": 513.6,
+        "p95": 513.6,
+        "p99": 513.6,
+        "max": 513.6,
+        "count": 1
+      },
+      "rendererRssMB": {
+        "p50": 243.7,
+        "p95": 243.7,
+        "p99": 243.7,
+        "max": 243.7,
+        "count": 1
+      },
+      "gpuRssMB": {
+        "p50": 182,
+        "p95": 182,
+        "p99": 182,
+        "max": 182,
+        "count": 1
+      },
+      "totalRssMB": {
+        "p50": 1089.5,
+        "p95": 1089.5,
+        "p99": 1089.5,
+        "max": 1089.5,
+        "count": 1
+      },
+      "rendererHeapMB": {
+        "p50": 39.1,
+        "p95": 39.1,
+        "p99": 39.1,
+        "max": 39.1,
+        "count": 1
+      },
+      "handles": {
+        "p50": 3065,
+        "p95": 3065,
+        "p99": 3065,
+        "max": 3065,
+        "count": 1
+      },
+      "dbSizeMB": {
+        "p50": 14.55,
+        "p95": 14.55,
+        "p99": 14.55,
+        "max": 14.55,
+        "count": 1
+      },
+      "walSizeMB": {
+        "p50": 4.74,
+        "p95": 4.74,
+        "p99": 4.74,
+        "max": 4.74,
+        "count": 1
+      },
+      "freeDiskGB": {
+        "p50": 262.41,
+        "p95": 262.41,
+        "p99": 262.41,
+        "max": 262.41,
+        "count": 1
+      },
+      "eventLoopMaxMs": {
+        "p50": 377.23,
+        "p95": 377.23,
+        "p99": 377.23,
+        "max": 377.23,
+        "count": 1
+      },
+      "workerQueueWaitingMax": 0,
+      "childFfmpegMax": 0,
+      "maxWorkerCount": 2,
+      "latenciesMs": {
+        "galleryScroll": {
+          "p50": 10.7,
+          "p95": 12.1,
+          "p99": 12.1,
+          "max": 12.1,
+          "count": 5
+        },
+        "photoOpen": {
+          "p50": 128.3,
+          "p95": 278,
+          "p99": 278,
+          "max": 278,
+          "count": 5
+        },
+        "videoPlayStart": {
+          "p50": 84.6,
+          "p95": 85,
+          "p99": 85,
+          "max": 85,
+          "count": 3
+        },
+        "unifiedSearch": {
+          "p50": 185.4,
+          "p95": 811.9,
+          "p99": 811.9,
+          "max": 811.9,
+          "count": 11
+        },
+        "sectionSwitch": {
+          "p50": 2.1,
+          "p95": 24,
+          "p99": 24,
+          "max": 24,
+          "count": 11
+        }
+      }
+    },
+    "hour4": null,
+    "hour5": null,
+    "hour6": null,
+    "hour7": null,
+    "hour8": null,
+    "idleRecovery": {
+      "samples": 11,
+      "telemetryOkSamples": 11,
+      "mainRssMB": {
+        "p50": 374.8,
+        "p95": 513.7,
+        "p99": 513.7,
+        "max": 513.7,
+        "count": 11
+      },
+      "rendererRssMB": {
+        "p50": 235.7,
+        "p95": 244.1,
+        "p99": 244.1,
+        "max": 244.1,
+        "count": 11
+      },
+      "gpuRssMB": {
+        "p50": 166.9,
+        "p95": 181.9,
+        "p99": 181.9,
+        "max": 181.9,
+        "count": 11
+      },
+      "totalRssMB": {
+        "p50": 927.7,
+        "p95": 1089.9,
+        "p99": 1089.9,
+        "max": 1089.9,
+        "count": 11
+      },
+      "rendererHeapMB": {
+        "p50": 39.3,
+        "p95": 39.4,
+        "p99": 39.4,
+        "max": 39.4,
+        "count": 11
+      },
+      "handles": {
+        "p50": 3032,
+        "p95": 3065,
+        "p99": 3065,
+        "max": 3065,
+        "count": 11
+      },
+      "dbSizeMB": {
+        "p50": 14.55,
+        "p95": 14.55,
+        "p99": 14.55,
+        "max": 14.55,
+        "count": 11
+      },
+      "walSizeMB": {
+        "p50": 4.74,
+        "p95": 4.74,
+        "p99": 4.74,
+        "max": 4.74,
+        "count": 11
+      },
+      "freeDiskGB": {
+        "p50": 262.42,
+        "p95": 262.5,
+        "p99": 262.5,
+        "max": 262.5,
+        "count": 11
+      },
+      "eventLoopMaxMs": {
+        "p50": 33.72,
+        "p95": 377.23,
+        "p99": 377.23,
+        "max": 377.23,
+        "count": 11
+      },
+      "workerQueueWaitingMax": 0,
+      "childFfmpegMax": 0,
+      "maxWorkerCount": 2
+    }
+  },
+  "stallAttribution": {
+    "samples": 7760,
+    "stallOver250msCount": 198,
+    "stallOver1000msCount": 0,
+    "worstEventLoopMaxMs": 448.79,
+    "worstOps": [
+      {
+        "ts": 1798832250784,
+        "maxMs": 448.79,
+        "activeOps": [],
+        "recentOps": ["ipc:backup:get-job"]
+      },
+      {
+        "ts": 1798832346774,
+        "maxMs": 446.43,
+        "activeOps": ["ipc:backup:verify-recovery-point"],
+        "recentOps": ["ipc:backup:get-job", "ipc:backup:verify-recovery-point"]
+      },
+      {
+        "ts": 1798832295427,
+        "maxMs": 436.21,
+        "activeOps": [],
+        "recentOps": ["ipc:backup:get-job"]
+      },
+      {
+        "ts": 1798838376876,
+        "maxMs": 434.37,
+        "activeOps": ["ipc:backup:verify-recovery-point"],
+        "recentOps": ["ipc:backup:get-job", "ipc:backup:verify-recovery-point"]
+      },
+      {
+        "ts": 1798838070696,
+        "maxMs": 432.01,
+        "activeOps": ["ipc:backup:verify-recovery-point"],
+        "recentOps": ["ipc:backup:get-job", "ipc:backup:verify-recovery-point"]
+      },
+      {
+        "ts": 1798832417128,
+        "maxMs": 428.34,
+        "activeOps": ["ipc:backup:verify-recovery-point"],
+        "recentOps": [
+          "ipc:documents:classify-get-progress",
+          "ipc:backup:get-active",
+          "ipc:vault:get-latest-import",
+          "ipc:backup:get-job",
+          "ipc:backup:verify-recovery-point"
+        ]
+      },
+      {
+        "ts": 1798831628675,
+        "maxMs": 427.56,
+        "activeOps": [],
+        "recentOps": ["ipc:backup:get-job"]
+      },
+      {
+        "ts": 1798832129475,
+        "maxMs": 423.1,
+        "activeOps": ["ipc:backup:verify-recovery-point"],
+        "recentOps": ["ipc:backup:get-job", "ipc:backup:verify-recovery-point"]
+      },
+      {
+        "ts": 1798832513023,
+        "maxMs": 422.31,
+        "activeOps": [],
+        "recentOps": [
+          "ipc:doc-semantic:index-get-progress",
+          "ipc:documents:classify-get-progress",
+          "ipc:backup:get-active",
+          "ipc:vault:get-latest-import",
+          "ipc:backup:get-job"
+        ]
+      },
+      {
+        "ts": 1798838044497,
+        "maxMs": 422.05,
+        "activeOps": ["ipc:backup:verify-recovery-point"],
+        "recentOps": ["ipc:backup:get-job", "ipc:backup:verify-recovery-point"]
+      }
+    ]
+  },
+  "integrity": {
+    "originalsChecked": 1110,
+    "originalMismatches": 0,
+    "catalogIntegrity": "ok",
+    "foreignKeyViolations": 0,
+    "leftoverIncompleteRecoveryMarkers": 0,
+    "restorePayloadsChecked": 102996,
+    "restoreHashMismatches": 0,
+    "telemetrySamplesOk": 119,
+    "maxActiveChildFfmpeg": 0,
+    "maxIdleChildFfmpeg": 0
+  },
+  "errorMessages": [],
+  "unhandledErrorDetails": [],
+  "buckets": {
+    "early": {
+      "samples": 36,
+      "telemetryOkSamples": 36,
+      "mainRssMB": {
+        "p50": 602.2,
+        "p95": 703.8,
+        "p99": 1175,
+        "max": 1175,
+        "count": 36
+      },
+      "rendererRssMB": {
+        "p50": 227.6,
+        "p95": 253.4,
+        "p99": 258.4,
+        "max": 258.4,
+        "count": 36
+      },
+      "gpuRssMB": {
+        "p50": 200,
+        "p95": 230.3,
+        "p99": 231.8,
+        "max": 231.8,
+        "count": 36
+      },
+      "totalRssMB": {
+        "p50": 1192.1,
+        "p95": 1304.4,
+        "p99": 1522.8,
+        "max": 1522.8,
+        "count": 36
+      },
+      "rendererHeapMB": {
+        "p50": 23.2,
+        "p95": 31.2,
+        "p99": 34.4,
+        "max": 34.4,
+        "count": 36
+      },
+      "handles": {
+        "p50": 3123,
+        "p95": 3192,
+        "p99": 3205,
+        "max": 3205,
+        "count": 36
+      },
+      "dbSizeMB": {
+        "p50": 14.23,
+        "p95": 14.3,
+        "p99": 14.31,
+        "max": 14.31,
+        "count": 36
+      },
+      "walSizeMB": {
+        "p50": 4.56,
+        "p95": 4.78,
+        "p99": 4.78,
+        "max": 4.78,
+        "count": 36
+      },
+      "freeDiskGB": {
+        "p50": 264.58,
+        "p95": 265.02,
+        "p99": 265.28,
+        "max": 265.28,
+        "count": 36
+      },
+      "eventLoopMaxMs": {
+        "p50": 324.01,
+        "p95": 446.43,
+        "p99": 448.79,
+        "max": 448.79,
+        "count": 36
+      },
+      "workerQueueWaitingMax": 0,
+      "childFfmpegMax": 0,
+      "maxWorkerCount": 3
+    },
+    "middle": {
+      "samples": 36,
+      "telemetryOkSamples": 36,
+      "mainRssMB": {
+        "p50": 592.3,
+        "p95": 635.8,
+        "p99": 641.4,
+        "max": 641.4,
+        "count": 36
+      },
+      "rendererRssMB": {
+        "p50": 236.1,
+        "p95": 241.8,
+        "p99": 245.4,
+        "max": 245.4,
+        "count": 36
+      },
+      "gpuRssMB": {
+        "p50": 200.2,
+        "p95": 227.7,
+        "p99": 230.4,
+        "max": 230.4,
+        "count": 36
+      },
+      "totalRssMB": {
+        "p50": 1173.1,
+        "p95": 1226.7,
+        "p99": 1231.1,
+        "max": 1231.1,
+        "count": 36
+      },
+      "rendererHeapMB": {
+        "p50": 23.9,
+        "p95": 33.2,
+        "p99": 45.7,
+        "max": 45.7,
+        "count": 36
+      },
+      "handles": {
+        "p50": 3063,
+        "p95": 3110,
+        "p99": 3134,
+        "max": 3134,
+        "count": 36
+      },
+      "dbSizeMB": {
+        "p50": 14.39,
+        "p95": 14.46,
+        "p99": 14.49,
+        "max": 14.49,
+        "count": 36
+      },
+      "walSizeMB": {
+        "p50": 4.63,
+        "p95": 4.79,
+        "p99": 4.79,
+        "max": 4.79,
+        "count": 36
+      },
+      "freeDiskGB": {
+        "p50": 263.62,
+        "p95": 264.19,
+        "p99": 264.21,
+        "max": 264.21,
+        "count": 36
+      },
+      "eventLoopMaxMs": {
+        "p50": 306.97,
+        "p95": 360.45,
+        "p99": 391.38,
+        "max": 391.38,
+        "count": 36
+      },
+      "workerQueueWaitingMax": 0,
+      "childFfmpegMax": 0,
+      "maxWorkerCount": 2
+    },
+    "late": {
+      "samples": 36,
+      "telemetryOkSamples": 36,
+      "mainRssMB": {
+        "p50": 594,
+        "p95": 631,
+        "p99": 635,
+        "max": 635,
+        "count": 36
+      },
+      "rendererRssMB": {
+        "p50": 233.9,
+        "p95": 243.7,
+        "p99": 287.2,
+        "max": 287.2,
+        "count": 36
+      },
+      "gpuRssMB": {
+        "p50": 194.2,
+        "p95": 211.9,
+        "p99": 214.9,
+        "max": 214.9,
+        "count": 36
+      },
+      "totalRssMB": {
+        "p50": 1169.6,
+        "p95": 1213.7,
+        "p99": 1217.3,
+        "max": 1217.3,
+        "count": 36
+      },
+      "rendererHeapMB": {
+        "p50": 24.4,
+        "p95": 49.5,
+        "p99": 52.3,
+        "max": 52.3,
+        "count": 36
+      },
+      "handles": {
+        "p50": 3046,
+        "p95": 3113,
+        "p99": 3117,
+        "max": 3117,
+        "count": 36
+      },
+      "dbSizeMB": {
+        "p50": 14.52,
+        "p95": 14.55,
+        "p99": 14.55,
+        "max": 14.55,
+        "count": 36
+      },
+      "walSizeMB": {
+        "p50": 4.79,
+        "p95": 4.79,
+        "p99": 4.79,
+        "max": 4.79,
+        "count": 36
+      },
+      "freeDiskGB": {
+        "p50": 262.82,
+        "p95": 263.18,
+        "p99": 263.21,
+        "max": 263.21,
+        "count": 36
+      },
+      "eventLoopMaxMs": {
+        "p50": 335.28,
+        "p95": 432.01,
+        "p99": 434.37,
+        "max": 434.37,
+        "count": 36
+      },
+      "workerQueueWaitingMax": 0,
+      "childFfmpegMax": 0,
+      "maxWorkerCount": 3
+    },
+    "idle": {
+      "samples": 11,
+      "telemetryOkSamples": 11,
+      "mainRssMB": {
+        "p50": 374.8,
+        "p95": 513.7,
+        "p99": 513.7,
+        "max": 513.7,
+        "count": 11
+      },
+      "rendererRssMB": {
+        "p50": 235.7,
+        "p95": 244.1,
+        "p99": 244.1,
+        "max": 244.1,
+        "count": 11
+      },
+      "gpuRssMB": {
+        "p50": 166.9,
+        "p95": 181.9,
+        "p99": 181.9,
+        "max": 181.9,
+        "count": 11
+      },
+      "totalRssMB": {
+        "p50": 927.7,
+        "p95": 1089.9,
+        "p99": 1089.9,
+        "max": 1089.9,
+        "count": 11
+      },
+      "rendererHeapMB": {
+        "p50": 39.3,
+        "p95": 39.4,
+        "p99": 39.4,
+        "max": 39.4,
+        "count": 11
+      },
+      "handles": {
+        "p50": 3032,
+        "p95": 3065,
+        "p99": 3065,
+        "max": 3065,
+        "count": 11
+      },
+      "dbSizeMB": {
+        "p50": 14.55,
+        "p95": 14.55,
+        "p99": 14.55,
+        "max": 14.55,
+        "count": 11
+      },
+      "walSizeMB": {
+        "p50": 4.74,
+        "p95": 4.74,
+        "p99": 4.74,
+        "max": 4.74,
+        "count": 11
+      },
+      "freeDiskGB": {
+        "p50": 262.42,
+        "p95": 262.5,
+        "p99": 262.5,
+        "max": 262.5,
+        "count": 11
+      },
+      "eventLoopMaxMs": {
+        "p50": 33.72,
+        "p95": 377.23,
+        "p99": 377.23,
+        "max": 377.23,
+        "count": 11
+      },
+      "workerQueueWaitingMax": 0,
+      "childFfmpegMax": 0,
+      "maxWorkerCount": 2
+    }
+  },
+  "samplesCount": 119,
+  "jsonlPath": "D:\\workspace\\pv-audit-batch5-acceptance\\temp\\closeout-storage-endurance-2h-samples.jsonl"
+}

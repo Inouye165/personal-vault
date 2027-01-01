@@ -413,6 +413,7 @@ describe('Thumbnail Coalescing, Unavailable Originals & Background Preparation',
       const p = join(sourceRoot, `reconcile_${i}.jpg`)
       locIds.push(seedPhoto(catalog, sourceRoot, p, `reconcile_${i}.jpg`, jpgBuf))
     }
+    const rawDb = catalog.getRawDb()
 
     const importCoord = new VaultImportCoordinator({ catalog })
     await importCoord.startImport({
@@ -431,6 +432,15 @@ describe('Thumbnail Coalescing, Unavailable Originals & Background Preparation',
 
     // Seed all 300 rows as ready under their vault-copy cache keys, evicting the last 3 on disk
     const evictedIds = new Set<number>()
+    const stateEntries: Array<{
+      fileLocationId: number
+      discoveryObservationId: number
+      contentSha256: string | null
+      observedByteSize: number
+      observedMtimeMs: number | null
+      cacheKey: string
+    }> = []
+    const keysToPut: string[] = []
     for (let i = 0; i < locIds.length; i++) {
       const loc = catalog.getFileLocationById(locIds[i]!)!
       const vc = catalog.getVaultCopy(identity.vaultId, loc.activeHash!, loc.byteSize)!
@@ -444,20 +454,38 @@ describe('Thumbnail Coalescing, Unavailable Originals & Background Preparation',
         mtimeMs: Number.isFinite(vcStat.mtimeMs) ? vcStat.mtimeMs : null
       })
       if (i < locIds.length - 3) {
-        await cache.put(key, thumbBytes)
+        keysToPut.push(key)
       } else {
         evictedIds.add(loc.id)
       }
-      catalog.upsertPhotoThumbnailState({
+      stateEntries.push({
         fileLocationId: loc.id,
         discoveryObservationId: loc.discoveryObservationId,
         contentSha256: loc.activeHash,
         observedByteSize: loc.byteSize,
         observedMtimeMs: loc.filesystemMtimeMs,
-        recipeVersion: THUMBNAIL_LIMITS.RECIPE_VERSION,
-        cacheKey: key,
-        status: 'ready'
+        cacheKey: key
       })
+    }
+    const PUT_CONCURRENCY = 16
+    for (let i = 0; i < keysToPut.length; i += PUT_CONCURRENCY) {
+      await Promise.all(
+        keysToPut.slice(i, i + PUT_CONCURRENCY).map((k) => cache.put(k, thumbBytes))
+      )
+    }
+    rawDb.exec('BEGIN IMMEDIATE;')
+    try {
+      for (const entry of stateEntries) {
+        catalog.upsertPhotoThumbnailState({
+          ...entry,
+          recipeVersion: THUMBNAIL_LIMITS.RECIPE_VERSION,
+          status: 'ready'
+        })
+      }
+      rawDb.exec('COMMIT;')
+    } catch (err) {
+      rawDb.exec('ROLLBACK;')
+      throw err
     }
 
     const prep = new ThumbnailPrepCoordinator({

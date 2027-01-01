@@ -44,12 +44,14 @@ import type {
   BackupInspectLocalDestinationResponse,
   BackupJobRecordDto,
   BackupJobStatusDto,
+  BackupPreviewRetentionResponse,
   BackupRecoverCatalogResponse,
   BackupRecoveryPointSummary,
   BackupRestoreResponse,
   BackupSelfTestProgressEvent,
   BackupSelfTestRequest,
   BackupSelfTestResult,
+  BackupStorageOverviewDto,
   BackupSummaryDto,
   BackupVerifyProgressEvent,
   BackupVerifyRecoveryPointResponse,
@@ -593,6 +595,13 @@ export function BackupRestorePanel({
   const [destinations, setDestinations] = useState<readonly BackupDestinationRecordDto[]>([])
   const [selectedDestId, setSelectedDestId] = useState<string>('')
   const [backupSummary, setBackupSummary] = useState<BackupSummaryDto | null>(null)
+  const [storageOverview, setStorageOverview] = useState<BackupStorageOverviewDto | null>(null)
+  const [retentionAdvancedOpen, setRetentionAdvancedOpen] = useState<boolean>(false)
+  const [retentionPreview, setRetentionPreview] = useState<BackupPreviewRetentionResponse | null>(
+    null
+  )
+  const [retentionPreviewLoading, setRetentionPreviewLoading] = useState<boolean>(false)
+  const [retentionPreviewError, setRetentionPreviewError] = useState<string | null>(null)
   const [jobs, setJobs] = useState<readonly BackupJobRecordDto[]>([])
   const [activeJob, setActiveJob] = useState<BackupJobRecordDto | null>(null)
   const [requestedJob, setRequestedJob] = useState<BackupJobRecordDto | null>(null)
@@ -1021,6 +1030,66 @@ export function BackupRestorePanel({
       unsubscribeCatalogRecovery?.()
     }
   }, [refreshState])
+
+  const latestJobRefreshKey = `${jobs[0]?.id ?? ''}:${jobs[0]?.status ?? ''}:${activeJob?.id ?? ''}`
+  useEffect(() => {
+    if (!selectedDestId || typeof window.api?.getBackupStorageOverview !== 'function') {
+      let cancelled = false
+      queueMicrotask(() => {
+        if (!cancelled) setStorageOverview(null)
+      })
+      return () => {
+        cancelled = true
+      }
+    }
+    let cancelled = false
+    void window.api
+      .getBackupStorageOverview({ destinationId: selectedDestId })
+      .then((overview) => {
+        if (!cancelled) {
+          setStorageOverview(overview)
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setStorageOverview(null)
+        }
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [selectedDestId, latestJobRefreshKey])
+
+  useEffect(() => {
+    let cancelled = false
+    queueMicrotask(() => {
+      if (!cancelled) {
+        setRetentionPreview(null)
+        setRetentionPreviewError(null)
+      }
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [selectedDestId, repoDir])
+
+  const handlePreviewRetention = async (): Promise<void> => {
+    if (!repoDir.trim() || typeof window.api?.previewBackupRetention !== 'function') return
+    setRetentionPreviewLoading(true)
+    setRetentionPreviewError(null)
+    try {
+      const preview = await window.api.previewBackupRetention({
+        backupRepoDir: repoDir,
+        policy: { mode: 'gfs_tiered' }
+      })
+      setRetentionPreview(preview)
+    } catch (err) {
+      const formatted = formatUnifiedBackupError(err)
+      setRetentionPreviewError(formatted.message || 'Could not load cleanup preview.')
+    } finally {
+      setRetentionPreviewLoading(false)
+    }
+  }
 
   useEffect(() => {
     const selectedDest = destinations.find((d) => d.id === selectedDestId) ?? null
@@ -3536,7 +3605,98 @@ export function BackupRestorePanel({
                           : `${waitingForBackupCount} ${waitingForBackupCount === 1 ? 'file' : 'files'}`}
                     </span>
                   </div>
+                  <div className="backup-metric" data-testid="backup-storage-overview">
+                    <span className="backup-metric-label">Storage &amp; recovery points</span>
+                    <span className="backup-metric-value" style={{ fontSize: '15px' }}>
+                      {storageOverview
+                        ? `${storageOverview.recoveryPointCount} ${storageOverview.recoveryPointCount === 1 ? 'recovery point' : 'recovery points'}`
+                        : `${recoveryPoints.filter((rp) => rp.isComplete).length} ${recoveryPoints.filter((rp) => rp.isComplete).length === 1 ? 'recovery point' : 'recovery points'}`}
+                    </span>
+                    <span className="backup-metric-sub">
+                      {storageOverview?.repositoryPhysicalBytes !== null &&
+                      storageOverview?.repositoryPhysicalBytes !== undefined
+                        ? `${formatStorageSize(storageOverview.repositoryPhysicalBytes)} used`
+                        : 'Storage size unavailable'}
+                      {storageOverview?.destinationFreeBytes !== null &&
+                      storageOverview?.destinationFreeBytes !== undefined
+                        ? ` · ${formatStorageSize(storageOverview.destinationFreeBytes)} free`
+                        : ''}
+                    </span>
+                    <span className="backup-metric-sub" data-testid="backup-schedule-status">
+                      {storageOverview?.needsAttention && storageOverview.attentionMessage
+                        ? storageOverview.attentionMessage
+                        : storageOverview?.scheduleState === 'scheduled'
+                          ? 'Backup scheduled automatically'
+                          : storageOverview?.scheduleState === 'running'
+                            ? 'Backup in progress'
+                            : storageOverview?.scheduleState === 'pending_after_active'
+                              ? 'Another backup will run when this finishes'
+                              : storageOverview?.scheduleState === 'waiting_for_key'
+                                ? 'Waiting for your recovery key'
+                                : storageOverview?.scheduleState === 'retry_backoff'
+                                  ? 'Waiting to retry backup'
+                                  : storageOverview?.scheduleState === 'disconnected'
+                                    ? 'Backup location disconnected'
+                                    : storageOverview?.scheduleState === 'idle_unprotected'
+                                      ? 'Recent changes are not backed up yet'
+                                      : storageOverview?.freshnessStatus === 'up_to_date'
+                                        ? 'All recent changes are protected'
+                                        : storageOverview?.freshnessStatus === 'changes_to_back_up'
+                                          ? 'Recent changes are not backed up yet'
+                                          : 'Keeping all recovery points'}
+                    </span>
+                  </div>
                 </div>
+              )}
+
+              {selectedDestination && (
+                <details
+                  className="backup-advanced-retention"
+                  data-testid="backup-advanced-retention"
+                  open={retentionAdvancedOpen}
+                  onToggle={(e) => setRetentionAdvancedOpen(e.currentTarget.open)}
+                  style={{ marginTop: '10px', fontSize: '13px', opacity: 0.9 }}
+                >
+                  <summary style={{ cursor: 'pointer', fontWeight: 500 }}>
+                    Storage &amp; retention details
+                  </summary>
+                  <div style={{ paddingTop: '8px', display: 'grid', gap: '6px' }}>
+                    <span>
+                      Recovery point policy: <strong>Keep all recovery points</strong> (nothing is
+                      removed automatically).
+                    </span>
+                    {selectedDestination.kind !== 'google_drive' && repoDir.trim() && (
+                      <div>
+                        <button
+                          type="button"
+                          className="btn btn-secondary"
+                          onClick={() => void handlePreviewRetention()}
+                          disabled={retentionPreviewLoading}
+                        >
+                          {retentionPreviewLoading ? 'Checking…' : 'Preview space-saving options'}
+                        </button>
+                      </div>
+                    )}
+                    {retentionPreviewError && <span role="alert">{retentionPreviewError}</span>}
+                    {retentionPreview && (
+                      <div data-testid="backup-retention-preview">
+                        <div>
+                          Available: {retentionPreview.recoveryPointCount} · Would keep:{' '}
+                          {retentionPreview.retainedCount} · Could remove:{' '}
+                          {retentionPreview.proposedRemovalCount}
+                        </div>
+                        <div>
+                          {retentionPreview.reclaimableUncertain
+                            ? 'Estimated space savings are uncertain because at least one backup could not be fully checked.'
+                            : `Estimated space that could be freed: ${formatStorageSize(retentionPreview.estimatedReclaimableBytes)}`}
+                        </div>
+                        {retentionPreview.blockingReason && (
+                          <div>Note: {retentionPreview.blockingReason}</div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </details>
               )}
 
               {/* Collapsible Setup / Change Backup Location */}

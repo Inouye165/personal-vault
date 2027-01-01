@@ -236,6 +236,7 @@ import { UnifiedSearchCoordinator } from '../services/unified-search'
 import { PhotoSearchCoordinator } from '../services/search'
 import type { ExportCoordinator } from '../services/export/coordinator'
 import type { BackupCoordinator } from '../services/backup/coordinator'
+import type { AutoBackupScheduler } from '../services/backup/auto-backup-scheduler'
 import type { BackupOperationsCoordinator } from '../services/backup/operations-coordinator'
 import type { BackupSelfTestCoordinator } from '../services/backup/self-test-coordinator'
 import type { VideoPlaybackCoordinator } from '../services/video'
@@ -301,6 +302,7 @@ export interface IpcHandlerOptions {
   readonly documentGalleryPreviewCoordinator?: DocumentGalleryPreviewCoordinator
   readonly exportCoordinator?: ExportCoordinator
   readonly backupCoordinator?: BackupCoordinator
+  readonly autoBackupScheduler?: AutoBackupScheduler
   readonly backupOperationsCoordinator?: BackupOperationsCoordinator
   readonly backupSelfTestCoordinator?: BackupSelfTestCoordinator
   readonly videoPlaybackCoordinator?: VideoPlaybackCoordinator
@@ -355,6 +357,7 @@ export function registerIpcHandlers({
   documentGalleryPreviewCoordinator,
   exportCoordinator,
   backupCoordinator,
+  autoBackupScheduler,
   backupOperationsCoordinator,
   backupSelfTestCoordinator,
   videoPlaybackCoordinator,
@@ -2923,6 +2926,7 @@ export function registerIpcHandlers({
   registerBackupIpcHandlers({
     handle,
     backupCoordinator,
+    autoBackupScheduler,
     backupOperationsCoordinator,
     backupSelfTestCoordinator,
     googleDriveAuth,

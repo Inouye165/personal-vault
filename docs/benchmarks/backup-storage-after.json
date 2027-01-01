@@ -1,0 +1,438 @@
+{
+  "phase": "after",
+  "generatedAtIso": "2027-01-01T18:31:08.707Z",
+  "freeDiskStartGB": 266.47,
+  "scenarios": {
+    "A_unchangedRepeated": {
+      "cycles": 10,
+      "startDbBytes": 1404928,
+      "endDbBytes": 1810432,
+      "dbGrowthPerBackupBytes": 40550,
+      "endGroupedBytes": {
+        "backupJobUnits": 90112,
+        "backupJobs": 16384,
+        "backupDestinationObjects": 73728,
+        "backupBandwidthLedger": 8192,
+        "backupSnapshotVerifications": 8192,
+        "backupDestinations": 8192,
+        "backupDriveUploadState": 4096,
+        "backupOther": 4096,
+        "modelDerived": 229376,
+        "userCatalog": 1245184
+      },
+      "endRowCounts": {
+        "backup_job_units": 284,
+        "backup_jobs": 10,
+        "backup_destination_objects": 293,
+        "backup_bandwidth_ledger": 0,
+        "backup_snapshot_verifications": 10,
+        "backup_destinations": 1,
+        "backup_drive_upload_state": 0,
+        "file_locations": 156,
+        "vault_copies": 141,
+        "identities": 0,
+        "identity_observations": 0
+      },
+      "repo": {
+        "totalPhysicalBytes": 27142675,
+        "objectsBytes": 24770197,
+        "objectsCount": 293,
+        "snapshotsBytes": 2372260,
+        "manifestAndMarkerBytes": 2372260,
+        "catalogSnapshotObjectsBytes": 14376960,
+        "payloadAndVaultObjectsBytes": 10393237,
+        "referencedObjectsCount": 293,
+        "unreferencedObjectsCount": 0,
+        "recoveryPointCount": 10
+      },
+      "avgMs": 1646.9,
+      "totalWrittenChunks": 293,
+      "totalReusedChunks": 2547
+    },
+    "B_smallAdditions": {
+      "cycles": 10,
+      "startDbBytes": 1261568,
+      "endDbBytes": 1515520,
+      "dbGrowthPerBackupBytes": 25395,
+      "repo": {
+        "totalPhysicalBytes": 17303184,
+        "objectsBytes": 16139346,
+        "objectsCount": 166,
+        "snapshotsBytes": 1163620,
+        "manifestAndMarkerBytes": 1163620,
+        "catalogSnapshotObjectsBytes": 13115392,
+        "payloadAndVaultObjectsBytes": 3023954,
+        "referencedObjectsCount": 166,
+        "unreferencedObjectsCount": 0,
+        "recoveryPointCount": 10
+      },
+      "avgMs": 836.3,
+      "totalWrittenChunks": 166,
+      "totalReusedChunks": 1224
+    },
+    "D_metadataOnlyChanges": {
+      "cycles": 10,
+      "startDbBytes": 1261568,
+      "endDbBytes": 1462272,
+      "repo": {
+        "totalPhysicalBytes": 16985544,
+        "objectsBytes": 16002106,
+        "objectsCount": 126,
+        "snapshotsBytes": 983220,
+        "manifestAndMarkerBytes": 983220,
+        "catalogSnapshotObjectsBytes": 13025280,
+        "payloadAndVaultObjectsBytes": 2976826,
+        "referencedObjectsCount": 126,
+        "unreferencedObjectsCount": 0,
+        "recoveryPointCount": 10
+      },
+      "avgMs": 737.4
+    },
+    "H_repeatedPhysical1k": {
+      "requestedCycles": 100,
+      "completedCycles": 100,
+      "stoppedEarlyAtDiskCap": false,
+      "startDb": {
+        "fileBytes": 3223552,
+        "walBytes": 4152992,
+        "shmBytes": 32768,
+        "pageCount": 801,
+        "pageSize": 4096,
+        "freelistCount": 0,
+        "freelistBytes": 0,
+        "topComponents": [
+          {
+            "name": "file_locations",
+            "kind": "table",
+            "pages": 93,
+            "bytes": 380928,
+            "rowCount": 1110
+          },
+          {
+            "name": "vault_copies",
+            "kind": "table",
+            "pages": 88,
+            "bytes": 360448,
+            "rowCount": 1034
+          },
+          {
+            "name": "vault_import_items",
+            "kind": "table",
+            "pages": 48,
+            "bytes": 196608
+          },
+          {
+            "name": "sqlite_autoindex_file_locations_1",
+            "kind": "table",
+            "pages": 42,
+            "bytes": 172032
+          },
+          {
+            "name": "idx_file_locations_normalized_path",
+            "kind": "index",
+            "pages": 42,
+            "bytes": 172032
+          },
+          {
+            "name": "sqlite_autoindex_vault_copies_1",
+            "kind": "table",
+            "pages": 33,
+            "bytes": 135168
+          },
+          {
+            "name": "idx_vault_copies_lookup",
+            "kind": "index",
+            "pages": 33,
+            "bytes": 135168
+          },
+          {
+            "name": "sqlite_schema",
+            "kind": "table",
+            "pages": 30,
+            "bytes": 122880
+          },
+          {
+            "name": "hash_observations",
+            "kind": "table",
+            "pages": 28,
+            "bytes": 114688
+          },
+          {
+            "name": "idx_vault_copies_sha_size",
+            "kind": "index",
+            "pages": 22,
+            "bytes": 90112
+          },
+          {
+            "name": "idx_hash_obs_sha256",
+            "kind": "index",
+            "pages": 22,
+            "bytes": 90112
+          },
+          {
+            "name": "idx_vault_import_items_lookup",
+            "kind": "index",
+            "pages": 15,
+            "bytes": 61440
+          },
+          {
+            "name": "discovery_observations",
+            "kind": "table",
+            "pages": 13,
+            "bytes": 53248
+          },
+          {
+            "name": "idx_file_locations_cat_ext",
+            "kind": "index",
+            "pages": 8,
+            "bytes": 32768
+          },
+          {
+            "name": "idx_file_locations_media_kind",
+            "kind": "index",
+            "pages": 7,
+            "bytes": 28672
+          }
+        ],
+        "groupedBytes": {
+          "backupJobUnits": 8192,
+          "backupJobs": 16384,
+          "backupDestinationObjects": 4096,
+          "backupBandwidthLedger": 8192,
+          "backupSnapshotVerifications": 8192,
+          "backupDestinations": 8192,
+          "backupDriveUploadState": 4096,
+          "backupOther": 4096,
+          "modelDerived": 229376,
+          "userCatalog": 2990080
+        },
+        "rowCounts": {
+          "backup_job_units": 0,
+          "backup_jobs": 0,
+          "backup_destination_objects": 0,
+          "backup_bandwidth_ledger": 0,
+          "backup_snapshot_verifications": 0,
+          "backup_destinations": 1,
+          "backup_drive_upload_state": 0,
+          "file_locations": 1110,
+          "vault_copies": 1034,
+          "identities": 0,
+          "identity_observations": 0
+        }
+      },
+      "endDb": {
+        "fileBytes": 5865472,
+        "walBytes": 4993472,
+        "shmBytes": 32768,
+        "pageCount": 1432,
+        "pageSize": 4096,
+        "freelistCount": 208,
+        "freelistBytes": 851968,
+        "topComponents": [
+          {
+            "name": "backup_destination_objects",
+            "kind": "table",
+            "pages": 122,
+            "bytes": 499712,
+            "rowCount": 2169
+          },
+          {
+            "name": "backup_job_units",
+            "kind": "table",
+            "pages": 111,
+            "bytes": 454656,
+            "rowCount": 2070
+          },
+          {
+            "name": "file_locations",
+            "kind": "table",
+            "pages": 93,
+            "bytes": 380928,
+            "rowCount": 1110
+          },
+          {
+            "name": "vault_copies",
+            "kind": "table",
+            "pages": 88,
+            "bytes": 360448,
+            "rowCount": 1034
+          },
+          {
+            "name": "sqlite_autoindex_backup_job_units_1",
+            "kind": "table",
+            "pages": 71,
+            "bytes": 290816
+          },
+          {
+            "name": "sqlite_autoindex_backup_destination_objects_1",
+            "kind": "table",
+            "pages": 69,
+            "bytes": 282624
+          },
+          {
+            "name": "vault_import_items",
+            "kind": "table",
+            "pages": 48,
+            "bytes": 196608
+          },
+          {
+            "name": "sqlite_autoindex_file_locations_1",
+            "kind": "table",
+            "pages": 42,
+            "bytes": 172032
+          },
+          {
+            "name": "idx_file_locations_normalized_path",
+            "kind": "index",
+            "pages": 42,
+            "bytes": 172032
+          },
+          {
+            "name": "sqlite_autoindex_vault_copies_1",
+            "kind": "table",
+            "pages": 33,
+            "bytes": 135168
+          },
+          {
+            "name": "idx_vault_copies_lookup",
+            "kind": "index",
+            "pages": 33,
+            "bytes": 135168
+          },
+          {
+            "name": "idx_backup_job_units_job_status",
+            "kind": "index",
+            "pages": 31,
+            "bytes": 126976
+          },
+          {
+            "name": "sqlite_schema",
+            "kind": "table",
+            "pages": 30,
+            "bytes": 122880
+          },
+          {
+            "name": "hash_observations",
+            "kind": "table",
+            "pages": 28,
+            "bytes": 114688
+          },
+          {
+            "name": "idx_vault_copies_sha_size",
+            "kind": "index",
+            "pages": 22,
+            "bytes": 90112
+          }
+        ],
+        "groupedBytes": {
+          "backupJobUnits": 581632,
+          "backupJobs": 77824,
+          "backupDestinationObjects": 499712,
+          "backupBandwidthLedger": 8192,
+          "backupSnapshotVerifications": 28672,
+          "backupDestinations": 8192,
+          "backupDriveUploadState": 4096,
+          "backupOther": 4096,
+          "modelDerived": 229376,
+          "userCatalog": 3571712
+        },
+        "rowCounts": {
+          "backup_job_units": 2070,
+          "backup_jobs": 100,
+          "backup_destination_objects": 2169,
+          "backup_bandwidth_ledger": 0,
+          "backup_snapshot_verifications": 100,
+          "backup_destinations": 1,
+          "backup_drive_upload_state": 0,
+          "file_locations": 1110,
+          "vault_copies": 1034,
+          "identities": 0,
+          "identity_observations": 0
+        }
+      },
+      "dbGrowthPerBackupBytes": 26419,
+      "repo": {
+        "totalPhysicalBytes": 517486975,
+        "objectsBytes": 344502657,
+        "objectsCount": 2169,
+        "snapshotsBytes": 172984100,
+        "manifestAndMarkerBytes": 172984100,
+        "catalogSnapshotObjectsBytes": 319442944,
+        "payloadAndVaultObjectsBytes": 25059713,
+        "referencedObjectsCount": 2169,
+        "unreferencedObjectsCount": 0,
+        "recoveryPointCount": 100
+      },
+      "checkpoints": [
+        {
+          "cycle": 1,
+          "dbBytes": 4788224,
+          "walBytes": 4152992,
+          "repoBytes": 29972364,
+          "backupJobUnitsRows": 2070,
+          "backupJobsRows": 1,
+          "durationMs": 21641.6
+        },
+        {
+          "cycle": 10,
+          "dbBytes": 5718016,
+          "walBytes": 4812192,
+          "repoBytes": 74184261,
+          "backupJobUnitsRows": 2070,
+          "backupJobsRows": 10,
+          "durationMs": 8328.2
+        },
+        {
+          "cycle": 25,
+          "dbBytes": 5767168,
+          "walBytes": 4956392,
+          "repoBytes": 147870756,
+          "backupJobUnitsRows": 2070,
+          "backupJobsRows": 25,
+          "durationMs": 10483.4
+        },
+        {
+          "cycle": 50,
+          "dbBytes": 5775360,
+          "walBytes": 4956392,
+          "repoBytes": 270804461,
+          "backupJobUnitsRows": 2070,
+          "backupJobsRows": 50,
+          "durationMs": 10164
+        },
+        {
+          "cycle": 100,
+          "dbBytes": 5865472,
+          "walBytes": 4993472,
+          "repoBytes": 517486975,
+          "backupJobUnitsRows": 2070,
+          "backupJobsRows": 100,
+          "durationMs": 10118.7
+        }
+      ],
+      "restoreVerifyMs": 20565.5,
+      "verifiedObjectCount": 2070,
+      "restoredFileCount": 2070
+    },
+    "G_catalog8k": {
+      "catalogEntries": 8065,
+      "cycles": 5,
+      "startDbBytes": 5197824,
+      "endDbBytes": 6242304,
+      "dbGrowthPerBackupBytes": 208896,
+      "repo": {
+        "totalPhysicalBytes": 26104681,
+        "objectsBytes": 25611393,
+        "objectsCount": 122,
+        "snapshotsBytes": 493070,
+        "manifestAndMarkerBytes": 493070,
+        "catalogSnapshotObjectsBytes": 22634496,
+        "payloadAndVaultObjectsBytes": 2976897,
+        "referencedObjectsCount": 122,
+        "unreferencedObjectsCount": 0,
+        "recoveryPointCount": 5
+      },
+      "avgMs": 1013.8
+    }
+  }
+}
