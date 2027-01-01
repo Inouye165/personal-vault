@@ -439,4 +439,39 @@ parentPort.postMessage({ ok: true, count: 0 });
     budget.releaseReservation(res)
     expect(budget.getLiveCount()).toBe(0)
   })
+
+  it('continues retrying idle worker eviction past 2 attempts when competing waiters claim earlier freed slots', async () => {
+    const budget = new AppWorkerBudget(1)
+    let currentHolder = await budget.acquireSlot({ priority: 'background', label: 'slot-1' })
+    let evictSuccesses = 0
+
+    const acquiredPromise = acquireWorkerBudgetSlot({
+      budget,
+      priority: 'interactive',
+      label: 'thumbnail-after-3-evicts',
+      timeoutMs: 3_000,
+      tryReleaseExternalIdleWorker: async () => {
+        if (evictSuccesses < 2) {
+          // Free the current slot, then simulate a competing interactive waiter immediately claiming it.
+          budget.releaseReservation(currentHolder)
+          currentHolder = await budget.acquireSlot({
+            priority: 'interactive',
+            label: `competitor-${evictSuccesses + 1}`
+          })
+          evictSuccesses += 1
+          return true
+        }
+        // On the 3rd eviction attempt, release without stealing the slot back.
+        budget.releaseReservation(currentHolder)
+        evictSuccesses += 1
+        return true
+      }
+    })
+
+    const res = await acquiredPromise
+    expect(evictSuccesses).toBe(3)
+    expect(res.label).toBe('thumbnail-after-3-evicts')
+    budget.releaseReservation(res)
+    expect(budget.getLiveCount()).toBe(0)
+  })
 })

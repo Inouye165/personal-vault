@@ -557,8 +557,7 @@ export async function acquireWorkerBudgetSlot(
 
   const isAborted = (): boolean => Boolean(signal?.aborted || shouldCancel?.())
   const deadline = timeoutMs !== undefined ? Date.now() + Math.max(0, timeoutMs) : undefined
-  const idleEvictRetryIntervalMs = 150
-  let evictAttempts = 0
+  let pollCycles = 0
 
   for (;;) {
     if (isAborted()) {
@@ -567,15 +566,11 @@ export async function acquireWorkerBudgetSlot(
 
     if (
       tryReleaseExternalIdleWorker &&
-      evictAttempts < 2 &&
       budget.getLiveCount(getExternalLiveWorkers) >= budget.getMaxLiveWorkers()
     ) {
-      const released = await tryReleaseExternalIdleWorker()
+      await tryReleaseExternalIdleWorker()
       if (isAborted()) {
         throw createCancelledError()
-      }
-      if (released) {
-        evictAttempts += 1
       }
     }
 
@@ -589,11 +584,11 @@ export async function acquireWorkerBudgetSlot(
       Boolean(getExternalLiveWorkers) &&
       isFullNow &&
       budget.getWorkerCount() + budget.getReservedCount() < budget.getMaxLiveWorkers()
-    const shouldRetryEvict =
-      priority === 'interactive' &&
-      Boolean(tryReleaseExternalIdleWorker) &&
-      isFullNow &&
-      evictAttempts < 2
+    const shouldRetryEvict = Boolean(tryReleaseExternalIdleWorker) && isFullNow
+    const idleEvictRetryIntervalMs =
+      priority === 'interactive'
+        ? Math.min(400, 150 + pollCycles * 50)
+        : Math.min(600, 300 + pollCycles * 100)
 
     const pollIntervalMs = blockedByExternal
       ? externalPollIntervalMs
@@ -666,6 +661,7 @@ export async function acquireWorkerBudgetSlot(
         throw createTimeoutError()
       }
       if (polledExternal || polledEvict) {
+        pollCycles += 1
         continue
       }
       throw err
