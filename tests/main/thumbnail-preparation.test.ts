@@ -2,6 +2,7 @@
  * @vitest-environment node
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { execSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { mkdirSync, mkdtempSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -12,6 +13,7 @@ import { CatalogDatabase } from '../../src/main/services/catalog'
 import { ThumbnailCoordinator } from '../../src/main/services/thumbnails/coordinator'
 import { ThumbnailPrepCoordinator } from '../../src/main/services/thumbnails/prep-coordinator'
 import { THUMBNAIL_LIMITS } from '../../src/main/services/thumbnails/types'
+import { assertPathContainedInVaultAsync } from '../../src/main/services/vault/containment'
 import { VaultImportCoordinator } from '../../src/main/services/vault/coordinator'
 import { initializeVault } from '../../src/main/services/vault/identity'
 
@@ -439,7 +441,7 @@ describe('Thumbnail Coalescing, Unavailable Originals & Background Preparation',
         mtimeMs: Number.isFinite(vcStat.mtimeMs) ? vcStat.mtimeMs : null
       })
       if (i < locIds.length - 3) {
-        cache.put(key, thumbBytes)
+        await cache.put(key, thumbBytes)
       } else {
         evictedIds.add(loc.id)
       }
@@ -479,5 +481,61 @@ describe('Thumbnail Coalescing, Unavailable Originals & Background Preparation',
     const maxLoopMs = histogram.max / 1e6
     // Yielding every 8 rows with async NTFS I/O keeps event-loop turns responsive
     expect(maxLoopMs).toBeLessThan(250)
+  })
+
+  it('reconciles vault-backed thumbnails when vault path uses a Windows 8.3 short alias and still rejects outside paths', async () => {
+    if (process.platform !== 'win32') return
+    const longVaultDir = join(tempDir, 'pv_long_vault_8dot3_regression_dir')
+    mkdirSync(longVaultDir, { recursive: true })
+    const shortVaultDir = execSync(`for %I in ("${longVaultDir}") do @echo %~sI`, {
+      shell: 'cmd.exe',
+      encoding: 'utf8'
+    })
+      .trim()
+      .replace(/^"+|"+$/g, '')
+    if (!shortVaultDir || shortVaultDir.toLowerCase() === longVaultDir.toLowerCase()) {
+      // Volume has Windows 8.3 short-name generation disabled.
+      return
+    }
+
+    const identity = initializeVault({ vaultPath: shortVaultDir, vaultName: 'Short Alias Vault' })
+    catalog.registerSource(sourceRoot)
+    catalog.registerVault({
+      vaultId: identity.vaultId,
+      vaultPath: shortVaultDir,
+      name: identity.vaultName,
+      createdAtMs: identity.createdAtMs
+    })
+    catalog.setActiveVault(shortVaultDir)
+
+    // Direct containment check accepts child under 8.3 alias and rejects outside path
+    await expect(
+      assertPathContainedInVaultAsync(shortVaultDir, join(shortVaultDir, 'files'), 'vault files')
+    ).resolves.toBeUndefined()
+    await expect(
+      assertPathContainedInVaultAsync(shortVaultDir, join(tempDir, 'outside.jpg'), 'outside path')
+    ).rejects.toThrow(/outside vault boundary/i)
+
+    const jpgBuf = await makeJpeg(200, 150, { r: 90, g: 160, b: 110 })
+    const p = join(sourceRoot, 'short_alias_photo.jpg')
+    const locId = seedPhoto(catalog, sourceRoot, p, 'short_alias_photo.jpg', jpgBuf)
+
+    const importCoord = new VaultImportCoordinator({ catalog })
+    await importCoord.startImport({ vaultId: identity.vaultId, fileLocationIds: [locId] })
+    const importJob = await importCoord.waitForCompletion()
+    expect(importJob.status).toBe('completed')
+
+    const prep = new ThumbnailPrepCoordinator({
+      catalog,
+      thumbnailCoordinator: coordinator,
+      startupDelayMs: 60000,
+      scanSettleDelayMs: 0
+    })
+    prep.onVaultImportProgress({ status: 'completed' })
+    const progress = await prep.waitForCompletion()
+    await prep.shutdown()
+
+    expect(progress.status).toBe('completed')
+    expect(progress.preparedPhotos).toBe(1)
   })
 })

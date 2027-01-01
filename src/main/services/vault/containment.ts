@@ -24,17 +24,21 @@ export function assertPathContainedInVault(
     canonicalVault = resolve(vaultPath)
   }
 
+  const resolvedVault = resolve(vaultPath)
   const resolvedTarget = resolve(targetPath)
+  const candidateTarget = isPathContainedInRoot(resolvedVault, resolvedTarget)
+    ? resolve(canonicalVault, relative(resolvedVault, resolvedTarget))
+    : resolvedTarget
 
   // 1. Textual / normalized containment verification
-  if (!isPathContainedInRoot(canonicalVault, resolvedTarget)) {
+  if (!isPathContainedInRoot(canonicalVault, candidateTarget)) {
     throw new VaultOverlapError(
       `${contextDesc} "${targetPath}" resolves outside vault boundary "${canonicalVault}"`
     )
   }
 
-  // 2. Walk path segments from canonicalVault to resolvedTarget checking for symlinks/junctions
-  const rel = relative(canonicalVault, resolvedTarget)
+  // 2. Walk path segments from canonicalVault to candidateTarget checking for symlinks/junctions
+  const rel = relative(canonicalVault, candidateTarget)
   if (rel && rel !== '.' && !rel.startsWith('..')) {
     const parts = rel.split(sep)
     let current = canonicalVault
@@ -83,17 +87,21 @@ export async function assertPathContainedInVaultAsync(
     }
   }
 
+  const resolvedVault = resolve(vaultPath)
   const resolvedTarget = resolve(targetPath)
+  const candidateTarget = isPathContainedInRoot(resolvedVault, resolvedTarget)
+    ? resolve(canonicalVault, relative(resolvedVault, resolvedTarget))
+    : resolvedTarget
 
   // 1. Textual / normalized containment verification
-  if (!isPathContainedInRoot(canonicalVault, resolvedTarget)) {
+  if (!isPathContainedInRoot(canonicalVault, candidateTarget)) {
     throw new VaultOverlapError(
       `${contextDesc} "${targetPath}" resolves outside vault boundary "${canonicalVault}"`
     )
   }
 
-  // 2. Walk path segments from canonicalVault to resolvedTarget checking for symlinks/junctions
-  const rel = relative(canonicalVault, resolvedTarget)
+  // 2. Walk path segments from canonicalVault to candidateTarget checking for symlinks/junctions
+  const rel = relative(canonicalVault, candidateTarget)
   if (rel && rel !== '.' && !rel.startsWith('..')) {
     const parts = rel.split(sep)
     let current = canonicalVault
