@@ -187,6 +187,81 @@ export function detectVideoContainerFromHeader(
   return null
 }
 
+export function hasValidSharpRasterHeader(buf: Buffer | Uint8Array): boolean {
+  const b = Buffer.isBuffer(buf) ? buf : Buffer.from(buf.buffer, buf.byteOffset, buf.byteLength)
+  if (b.length < 14) return false
+
+  // JPEG: SOI (FF D8 FF) + plausible header bytes
+  if (b.length >= 16 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) {
+    return true
+  }
+
+  // PNG: signature + full IHDR chunk header (rejects 10-byte stub missing IHDR while keeping truncated-IDAT recovery)
+  if (
+    b.length >= 33 &&
+    b[0] === 0x89 &&
+    b[1] === 0x50 &&
+    b[2] === 0x4e &&
+    b[3] === 0x47 &&
+    b[4] === 0x0d &&
+    b[5] === 0x0a &&
+    b[6] === 0x1a &&
+    b[7] === 0x0a &&
+    b.readUInt32BE(8) === 13 &&
+    b.toString('ascii', 12, 16) === 'IHDR'
+  ) {
+    return true
+  }
+
+  // GIF87a / GIF89a + logical screen descriptor
+  if (b.length >= 14) {
+    const gifSig = b.toString('ascii', 0, 6)
+    if (gifSig === 'GIF87a' || gifSig === 'GIF89a') {
+      return true
+    }
+  }
+
+  // WebP: RIFF....WEBP + chunk header
+  if (
+    b.length >= 20 &&
+    b.toString('ascii', 0, 4) === 'RIFF' &&
+    b.toString('ascii', 8, 12) === 'WEBP'
+  ) {
+    return true
+  }
+
+  // TIFF / BigTIFF (excluding Canon CR2 RAW)
+  if (b.length >= 16) {
+    const isLittleTiff =
+      b[0] === 0x49 && b[1] === 0x49 && (b[2] === 0x2a || b[2] === 0x2b) && b[3] === 0x00
+    const isBigTiff =
+      b[0] === 0x4d && b[1] === 0x4d && b[2] === 0x00 && (b[3] === 0x2a || b[3] === 0x2b)
+    if (isLittleTiff || isBigTiff) {
+      const isCr2 = b[8] === 0x43 && b[9] === 0x52 && b[10] === 0x02 && b[11] === 0x00
+      return !isCr2
+    }
+  }
+
+  // AVIF ISOBMFF (ftyp box followed by at least one metadata/media box)
+  if (b.length >= 32 && b.toString('ascii', 4, 8) === 'ftyp') {
+    const ftypSize = b.readUInt32BE(0)
+    if (ftypSize >= 16 && ftypSize < b.length) {
+      const ftyp = extractFtypBrands(b)
+      if (
+        ftyp &&
+        (ftyp.majorBrand === 'avif' ||
+          ftyp.majorBrand === 'avis' ||
+          ftyp.compatibleBrands.includes('avif') ||
+          ftyp.compatibleBrands.includes('avis'))
+      ) {
+        return true
+      }
+    }
+  }
+
+  return false
+}
+
 /** Identifies supported-lookalike files by their contents, regardless of their filename. */
 export function identifyNonPhotoImage(buffer: Buffer): string | null {
   if (

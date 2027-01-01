@@ -959,6 +959,8 @@ export class LocalFsTransport implements BackupTransport {
                 objState = 'exists'
                 objMatchesOurTemp = Boolean(
                   tempIdentity &&
+                  tempIdentity.ino !== 0n &&
+                  cur.ino !== 0n &&
                   !cur.isSymbolicLink() &&
                   cur.isFile() &&
                   cur.dev === tempIdentity.dev &&

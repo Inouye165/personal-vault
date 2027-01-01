@@ -51,6 +51,7 @@ export interface DocumentSemanticWorkerRunnerOptions {
   readonly isPackaged?: boolean
   readonly workerTimeoutMs?: number
   readonly maxQueuedRequests?: number
+  readonly idleTimeoutMs?: number
 }
 
 interface PendingRequest {
@@ -82,8 +83,10 @@ export class DocumentSemanticWorkerRunner {
   private readonly isPackagedOverride?: boolean
   private readonly workerTimeoutMs: number
   private readonly maxQueuedRequests: number
+  private readonly idleTimeoutMs: number
 
   private worker: Worker | null = null
+  private idleTimer: ReturnType<typeof setTimeout> | null = null
   private spawningWorkerPromise: Promise<Worker> | null = null
   private readonly terminatingWorkers = new Set<Worker>()
   private readonly exitedWorkers = new WeakSet<Worker>()
@@ -110,6 +113,33 @@ export class DocumentSemanticWorkerRunner {
     this.isPackagedOverride = options.isPackaged
     this.workerTimeoutMs = options.workerTimeoutMs ?? DOC_SEMANTIC_LIMITS.WORKER_TIMEOUT_MS
     this.maxQueuedRequests = options.maxQueuedRequests ?? DOC_SEMANTIC_LIMITS.MAX_QUEUED_REQUESTS
+    this.idleTimeoutMs = Math.max(0, options.idleTimeoutMs ?? 30_000)
+  }
+
+  private clearIdleTimer(): void {
+    if (this.idleTimer !== null) {
+      clearTimeout(this.idleTimer)
+      this.idleTimer = null
+    }
+  }
+
+  private scheduleIdleTimer(): void {
+    this.clearIdleTimer()
+    if (
+      this.isShutdown ||
+      this.idleTimeoutMs <= 0 ||
+      !this.worker ||
+      this.pendingRequests.size > 0 ||
+      this.queue.length > 0 ||
+      this.activeTask !== null
+    ) {
+      return
+    }
+    this.idleTimer = setTimeout(() => {
+      this.idleTimer = null
+      void this.releaseIdleWorker().catch(() => {})
+    }, this.idleTimeoutMs)
+    this.idleTimer.unref?.()
   }
 
   public getDiagnostics(): DocSemanticRuntimeDiagnostics {
@@ -245,6 +275,7 @@ export class DocumentSemanticWorkerRunner {
   }
 
   public async releaseIdleWorker(): Promise<boolean> {
+    this.clearIdleTimer()
     if (!this.worker || this.pendingRequests.size > 0 || this.queue.length > 0) {
       return false
     }
@@ -257,6 +288,7 @@ export class DocumentSemanticWorkerRunner {
   public async cancelActiveRequests(
     reason = 'CANCELLED: Document semantic task cancelled'
   ): Promise<void> {
+    this.clearIdleTimer()
     this.cancelGeneration += 1
     const prevAdmission = this.admissionAbortController
     this.admissionAbortController = new AbortController()
@@ -349,6 +381,7 @@ export class DocumentSemanticWorkerRunner {
     }
 
     const generation = this.cancelGeneration
+    this.clearIdleTimer()
     return new Promise((resolvePromise, rejectPromise) => {
       this.queue.push({
         generation,
@@ -404,6 +437,8 @@ export class DocumentSemanticWorkerRunner {
       this.activeDispatch = false
       if (this.queue.length > 0 && !this.isShutdown) {
         void this.pumpQueue()
+      } else if (!this.isShutdown) {
+        this.scheduleIdleTimer()
       }
     }
   }
@@ -655,7 +690,7 @@ export class DocumentSemanticWorkerRunner {
     } catch {
       // ignore postMessage errors on closing worker
     }
-    await this.waitForWorkerExit(target, 500)
+    await this.waitForWorkerExit(target, 5_000)
     if (!this.exitedWorkers.has(target)) {
       try {
         await target.terminate()

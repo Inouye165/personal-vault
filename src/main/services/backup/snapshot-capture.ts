@@ -22,6 +22,7 @@ import {
 import { open } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { Worker } from 'node:worker_threads'
+import { globalBackupWorkerLimiter } from '../subprocess-budget'
 import {
   BackupStagingManifestV1Schema,
   type BackupStagedVaultCopy,
@@ -111,17 +112,51 @@ function writeStagingManifestAtomically(
   }
 }
 
-function runSnapshotWorker(
+async function runSnapshotWorker(
   workerScriptPath: string,
   data: BackupSnapshotWorkerData,
   signal?: AbortSignal
 ): Promise<BackupSnapshotWorkerSuccessResult> {
   if (signal?.aborted) {
-    return Promise.reject(new BackupSnapshotError('backup_cancelled', 'Backup cancelled'))
+    throw new BackupSnapshotError('backup_cancelled', 'Backup cancelled')
+  }
+  let releaseLimiter: (() => void) | null = null
+  try {
+    releaseLimiter = await globalBackupWorkerLimiter.acquire('background', signal)
+  } catch (err) {
+    const isOverload =
+      !signal?.aborted && (err as { code?: string })?.code === 'RESOURCE_LIMITER_OVERLOAD'
+    throw new BackupSnapshotError(
+      isOverload ? 'snapshot_sqlite_error' : 'backup_cancelled',
+      isOverload ? 'Backup is busy right now. Please try again in a moment.' : 'Backup cancelled'
+    )
   }
   return new Promise((resolvePromise, rejectPromise) => {
     let settled = false
-    const worker = new Worker(workerScriptPath, { workerData: data })
+    let hasExited = false
+    const cancelFlag = new Int32Array(new SharedArrayBuffer(4))
+    let worker: Worker
+    try {
+      worker = new Worker(workerScriptPath, { workerData: { ...data, cancelFlag } })
+    } catch (err) {
+      releaseLimiter?.()
+      releaseLimiter = null
+      rejectPromise(
+        new BackupSnapshotError(
+          'snapshot_sqlite_error',
+          `Snapshot worker spawn error: ${err instanceof Error ? err.message : String(err)}`
+        )
+      )
+      return
+    }
+    const releaseOnce = (): void => {
+      releaseLimiter?.()
+      releaseLimiter = null
+    }
+    worker.once('exit', () => {
+      hasExited = true
+      releaseOnce()
+    })
 
     const cleanupAbort = (): void => {
       if (signal) {
@@ -133,9 +168,35 @@ function runSnapshotWorker(
       if (settled) return
       settled = true
       cleanupAbort()
-      void worker.terminate().finally(() => {
+      Atomics.store(cancelFlag, 0, 1)
+      if (hasExited) {
+        releaseOnce()
         rejectPromise(new BackupSnapshotError('backup_cancelled', 'Backup cancelled'))
-      })
+        return
+      }
+      let finished = false
+      let fallbackTimer: ReturnType<typeof setTimeout> | null = null
+      const finishAbort = (): void => {
+        if (finished) return
+        finished = true
+        if (fallbackTimer) {
+          clearTimeout(fallbackTimer)
+          fallbackTimer = null
+        }
+        worker.off('exit', finishAbort)
+        releaseOnce()
+        rejectPromise(new BackupSnapshotError('backup_cancelled', 'Backup cancelled'))
+      }
+      worker.once('exit', finishAbort)
+      fallbackTimer = setTimeout(() => {
+        fallbackTimer = null
+        if (!hasExited) {
+          void worker.terminate().then(finishAbort, finishAbort)
+        } else {
+          finishAbort()
+        }
+      }, 5_000)
+      fallbackTimer.unref?.()
     }
 
     if (signal) {

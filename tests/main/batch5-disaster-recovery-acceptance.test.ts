@@ -45,6 +45,10 @@ import { AnnotationJournal } from '../../src/main/services/annotations/journal'
 import { runBackupWithTransport, runLocalBackup } from '../../src/main/services/backup/engine'
 import { GoogleDriveTransport } from '../../src/main/services/backup/google-drive-transport'
 import {
+  cleanupInterruptedCatalogRecoveryTarget,
+  RECOVERY_IN_PROGRESS_MARKER
+} from '../../src/main/services/backup/catalog-recovery'
+import {
   listRecoveryPoints,
   restoreRecoveryPointToIsolatedProfile,
   restoreRemoteRecoveryPointToIsolatedProfile,
@@ -882,5 +886,115 @@ describe('Batch 5 — Disaster Recovery Acceptance (Local Encrypted + Simulated 
     } finally {
       dDb.close()
     }
+  }, 60_000)
+
+  it('preserves unrelated foreign catalog DB when RECOVERY_IN_PROGRESS_MARKER has unverified ino=0 ownership metadata', async () => {
+    const fix = await createRichFixture()
+    dirs.push(fix.rootDir)
+    catalogs.push(fix.catalog)
+    const snapId = makeSnapshotId()
+    await runLocalBackup({
+      jobId: randomUUID(),
+      snapshotId: snapId,
+      backupRepoDir: fix.backupDir,
+      catalogPath: fix.catalogPath,
+      annotationsDir: fix.annotationsDir,
+      userDataDir: fix.userDataDir,
+      sourceRoots: [fix.sourceDir],
+      vaultRoots: [fix.vaultDir],
+      appVersion: '0.1.4-test',
+      encryptionMode: 'aes-256-gcm-v1',
+      recoverySecret: TEST_SECRET,
+      kdfParams: TEST_KDF
+    })
+
+    // Simulate an interrupted exclusive_copy restore on FAT32/exFAT/SMB where ino === '0'
+    // alongside a pre-existing unrelated vault-catalog.db — cleanup MUST preserve the foreign DB.
+    const interruptedProfile = join(fix.rootDir, 'interrupted-fat32', 'profile')
+    mkdirSync(interruptedProfile, { recursive: true })
+    const foreignDbPath = join(interruptedProfile, 'vault-catalog.db')
+    const foreignBytes = Buffer.from('FOREIGN-USER-CATALOG-DO-NOT-DELETE')
+    writeFileSync(foreignDbPath, foreignBytes)
+    const jobId = randomUUID()
+    writeFileSync(
+      join(interruptedProfile, RECOVERY_IN_PROGRESS_MARKER),
+      JSON.stringify({
+        formatVersion: 1,
+        schema: 'pv_recovery_in_progress_v1',
+        recoveryJobId: jobId,
+        vaultId: fix.vaultId,
+        sourceVaultDir: fix.vaultDir,
+        targetProfileDir: interruptedProfile,
+        startedAtMs: Date.now(),
+        publishMethod: 'exclusive_copy',
+        stagedCatalogSha256: null,
+        publishedFileIdentity: { dev: '0', ino: '0' }
+      }),
+      'utf8'
+    )
+
+    await cleanupInterruptedCatalogRecoveryTarget({
+      targetProfileDir: interruptedProfile,
+      expectedRecoveryJobId: jobId
+    })
+    expect(existsSync(foreignDbPath)).toBe(true)
+    expect(readFileSync(foreignDbPath).equals(foreignBytes)).toBe(true)
+    expect(existsSync(join(interruptedProfile, RECOVERY_IN_PROGRESS_MARKER))).toBe(false)
+
+    // Meanwhile the prior backup recovery point remains 100% intact and restores cleanly into a fresh profile.
+    fix.catalog.close()
+    const freshProfile = join(fix.rootDir, 'retry-fresh', 'profile')
+    const freshVault = join(fix.rootDir, 'retry-fresh', 'vault')
+    const restored = await restoreRecoveryPointToIsolatedProfile({
+      backupRepoDir: fix.backupDir,
+      snapshotId: snapId,
+      targetProfileDir: freshProfile,
+      targetVaultDir: freshVault,
+      recoverySecret: TEST_SECRET
+    })
+    expect(restored.verifiedFileCount).toBeGreaterThanOrEqual(fix.media.length)
+  }, 60_000)
+
+  it('splits multi-megabyte payloads into chunks well below FAT32 4 GiB max file size boundary', async () => {
+    const fix = await createRichFixture()
+    dirs.push(fix.rootDir)
+    catalogs.push(fix.catalog)
+    // Add a deterministic 4.5 MiB payload so multi-chunk splitting is genuinely exercised (> 4 MiB chunk size).
+    const largeBytes = Buffer.alloc(4.5 * 1024 * 1024, 0x37)
+    fix.addExtraFile('large_multi_chunk.bin', largeBytes.toString('latin1'))
+    const snapId = makeSnapshotId()
+    await runLocalBackup({
+      jobId: randomUUID(),
+      snapshotId: snapId,
+      backupRepoDir: fix.backupDir,
+      catalogPath: fix.catalogPath,
+      annotationsDir: fix.annotationsDir,
+      userDataDir: fix.userDataDir,
+      sourceRoots: [fix.sourceDir],
+      vaultRoots: [fix.vaultDir],
+      appVersion: '0.1.4-test',
+      encryptionMode: 'aes-256-gcm-v1',
+      recoverySecret: TEST_SECRET,
+      kdfParams: TEST_KDF
+    })
+    const FAT32_MAX_FILE_BYTES = 4 * 1024 * 1024 * 1024 - 1
+    let maxObjectBytes = 0
+    let chunkCount = 0
+    const walk = (dir: string) => {
+      for (const ent of readdirSync(dir, { withFileTypes: true })) {
+        const abs = join(dir, ent.name)
+        if (ent.isDirectory()) walk(abs)
+        else if (ent.isFile()) {
+          maxObjectBytes = Math.max(maxObjectBytes, statSync(abs).size)
+          if (ent.name.endsWith('.pvchunk')) chunkCount += 1
+        }
+      }
+    }
+    walk(fix.backupDir)
+    expect(chunkCount).toBeGreaterThanOrEqual(2)
+    expect(maxObjectBytes).toBeGreaterThan(0)
+    expect(maxObjectBytes).toBeLessThanOrEqual(8 * 1024 * 1024)
+    expect(maxObjectBytes).toBeLessThan(FAT32_MAX_FILE_BYTES)
+    fix.catalog.close()
   }, 60_000)
 })

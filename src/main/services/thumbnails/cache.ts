@@ -20,6 +20,9 @@ import {
 import { join, resolve, dirname, parse, relative, sep } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import sharp from 'sharp'
+
+sharp.cache(false)
+sharp.concurrency(1)
 import {
   THUMBNAIL_LIMITS,
   type ThumbnailCacheKeyParams,
@@ -310,6 +313,19 @@ export class ThumbnailDiskCache {
       const filePath = join(this.cacheDir, `${key}.thumb`)
       if (!existsSync(filePath)) return false
       const st = lstatSync(filePath)
+      return (
+        !st.isSymbolicLink() && st.isFile() && st.size > 30 && st.size <= this.maxThumbnailSizeBytes
+      )
+    } catch {
+      return false
+    }
+  }
+
+  public async hasAsync(key: string): Promise<boolean> {
+    try {
+      this.assertValidKey(key)
+      const filePath = join(this.cacheDir, `${key}.thumb`)
+      const st = await fsPromises.lstat(filePath)
       return (
         !st.isSymbolicLink() && st.isFile() && st.size > 30 && st.size <= this.maxThumbnailSizeBytes
       )

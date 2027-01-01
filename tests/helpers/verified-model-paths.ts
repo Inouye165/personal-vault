@@ -68,3 +68,18 @@ export function resolveVerifiedOcrModelDir(cwd = process.cwd()): string {
     ['eng.traineddata']
   )
 }
+
+export function resolveVerifiedPeopleModelsDir(cwd = process.cwd()): string {
+  return findFirstExisting(
+    [
+      resolve(cwd, 'temp', 'fresh-verified-models', 'people-models', 'active'),
+      resolve(cwd, 'temp', 'people-models-eval')
+    ],
+    [
+      join('yunet', 'face_detection_yunet_2023mar.onnx'),
+      join('sface', 'face_recognition_sface_2021dec.onnx'),
+      join('rtdetr_r50vd', 'model_quantized.onnx'),
+      join('dinov2_small', 'model.onnx')
+    ]
+  )
+}

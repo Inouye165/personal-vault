@@ -499,7 +499,8 @@ if (parentPort) {
     }) => {
       try {
         if (message.action === 'shutdown') {
-          process.exit(0)
+          await releaseTextSession().catch(() => {})
+          parentPort?.close()
           return
         }
 

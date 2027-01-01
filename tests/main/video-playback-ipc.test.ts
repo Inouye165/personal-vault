@@ -467,4 +467,90 @@ describe('video playback IPC, pv-media byte-range streaming, and default player 
       )
     }
   })
+
+  it('streams byte-range 206 responses via FileHandle ReadableStream and releases handles on abort/cancel without unhandled rejections', async () => {
+    const sourceDir = join(workDir, 'stream-cancel-src')
+    mkdirSync(sourceDir, { recursive: true })
+    const mp4Path = join(sourceDir, 'cancel_test.mp4')
+    const header = makeQuickTimeMovie('avc1')
+    // Pad with a valid 'free' box past 256 KB STREAM_HIGH_WATER_MARK so multiple chunks are required
+    const payload = Buffer.concat([header, box('free', Buffer.alloc(600 * 1024, 0x41))])
+    writeFileSync(mp4Path, payload)
+    const sha = sha256(mp4Path)
+
+    catalog.persistDiscoveryBatch(sourceDir, [
+      {
+        originalPath: mp4Path,
+        fileName: 'cancel_test.mp4',
+        extension: '.mp4',
+        byteSize: payload.length,
+        birthtimeMs: 1700000000000,
+        mtimeMs: 1700000000000,
+        discoveredAtMs: 1700000000000,
+        category: 'photo',
+        mediaKind: 'video'
+      }
+    ])
+    catalog.recordHashObservation({
+      originalPath: mp4Path,
+      sha256: sha,
+      observedByteSize: payload.length,
+      observedMtimeMs: 1700000000000,
+      hashedAtMs: 1700000001000
+    })
+
+    const locId = catalog.getFileLocationByPath(mp4Path)!.id
+    registerIpcHandlers({
+      validateSender,
+      catalog,
+      videoPlaybackCoordinator: videoCoordinator
+    })
+
+    const prep = VideoPlaybackResultSchema.parse(
+      await invoke(IPC_CHANNELS.MEDIA_PREPARE_VIDEO, trusted, { locationId: locId })
+    )
+    expect(prep.status).toBe('ready')
+    if (prep.status !== 'ready') return
+
+    const unhandled: unknown[] = []
+    const onUnhandled = (reason: unknown) => unhandled.push(reason)
+    process.on('unhandledRejection', onUnhandled)
+    try {
+      // 1. Partial range read + early cancel()
+      const res1 = await videoCoordinator.handleProtocolRequest(
+        new Request(prep.streamUrl, { headers: { Range: 'bytes=0-524287' } })
+      )
+      expect(res1.status).toBe(206)
+      const reader1 = res1.body!.getReader()
+      const firstChunk = await reader1.read()
+      expect(firstChunk.done).toBe(false)
+      expect(firstChunk.value?.byteLength).toBeGreaterThan(0)
+      await reader1.cancel()
+
+      // 2. Concurrent AbortController abort mid-stream
+      const ac = new AbortController()
+      const res2 = await videoCoordinator.handleProtocolRequest(
+        new Request(prep.streamUrl, {
+          headers: { Range: `bytes=0-${payload.length - 1}` },
+          signal: ac.signal
+        })
+      )
+      expect(res2.status).toBe(206)
+      const reader2 = res2.body!.getReader()
+      await reader2.read()
+      ac.abort()
+      await reader2.cancel().catch(() => {})
+
+      // Give microtasks a turn to surface any stray rejections
+      await new Promise((r) => setTimeout(r, 50))
+      expect(unhandled).toHaveLength(0)
+    } finally {
+      process.off('unhandledRejection', onUnhandled)
+    }
+
+    // Windows fails rename/unlink if any FileHandle stayed open
+    const movedPath = join(sourceDir, 'cancel_test_moved.mp4')
+    renameSync(mp4Path, movedPath)
+    rmSync(movedPath)
+  })
 })

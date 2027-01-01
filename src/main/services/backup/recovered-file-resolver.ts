@@ -22,10 +22,10 @@ import {
   statSync
 } from 'node:fs'
 import { join, relative, resolve, sep } from 'node:path'
-import { access, lstat, realpath } from 'node:fs/promises'
+import { access, lstat, open, realpath, stat } from 'node:fs/promises'
 import type { CatalogDatabase } from '../catalog/database'
 import { isPathContainedInRoot, normalizePathForComparison } from '../hashing/path-security'
-import { assertPathContainedInVault } from '../vault/containment'
+import { assertPathContainedInVault, assertPathContainedInVaultAsync } from '../vault/containment'
 
 const STREAM_CHUNK_BYTES = 64 * 1024
 
@@ -402,4 +402,330 @@ export function resolveReadableFileLocation(
 
   // Recovered records MUST read from the verified vault copy even if originalPath exists on disk.
   return resolveVerifiedVaultCopyForLocation(catalog, locationId, ctx, options)
+}
+
+async function pathExistsAsync(filePath: string): Promise<boolean> {
+  return access(filePath).then(
+    () => true,
+    () => false
+  )
+}
+
+async function streamVerifyVaultPayloadAsync(
+  filePath: string,
+  expectedByteSize: number,
+  expectedSha256: string
+): Promise<{ ok: true } | { ok: false; reason: string }> {
+  const handle = await open(filePath, 'r')
+  const hash = createHash('sha256')
+  const buf = Buffer.allocUnsafe(STREAM_CHUNK_BYTES)
+  let totalBytes = 0
+  try {
+    while (true) {
+      const { bytesRead } = await handle.read(buf, 0, buf.length, totalBytes)
+      if (bytesRead === 0) break
+      totalBytes += bytesRead
+      if (totalBytes > expectedByteSize) {
+        return {
+          ok: false,
+          reason: `Vault copy "${filePath}" exceeds expected byte size ${expectedByteSize}`
+        }
+      }
+      hash.update(buf.subarray(0, bytesRead))
+    }
+  } finally {
+    await handle.close().catch(() => {})
+  }
+
+  if (totalBytes !== expectedByteSize) {
+    return {
+      ok: false,
+      reason: `Vault copy "${filePath}" byte size ${totalBytes} does not match expected ${expectedByteSize}`
+    }
+  }
+
+  const actualSha256 = hash.digest('hex').toLowerCase()
+  if (actualSha256 !== expectedSha256.toLowerCase()) {
+    return {
+      ok: false,
+      reason: `Vault copy "${filePath}" SHA-256 "${actualSha256}" does not match expected "${expectedSha256}"`
+    }
+  }
+
+  return { ok: true }
+}
+
+async function resolveVerifiedVaultCopyForLocationAsync(
+  catalog: CatalogDatabase,
+  locationId: number,
+  ctx: {
+    readonly originalPath: string
+    readonly byteSize: number
+    readonly activeHash: string | null
+  },
+  options?: ResolveReadableFileOptions & {
+    readonly canonicalVaultPathCache?: Map<string, string>
+  }
+): Promise<ResolvedFileReadResult> {
+  const activeVault = catalog.getActiveVault()
+  if (!activeVault) {
+    return {
+      ok: false,
+      locationId,
+      errorCode: 'VAULT_UNAVAILABLE',
+      errorMessage: 'No active vault is registered for vault copy access',
+      hasRecordedVaultCopy: false
+    }
+  }
+
+  if (!ctx.activeHash || !/^[0-9a-f]{64}$/i.test(ctx.activeHash)) {
+    return {
+      ok: false,
+      locationId,
+      errorCode: 'VAULT_COPY_MISSING',
+      errorMessage: `Location ${locationId} lacks a valid active SHA-256 hash`,
+      hasRecordedVaultCopy: false
+    }
+  }
+
+  const normalizedHash = ctx.activeHash.toLowerCase()
+  const vaultCopy = catalog.getVaultCopy(activeVault.vaultId, normalizedHash, ctx.byteSize)
+  if (!vaultCopy) {
+    return {
+      ok: false,
+      locationId,
+      errorCode: 'VAULT_COPY_MISSING',
+      errorMessage: `No matching vault_copies record for sha256=${normalizedHash} byteSize=${ctx.byteSize}`,
+      hasRecordedVaultCopy: false
+    }
+  }
+
+  const expectedContentDir = join(
+    activeVault.vaultPath,
+    'files',
+    normalizedHash.slice(0, 2),
+    normalizedHash
+  )
+  const vaultCopyPath = resolve(activeVault.vaultPath, vaultCopy.relativePath)
+
+  let canonicalVault = options?.canonicalVaultPathCache?.get(activeVault.vaultPath)
+  if (!canonicalVault) {
+    try {
+      canonicalVault = await realpath(activeVault.vaultPath)
+    } catch {
+      canonicalVault = resolve(activeVault.vaultPath)
+    }
+    options?.canonicalVaultPathCache?.set(activeVault.vaultPath, canonicalVault)
+  }
+
+  try {
+    await assertPathContainedInVaultAsync(
+      activeVault.vaultPath,
+      expectedContentDir,
+      'vault content dir',
+      canonicalVault
+    )
+    await assertPathContainedInVaultAsync(
+      activeVault.vaultPath,
+      vaultCopyPath,
+      'vault copy',
+      canonicalVault
+    )
+  } catch (err) {
+    return {
+      ok: false,
+      locationId,
+      errorCode: 'VAULT_CONTAINMENT_ERROR',
+      errorMessage: (err as Error).message,
+      hasRecordedVaultCopy: true
+    }
+  }
+
+  let lst
+  try {
+    lst = await lstat(vaultCopyPath)
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException | undefined)?.code
+    if (code === 'ENOENT' || code === 'ENOTDIR') {
+      return {
+        ok: false,
+        locationId,
+        errorCode: 'VAULT_COPY_MISSING',
+        errorMessage: `Verified vault copy is missing at "${vaultCopyPath}"`,
+        hasRecordedVaultCopy: true
+      }
+    }
+    return {
+      ok: false,
+      locationId,
+      errorCode: 'VAULT_COPY_CORRUPT',
+      errorMessage: `Failed to verify vault copy "${vaultCopyPath}": ${(err as Error).message}`,
+      hasRecordedVaultCopy: true
+    }
+  }
+
+  if (lst.isSymbolicLink() || !lst.isFile()) {
+    return {
+      ok: false,
+      locationId,
+      errorCode: 'VAULT_CONTAINMENT_ERROR',
+      errorMessage: `Vault copy "${vaultCopyPath}" is not a regular file`,
+      hasRecordedVaultCopy: true
+    }
+  }
+
+  try {
+    const contentDirReal = await realpath(expectedContentDir)
+    const copyReal = await realpath(vaultCopyPath)
+    const rel = relative(contentDirReal, copyReal)
+    if (!rel || rel.startsWith('..') || rel.includes(sep)) {
+      return {
+        ok: false,
+        locationId,
+        errorCode: 'VAULT_CONTAINMENT_ERROR',
+        errorMessage: `Vault copy "${copyReal}" escapes content directory "${contentDirReal}"`,
+        hasRecordedVaultCopy: true
+      }
+    }
+
+    const st = await stat(copyReal)
+    if (st.size !== vaultCopy.byteSize) {
+      return {
+        ok: false,
+        locationId,
+        errorCode: 'VAULT_COPY_CORRUPT',
+        errorMessage: `Vault copy "${copyReal}" byte size ${st.size} does not match expected ${vaultCopy.byteSize}`,
+        hasRecordedVaultCopy: true
+      }
+    }
+
+    if (options?.verifyPayloadHash !== false) {
+      const verified = await streamVerifyVaultPayloadAsync(
+        copyReal,
+        vaultCopy.byteSize,
+        vaultCopy.sha256
+      )
+      if (!verified.ok) {
+        return {
+          ok: false,
+          locationId,
+          errorCode: 'VAULT_COPY_CORRUPT',
+          errorMessage: verified.reason,
+          hasRecordedVaultCopy: true
+        }
+      }
+    }
+
+    return {
+      ok: true,
+      mode: 'vault_copy',
+      locationId,
+      filePath: copyReal,
+      originalPath: ctx.originalPath,
+      expectedByteSize: vaultCopy.byteSize,
+      expectedMtimeMs: Number.isFinite(st.mtimeMs) ? st.mtimeMs : null,
+      expectedSha256: vaultCopy.sha256,
+      approvedRoots: [contentDirReal]
+    }
+  } catch (err) {
+    return {
+      ok: false,
+      locationId,
+      errorCode: 'VAULT_COPY_CORRUPT',
+      errorMessage: `Failed to verify vault copy "${vaultCopyPath}": ${(err as Error).message}`,
+      hasRecordedVaultCopy: true
+    }
+  }
+}
+
+/**
+ * Non-blocking async variant of `resolveReadableFileLocation` so background
+ * coordinators (e.g. thumbnail reconciliation) do not block the main thread on
+ * NTFS `lstat`/`realpath` syscalls.
+ */
+export async function resolveReadableFileLocationAsync(
+  catalog: CatalogDatabase,
+  locationId: number,
+  options?: ResolveReadableFileOptions & {
+    readonly canonicalVaultPathCache?: Map<string, string>
+  }
+): Promise<ResolvedFileReadResult> {
+  const ctx = catalog.getLocationReadResolutionContext(locationId)
+  if (!ctx) {
+    return {
+      ok: false,
+      locationId,
+      errorCode: 'NOT_FOUND',
+      errorMessage: `File location ID ${locationId} not found in catalog`
+    }
+  }
+
+  if (ctx.sourceKind === 'user') {
+    if (options?.preferVaultCopy) {
+      const vaultPreferred = await resolveVerifiedVaultCopyForLocationAsync(
+        catalog,
+        locationId,
+        ctx,
+        options
+      )
+      if (
+        vaultPreferred.ok ||
+        vaultPreferred.errorCode === 'VAULT_COPY_CORRUPT' ||
+        vaultPreferred.errorCode === 'VAULT_CONTAINMENT_ERROR' ||
+        (vaultPreferred.errorCode === 'VAULT_COPY_MISSING' && vaultPreferred.hasRecordedVaultCopy)
+      ) {
+        return vaultPreferred
+      }
+      if (
+        options.allowVaultCopyFallbackForUnavailableSource &&
+        !(await pathExistsAsync(ctx.originalPath))
+      ) {
+        return {
+          ok: false,
+          locationId,
+          errorCode: 'FILE_UNAVAILABLE',
+          errorMessage: `Original file is unavailable at "${ctx.originalPath}" and no verified vault copy was found`
+        }
+      }
+    } else if (
+      options?.allowVaultCopyFallbackForUnavailableSource &&
+      !(await pathExistsAsync(ctx.originalPath))
+    ) {
+      const vaultFallback = await resolveVerifiedVaultCopyForLocationAsync(
+        catalog,
+        locationId,
+        ctx,
+        options
+      )
+      if (
+        vaultFallback.ok ||
+        vaultFallback.errorCode === 'VAULT_COPY_CORRUPT' ||
+        vaultFallback.errorCode === 'VAULT_CONTAINMENT_ERROR' ||
+        (vaultFallback.errorCode === 'VAULT_COPY_MISSING' && vaultFallback.hasRecordedVaultCopy)
+      ) {
+        return vaultFallback
+      }
+      return {
+        ok: false,
+        locationId,
+        errorCode: 'FILE_UNAVAILABLE',
+        errorMessage: `Original file is unavailable at "${ctx.originalPath}" and no verified vault copy was found`
+      }
+    }
+
+    const approvedRoots = catalog.getAllSourceRoots()
+    return {
+      ok: true,
+      mode: 'source',
+      locationId,
+      filePath: ctx.originalPath,
+      originalPath: ctx.originalPath,
+      expectedByteSize: ctx.byteSize,
+      expectedMtimeMs: ctx.filesystemMtimeMs,
+      expectedSha256: ctx.activeHash,
+      approvedRoots: approvedRoots.length > 0 ? approvedRoots : [ctx.sourceRootPath]
+    }
+  }
+
+  return resolveVerifiedVaultCopyForLocationAsync(catalog, locationId, ctx, options)
 }

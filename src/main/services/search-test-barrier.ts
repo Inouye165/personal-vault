@@ -3,8 +3,8 @@
  * Completely inactive unless PV_TEST_SEARCH_BARRIER_DIR is set in the environment.
  */
 
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 
 interface SearchBarrierRule {
   readonly readyFile?: string
@@ -19,16 +19,39 @@ type SearchBarriersConfig = {
   readonly bge?: Record<string, SearchBarrierRule>
 }
 
+function canonicalizePath(p: string): string {
+  const abs = resolve(p)
+  try {
+    return realpathSync.native(abs)
+  } catch {
+    const parent = dirname(abs)
+    if (parent === abs) return abs
+    return join(canonicalizePath(parent), basename(abs))
+  }
+}
+
+function isContainedIn(candidate: string, root: string): boolean {
+  const cCanon = canonicalizePath(candidate)
+  const rCanon = canonicalizePath(root)
+  const cNorm = process.platform === 'win32' ? cCanon.toLowerCase() : cCanon
+  const rNorm = process.platform === 'win32' ? rCanon.toLowerCase() : rCanon
+  const rel = relative(rNorm, cNorm)
+  return rel.length > 0 && !rel.startsWith('..') && !isAbsolute(rel)
+}
+
 export async function applySearchTestBarrier(
   modality: 'clip' | 'bge',
   queryText: string,
   isAborted?: () => boolean
 ): Promise<void> {
+  if (process.env.PV_TEST_MODE !== '1') return
   const barrierDir = process.env.PV_TEST_SEARCH_BARRIER_DIR
-  if (!barrierDir) return
+  const testRoot = process.env.PV_TEST_ROOT
+  if (!barrierDir || !testRoot) return
+  if (!isContainedIn(barrierDir, testRoot)) return
 
   const configPath = join(barrierDir, 'barriers.json')
-  if (!existsSync(configPath)) return
+  if (!isContainedIn(configPath, barrierDir) || !existsSync(configPath)) return
 
   let parsed: SearchBarriersConfig
   try {
@@ -41,11 +64,21 @@ export async function applySearchTestBarrier(
   const rule = parsed?.[modality]?.[key]
   if (!rule) return
 
-  if (rule.failIfExists && existsSync(rule.failIfExists)) {
-    throw new Error(`Simulated ${modality} search worker failure`)
+  if (rule.failIfExists) {
+    if (!isContainedIn(rule.failIfExists, testRoot)) {
+      throw new Error(
+        `Refusing test barrier failIfExists outside PV_TEST_ROOT: ${rule.failIfExists}`
+      )
+    }
+    if (existsSync(rule.failIfExists)) {
+      throw new Error(`Simulated ${modality} search worker failure`)
+    }
   }
 
   if (rule.readyFile) {
+    if (!isContainedIn(rule.readyFile, testRoot)) {
+      throw new Error(`Refusing test barrier readyFile outside PV_TEST_ROOT: ${rule.readyFile}`)
+    }
     writeFileSync(rule.readyFile, 'ready', 'utf8')
   }
 
@@ -62,7 +95,10 @@ export async function applySearchTestBarrier(
   }
 
   if (rule.gateFile) {
-    const deadline = Date.now() + (rule.timeoutMs ?? 12_000)
+    if (!isContainedIn(rule.gateFile, testRoot)) {
+      throw new Error(`Refusing test barrier gateFile outside PV_TEST_ROOT: ${rule.gateFile}`)
+    }
+    const deadline = Date.now() + Math.min(60_000, Math.max(100, rule.timeoutMs ?? 12_000))
     while (!existsSync(rule.gateFile)) {
       if (isAborted?.()) {
         const err = new Error('CANCELLED: Search aborted while waiting at test barrier')

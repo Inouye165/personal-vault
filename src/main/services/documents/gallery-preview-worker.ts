@@ -40,7 +40,7 @@ if (parentPort) {
   parentPort.on('message', async (rawMsg: unknown) => {
     const msg = rawMsg as Partial<GalleryPreviewWorkerRequestMessage> | null
     if (msg?.type === 'shutdown') {
-      process.exit(0)
+      parentPort?.close()
       return
     }
     const extension = msg?.type === 'extract_text' ? msg.extension : undefined

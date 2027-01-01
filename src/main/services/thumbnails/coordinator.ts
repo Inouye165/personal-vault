@@ -188,6 +188,7 @@ interface ActiveWorkerEntry {
   item: QueuedItem | null
   timeoutTimer: NodeJS.Timeout | null
   isTerminating: boolean
+  isReady: boolean
   hasLoadedSemanticModel: boolean
 }
 
@@ -243,7 +244,9 @@ export class ThumbnailCoordinator {
   private readonly workerScriptPath: string
   private readonly maxAppLiveWorkers: number
   private readonly getExternalLiveWorkers?: () => number
+  private readonly tryReleaseExternalIdleWorker?: () => Promise<boolean>
   private readonly workerBudget: AppWorkerBudget
+  private readonly idleWorkerTimeoutMs: number
   private readonly eventLoopMonitor: IntervalHistogram
 
   private workers: ActiveWorkerEntry[] = []
@@ -253,6 +256,7 @@ export class ThumbnailCoordinator {
     { readonly priority: WorkerBudgetPriority; readonly ac: AbortController }
   >()
   private slotRetryTimer: ReturnType<typeof setTimeout> | null = null
+  private idleTimer: ReturnType<typeof setTimeout> | null = null
   private nextJobId = 1
   private nextWaiterId = 1
   private isShuttingDown = false
@@ -285,7 +289,9 @@ export class ThumbnailCoordinator {
     this.workerScriptPath = resolveWorkerScriptPath(options.workerScriptPath)
     this.maxAppLiveWorkers = Math.max(1, options.maxAppLiveWorkers ?? 3)
     this.getExternalLiveWorkers = options.getExternalLiveWorkers
+    this.tryReleaseExternalIdleWorker = options.tryReleaseExternalIdleWorker
     this.workerBudget = options.workerBudget ?? new AppWorkerBudget(this.maxAppLiveWorkers)
+    this.idleWorkerTimeoutMs = Math.max(0, options.idleWorkerTimeoutMs ?? 0)
     this.eventLoopMonitor = monitorEventLoopDelay({ resolution: 10 })
     this.eventLoopMonitor.enable()
     void this.cache.cleanupStagingFiles()
@@ -319,28 +325,78 @@ export class ThumbnailCoordinator {
     return this.queue.length
   }
 
+  private clearIdleTimer(): void {
+    if (this.idleTimer) {
+      clearTimeout(this.idleTimer)
+      this.idleTimer = null
+    }
+  }
+
+  private scheduleIdleTimer(): void {
+    this.clearIdleTimer()
+    if (this.isShuttingDown || this.idleWorkerTimeoutMs <= 0) {
+      return
+    }
+    const hasIdle = this.workers.some((w) => w.jobId === null && !w.isTerminating)
+    if (!hasIdle || this.queue.length > 0) {
+      return
+    }
+    this.idleTimer = setTimeout(() => {
+      this.idleTimer = null
+      if (this.isShuttingDown || this.queue.length > 0) return
+      void this.releaseOneIdleWorker().finally(() => {
+        if (!this.isShuttingDown && this.queue.length === 0) {
+          this.scheduleIdleTimer()
+        }
+      })
+    }, this.idleWorkerTimeoutMs)
+    this.idleTimer.unref?.()
+  }
+
   public async releaseOneIdleWorker(): Promise<boolean> {
     const idleEntry =
-      this.workers.find((w) => w.jobId === null && !w.isTerminating && !w.hasLoadedSemanticModel) ??
-      this.workers.find((w) => w.jobId === null && !w.isTerminating)
+      this.workers.find(
+        (w) => w.isReady && w.jobId === null && !w.isTerminating && !w.hasLoadedSemanticModel
+      ) ?? this.workers.find((w) => w.isReady && w.jobId === null && !w.isTerminating)
     if (!idleEntry) {
       return false
     }
     idleEntry.isTerminating = true
+    if (idleEntry.timeoutTimer) {
+      clearTimeout(idleEntry.timeoutTimer)
+      idleEntry.timeoutTimer = null
+    }
     await new Promise<void>((resolveExit) => {
       let settled = false
+      let fallbackTimer: ReturnType<typeof setTimeout> | null = null
       const done = () => {
         if (!settled) {
           settled = true
+          if (fallbackTimer) {
+            clearTimeout(fallbackTimer)
+            fallbackTimer = null
+          }
+          idleEntry.worker.off('exit', done)
           this.removeWorker(idleEntry)
           this.processNext()
           resolveExit()
         }
       }
       idleEntry.worker.once('exit', done)
-      void idleEntry.worker.terminate().catch(() => {
-        done()
-      })
+      fallbackTimer = setTimeout(() => {
+        fallbackTimer = null
+        void idleEntry.worker.terminate().catch(() => {
+          done()
+        })
+      }, 5_000)
+      fallbackTimer.unref?.()
+      try {
+        idleEntry.worker.postMessage({ id: -1, action: 'shutdown' })
+      } catch {
+        void idleEntry.worker.terminate().catch(() => {
+          done()
+        })
+      }
     })
     return true
   }
@@ -1543,9 +1599,14 @@ export class ThumbnailCoordinator {
   }
 
   private processNext(): void {
-    if (this.isShuttingDown || this.queue.length === 0) {
+    if (this.isShuttingDown) {
       return
     }
+    if (this.queue.length === 0) {
+      this.scheduleIdleTimer()
+      return
+    }
+    this.clearIdleTimer()
 
     // Total live workers (including terminating workers) cannot exceed maxActiveJobs.
     const idleWorkers = this.workers.filter((w) => w.jobId === null && !w.isTerminating)
@@ -1631,6 +1692,7 @@ export class ThumbnailCoordinator {
       label,
       signal: ac.signal,
       getExternalLiveWorkers: this.getExternalLiveWorkers,
+      tryReleaseExternalIdleWorker: this.tryReleaseExternalIdleWorker,
       shouldCancel: () => this.isShuttingDown
     })
       .then((reservation) => {
@@ -1886,10 +1948,12 @@ export class ThumbnailCoordinator {
       item: null,
       timeoutTimer: null,
       isTerminating: false,
+      isReady: false,
       hasLoadedSemanticModel: false
     }
 
     worker.on('message', (msg: { id: number; status: string; [key: string]: unknown }) => {
+      entry.isReady = true
       this.handleWorkerMessage(entry, msg)
     })
 
@@ -2407,6 +2471,7 @@ export class ThumbnailCoordinator {
 
   public async shutdown(): Promise<void> {
     this.isShuttingDown = true
+    this.clearIdleTimer()
     if (this.slotRetryTimer) {
       clearTimeout(this.slotRetryTimer)
       this.slotRetryTimer = null

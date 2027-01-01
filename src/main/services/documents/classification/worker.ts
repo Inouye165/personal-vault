@@ -164,6 +164,10 @@ function handleRequest(msg: DocClassifyWorkerRequestMessage): DocClassifyWorkerR
 
 if (parentPort) {
   parentPort.on('message', (msg: DocClassifyWorkerRequestMessage) => {
+    if ((msg as { type?: string })?.type === 'shutdown') {
+      parentPort?.close()
+      return
+    }
     const resp = handleRequest(msg)
     parentPort?.postMessage(resp)
   })

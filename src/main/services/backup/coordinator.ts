@@ -73,6 +73,7 @@ import {
 import {
   checkUsbDeviceMismatchReason,
   describeBackupDestinationLocation,
+  detectWindowsDriveInfosAsync,
   type BackupFreshnessStatus,
   type BackupLocationType,
   type DriveVolumeInfo
@@ -1007,9 +1008,36 @@ export class BackupCoordinator {
     }
   }
 
+  public async getDestinationStatusesAsync(): Promise<BackupDestinationStatus[]> {
+    const repo = this.catalog.getBackupRepository()
+    const destinations = repo.listDestinations({ enabledOnly: true })
+    const needsDriveProbe =
+      !this.detectDriveInfo &&
+      process.platform === 'win32' &&
+      destinations.some((d) => d.kind === 'local_fs' && d.targetPath)
+    const driveMap = needsDriveProbe ? await detectWindowsDriveInfosAsync(false) : null
+    const detectFn =
+      this.detectDriveInfo ??
+      (driveMap
+        ? (targetPath: string): DriveVolumeInfo | null => {
+            const m = /^([A-Za-z]:)/.exec(targetPath.trim())
+            return m?.[1] ? (driveMap.get(m[1].toUpperCase()) ?? null) : null
+          }
+        : undefined)
+    return this.buildDestinationStatuses(destinations, detectFn)
+  }
+
   public getDestinationStatuses(): BackupDestinationStatus[] {
     const repo = this.catalog.getBackupRepository()
     const destinations = repo.listDestinations({ enabledOnly: true })
+    return this.buildDestinationStatuses(destinations, this.detectDriveInfo)
+  }
+
+  private buildDestinationStatuses(
+    destinations: readonly BackupDestinationRecord[],
+    detectFn?: (targetPath: string) => DriveVolumeInfo | null
+  ): BackupDestinationStatus[] {
+    const repo = this.catalog.getBackupRepository()
     const currentFingerprint = this.computeCurrentLibraryFingerprint()
 
     return destinations.map((dest) => {
@@ -1017,7 +1045,7 @@ export class BackupCoordinator {
         dest.kind === 'local_fs'
           ? checkUsbDeviceMismatchReason(dest, {
               userDataDir: this.userDataDir,
-              detectDriveInfo: this.detectDriveInfo
+              detectDriveInfo: detectFn
             })
           : null
       let available: boolean
@@ -1028,7 +1056,7 @@ export class BackupCoordinator {
       }
 
       const described = describeBackupDestinationLocation(dest, {
-        detectDriveInfo: this.detectDriveInfo,
+        detectDriveInfo: detectFn,
         isConnected: available
       })
 

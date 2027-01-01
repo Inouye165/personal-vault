@@ -11,7 +11,7 @@ on:
         description: 'Create a draft GitHub Release and upload artifacts for verification without publishing as latest'
         required: false
         type: boolean
-        default: false
+        default: true
 
 permissions:
   contents: write
@@ -58,9 +58,15 @@ jobs:
 
       - name: Build application bundles
         env:
+          PV_PRODUCTION_RELEASE: '1'
           PV_GOOGLE_CLIENT_ID: ${{ secrets.PV_GOOGLE_CLIENT_ID }}
           PV_GOOGLE_CLIENT_SECRET: ${{ secrets.PV_GOOGLE_CLIENT_SECRET }}
         run: npm run build
+
+      - name: Verify production bundle strips test barriers
+        env:
+          PV_VERIFY_PROD_BUNDLE: '1'
+        run: npx vitest run tests/main/production-packaging-hygiene.test.ts
 
       - name: Run TypeScript typecheck
         run: npm run typecheck

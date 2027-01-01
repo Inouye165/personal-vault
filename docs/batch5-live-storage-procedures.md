@@ -20,7 +20,7 @@ These procedures are for **authorized manual acceptance testing** on disposable 
 
 ### Code Changes Since December 26 Requiring Re-Verification
 
-Because Batches 1–5 changed backup transport, OAuth refresh coalescing, prefix listing caches, catalog schema (`32 → 35`), and off-main-thread restore rebind/validation, the following checks **must** be re-run against a disposable live Google Drive account before claiming live Drive parity on schema 35+:
+Because Batches 1–5B changed backup transport, OAuth refresh coalescing, prefix listing caches, catalog schema (`32 → 35` current), and off-main-thread restore rebind/validation (while keeping the encrypted `.pvchunk` transport envelope format unchanged so restored `schema 32` backups still migrate cleanly under `CURRENT_SCHEMA_VERSION`), the following checks **must** be re-run against a disposable live Google Drive account before claiming live Drive parity on schema 35:
 
 1. **Initial encrypted backup** with newly generated recovery key into a fresh disposable folder (verify key-file exclusion from uploads).
 2. **Schema 35 recovery point verification** (`verify backup` reads back encrypted objects and reports `schemaVersion: 35`).
@@ -88,3 +88,18 @@ Because Batches 1–5 changed backup transport, OAuth refresh coalescing, prefix
    - Confirm full restore into fresh local NTFS profile with independent SHA-256 checks across all restored files, playable video, documents, and confirmed People & Pets assignments.
 3. Verify SMB case-insensitivity and path-length handling (long nested paths near 240+ characters).
 4. Record throughput (MiB/s), peak memory, and any retry warnings.
+
+---
+
+## 6. Readiness Decision Gates (Batch 5B)
+
+Keep hardware/account qualification scoped to each decision instead of blocking unrelated personal use:
+
+| Scope                                             | Automated / Simulated Coverage                                                                     | Remaining External Requirement                                              | Blocking Status                    |
+| ------------------------------------------------- | -------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- | ---------------------------------- |
+| **Isolated testing & demo**                       | Full unit/integration + 30/30 unpacked Electron verifiers + 130m stress                            | None                                                                        | Ready after Batch 5B green         |
+| **Personal-library copies (read-only originals)** | Read-only source invariance + verified SHA-256 vault copy + local backup/restore                   | Optional smoke copy on Ron's chosen folder                                  | Ready after Ron's approval         |
+| **Ron's personal production installation**        | Installer acceptance CI + schema forward compatibility + production `search-test-barrier` stripped | Live NTFS/USB backup test + unsigned SmartScreen acknowledgment             | Conditional on Ron's approval      |
+| **Optional: Live Google Drive (`schema 35`)**     | Dec 26 `v0.1.3` (`schema 32`) live PASS + simulated Drive fault injection                          | Re-run Section 1 checklist on disposable Google account                     | Optional destination only          |
+| **Optional: USB exFAT / FAT32 / NAS SMB**         | Fail-closed `ino === 0n` & `<4 GiB` chunk boundary unit tests                                      | Physical hardware/share checks (Sections 2–5)                               | **NOT claimed ready** until tested |
+| **Public distribution**                           | RC bundle integrity + zero-env OAuth check + production strip                                      | OV/EV Authenticode or Azure Trusted Signing + signed `ffmpeg-manifest.json` | **NOT ready** (unsigned)           |

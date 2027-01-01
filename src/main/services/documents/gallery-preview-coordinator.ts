@@ -12,6 +12,11 @@ import {
 import { resolveDocumentPreviewLocation } from '../backup/recovered-file-resolver'
 import type { CatalogDatabase } from '../catalog'
 import { resolveMainWorkerScriptPath } from '../worker-path'
+import {
+  acquireWorkerBudgetSlot,
+  type AppWorkerBudget,
+  type WorkerBudgetReservation
+} from '../worker-budget'
 import { readTextCover } from './gallery-preview'
 import type {
   GalleryPreviewWorkerRequestMessage,
@@ -43,6 +48,8 @@ export interface DocumentGalleryPreviewCoordinatorOptions {
   readonly workerScriptPath?: string
   readonly appPath?: string | null
   readonly isPackaged?: boolean
+  readonly workerBudget?: AppWorkerBudget
+  readonly tryReleaseExternalIdleWorker?: () => Promise<boolean>
   readonly pdfRenderTimeoutMs?: number
   readonly textReadTimeoutMs?: number
   readonly maxOrphanedReads?: number
@@ -88,6 +95,8 @@ export class DocumentGalleryPreviewCoordinator {
   private readonly workerScriptPath?: string
   private readonly appPathOverride?: string | null
   private readonly isPackagedOverride?: boolean
+  private readonly workerBudget?: AppWorkerBudget
+  private readonly tryReleaseExternalIdleWorker?: () => Promise<boolean>
   private readonly pdfRenderTimeoutMs: number
   private readonly textReadTimeoutMs: number
   private readonly maxOrphanedReads: number
@@ -116,6 +125,14 @@ export class DocumentGalleryPreviewCoordinator {
   private orphanedReads = 0
 
   private worker: Worker | null = null
+  private readonly workerListeners = new WeakMap<
+    Worker,
+    {
+      readonly onMessage: (rawMsg: unknown) => void
+      readonly onError: () => void
+      readonly onExit: () => void
+    }
+  >()
   private idleTimer: ReturnType<typeof setTimeout> | null = null
   private readonly terminatingWorkers = new Set<Promise<number>>()
 
@@ -128,6 +145,8 @@ export class DocumentGalleryPreviewCoordinator {
     this.workerScriptPath = options.workerScriptPath
     this.appPathOverride = options.appPath
     this.isPackagedOverride = options.isPackaged
+    this.workerBudget = options.workerBudget
+    this.tryReleaseExternalIdleWorker = options.tryReleaseExternalIdleWorker
     this.pdfRenderTimeoutMs = options.pdfRenderTimeoutMs ?? DEFAULT_PDF_RENDER_TIMEOUT_MS
     this.textReadTimeoutMs = options.textReadTimeoutMs ?? DEFAULT_TEXT_READ_TIMEOUT_MS
     this.maxOrphanedReads = Math.max(1, options.maxOrphanedReads ?? DEFAULT_MAX_ORPHANED_READS)
@@ -275,7 +294,11 @@ export class DocumentGalleryPreviewCoordinator {
     readonly orphanedReads: number
     readonly hasActivePdfJob: boolean
     readonly hasLiveWorker: boolean
+    readonly liveWorkers: number
+    readonly terminatingWorkers: number
   } {
+    const active = this.worker !== null ? 1 : 0
+    const terminating = this.terminatingWorkers.size
     return {
       cacheEntries: this.tileCache.size,
       cacheBytes: this.tileCacheBytes,
@@ -284,7 +307,9 @@ export class DocumentGalleryPreviewCoordinator {
       activeTextJobs: this.activeTextJobs,
       orphanedReads: this.orphanedReads,
       hasActivePdfJob: this.activePdfJob !== null,
-      hasLiveWorker: this.worker !== null
+      hasLiveWorker: active > 0,
+      liveWorkers: active + terminating,
+      terminatingWorkers: terminating
     }
   }
 
@@ -612,8 +637,22 @@ export class DocumentGalleryPreviewCoordinator {
 
     let worker: Worker
     try {
-      worker = this.ensurePdfWorker()
+      worker = await this.ensurePdfWorker(Math.max(100, remainingMs))
     } catch {
+      if (this.activePdfJob === job) {
+        this.activePdfJob = null
+      }
+      this.settleJob(job, EMPTY_TILE, false)
+      this.pumpPdfQueue()
+      return
+    }
+    if (
+      this.isShutdown ||
+      (job.state as SharedTileJob['state']) === 'settled' ||
+      job.abandoned ||
+      job.callers.size === 0 ||
+      this.worker !== worker
+    ) {
       if (this.activePdfJob === job) {
         this.activePdfJob = null
       }
@@ -651,34 +690,67 @@ export class DocumentGalleryPreviewCoordinator {
     }
   }
 
-  private ensurePdfWorker(): Worker {
+  private async ensurePdfWorker(timeoutMs: number): Promise<Worker> {
     if (this.worker) return this.worker
 
-    const scriptPath = this.resolveWorkerPath()
-    const worker = new Worker(scriptPath)
-    worker.on('message', (rawMsg: unknown) => {
-      this.handleWorkerMessage(worker, rawMsg)
-    })
-    worker.on('error', () => {
-      const active = this.activeWorkerRender
-      if (active && active.worker === worker) {
-        this.handlePdfWorkerFailure(worker, active.job, true)
-      } else if (this.worker === worker) {
-        this.worker = null
-        this.detachWorkerListeners(worker)
-      }
-    })
-    worker.on('exit', () => {
-      const active = this.activeWorkerRender
-      if (active && active.worker === worker) {
-        this.handlePdfWorkerFailure(worker, active.job, false)
-      } else if (this.worker === worker) {
-        this.worker = null
-      }
-    })
+    let reservation: WorkerBudgetReservation | null = null
+    if (this.workerBudget) {
+      reservation = await acquireWorkerBudgetSlot({
+        budget: this.workerBudget,
+        priority: 'interactive',
+        label: 'document-gallery-preview',
+        tryReleaseExternalIdleWorker: this.tryReleaseExternalIdleWorker,
+        shouldCancel: () => this.isShutdown,
+        timeoutMs
+      })
+    }
 
-    this.worker = worker
-    return worker
+    let worker: Worker
+    let promoted = false
+    try {
+      if (this.isShutdown) {
+        throw new Error('DocumentGalleryPreviewCoordinator shut down')
+      }
+      const scriptPath = this.resolveWorkerPath()
+      worker = new Worker(scriptPath)
+      if (this.workerBudget && reservation) {
+        this.workerBudget.promote(reservation, worker)
+        promoted = true
+      }
+    } finally {
+      if (!promoted && this.workerBudget && reservation) {
+        this.workerBudget.releaseReservation(reservation, { aborted: this.isShutdown })
+      }
+    }
+
+    const spawned = worker!
+    const onMessage = (rawMsg: unknown): void => {
+      this.handleWorkerMessage(spawned, rawMsg)
+    }
+    const onError = (): void => {
+      const active = this.activeWorkerRender
+      if (active && active.worker === spawned) {
+        this.handlePdfWorkerFailure(spawned, active.job, true)
+      } else if (this.worker === spawned) {
+        this.worker = null
+        this.detachWorkerListeners(spawned)
+      }
+    }
+    const onExit = (): void => {
+      const active = this.activeWorkerRender
+      if (active && active.worker === spawned) {
+        this.handlePdfWorkerFailure(spawned, active.job, false)
+      } else if (this.worker === spawned) {
+        this.worker = null
+      }
+    }
+    this.workerListeners.set(spawned, { onMessage, onError, onExit })
+    spawned.on('message', onMessage)
+    spawned.on('error', onError)
+    spawned.on('exit', onExit)
+
+    this.worker = spawned
+    return spawned
   }
 
   private resolveWorkerPath(): string {
@@ -763,9 +835,12 @@ export class DocumentGalleryPreviewCoordinator {
   }
 
   private detachWorkerListeners(worker: Worker): void {
-    worker.removeAllListeners('message')
-    worker.removeAllListeners('error')
-    worker.removeAllListeners('exit')
+    const listeners = this.workerListeners.get(worker)
+    if (!listeners) return
+    worker.off('message', listeners.onMessage)
+    worker.off('error', listeners.onError)
+    worker.off('exit', listeners.onExit)
+    this.workerListeners.delete(worker)
   }
 
   private retireWorkerGracefully(worker: Worker): Promise<number> {
@@ -785,7 +860,7 @@ export class DocumentGalleryPreviewCoordinator {
           .terminate()
           .then((code) => finish(code))
           .catch(() => finish(0))
-      }, 500)
+      }, 5_000)
       timer.unref?.()
       try {
         worker.postMessage({ id: 0, type: 'shutdown', bytes: new Uint8Array(0) })

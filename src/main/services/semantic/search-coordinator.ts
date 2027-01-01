@@ -296,7 +296,7 @@ export class SemanticSearchCoordinator {
       } catch {
         // fallback to terminate below
       }
-      await this.waitForWorkerExit(target, 500)
+      await this.waitForWorkerExit(target, 5_000)
       if (!this.exitedWorkers.has(target)) {
         try {
           await target.terminate()
@@ -540,14 +540,22 @@ export class SemanticSearchCoordinator {
     this.activeSpawn = null
     cancelledSpawn?.promise.catch(() => {})
 
+    const hadActiveRequests = this.activeRequests.size > 0
     for (const [id, req] of this.activeRequests.entries()) {
       clearTimeout(req.timer)
       this.activeRequests.delete(id)
       req.reject(new SearchCancelledError('Search cancelled by user'))
     }
 
-    const target = this.worker
-    this.worker = null
+    // Retain the warm idle worker when clearing a completed search so the next
+    // query avoids a cold ONNX session reload (~500 ms). Terminate immediately
+    // whenever requests are in flight, a spawn was aborted, or shutting down.
+    const shouldTerminateWorker =
+      this.isShuttingDown || hadActiveRequests || cancelledSpawn !== null
+    const target = shouldTerminateWorker ? this.worker : null
+    if (shouldTerminateWorker) {
+      this.worker = null
+    }
     const terminationPromises: Promise<void>[] = Array.from(this.activeTerminations.values())
     if (target) {
       terminationPromises.push(this.terminateWorkerAndWaitExit(target))
@@ -562,6 +570,9 @@ export class SemanticSearchCoordinator {
     )
     if (cancelledSpawn && !this.pendingSpawns.has(cancelledSpawn.promise)) {
       spawnPromises.push(cancelledSpawn.promise.catch(() => {}))
+    }
+    if (!shouldTerminateWorker && this.worker && !this.isShuttingDown) {
+      this.scheduleIdleTimer()
     }
     return Promise.all([...terminationPromises, ...spawnPromises]).then(() => undefined)
   }
@@ -620,12 +631,18 @@ export class SemanticSearchCoordinator {
           timer
         })
 
-        worker.postMessage({
-          id: messageId,
-          action: 'embed_text',
-          modelDir,
-          queryText
-        })
+        try {
+          worker.postMessage({
+            id: messageId,
+            action: 'embed_text',
+            modelDir,
+            queryText
+          })
+        } catch (err) {
+          clearTimeout(timer)
+          this.activeRequests.delete(messageId)
+          reject(err)
+        }
       })
     })()
 

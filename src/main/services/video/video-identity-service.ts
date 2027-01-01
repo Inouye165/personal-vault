@@ -21,6 +21,13 @@
 
 import { randomUUID } from 'node:crypto'
 import type { CatalogDatabase } from '../catalog/database'
+import {
+  computeLookalikePairs,
+  decideObservationMatch,
+  resolveSamePhotoSiblingConflicts,
+  selectStratifiedReferenceBank
+} from '../../../shared/people/matching-core.mjs'
+import recognitionThresholds from '../../../shared/people/recognition-thresholds.json'
 import { HUMAN_THRESHOLDS, PET_THRESHOLDS } from '../people/clustering'
 import {
   HUMAN_DETECTOR_MODEL_ID,
@@ -30,12 +37,7 @@ import {
   PET_EMBEDDER_MODEL_ID,
   PET_PREPROCESSING_VERSION
 } from '../people/manifest'
-import {
-  bufferToFloat32,
-  cosineSimilarityNormalized,
-  float32ToBuffer,
-  l2NormalizeFloat32
-} from '../people/math'
+import { bufferToFloat32, float32ToBuffer, l2NormalizeFloat32 } from '../people/math'
 import { CURRENT_IDENTITY_OBSERVATION_IO_SQL } from '../people/identity-observation-policy'
 import type { NormalizedBbox } from '../people/types'
 import { chunkIds } from './video-metadata-policy'
@@ -236,21 +238,38 @@ export class VideoIdentityService {
 
   /**
    * Loads active confirmed reference vectors grouped by identity for matching.
-   * Strictly rejects stale observations whose hash does not match current active content.
+   * Strictly rejects stale observations whose hash does not match current active content
+   * and excludes merged identities so species, quality, lookalike, and rejection rules
+   * stay unified with photo recognition.
    */
-  private loadReferenceVectors(subjectKind: 'human_face' | 'pet'): Array<{
-    identityId: string
-    modelId: string
-    preprocessingVersion: string
-    vector: Float32Array
-  }> {
+  private loadReferenceVectors(subjectKind: 'human_face' | 'pet'): Map<
+    string,
+    Array<{
+      identityId: string
+      species: string
+      qualityScore: number
+      modelId: string
+      preprocessingVersion: string
+      ageBucket: string
+      dateReliable: boolean
+      vector: Float32Array
+    }>
+  > {
     const db = this.catalog.getRawDb()
     const rows = db
       .prepare(
-        `SELECT io.identity_id, ie.model_id, ie.preprocessing_version, ie.vector_blob
+        `SELECT io.identity_id,
+                COALESCE(NULLIF(LOWER(i.species), 'animal'), LOWER(io.species)) AS eff_species,
+                io.quality_score,
+                COALESCE(ir.age_bucket, 'undated') AS age_bucket,
+                ir.age_at_photo_years AS age_at_photo_years,
+                ie.model_id,
+                ie.preprocessing_version,
+                ie.vector_blob
          FROM identity_observations io
          INNER JOIN identity_embeddings ie ON ie.observation_id = io.id
          INNER JOIN identities i ON i.id = io.identity_id
+         LEFT JOIN identity_references ir ON ir.observation_id = io.id
          INNER JOIN discovery_observations obs
            ON obs.file_location_id = io.file_location_id AND obs.is_current = 1
          LEFT JOIN hash_observations ho
@@ -262,50 +281,99 @@ export class VideoIdentityService {
            AND ${CURRENT_IDENTITY_OBSERVATION_IO_SQL}
            AND i.is_hidden = 0
            AND i.is_ignored_unknown = 0
+           AND i.merged_into_identity_id IS NULL
            AND i.recognition_enabled = 1`
       )
       .all(subjectKind) as Array<{
       identity_id: string
+      eff_species: string | null
+      quality_score: number | null
+      age_bucket: string
+      age_at_photo_years: number | null
       model_id: string
       preprocessing_version: string
       vector_blob: Uint8Array
     }>
 
-    const out: Array<{
-      identityId: string
-      modelId: string
-      preprocessingVersion: string
-      vector: Float32Array
-    }> = []
+    const rawByIdentity = new Map<
+      string,
+      Array<{
+        identityId: string
+        species: string
+        qualityScore: number
+        modelId: string
+        preprocessingVersion: string
+        ageBucket: string
+        dateReliable: boolean
+        vector: Float32Array
+      }>
+    >()
     for (const r of rows) {
       try {
         const vec = l2NormalizeFloat32(bufferToFloat32(r.vector_blob))
-        out.push({
+        const species = (r.eff_species || 'unknown').toLowerCase()
+        const entry = {
           identityId: r.identity_id,
+          species,
+          qualityScore: r.quality_score ?? 0.5,
           modelId: r.model_id,
           preprocessingVersion: r.preprocessing_version,
+          ageBucket: r.age_bucket || 'undated',
+          dateReliable: r.age_at_photo_years !== null,
           vector: vec
-        })
+        }
+        const list = rawByIdentity.get(r.identity_id)
+        if (list) list.push(entry)
+        else rawByIdentity.set(r.identity_id, [entry])
       } catch {
         // Ignore corrupt/empty reference blobs
       }
     }
-    return out
+
+    const bank = new Map<
+      string,
+      Array<{
+        identityId: string
+        species: string
+        qualityScore: number
+        modelId: string
+        preprocessingVersion: string
+        ageBucket: string
+        dateReliable: boolean
+        vector: Float32Array
+      }>
+    >()
+    const maxPerBucket = recognitionThresholds.ageAware.maxRefsPerBucket
+    for (const [identityId, idRefs] of rawByIdentity.entries()) {
+      bank.set(identityId, selectStratifiedReferenceBank(idRefs, maxPerBucket))
+    }
+    return bank
   }
 
   /**
-   * Matches a normalized detection embedding against confirmed reference vectors.
+   * Matches a normalized detection embedding against confirmed reference vectors
+   * using the shared `matching-core.mjs` decision engine.
    */
   private matchEmbedding(
     vec: Float32Array,
     subjectKind: 'human_face' | 'pet',
-    refs: ReadonlyArray<{
-      identityId: string
-      modelId: string
-      preprocessingVersion: string
-      vector: Float32Array
-    }>,
-    embedderModelId?: string
+    species: string,
+    refsByIdentity: Map<
+      string,
+      Array<{
+        identityId: string
+        species: string
+        qualityScore: number
+        modelId: string
+        preprocessingVersion: string
+        ageBucket: string
+        dateReliable: boolean
+        vector: Float32Array
+      }>
+    >,
+    lookalikePairs: Map<string, Set<string>>,
+    embedderModelId?: string,
+    preprocessingVersion?: string
   ): {
     identityId: string | null
     assignmentState: 'auto_matched' | 'needs_review' | 'unknown'
@@ -314,7 +382,7 @@ export class VideoIdentityService {
     margin: number | null
     reason: string | null
   } {
-    if (refs.length === 0) {
+    if (refsByIdentity.size === 0) {
       return {
         identityId: null,
         assignmentState: 'unknown',
@@ -325,63 +393,30 @@ export class VideoIdentityService {
       }
     }
     const thresholds = subjectKind === 'human_face' ? HUMAN_THRESHOLDS : PET_THRESHOLDS
-    const bestByIdentity = new Map<string, number>()
-
-    for (const ref of refs) {
-      if (ref.vector.length !== vec.length) continue
-      if (embedderModelId && ref.modelId !== embedderModelId) continue
-      const sim = cosineSimilarityNormalized(vec, ref.vector)
-      const prev = bestByIdentity.get(ref.identityId)
-      if (prev === undefined || sim > prev) {
-        bestByIdentity.set(ref.identityId, sim)
-      }
-    }
-
-    const ranked = Array.from(bestByIdentity.entries()).sort((a, b) => b[1] - a[1])
-    const top = ranked[0]
-    if (!top) {
-      return {
-        identityId: null,
-        assignmentState: 'unknown',
-        suggestedIdentityId: null,
-        score: null,
-        margin: null,
-        reason: null
-      }
-    }
-    const secondScore = ranked[1]?.[1] ?? -1
-    const margin = top[1] - secondScore
-
-    if (
-      top[1] >= thresholds.autoSimilarity &&
-      (ranked.length === 1 || margin >= thresholds.autoMargin)
-    ) {
-      return {
-        identityId: top[0],
-        assignmentState: 'auto_matched',
-        suggestedIdentityId: top[0],
-        score: top[1],
-        margin,
-        reason: `Matched video frame (${(top[1] * 100).toFixed(0)}%)`
-      }
-    }
-    if (top[1] >= thresholds.reviewSimilarity) {
-      return {
-        identityId: null,
-        assignmentState: 'needs_review',
-        suggestedIdentityId: top[0],
-        score: top[1],
-        margin,
-        reason: `Possible match needs review (${(top[1] * 100).toFixed(0)}%)`
-      }
-    }
+    const decision = decideObservationMatch({
+      subjectKind,
+      obs: {
+        species: species.toLowerCase(),
+        vector: vec,
+        modelId: embedderModelId ?? undefined,
+        preprocessingVersion: preprocessingVersion ?? undefined,
+        rejectedIdentityIds: [],
+        captureDateIso: null,
+        dateReliable: false
+      },
+      refsByIdentity,
+      thresholds,
+      birthdayByIdentity: new Map(),
+      ageAwareConfig: recognitionThresholds.ageAware,
+      lookalikePairs
+    })
     return {
-      identityId: null,
-      assignmentState: 'unknown',
-      suggestedIdentityId: null,
-      score: top[1],
-      margin,
-      reason: null
+      identityId: decision.identityId,
+      assignmentState: decision.assignmentState,
+      suggestedIdentityId: decision.suggestedIdentityId,
+      score: decision.suggestionScore,
+      margin: decision.suggestionMargin,
+      reason: decision.suggestionReason
     }
   }
 
@@ -403,8 +438,18 @@ export class VideoIdentityService {
     const replacePet = !targetModalities || targetModalities.includes('pet')
     const hasHumanDetections = detections.some((d) => d.subjectKind === 'human_face' && d.embedding)
     const hasPetDetections = detections.some((d) => d.subjectKind === 'pet' && d.embedding)
-    const humanRefs = hasHumanDetections ? this.loadReferenceVectors('human_face') : []
-    const petRefs = hasPetDetections ? this.loadReferenceVectors('pet') : []
+    const humanRefs = hasHumanDetections ? this.loadReferenceVectors('human_face') : new Map()
+    const petRefs = hasPetDetections ? this.loadReferenceVectors('pet') : new Map()
+    const humanLookalikes = computeLookalikePairs(
+      humanRefs,
+      'human_face',
+      recognitionThresholds.ageAware.human.lookalikeCentroidThreshold
+    )
+    const petLookalikes = computeLookalikePairs(
+      petRefs,
+      'pet',
+      recognitionThresholds.ageAware.pet.lookalikeCentroidThreshold
+    )
     const nowMs = Date.now()
 
     let observationsInserted = 0
@@ -485,6 +530,20 @@ export class VideoIdentityService {
          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
 
+      const pendingWrites: Array<{
+        obsId: string
+        det: VideoFrameIdentityDetection
+        normalizedVec: Float32Array | null
+        match: {
+          identityId: string | null
+          assignmentState: 'auto_matched' | 'needs_review' | 'unknown'
+          suggestedIdentityId: string | null
+          score: number | null
+          margin: number | null
+          reason: string | null
+        }
+      }> = []
+
       for (const det of detections) {
         let normalizedVec: Float32Array | null = null
         if (det.embedding) {
@@ -496,8 +555,26 @@ export class VideoIdentityService {
         }
 
         const refs = det.subjectKind === 'human_face' ? humanRefs : petRefs
+        const lookalikes = det.subjectKind === 'human_face' ? humanLookalikes : petLookalikes
+        const embedderModelId =
+          det.embedderModelId ??
+          (det.subjectKind === 'human_face' ? HUMAN_EMBEDDER_MODEL_ID : PET_EMBEDDER_MODEL_ID)
+        const preprocessingVersion =
+          det.preprocessingVersion ??
+          (det.subjectKind === 'human_face'
+            ? HUMAN_PREPROCESSING_VERSION
+            : PET_PREPROCESSING_VERSION)
+
         const match = normalizedVec
-          ? this.matchEmbedding(normalizedVec, det.subjectKind, refs, det.embedderModelId)
+          ? this.matchEmbedding(
+              normalizedVec,
+              det.subjectKind,
+              det.species,
+              refs,
+              lookalikes,
+              embedderModelId,
+              preprocessingVersion
+            )
           : {
               identityId: null,
               assignmentState: 'unknown' as const,
@@ -507,7 +584,115 @@ export class VideoIdentityService {
               reason: null
             }
 
-        const obsId = randomUUID()
+        pendingWrites.push({ obsId: randomUUID(), det, normalizedVec, match })
+      }
+
+      // Load preserved confirmed video observations so re-indexing never auto-matches a
+      // second detection in the same scene/window to an already-confirmed identity.
+      const confirmedVideoObs = db
+        .prepare(
+          `SELECT identity_id, subject_kind, video_timestamp_ms
+           FROM identity_observations
+           WHERE file_location_id = ?
+             AND media_kind = 'video'
+             AND assignment_state = 'confirmed'
+             AND is_active = 1
+             AND identity_id IS NOT NULL
+             AND (content_sha256 = ? OR (content_sha256 IS NULL AND discovery_observation_id = ?))`
+        )
+        .all(fileLocationId, contentSha256, discoveryObservationId) as Array<{
+        identity_id: string
+        subject_kind: string
+        video_timestamp_ms: number | null
+      }>
+
+      // Resolve same-frame sibling conflicts using sliding-window co-occurrence
+      // (|t_a - t_b| <= VIDEO_CO_OCCURRENCE_WINDOW_MS) so grid boundaries never split a pair.
+      for (const kind of ['human_face', 'pet'] as const) {
+        const subset = pendingWrites.filter((w) => w.det.subjectKind === kind)
+        if (subset.length === 0) continue
+        const margin =
+          kind === 'human_face' ? HUMAN_THRESHOLDS.autoMargin : PET_THRESHOLDS.autoMargin
+        const confirmedForKind = confirmedVideoObs.filter((c) => c.subject_kind === kind)
+
+        // First downgrade any auto-match that collides with an already-confirmed identity within window
+        for (const w of subset) {
+          if (w.match.assignmentState !== 'auto_matched' || !w.match.identityId) continue
+          const ts = Math.max(0, Math.floor(w.det.timestampMs))
+          const collidesWithConfirmed = confirmedForKind.some(
+            (c) =>
+              c.identity_id === w.match.identityId &&
+              c.video_timestamp_ms !== null &&
+              Math.abs(c.video_timestamp_ms - ts) <= VIDEO_CO_OCCURRENCE_WINDOW_MS
+          )
+          if (collidesWithConfirmed) {
+            w.match = {
+              ...w.match,
+              identityId: null,
+              assignmentState: 'needs_review',
+              suggestedIdentityId: w.match.identityId,
+              reason:
+                'Another subject in this scene is already assigned this name — please confirm who is who'
+            }
+          }
+        }
+
+        // Group same-identity auto-matches by connected components within VIDEO_CO_OCCURRENCE_WINDOW_MS
+        const autoByIdentity = new Map<string, typeof subset>()
+        for (const w of subset) {
+          if (w.match.assignmentState !== 'auto_matched' || !w.match.identityId) continue
+          const list = autoByIdentity.get(w.match.identityId)
+          if (list) list.push(w)
+          else autoByIdentity.set(w.match.identityId, [w])
+        }
+        for (const group of autoByIdentity.values()) {
+          if (group.length < 2) continue
+          group.sort((a, b) => Math.max(0, a.det.timestampMs) - Math.max(0, b.det.timestampMs))
+          let start = 0
+          for (let end = 1; end <= group.length; end++) {
+            const isBreak =
+              end === group.length ||
+              Math.max(0, group[end]!.det.timestampMs) -
+                Math.max(0, group[end - 1]!.det.timestampMs) >
+                VIDEO_CO_OCCURRENCE_WINDOW_MS
+            if (isBreak) {
+              const comp = group.slice(start, end)
+              if (comp.length >= 2) {
+                const obsById = new Map<string, { fileLocationId: number }>()
+                const decisionInputs = comp.map((w) => {
+                  obsById.set(w.obsId, { fileLocationId })
+                  return {
+                    observationId: w.obsId,
+                    identityId: w.match.identityId,
+                    assignmentState: w.match.assignmentState,
+                    suggestedIdentityId: w.match.suggestedIdentityId,
+                    suggestionScore: w.match.score,
+                    suggestionMargin: w.match.margin,
+                    suggestionReason: w.match.reason
+                  }
+                })
+                const resolved = resolveSamePhotoSiblingConflicts(decisionInputs, obsById, margin)
+                for (let i = 0; i < comp.length; i++) {
+                  const r = resolved[i]
+                  if (r) {
+                    comp[i]!.match = {
+                      identityId: r.identityId,
+                      assignmentState: r.assignmentState,
+                      suggestedIdentityId: r.suggestedIdentityId,
+                      score: r.suggestionScore,
+                      margin: r.suggestionMargin,
+                      reason: r.suggestionReason
+                    }
+                  }
+                }
+              }
+              start = end
+            }
+          }
+        }
+      }
+
+      for (const { obsId, det, normalizedVec, match } of pendingWrites) {
         const detectorModelId =
           det.detectorModelId ??
           (det.subjectKind === 'human_face' ? HUMAN_DETECTOR_MODEL_ID : PET_DETECTOR_MODEL_ID)

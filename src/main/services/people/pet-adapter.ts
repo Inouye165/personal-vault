@@ -1,12 +1,20 @@
 import * as ort from 'onnxruntime-node'
 import sharp from 'sharp'
+
+sharp.cache(false)
+sharp.concurrency(1)
 import {
   PEOPLE_MODEL_ARTIFACTS,
   PET_DETECTOR_MODEL_ID,
   PET_EMBEDDER_MODEL_ID,
   PET_PREPROCESSING_VERSION
 } from './manifest'
-import { computeBboxIoU, l2NormalizeFloat32, normalizeBboxToUnit } from './math'
+import {
+  computeBboxIoU,
+  computeRgbSharpnessScore,
+  l2NormalizeFloat32,
+  normalizeBboxToUnit
+} from './math'
 import type { NormalizedBbox, WorkerDetectedSubject } from './types'
 
 const RTDETR_SIZE = 640
@@ -111,10 +119,17 @@ export function extractDinoCenterPatchCls(
   return l2NormalizeFloat32(rawVec)
 }
 
-function computePetQualityScore(bbox: NormalizedBbox, detConfidence: number): number {
+function computePetQualityScore(
+  bbox: NormalizedBbox,
+  detConfidence: number,
+  sharpnessScore: number,
+  minSidePx: number
+): number {
   const area = Math.min(1, bbox.w * bbox.h)
   const sizeFactor = Math.min(1, Math.sqrt(area) * 2.5)
-  return Math.max(0, Math.min(1, detConfidence * 0.65 + sizeFactor * 0.35))
+  const tinyCropPenalty = minSidePx < 48 ? Math.max(0.35, minSidePx / 48) : 1
+  const raw = detConfidence * 0.5 + sizeFactor * 0.25 + sharpnessScore * 0.25
+  return Math.max(0, Math.min(1, raw * tinyCropPenalty))
 }
 
 /**
@@ -200,7 +215,11 @@ export class PetRecognitionAdapter {
     origW: number,
     origH: number,
     bbox: NormalizedBbox
-  ): Promise<Float32Array> {
+  ): Promise<{
+    readonly vector: Float32Array
+    readonly sharpness: number
+    readonly minSidePx: number
+  }> {
     if (!this.dinov2Session) {
       throw new Error('DINOv2 session not initialized')
     }
@@ -218,6 +237,22 @@ export class PetRecognitionAdapter {
     const bottom = Math.min(origH, Math.max(top + 2, Math.ceil((bbox.y + bbox.h) * origH)))
     const cropW = Math.min(origW - left, Math.max(2, right - left))
     const cropH = Math.min(origH - top, Math.max(2, bottom - top))
+
+    // Measure sharpness on the unpadded tight crop BEFORE fit:'contain' letterboxing
+    // so synthetic padding borders never distort Laplacian variance.
+    const rawCropSharpness = await sharp(
+      Buffer.from(origRgb.buffer, origRgb.byteOffset, origRgb.byteLength),
+      { raw: { width: origW, height: origH, channels: 3 } }
+    )
+      .extract({ left, top, width: cropW, height: cropH })
+      .raw()
+      .toBuffer({ resolveWithObject: true })
+    const sharpness = computeRgbSharpnessScore(
+      rawCropSharpness.data,
+      rawCropSharpness.info.width,
+      rawCropSharpness.info.height
+    )
+    const minSidePx = Math.min(cropW, cropH)
 
     const { data: cropRgb } = await sharp(
       Buffer.from(origRgb.buffer, origRgb.byteOffset, origRgb.byteLength),
@@ -253,7 +288,11 @@ export class PetRecognitionAdapter {
       }
       const numTokens = Number(hidden.dims[1] ?? 0)
       const dim = Number(hidden.dims[2] ?? 0)
-      return extractDinoCenterPatchCls(hidden.data as Float32Array, numTokens, dim)
+      return {
+        vector: extractDinoCenterPatchCls(hidden.data as Float32Array, numTokens, dim),
+        sharpness,
+        minSidePx
+      }
     } finally {
       dinoTensor.dispose()
       if (dinoOut) {
@@ -357,7 +396,12 @@ export class PetRecognitionAdapter {
     const kept = nmsAnimalDetections(rawAnimalDets, nmsThreshold)
     const results: WorkerDetectedSubject[] = []
     for (const det of kept) {
-      const vector = await this.runDinov2TightCrop(origRgb, origW, origH, det.bbox)
+      const { vector, sharpness, minSidePx } = await this.runDinov2TightCrop(
+        origRgb,
+        origW,
+        origH,
+        det.bbox
+      )
       results.push({
         subjectKind: 'pet',
         species: det.species,
@@ -370,7 +414,7 @@ export class PetRecognitionAdapter {
         modelManifestSha256: this.dinov2Meta.sha256,
         preprocessingVersion: PET_PREPROCESSING_VERSION,
         confidence: det.confidence,
-        qualityScore: computePetQualityScore(det.bbox, det.confidence),
+        qualityScore: computePetQualityScore(det.bbox, det.confidence, sharpness, minSidePx),
         vector
       })
     }
@@ -388,7 +432,7 @@ export class PetRecognitionAdapter {
     if (!this.dinov2Session) {
       throw new Error('PetRecognitionAdapter DINOv2 session not initialized')
     }
-    const vector = await this.runDinov2TightCrop(origRgb, origW, origH, bbox)
+    const { vector } = await this.runDinov2TightCrop(origRgb, origW, origH, bbox)
     return {
       subjectKind: 'pet',
       species: species.trim().toLowerCase() || 'pet',

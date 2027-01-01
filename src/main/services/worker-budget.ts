@@ -24,10 +24,73 @@ export interface WorkerBudgetReservation {
   readonly label?: string
 }
 
+export interface HardwareResourceProfile {
+  readonly tier: 'low' | 'standard' | 'high'
+  readonly cpuCount: number
+  readonly totalMemoryMB: number
+  readonly maxLiveWorkers: number
+  readonly maxConcurrentFfmpeg: number
+  readonly workerIdleMs: number
+  readonly reserveInteractiveAtTwo: boolean
+}
+
+function parsePositiveIntEnv(raw: string | undefined): number | null {
+  if (!raw || !raw.trim()) return null
+  const n = Number(raw.trim())
+  return Number.isInteger(n) && n >= 1 && n <= 16 ? n : null
+}
+
+/**
+ * Computes conservative hardware-adaptive worker & FFmpeg concurrency budgets.
+ * Respects optional `PV_RESOURCE_PROFILE=low|standard|high` or explicit
+ * `PV_MAX_LIVE_WORKERS` / `PV_MAX_FFMPEG_CONCURRENCY` overrides for diagnostics & tests.
+ */
+export function computeHardwareResourceProfile(input: {
+  readonly cpuCount: number
+  readonly totalMemoryMB: number
+  readonly env?: NodeJS.ProcessEnv
+}): HardwareResourceProfile {
+  const cpuCount = Math.max(1, Math.floor(input.cpuCount || 1))
+  const totalMemoryMB = Math.max(512, Math.floor(input.totalMemoryMB || 4096))
+  const env = input.env
+  const requestedTier = env?.PV_RESOURCE_PROFILE?.trim().toLowerCase()
+
+  let tier: HardwareResourceProfile['tier']
+  if (requestedTier === 'low' || requestedTier === 'standard' || requestedTier === 'high') {
+    tier = requestedTier
+  } else if (cpuCount <= 2 || totalMemoryMB <= 4096) {
+    tier = 'low'
+  } else if (cpuCount <= 5 || totalMemoryMB <= 8192) {
+    tier = 'standard'
+  } else {
+    tier = 'high'
+  }
+
+  let maxLiveWorkers = tier === 'low' ? 2 : 3
+  let maxConcurrentFfmpeg = tier === 'high' ? 2 : 1
+  const workerIdleMs = tier === 'low' ? 15_000 : tier === 'standard' ? 30_000 : 45_000
+
+  const envWorkers = parsePositiveIntEnv(env?.PV_MAX_LIVE_WORKERS)
+  if (envWorkers !== null) maxLiveWorkers = envWorkers
+  const envFfmpeg = parsePositiveIntEnv(env?.PV_MAX_FFMPEG_CONCURRENCY)
+  if (envFfmpeg !== null) maxConcurrentFfmpeg = envFfmpeg
+
+  return {
+    tier,
+    cpuCount,
+    totalMemoryMB,
+    maxLiveWorkers,
+    maxConcurrentFfmpeg,
+    workerIdleMs,
+    reserveInteractiveAtTwo: tier === 'low' && maxLiveWorkers === 2
+  }
+}
+
 export interface AppWorkerBudgetOptions {
   readonly maxLiveWorkers?: number
   readonly maxQueued?: number
   readonly maxInteractiveConsecutive?: number
+  readonly reserveInteractiveAtTwo?: boolean
 }
 
 export interface AcquireSlotOptions {
@@ -84,9 +147,11 @@ export class AppWorkerBudget {
   private readonly maxLiveWorkers: number
   private readonly maxQueued: number
   private readonly maxInteractiveConsecutive: number
+  private readonly reserveInteractiveAtTwo: boolean
   private readonly reservations = new Set<symbol>()
   private readonly reservationExternalCounters = new Map<symbol, () => number>()
   private readonly liveWorkers = new Set<Worker>()
+  private readonly liveWorkerLabels = new Map<Worker, string>()
   private readonly interactiveWaiters: SlotWaiter[] = []
   private readonly backgroundWaiters: SlotWaiter[] = []
 
@@ -101,6 +166,7 @@ export class AppWorkerBudget {
       this.maxLiveWorkers = Math.max(1, maxLiveWorkersOrOptions)
       this.maxQueued = 64
       this.maxInteractiveConsecutive = 4
+      this.reserveInteractiveAtTwo = false
     } else {
       this.maxLiveWorkers = Math.max(1, maxLiveWorkersOrOptions.maxLiveWorkers ?? 3)
       this.maxQueued = Math.max(0, maxLiveWorkersOrOptions.maxQueued ?? 64)
@@ -108,6 +174,7 @@ export class AppWorkerBudget {
         1,
         maxLiveWorkersOrOptions.maxInteractiveConsecutive ?? 4
       )
+      this.reserveInteractiveAtTwo = Boolean(maxLiveWorkersOrOptions.reserveInteractiveAtTwo)
     }
   }
 
@@ -138,6 +205,10 @@ export class AppWorkerBudget {
 
   public getWorkerCount(): number {
     return this.liveWorkers.size
+  }
+
+  public getLiveWorkerLabels(): readonly string[] {
+    return Array.from(this.liveWorkerLabels.values())
   }
 
   public getMetrics(getExternalLiveWorkers?: () => number): WorkerBudgetMetrics {
@@ -248,9 +319,11 @@ export class AppWorkerBudget {
     this.reservationExternalCounters.delete(reservation.id)
     this.reservations.delete(reservation.id)
     this.liveWorkers.add(worker)
+    this.liveWorkerLabels.set(worker, reservation.label ?? 'unlabeled')
     this.recordPeak(getExternalLiveWorkers)
     worker.once('exit', () => {
       this.liveWorkers.delete(worker)
+      this.liveWorkerLabels.delete(worker)
       this.drainWaiters()
     })
   }
@@ -299,9 +372,10 @@ export class AppWorkerBudget {
     if (live >= this.maxLiveWorkers) {
       return false
     }
+    const reserveMin = this.reserveInteractiveAtTwo ? 2 : 3
     if (
       !antiStarvationOverride &&
-      this.maxLiveWorkers >= 3 &&
+      this.maxLiveWorkers >= reserveMin &&
       this.interactiveWaiters.length > 0 &&
       live >= this.maxLiveWorkers - 1
     ) {
@@ -361,9 +435,10 @@ export class AppWorkerBudget {
       if (live >= this.maxLiveWorkers) {
         continue
       }
+      const reserveMin = this.reserveInteractiveAtTwo ? 2 : 3
       if (
         checkInteractiveReserve &&
-        this.maxLiveWorkers >= 3 &&
+        this.maxLiveWorkers >= reserveMin &&
         this.interactiveWaiters.length > 0 &&
         live >= this.maxLiveWorkers - 1
       ) {
@@ -482,6 +557,7 @@ export async function acquireWorkerBudgetSlot(
 
   const isAborted = (): boolean => Boolean(signal?.aborted || shouldCancel?.())
   const deadline = timeoutMs !== undefined ? Date.now() + Math.max(0, timeoutMs) : undefined
+  const idleEvictRetryIntervalMs = 150
   let evictAttempts = 0
 
   for (;;) {
@@ -494,13 +570,12 @@ export async function acquireWorkerBudgetSlot(
       evictAttempts < 2 &&
       budget.getLiveCount(getExternalLiveWorkers) >= budget.getMaxLiveWorkers()
     ) {
-      evictAttempts += 1
       const released = await tryReleaseExternalIdleWorker()
       if (isAborted()) {
         throw createCancelledError()
       }
-      if (!released) {
-        evictAttempts = 2
+      if (released) {
+        evictAttempts += 1
       }
     }
 
@@ -514,16 +589,28 @@ export async function acquireWorkerBudgetSlot(
       Boolean(getExternalLiveWorkers) &&
       isFullNow &&
       budget.getWorkerCount() + budget.getReservedCount() < budget.getMaxLiveWorkers()
+    const shouldRetryEvict =
+      priority === 'interactive' &&
+      Boolean(tryReleaseExternalIdleWorker) &&
+      isFullNow &&
+      evictAttempts < 2
 
-    const pollMs = blockedByExternal
-      ? remainingMs !== undefined
-        ? Math.min(remainingMs, externalPollIntervalMs)
-        : externalPollIntervalMs
-      : remainingMs
+    const pollIntervalMs = blockedByExternal
+      ? externalPollIntervalMs
+      : shouldRetryEvict
+        ? idleEvictRetryIntervalMs
+        : undefined
+    const pollMs =
+      pollIntervalMs !== undefined
+        ? remainingMs !== undefined
+          ? Math.min(remainingMs, pollIntervalMs)
+          : pollIntervalMs
+        : remainingMs
 
     const attemptAc = new AbortController()
     let timedOut = false
     let polledExternal = false
+    let polledEvict = false
     let externalAbortListener: (() => void) | undefined
     let timer: ReturnType<typeof setTimeout> | undefined
     let cancelPollTimer: ReturnType<typeof setInterval> | undefined
@@ -540,6 +627,8 @@ export async function acquireWorkerBudgetSlot(
       timer = setTimeout(() => {
         if (blockedByExternal && (remainingMs === undefined || pollMs < remainingMs)) {
           polledExternal = true
+        } else if (shouldRetryEvict && (remainingMs === undefined || pollMs < remainingMs)) {
+          polledEvict = true
         } else {
           timedOut = true
         }
@@ -576,7 +665,7 @@ export async function acquireWorkerBudgetSlot(
       if (timedOut) {
         throw createTimeoutError()
       }
-      if (polledExternal) {
+      if (polledExternal || polledEvict) {
         continue
       }
       throw err

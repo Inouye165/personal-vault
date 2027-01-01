@@ -67,7 +67,17 @@ import { RestoreIncompleteError } from './services/backup/errors'
 import { inspectRestoredProfileStatus } from './services/backup/restore'
 import { withProfileStartupCoordination } from './services/backup/catalog-recovery'
 import { createElectronUpdaterAdapter, UpdateCoordinator } from './services/updater'
-import { AppWorkerBudget } from './services/worker-budget'
+import { cpus, totalmem } from 'node:os'
+import { AppWorkerBudget, computeHardwareResourceProfile } from './services/worker-budget'
+import {
+  globalBackupWorkerLimiter,
+  globalFfmpegLimiter,
+  globalSnapshotQueryLimiter
+} from './services/subprocess-budget'
+import {
+  createMainStallTracker,
+  setGlobalMainStallTracker
+} from './services/observability/main-stall-tracker'
 import {
   AutoVideoIndexScheduler,
   VideoFrameIdentityDetector,
@@ -156,6 +166,25 @@ if (!testModeFatalError) {
   logStartup(
     `Process start: version=${app.getVersion()}, isPackaged=${app.isPackaged}, execPath=${process.execPath}, argv=${JSON.stringify(process.argv)}`
   )
+  process.on('uncaughtExceptionMonitor', (err, origin) => {
+    const detail = err instanceof Error ? (err.stack ?? err.message) : String(err)
+    logStartup(`UNCAUGHT_EXCEPTION (${origin}): ${detail}`)
+    if (process.env.PV_TEST_MODE === '1') {
+      console.error(`[MAIN UNCAUGHT_EXCEPTION] (${origin}) ${detail}`)
+    }
+  })
+  process.on('unhandledRejection', (reason) => {
+    const detail = reason instanceof Error ? (reason.stack ?? reason.message) : String(reason)
+    logStartup(`UNHANDLED_REJECTION: ${detail}`)
+    if (process.env.PV_TEST_MODE === '1') {
+      console.error(`[MAIN UNHANDLED_REJECTION] ${detail}`)
+    }
+  })
+  app.on('child-process-gone', (_event, details) => {
+    logStartup(
+      `CHILD_PROCESS_GONE: type=${details.type} name=${details.name ?? ''} reason=${details.reason} exitCode=${details.exitCode}`
+    )
+  })
 }
 
 const documentPath = join(__dirname, '../renderer/index.html')
@@ -315,6 +344,12 @@ if (testModeFatalError) {
           logStartup('draining app worker budget')
           activeAppWorkerBudget.drain('Application shutting down')
           logStartup('app worker budget drained')
+        }
+        const killedFfmpeg = globalFfmpegLimiter.shutdown()
+        globalSnapshotQueryLimiter.drainAll('Application shutting down')
+        globalBackupWorkerLimiter.drainAll('Application shutting down')
+        if (killedFfmpeg > 0) {
+          logStartup(`killed ${killedFfmpeg} live FFmpeg subprocess(es) during shutdown`)
         }
         if (updateCoordinator && !options?.skipUpdaterShutdown) {
           logStartup('shutting down update coordinator')
@@ -626,21 +661,46 @@ if (testModeFatalError) {
       await vaultCoordinator.initialize()
       logStartup('vaultCoordinator.initialize completed')
 
-      const appWorkerBudget = new AppWorkerBudget(3)
+      const resourceProfile = computeHardwareResourceProfile({
+        cpuCount: cpus().length,
+        totalMemoryMB: Math.round(totalmem() / (1024 * 1024)),
+        env: process.env
+      })
+      globalFfmpegLimiter.setMaxConcurrent(resourceProfile.maxConcurrentFfmpeg)
+      const appWorkerBudget = new AppWorkerBudget({
+        maxLiveWorkers: resourceProfile.maxLiveWorkers,
+        reserveInteractiveAtTwo: resourceProfile.reserveInteractiveAtTwo
+      })
       activeAppWorkerBudget = appWorkerBudget
+      logStartup(`hardware resource profile: ${JSON.stringify(resourceProfile)}`)
       let releasingExternalIdle = false
       const tryReleaseExternalIdleWorker = async (
-        exclude?: 'semantic-search' | 'doc-search'
+        exclude?: 'thumbnail' | 'semantic-search' | 'doc-search'
       ): Promise<boolean> => {
         if (releasingExternalIdle) return false
         releasingExternalIdle = true
         try {
-          if ((await thumbnailCoordinator?.releaseOneIdleWorker()) ?? false) {
+          if ((await documentGalleryPreviewCoordinator?.releaseIdleWorker()) ?? false) {
+            return true
+          }
+          if ((await docSemanticCoordinator?.releaseIdleWorker()) ?? false) {
+            return true
+          }
+          if ((await documentClassificationCoordinator?.releaseIdleWorker()) ?? false) {
+            return true
+          }
+          if ((await documentOcrCoordinator?.tryReleaseIdleWorker()) ?? false) {
+            return true
+          }
+          if ((await peopleRecognitionCoordinator?.releaseIdleWorker()) ?? false) {
+            return true
+          }
+          if ((await onnxMediaWorkerClient?.releaseIdleWorker()) ?? false) {
             return true
           }
           if (
-            exclude !== 'semantic-search' &&
-            ((await semanticSearchCoordinator?.releaseIdleWorker()) ?? false)
+            exclude !== 'thumbnail' &&
+            ((await thumbnailCoordinator?.releaseOneIdleWorker()) ?? false)
           ) {
             return true
           }
@@ -650,10 +710,10 @@ if (testModeFatalError) {
           ) {
             return true
           }
-          if ((await documentGalleryPreviewCoordinator?.releaseIdleWorker()) ?? false) {
-            return true
-          }
-          if ((await peopleRecognitionCoordinator?.releaseIdleWorker()) ?? false) {
+          if (
+            exclude !== 'semantic-search' &&
+            ((await semanticSearchCoordinator?.releaseIdleWorker()) ?? false)
+          ) {
             return true
           }
           return false
@@ -667,7 +727,9 @@ if (testModeFatalError) {
         approvedRoots: () => (catalog ? catalog.getAllSourceRoots() : []),
         vaultPath: () => (catalog ? (catalog.getActiveVault()?.vaultPath ?? null) : null),
         maxAppLiveWorkers: 3,
-        workerBudget: appWorkerBudget
+        workerBudget: appWorkerBudget,
+        tryReleaseExternalIdleWorker: () => tryReleaseExternalIdleWorker('thumbnail'),
+        idleWorkerTimeoutMs: resourceProfile.workerIdleMs
       })
       await thumbnailCoordinator.initialize()
       logStartup('thumbnailCoordinator initialized')
@@ -798,7 +860,9 @@ if (testModeFatalError) {
         getVaultRoot: () => (catalog ? (catalog.getActiveVault()?.vaultPath ?? null) : null),
         baseDownloadUrl: customOcrDownloadBaseUrl,
         allowedHosts: ocrAllowedHosts,
-        allowLoopbackHttpForTests: allowOcrLoopbackForTests
+        allowLoopbackHttpForTests: allowOcrLoopbackForTests,
+        verifyDirectoryOffMain: (dirPath, specs) =>
+          thumbnailCoordinator!.verifyModelDirectory(dirPath, specs)
       })
       await ocrModelManager.initialize()
       logStartup('ocrModelManager initialized')
@@ -827,7 +891,9 @@ if (testModeFatalError) {
         allowedHosts: customDocModelBaseUrl
           ? ['127.0.0.1', 'localhost', ...APPROVED_DOC_SEMANTIC_DOWNLOAD_HOSTS]
           : undefined,
-        allowLoopbackHttpForTests: Boolean(customDocModelBaseUrl)
+        allowLoopbackHttpForTests: Boolean(customDocModelBaseUrl),
+        verifyDirectoryOffMain: (dirPath, specs) =>
+          thumbnailCoordinator!.verifyModelDirectory(dirPath, specs)
       })
       await docSemanticModelManager.initialize()
       logStartup('docSemanticModelManager initialized')
@@ -900,7 +966,10 @@ if (testModeFatalError) {
       documentGalleryPreviewCoordinator = new DocumentGalleryPreviewCoordinator({
         catalog,
         appPath: app.getAppPath(),
-        isPackaged: app.isPackaged
+        isPackaged: app.isPackaged,
+        workerBudget: appWorkerBudget,
+        tryReleaseExternalIdleWorker: () => tryReleaseExternalIdleWorker(),
+        idleWorkerTimeoutMs: resourceProfile.workerIdleMs
       })
       logStartup('documentGalleryPreviewCoordinator initialized')
 
@@ -1107,7 +1176,12 @@ if (testModeFatalError) {
         location
       })
 
-      onnxMediaWorkerClient = new OnnxMediaWorkerClient({ log: logStartup })
+      onnxMediaWorkerClient = new OnnxMediaWorkerClient({
+        log: logStartup,
+        workerBudget: appWorkerBudget,
+        tryReleaseExternalIdleWorker: () => tryReleaseExternalIdleWorker(),
+        idleReleaseMs: resourceProfile.workerIdleMs
+      })
 
       videoRecoveryService = new VideoRecoveryService({
         catalog,
@@ -1230,6 +1304,8 @@ if (testModeFatalError) {
         backupOperationsCoordinator,
         backupSelfTestCoordinator,
         videoPlaybackCoordinator,
+        appWorkerBudget,
+        onnxMediaWorkerClient,
         googleDriveAuth,
         simulatedGoogleDrive,
         updateCoordinator,
@@ -1255,21 +1331,29 @@ if (testModeFatalError) {
       )
       // Strictly gated TEST MODE main-process responsiveness logger (no overhead unless enabled).
       if (testModeConfig.enabled && process.env.PV_TEST_PERF_LOG === '1') {
+        const stallTracker = createMainStallTracker(true)
+        setGlobalMainStallTracker(stallTracker)
         const perfLogPath = join(testModeConfig.userDataDir, 'main-perf.jsonl')
         const loopHist = monitorEventLoopDelay({ resolution: 20 })
         loopHist.enable()
         const flushPerfSample = (): void => {
           try {
             const mem = process.memoryUsage()
+            const maxMs = Number((loopHist.max / 1e6).toFixed(2))
+            const stall = stallTracker.snapshotAndReset(maxMs)
             const line = JSON.stringify({
               ts: Date.now(),
               p50Ms: Number((loopHist.percentile(50) / 1e6).toFixed(2)),
               p95Ms: Number((loopHist.percentile(95) / 1e6).toFixed(2)),
               p99Ms: Number((loopHist.percentile(99) / 1e6).toFixed(2)),
-              maxMs: Number((loopHist.max / 1e6).toFixed(2)),
+              maxMs,
               meanMs: Number((loopHist.mean / 1e6).toFixed(2)),
               rssMB: Number((mem.rss / (1024 * 1024)).toFixed(1)),
-              heapUsedMB: Number((mem.heapUsed / (1024 * 1024)).toFixed(1))
+              heapUsedMB: Number((mem.heapUsed / (1024 * 1024)).toFixed(1)),
+              stallOver250ms: stall.stallOver250ms,
+              stallOver1000ms: stall.stallOver1000ms,
+              activeOps: stall.activeOps,
+              recentOps: stall.recentOps
             })
             appendFileSync(perfLogPath, `${line}\n`, 'utf8')
             loopHist.reset()

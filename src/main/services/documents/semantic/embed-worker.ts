@@ -305,7 +305,7 @@ if (parentPort) {
       abortRequested = true
       if (inFlightMessageCount === 0) {
         await unloadSession().catch(() => {})
-        process.exit(0)
+        parentPort?.close()
       }
       return
     }
@@ -402,7 +402,7 @@ if (parentPort) {
       inFlightMessageCount = Math.max(0, inFlightMessageCount - 1)
       if (abortRequested && inFlightMessageCount === 0) {
         await unloadSession().catch(() => {})
-        process.exit(0)
+        parentPort?.close()
       }
     }
   })

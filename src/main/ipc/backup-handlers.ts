@@ -909,12 +909,12 @@ export function registerBackupIpcHandlers(deps: BackupIpcHandlerDeps): void {
     return BackupDestinationRecordSchema.parse(dest)
   })
 
-  handle(IPC_CHANNELS.BACKUP_GET_DESTINATION_STATUSES, () => {
+  handle(IPC_CHANNELS.BACKUP_GET_DESTINATION_STATUSES, async () => {
     if (!backupCoordinator) {
       return BackupGetDestinationStatusesResponseSchema.parse([])
     }
     return BackupGetDestinationStatusesResponseSchema.parse(
-      backupCoordinator.getDestinationStatuses()
+      await backupCoordinator.getDestinationStatusesAsync()
     )
   })
 
@@ -979,23 +979,37 @@ export function registerBackupIpcHandlers(deps: BackupIpcHandlerDeps): void {
       .listDestinations({ enabledOnly: true })
       .find((d) => d.id === req.destinationId)
     if (dest) {
-      const mismatchReason = checkUsbDeviceMismatchReason(dest, { userDataDir, detectDriveInfo })
+      const infos =
+        !detectDriveInfo &&
+        dest.kind === 'local_fs' &&
+        dest.targetPath &&
+        process.platform === 'win32'
+          ? await detectWindowsDriveInfosAsync(true)
+          : null
+      const resolvedDetectDriveInfo =
+        detectDriveInfo ??
+        (infos
+          ? (targetPath: string): DriveVolumeInfo | null => {
+              const m = /^([A-Za-z]:)/.exec(targetPath.trim())
+              return m?.[1] ? (infos.get(m[1].toUpperCase()) ?? null) : null
+            }
+          : undefined)
+      const mismatchReason = checkUsbDeviceMismatchReason(dest, {
+        userDataDir,
+        detectDriveInfo: resolvedDetectDriveInfo
+      })
       if (mismatchReason) {
         throw new Error(mismatchReason)
       }
-      if (dest.kind === 'local_fs' && dest.targetPath && process.platform === 'win32') {
-        const dm = /^([A-Za-z]:)/.exec(dest.targetPath.trim())
-        if (dm?.[1]) {
-          const infos = await detectWindowsDriveInfosAsync(false)
-          const info = infos.get(dm[1].toUpperCase())
-          if (info?.volumeSerial && (info.driveType === 'Removable' || info.isUsbBus)) {
-            saveUsbDeviceBinding(userDataDir, dest.id, {
-              driveLetter: info.driveLetter,
-              volumeSerial: info.volumeSerial,
-              volumeLabel: info.volumeLabel,
-              updatedAtMs: Date.now()
-            })
-          }
+      if (dest.targetPath && resolvedDetectDriveInfo) {
+        const info = resolvedDetectDriveInfo(dest.targetPath)
+        if (info?.volumeSerial && (info.driveType === 'Removable' || info.isUsbBus)) {
+          saveUsbDeviceBinding(userDataDir, dest.id, {
+            driveLetter: info.driveLetter,
+            volumeSerial: info.volumeSerial,
+            volumeLabel: info.volumeLabel,
+            updatedAtMs: Date.now()
+          })
         }
       }
     }
@@ -1259,9 +1273,9 @@ export function registerBackupIpcHandlers(deps: BackupIpcHandlerDeps): void {
       }
     }
 
-    const resolvedSourceLabel = (() => {
+    const resolvedSourceLabel = await (async () => {
       if (req.sourceLabel?.trim()) return req.sourceLabel.trim()
-      const statuses = backupCoordinator?.getDestinationStatuses() ?? []
+      const statuses = (await backupCoordinator?.getDestinationStatusesAsync()) ?? []
       if (req.destinationKind === 'google_drive' && req.driveFolderId) {
         return (
           statuses.find((s) => s.kind === 'google_drive' && s.targetPath === req.driveFolderId)

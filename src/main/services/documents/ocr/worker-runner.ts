@@ -396,23 +396,17 @@ export class DocumentOcrWorkerRunner {
     if (graceful) {
       try {
         const shutdownId = this.nextRequestId++
-        await new Promise<void>((resolveAck) => {
+        await new Promise<void>((resolveExit) => {
           let settled = false
           const finish = (): void => {
             if (settled) return
             settled = true
             clearTimeout(timer)
-            w.off('message', onMsg)
             w.off('exit', finish)
-            resolveAck()
+            resolveExit()
           }
-          const timer = setTimeout(finish, 1500)
-          const onMsg = (msg: DocumentOcrWorkerResponseMessage): void => {
-            if (msg?.type === 'shutdown_ack' && msg.id === shutdownId) {
-              finish()
-            }
-          }
-          w.on('message', onMsg)
+          const timer = setTimeout(finish, 5_000)
+          timer.unref?.()
           w.once('exit', finish)
           w.postMessage({ id: shutdownId, type: 'shutdown' })
         })

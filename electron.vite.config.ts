@@ -50,9 +50,17 @@ export default defineConfig({
     },
     plugins: [externalizeDepsPlugin({ exclude: ['exifreader'] })],
     resolve: {
-      alias: {
-        '@shared': resolve('src/shared')
-      }
+      alias: [
+        ...(process.env.PV_PRODUCTION_RELEASE === '1'
+          ? [
+              {
+                find: /^.*(?:^|[\\/])search-test-barrier(?:\.ts)?$/,
+                replacement: resolve('src/main/services/search-test-barrier.prod.ts')
+              }
+            ]
+          : []),
+        { find: '@shared', replacement: resolve('src/shared') }
+      ]
     },
     build: {
       rollupOptions: {

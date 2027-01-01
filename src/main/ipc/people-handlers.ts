@@ -63,6 +63,7 @@ export interface PeopleRecognitionCoordinatorLike {
     readonly preferGpu?: boolean
   }) => Promise<unknown>
   pause: () => Promise<unknown>
+  getDiagnostics?: () => { readonly liveWorkers: number }
   resume: () => Promise<unknown>
   cancel: () => Promise<unknown>
   recomputeSuggestions: () => number

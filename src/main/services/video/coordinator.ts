@@ -12,9 +12,8 @@ import {
   rmSync,
   statSync
 } from 'node:fs'
-import { open } from 'node:fs/promises'
+import { open, type FileHandle } from 'node:fs/promises'
 import { basename, extname, join, resolve, sep } from 'node:path'
-import { Readable } from 'node:stream'
 import type { CatalogDatabase } from '../catalog/database'
 import { resolveReadableFileLocation } from '../backup/recovered-file-resolver'
 import { isPathInsideApprovedRoots } from '../thumbnails/file-content'
@@ -46,6 +45,116 @@ export interface VideoPlaybackCoordinatorOptions {
   readonly userDataDir: string
   readonly openPath?: (targetPath: string) => Promise<string>
   readonly log?: (message: string) => void
+}
+
+function createRangeWebStream(
+  filePath: string,
+  start: number,
+  end: number,
+  signal?: AbortSignal | null
+): ReadableStream<Uint8Array> {
+  let handle: FileHandle | null = null
+  let pos = start
+  let closed = false
+  let closePromise: Promise<void> | null = null
+
+  const onAbort = (): void => {
+    void closeHandle()
+  }
+
+  const closeHandle = async (): Promise<void> => {
+    closed = true
+    signal?.removeEventListener('abort', onAbort)
+    if (!handle) return
+    const h = handle
+    handle = null
+    if (!closePromise) {
+      closePromise = h.close().catch(() => {
+        // ignore close errors on aborted/completed streams
+      })
+    }
+    await closePromise
+  }
+
+  return new ReadableStream<Uint8Array>({
+    start() {
+      if (signal?.aborted) {
+        closed = true
+        return
+      }
+      signal?.addEventListener('abort', onAbort, { once: true })
+    },
+    async pull(controller) {
+      if (closed || signal?.aborted) {
+        await closeHandle()
+        return
+      }
+      try {
+        if (!handle) {
+          handle = await open(filePath, 'r')
+          if (closed || signal?.aborted) {
+            await closeHandle()
+            return
+          }
+        }
+        const remaining = end - pos + 1
+        if (remaining <= 0) {
+          await closeHandle()
+          try {
+            controller.close()
+          } catch {
+            // controller already closed/cancelled
+          }
+          return
+        }
+        const toRead = Math.min(STREAM_HIGH_WATER_MARK, remaining)
+        const buf = Buffer.allocUnsafe(toRead)
+        const { bytesRead } = await handle.read(buf, 0, toRead, pos)
+        if (closed || signal?.aborted) {
+          await closeHandle()
+          return
+        }
+        if (bytesRead <= 0) {
+          await closeHandle()
+          try {
+            controller.close()
+          } catch {
+            // controller already closed/cancelled
+          }
+          return
+        }
+        pos += bytesRead
+        const done = pos > end
+        try {
+          controller.enqueue(new Uint8Array(buf.buffer, buf.byteOffset, bytesRead))
+        } catch {
+          await closeHandle()
+          return
+        }
+        if (done) {
+          await closeHandle()
+          try {
+            controller.close()
+          } catch {
+            // controller already closed/cancelled
+          }
+        }
+      } catch (err) {
+        const wasClosed = closed || Boolean(signal?.aborted)
+        await closeHandle()
+        if (!wasClosed) {
+          try {
+            controller.error(err)
+          } catch {
+            // controller already closed/cancelled
+          }
+        }
+      }
+    },
+    async cancel() {
+      await closeHandle()
+    }
+  })
 }
 
 async function verifyReadOnlyFileSha256(
@@ -477,12 +586,13 @@ export class VideoPlaybackCoordinator {
     }
 
     let stat
+    let canonical: string
     try {
       const lst = lstatSync(session.filePath)
       if (lst.isSymbolicLink() || !lst.isFile()) {
         return new Response('Forbidden', { status: 403 })
       }
-      const canonical = realpathSync(session.filePath)
+      canonical = realpathSync(session.filePath)
       const canonicalRoots = session.approvedRoots
         .map((r) => {
           try {
@@ -561,14 +671,7 @@ export class VideoPlaybackCoordinator {
       return new Response(new Uint8Array(0), { status, headers })
     }
 
-    const nodeStream = createReadStream(session.filePath, {
-      start,
-      end,
-      flags: 'r',
-      highWaterMark: STREAM_HIGH_WATER_MARK
-    })
-
-    const webStream = Readable.toWeb(nodeStream) as unknown as ReadableStream<Uint8Array>
+    const webStream = createRangeWebStream(canonical, start, end, request.signal)
     return new Response(webStream, { status, headers })
   }
 

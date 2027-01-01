@@ -359,6 +359,29 @@ function MediaViewerItemContent({
     }
   }, [item.id, isVideo])
 
+  // Ensure mounted <video> stops and detaches its pv-media:// range stream on unmount or item switch
+  const activeVideoStreamUrl =
+    !videoLoading && !runtimeVideoFailure
+      ? playingDerived && originalVideoResult?.status === 'ready'
+        ? originalVideoResult.streamUrl
+        : videoResult?.status === 'ready'
+          ? videoResult.streamUrl
+          : null
+      : null
+  useEffect(() => {
+    const el = videoRef.current
+    if (!activeVideoStreamUrl || !el) return
+    return () => {
+      try {
+        el.pause()
+        el.removeAttribute('src')
+        el.load()
+      } catch {
+        // ignore media element teardown errors
+      }
+    }
+  }, [activeVideoStreamUrl])
+
   // Load People & Pets observations and known identities for photo items
   const reloadPeopleData = useCallback(async () => {
     if (isVideo || !window.api?.getPhotoObservations) return

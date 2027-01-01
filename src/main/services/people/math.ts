@@ -239,6 +239,42 @@ export function warpRgbBilinear112(
   return out
 }
 
+export function computeRgbSharpnessScore(rgb: Uint8Array, width: number, height: number): number {
+  if (!Number.isFinite(width) || !Number.isFinite(height)) {
+    return 0
+  }
+  const w = Math.floor(width)
+  const h = Math.floor(height)
+  if (w < 3 || h < 3 || rgb.length < w * h * 3) {
+    return 0
+  }
+  const interiorCount = (w - 2) * (h - 2)
+  let sum = 0
+  let sumSq = 0
+  for (let y = 1; y < h - 1; y++) {
+    const row = y * w
+    for (let x = 1; x < w - 1; x++) {
+      const c = (row + x) * 3
+      const l = (row + x - 1) * 3
+      const r = (row + x + 1) * 3
+      const u = (row - w + x) * 3
+      const d = (row + w + x) * 3
+      const grayC = 0.299 * rgb[c]! + 0.587 * rgb[c + 1]! + 0.114 * rgb[c + 2]!
+      const grayL = 0.299 * rgb[l]! + 0.587 * rgb[l + 1]! + 0.114 * rgb[l + 2]!
+      const grayR = 0.299 * rgb[r]! + 0.587 * rgb[r + 1]! + 0.114 * rgb[r + 2]!
+      const grayU = 0.299 * rgb[u]! + 0.587 * rgb[u + 1]! + 0.114 * rgb[u + 2]!
+      const grayD = 0.299 * rgb[d]! + 0.587 * rgb[d + 1]! + 0.114 * rgb[d + 2]!
+      const lap = 4 * grayC - grayL - grayR - grayU - grayD
+      sum += lap
+      sumSq += lap * lap
+    }
+  }
+  const mean = sum / interiorCount
+  const variance = Math.max(0, sumSq / interiorCount - mean * mean)
+  // Smooth saturating normalization: blurry (<25) maps near 0..0.15, sharp (>=250) maps near 0.7..1.0
+  return Math.max(0, Math.min(1, variance / (variance + 140)))
+}
+
 export function normalizeBboxToUnit(
   rect: { readonly x: number; readonly y: number; readonly width: number; readonly height: number },
   imageWidth: number,

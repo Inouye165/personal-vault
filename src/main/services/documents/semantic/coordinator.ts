@@ -155,6 +155,14 @@ export class DocumentSemanticCoordinator {
     }
   }
 
+  public getDiagnostics() {
+    return this.runner.getDiagnostics()
+  }
+
+  public async releaseIdleWorker(): Promise<boolean> {
+    return this.runner.releaseIdleWorker()
+  }
+
   private getCompatibilitySpec(): DocSemanticCompatibilitySpec {
     const st = this.modelManager.getStatus()
     return {
@@ -350,71 +358,82 @@ export class DocumentSemanticCoordinator {
     this.cancelRequested = false
 
     const run = async (): Promise<DocSemanticJobRecord | null> => {
-      const { installDir, compat } = await this.verifyModelReadyOffMain()
-      if (
-        this.pauseRequested ||
-        this.cancelRequested ||
-        this.isShutdown ||
-        this.catalog.isClosed()
-      ) {
-        return null
-      }
+      let enteredProcessJobLoop = false
+      try {
+        const { installDir, compat } = await this.verifyModelReadyOffMain()
+        if (
+          this.pauseRequested ||
+          this.cancelRequested ||
+          this.isShutdown ||
+          this.catalog.isClosed()
+        ) {
+          return null
+        }
 
-      const repo = this.catalog.getDocumentSemanticRepository()
-      const jobId = randomUUID()
+        const repo = this.catalog.getDocumentSemanticRepository()
+        const jobId = randomUUID()
 
-      const job = await repo.createSnapshotJob({
-        jobId,
-        input: {
-          scopeKind: options.scopeKind,
-          compat,
-          fileLocationIds: options.fileLocationIds,
-          extensionFilter: options.extensionFilter,
-          filenameQuery: options.filenameQuery,
-          retryFailed: options.retryFailed,
-          forceReindex: options.forceReindex
-        },
-        workerBudget: this.workerBudget,
-        getExternalLiveWorkers: this.getExternalLiveWorkers,
-        tryReleaseExternalIdleWorker: this.tryReleaseExternalIdleWorker,
-        shouldCancel: () =>
-          this.cancelRequested || this.pauseRequested || this.isShutdown || this.catalog.isClosed(),
-        workerScriptPath: this.snapshotWorkerScriptPath,
-        appPath: this.appPath,
-        isPackaged: this.isPackaged
-      })
+        const job = await repo.createSnapshotJob({
+          jobId,
+          input: {
+            scopeKind: options.scopeKind,
+            compat,
+            fileLocationIds: options.fileLocationIds,
+            extensionFilter: options.extensionFilter,
+            filenameQuery: options.filenameQuery,
+            retryFailed: options.retryFailed,
+            forceReindex: options.forceReindex
+          },
+          workerBudget: this.workerBudget,
+          getExternalLiveWorkers: this.getExternalLiveWorkers,
+          tryReleaseExternalIdleWorker: this.tryReleaseExternalIdleWorker,
+          shouldCancel: () =>
+            this.cancelRequested ||
+            this.pauseRequested ||
+            this.isShutdown ||
+            this.catalog.isClosed(),
+          workerScriptPath: this.snapshotWorkerScriptPath,
+          appPath: this.appPath,
+          isPackaged: this.isPackaged
+        })
 
-      this.activeJobId = job.id
-      this.invalidateCoverageCache()
+        this.activeJobId = job.id
+        this.invalidateCoverageCache()
 
-      if (job.totalItems === 0) {
-        repo.updateJobStatus(job.id, 'completed')
-        this.activeJobId = null
-        await this.refreshCoverage().catch(() => {})
+        if (job.totalItems === 0) {
+          repo.updateJobStatus(job.id, 'completed')
+          this.activeJobId = null
+          await this.refreshCoverage().catch(() => {})
+          this.emitProgress()
+          return repo.getJob(job.id)
+        }
+
+        if (
+          this.pauseRequested ||
+          this.cancelRequested ||
+          this.isShutdown ||
+          this.catalog.isClosed()
+        ) {
+          const finalStatus: DocSemanticJobStatus = this.isShutdown
+            ? 'interrupted'
+            : this.cancelRequested
+              ? 'cancelled'
+              : 'paused'
+          repo.updateJobStatus(job.id, finalStatus)
+          this.activeJobId = null
+          void this.scheduleCoverageRefresh()
+          this.emitProgress()
+          return repo.getJob(job.id)
+        }
+
         this.emitProgress()
-        return repo.getJob(job.id)
+        enteredProcessJobLoop = true
+        return await this.processJobLoop(job.id, installDir, compat)
+      } finally {
+        if (!enteredProcessJobLoop) {
+          await this.runner.releaseIdleWorker().catch(() => {})
+        }
       }
-
-      if (
-        this.pauseRequested ||
-        this.cancelRequested ||
-        this.isShutdown ||
-        this.catalog.isClosed()
-      ) {
-        const finalStatus: DocSemanticJobStatus = this.isShutdown
-          ? 'interrupted'
-          : this.cancelRequested
-            ? 'cancelled'
-            : 'paused'
-        repo.updateJobStatus(job.id, finalStatus)
-        this.activeJobId = null
-        void this.scheduleCoverageRefresh()
-        this.emitProgress()
-        return repo.getJob(job.id)
-      }
-
-      this.emitProgress()
-      return await this.processJobLoop(job.id, installDir, compat)
     }
 
     const promise = run().finally(() => {
@@ -438,30 +457,38 @@ export class DocumentSemanticCoordinator {
     this.cancelRequested = false
 
     const run = async (): Promise<DocSemanticJobRecord | null> => {
-      const { installDir, compat } = await this.verifyModelReadyOffMain()
-      const repo = this.catalog.getDocumentSemanticRepository()
-      const target = jobId ? repo.getJob(jobId) : repo.getLatestJob()
-      if (!target) return null
-      if (
-        target.status !== 'paused' &&
-        target.status !== 'interrupted' &&
-        target.status !== 'running'
-      ) {
-        return target
-      }
-      if (
-        this.pauseRequested ||
-        this.cancelRequested ||
-        this.isShutdown ||
-        this.catalog.isClosed()
-      ) {
-        return target
-      }
+      let enteredProcessJobLoop = false
+      try {
+        const { installDir, compat } = await this.verifyModelReadyOffMain()
+        const repo = this.catalog.getDocumentSemanticRepository()
+        const target = jobId ? repo.getJob(jobId) : repo.getLatestJob()
+        if (!target) return null
+        if (
+          target.status !== 'paused' &&
+          target.status !== 'interrupted' &&
+          target.status !== 'running'
+        ) {
+          return target
+        }
+        if (
+          this.pauseRequested ||
+          this.cancelRequested ||
+          this.isShutdown ||
+          this.catalog.isClosed()
+        ) {
+          return target
+        }
 
-      repo.updateJobStatus(target.id, 'running')
-      this.activeJobId = target.id
-      this.emitProgress()
-      return await this.processJobLoop(target.id, installDir, compat)
+        repo.updateJobStatus(target.id, 'running')
+        this.activeJobId = target.id
+        this.emitProgress()
+        enteredProcessJobLoop = true
+        return await this.processJobLoop(target.id, installDir, compat)
+      } finally {
+        if (!enteredProcessJobLoop) {
+          await this.runner.releaseIdleWorker().catch(() => {})
+        }
+      }
     }
 
     const promise = run().finally(() => {

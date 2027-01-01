@@ -17,6 +17,7 @@ import { findBackupRecoveryKeyFiles } from './recovery-key-files'
 export interface BackupSnapshotWorkerData {
   readonly catalogPath: string
   readonly stagingCatalogPath: string
+  readonly cancelFlag?: Int32Array
 }
 
 export interface StagedVaultCopyMeta {
@@ -58,12 +59,23 @@ export type BackupSnapshotWorkerMessage =
   | { readonly ok: true; readonly result: BackupSnapshotWorkerSuccessResult }
   | { readonly ok: false; readonly errorMessage: string }
 
-function hashFileStream(filePath: string): Promise<{ sha256: string; byteSize: number }> {
+function isCancelled(data?: BackupSnapshotWorkerData): boolean {
+  return Boolean(data?.cancelFlag && Atomics.load(data.cancelFlag, 0) !== 0)
+}
+
+function hashFileStream(
+  filePath: string,
+  data?: BackupSnapshotWorkerData
+): Promise<{ sha256: string; byteSize: number }> {
   return new Promise((resolve, reject) => {
     const hash = createHash('sha256')
     let byteSize = 0
     const stream = createReadStream(filePath, { highWaterMark: 64 * 1024 })
     stream.on('data', (chunk: string | Buffer) => {
+      if (isCancelled(data)) {
+        stream.destroy(new Error('Backup cancelled'))
+        return
+      }
       const buf = typeof chunk === 'string' ? Buffer.from(chunk) : chunk
       hash.update(buf)
       byteSize += buf.length
@@ -94,6 +106,14 @@ async function run(): Promise<void> {
     return
   }
 
+  if (isCancelled(data)) {
+    parentPort?.postMessage({
+      ok: false,
+      errorMessage: 'Backup cancelled'
+    } satisfies BackupSnapshotWorkerMessage)
+    return
+  }
+
   let liveDb: DatabaseSync | null = null
   let stagedDb: DatabaseSync | null = null
 
@@ -104,9 +124,17 @@ async function run(): Promise<void> {
       enableForeignKeyConstraints: true
     })
 
+    if (isCancelled(data)) {
+      throw new Error('Backup cancelled')
+    }
+
     liveDb.prepare('VACUUM INTO ?').run(data.stagingCatalogPath)
     liveDb.close()
     liveDb = null
+
+    if (isCancelled(data)) {
+      throw new Error('Backup cancelled')
+    }
 
     // Strip any excluded vault copies from the STAGED SQLite copy only (live catalog & originals stay untouched)
     const stagedWritableDb = new DatabaseSync(data.stagingCatalogPath, {
@@ -300,7 +328,8 @@ async function run(): Promise<void> {
     stagedDb = null
 
     const { sha256: catalogSha256, byteSize: catalogByteSize } = await hashFileStream(
-      data.stagingCatalogPath
+      data.stagingCatalogPath,
+      data
     )
 
     parentPort?.postMessage({

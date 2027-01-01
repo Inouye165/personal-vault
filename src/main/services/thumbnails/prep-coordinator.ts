@@ -7,13 +7,20 @@
  * and search always take precedence.
  */
 
-import { existsSync } from 'node:fs'
+import { access } from 'node:fs/promises'
 import type { CatalogDatabase } from '../catalog/database'
 import type { PhotoThumbnailPrepCandidate } from '../catalog/types'
-import { resolveReadableFileLocation } from '../backup/recovered-file-resolver'
+import { resolveReadableFileLocationAsync } from '../backup/recovered-file-resolver'
 import { THUMBNAIL_LIMITS } from './types'
 import type { ThumbnailCoordinator } from './coordinator'
 import type { ThumbnailPrepProgress } from '../../../shared/validation/ipc-schemas'
+
+async function pathExistsAsync(filePath: string): Promise<boolean> {
+  return access(filePath).then(
+    () => true,
+    () => false
+  )
+}
 
 export interface ThumbnailPrepCoordinatorOptions {
   readonly catalog: CatalogDatabase
@@ -234,48 +241,61 @@ export class ThumbnailPrepCoordinator {
 
   private async reconcileExistingStates(): Promise<void> {
     const cache = this.thumbnailCoordinator.getCache()
+    const canonicalVaultPathCache = new Map<string, string>()
 
     // 1. Re-queue any 'ready' rows whose disk cache file was evicted or removed
     let afterId = 0
     while (!this.isShutdown && !this.catalog.isClosed()) {
       const rows = this.catalog.getReadyThumbnailStateRowsBatch({
         recipeVersion: this.recipeVersion,
-        limit: 500,
+        limit: 32,
         afterLocationId: afterId
       })
       if (rows.length === 0) break
       const missingIds: number[] = []
-      for (const row of rows) {
+      for (let idx = 0; idx < rows.length; idx++) {
+        if (this.isShutdown || this.catalog.isClosed()) break
+        const row = rows[idx]!
         afterId = row.fileLocationId
-        if (!row.cacheKey || !cache.has(row.cacheKey)) {
+        if (!row.cacheKey || !(await cache.hasAsync(row.cacheKey))) {
           missingIds.push(row.fileLocationId)
-          continue
-        }
-        const resolved = resolveReadableFileLocation(this.catalog, row.fileLocationId, {
-          verifyPayloadHash: false,
-          preferVaultCopy: true
-        })
-        if (resolved.ok && resolved.mode === 'vault_copy') {
-          const expectedVaultKey = cache.computeCacheKey({
-            locationId: row.fileLocationId,
-            sourcePath: resolved.filePath,
-            sha256: resolved.expectedSha256,
-            byteSize: resolved.expectedByteSize,
-            mtimeMs: resolved.expectedMtimeMs
-          })
-          if (row.cacheKey !== expectedVaultKey) {
+        } else {
+          if (this.isShutdown || this.catalog.isClosed()) break
+          const resolved = await resolveReadableFileLocationAsync(
+            this.catalog,
+            row.fileLocationId,
+            {
+              verifyPayloadHash: false,
+              preferVaultCopy: true,
+              canonicalVaultPathCache
+            }
+          )
+          if (this.isShutdown || this.catalog.isClosed()) break
+          if (resolved.ok && resolved.mode === 'vault_copy') {
+            const expectedVaultKey = cache.computeCacheKey({
+              locationId: row.fileLocationId,
+              sourcePath: resolved.filePath,
+              sha256: resolved.expectedSha256,
+              byteSize: resolved.expectedByteSize,
+              mtimeMs: resolved.expectedMtimeMs
+            })
+            if (row.cacheKey !== expectedVaultKey) {
+              missingIds.push(row.fileLocationId)
+            }
+          } else if (
+            !resolved.ok &&
+            (resolved.errorCode === 'VAULT_COPY_CORRUPT' ||
+              resolved.errorCode === 'VAULT_CONTAINMENT_ERROR' ||
+              (resolved.errorCode === 'VAULT_COPY_MISSING' && resolved.hasRecordedVaultCopy))
+          ) {
             missingIds.push(row.fileLocationId)
           }
-        } else if (
-          !resolved.ok &&
-          (resolved.errorCode === 'VAULT_COPY_CORRUPT' ||
-            resolved.errorCode === 'VAULT_CONTAINMENT_ERROR' ||
-            (resolved.errorCode === 'VAULT_COPY_MISSING' && resolved.hasRecordedVaultCopy))
-        ) {
-          missingIds.push(row.fileLocationId)
+        }
+        if ((idx + 1) % 8 === 0) {
+          await yieldToEventLoop()
         }
       }
-      if (missingIds.length > 0) {
+      if (!this.isShutdown && !this.catalog.isClosed() && missingIds.length > 0) {
         this.catalog.deletePhotoThumbnailStatesByIds(missingIds)
       }
       await yieldToEventLoop()
@@ -286,7 +306,8 @@ export class ThumbnailPrepCoordinator {
       const unavailableRoots = this.catalog.getUnavailableThumbnailSourceRoots(this.recipeVersion)
       for (const rootPath of unavailableRoots) {
         if (this.isShutdown || this.catalog.isClosed()) break
-        if (existsSync(rootPath)) {
+        if (await pathExistsAsync(rootPath)) {
+          if (this.isShutdown || this.catalog.isClosed()) break
           this.catalog.resetUnavailableThumbnailStatesForRoot(rootPath, this.recipeVersion)
         }
       }
@@ -345,11 +366,17 @@ export class ThumbnailPrepCoordinator {
   private async processCandidate(candidate: PhotoThumbnailPrepCandidate): Promise<void> {
     if (this.isShutdown || this.catalog.isClosed()) return
 
-    const resolved = resolveReadableFileLocation(this.catalog, candidate.fileLocationId, {
-      verifyPayloadHash: false,
-      preferVaultCopy: true,
-      allowVaultCopyFallbackForUnavailableSource: true
-    })
+    const resolved = await resolveReadableFileLocationAsync(
+      this.catalog,
+      candidate.fileLocationId,
+      {
+        verifyPayloadHash: false,
+        preferVaultCopy: true,
+        allowVaultCopyFallbackForUnavailableSource: true
+      }
+    )
+
+    if (this.isShutdown || this.catalog.isClosed()) return
 
     if (!resolved.ok) {
       if (resolved.errorCode === 'VAULT_UNAVAILABLE') {
@@ -358,7 +385,9 @@ export class ThumbnailPrepCoordinator {
       const isVaultIntegrityFailure =
         resolved.errorCode === 'VAULT_COPY_CORRUPT' ||
         resolved.errorCode === 'VAULT_CONTAINMENT_ERROR'
-      const rootOffline = candidate.sourceKind === 'user' && !existsSync(candidate.sourceRootPath)
+      const rootOffline =
+        candidate.sourceKind === 'user' && !(await pathExistsAsync(candidate.sourceRootPath))
+      if (this.isShutdown || this.catalog.isClosed()) return
       this.catalog.upsertPhotoThumbnailState({
         fileLocationId: candidate.fileLocationId,
         discoveryObservationId: candidate.discoveryObservationId,
@@ -425,7 +454,9 @@ export class ThumbnailPrepCoordinator {
     }
 
     if (res.status === 'unavailable') {
-      const rootOffline = candidate.sourceKind === 'user' && !existsSync(candidate.sourceRootPath)
+      const rootOffline =
+        candidate.sourceKind === 'user' && !(await pathExistsAsync(candidate.sourceRootPath))
+      if (this.isShutdown || this.catalog.isClosed()) return
       this.catalog.upsertPhotoThumbnailState({
         fileLocationId: candidate.fileLocationId,
         discoveryObservationId: candidate.discoveryObservationId,

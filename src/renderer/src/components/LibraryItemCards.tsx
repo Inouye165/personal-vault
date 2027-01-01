@@ -100,7 +100,9 @@ export function LibraryPhotoCard({
     return () => {
       cancelled = true
       try {
-        void window.api?.cancelThumbnail?.({ locationId: photo.id })?.catch?.(() => {})
+        void window.api
+          ?.cancelThumbnail?.({ locationId: photo.id, queuedOnly: true })
+          ?.catch?.(() => {})
       } catch {
         // Ignore cleanup errors
       }

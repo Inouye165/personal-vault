@@ -61,6 +61,7 @@ function writeSyntheticOcrWorkerScript(dir: string): string {
        if (!msg || typeof msg !== 'object') return;
        if (msg.type === 'shutdown') {
          parentPort.postMessage({ id: msg.id, type: 'shutdown_ack', ok: true, nestedWorkerAttempts: 0, outboundNetworkAttempts: 0 });
+         parentPort.close();
          return;
        }
        if (msg.type === 'verify_source' || msg.type === 'ocr_file') {

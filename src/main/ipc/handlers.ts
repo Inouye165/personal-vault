@@ -4,6 +4,11 @@ import { lstat } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { app, dialog, ipcMain, shell, type BrowserWindow } from 'electron'
 import sharp from 'sharp'
+
+// Disable libvips' process-global C++ operation cache on the main thread so concurrent
+// worker threads using sharp/libvips-cpp cannot race on shared cached operations.
+sharp.cache(false)
+sharp.concurrency(1)
 import { IPC_CHANNELS } from '../../shared/contracts/channels'
 import {
   AppInfoSchema,
@@ -242,6 +247,7 @@ import type { IpcSenderEvent, SenderValidator } from './sender'
 import { registerDocumentIpcHandlers } from './document-handlers'
 import { registerExportIpcHandlers } from './export-handlers'
 import { registerBackupIpcHandlers } from './backup-handlers'
+import { getGlobalMainStallTracker } from '../services/observability/main-stall-tracker'
 import { registerUpdateIpcHandlers } from './update-handlers'
 import {
   registerPeopleIpcHandlers,
@@ -251,6 +257,13 @@ import {
 import { registerHomeIpcHandlers } from './home-handlers'
 import { HomeService } from '../services/home/home-service'
 import type { PortraitCropService } from '../services/people/portrait-cache'
+import type { AppWorkerBudget } from '../services/worker-budget'
+import type { OnnxMediaWorkerClient } from '../services/onnx/media-inference-client'
+import {
+  globalBackupWorkerLimiter,
+  globalFfmpegLimiter,
+  globalSnapshotQueryLimiter
+} from '../services/subprocess-budget'
 import type { TestModeConfig } from '../test-mode'
 import { validateSourceRootNotAppInternal } from '../services/discovery/app-exclusions'
 import {
@@ -291,6 +304,8 @@ export interface IpcHandlerOptions {
   readonly backupOperationsCoordinator?: BackupOperationsCoordinator
   readonly backupSelfTestCoordinator?: BackupSelfTestCoordinator
   readonly videoPlaybackCoordinator?: VideoPlaybackCoordinator
+  readonly appWorkerBudget?: AppWorkerBudget
+  readonly onnxMediaWorkerClient?: OnnxMediaWorkerClient
   readonly googleDriveAuth?: GoogleDriveAuthService
   readonly simulatedGoogleDrive?: SimulatedGoogleDriveService
   readonly updateCoordinator?: UpdateCoordinator
@@ -343,6 +358,8 @@ export function registerIpcHandlers({
   backupOperationsCoordinator,
   backupSelfTestCoordinator,
   videoPlaybackCoordinator,
+  appWorkerBudget,
+  onnxMediaWorkerClient,
   googleDriveAuth,
   simulatedGoogleDrive,
   updateCoordinator,
@@ -389,7 +406,12 @@ export function registerIpcHandlers({
       if (!validateSender(event as IpcSenderEvent)) {
         throw new Error(`Unauthorized IPC sender for ${channel}`)
       }
-      return fn(...(args as Args))
+      const endTrack = getGlobalMainStallTracker().begin(`ipc:${channel}`)
+      try {
+        return await fn(...(args as Args))
+      } finally {
+        endTrack()
+      }
     })
   }
 
@@ -1556,6 +1578,7 @@ export function registerIpcHandlers({
     return validated.data
   })
 
+  let peakAppLiveWorkersObserved = 0
   handle(IPC_CHANNELS.PHOTOS_GET_DIAGNOSTICS, (): PhotosDiagnosticsResponse => {
     if (!thumbnailCoordinator) {
       return { activeWorkers: 0, queuedJobs: 0, totalDecodes: 0, cacheHits: 0, cacheMisses: 0 }
@@ -1564,6 +1587,39 @@ export function registerIpcHandlers({
     const searchDiag = semanticSearchCoordinator?.getDiagnostics()
     const docDiag = documentExtractionCoordinator?.getDiagnostics()
     const ocrDiag = documentOcrCoordinator?.getDiagnostics()
+    const docSemDiag = docSemanticCoordinator?.getDiagnostics?.()
+    const docSearchDiag = docSearchCoordinator?.getDiagnostics?.()
+    const docClassifyDiag = documentClassificationCoordinator?.getDiagnostics?.()
+    const galleryDiag = documentGalleryPreviewCoordinator?.getDiagnostics?.()
+    const peopleDiag = peopleRecognitionCoordinator?.getDiagnostics?.()
+    const onnxDiag = onnxMediaWorkerClient?.getDiagnostics?.()
+    const budgetMetrics = appWorkerBudget?.getMetrics()
+    const backupMetrics = globalBackupWorkerLimiter.getMetrics()
+    const snapshotMetrics = globalSnapshotQueryLimiter.getMetrics()
+    const subprocessMetrics = globalFfmpegLimiter.getSubprocessMetrics()
+
+    const trackedCoordSum =
+      (diag.liveWorkers ?? diag.activeWorkers) +
+      (searchDiag?.liveWorkers ?? 0) +
+      (docDiag?.liveWorkers ?? 0) +
+      (ocrDiag?.liveWorkers ?? 0) +
+      (docSemDiag?.liveWorkers ?? 0) +
+      (docSearchDiag?.liveWorkers ?? 0) +
+      (docClassifyDiag?.liveWorkers ?? 0) +
+      (galleryDiag?.liveWorkers ?? 0) +
+      (peopleDiag?.liveWorkers ?? 0) +
+      (onnxDiag?.liveWorkers ?? 0)
+    const budgetLive = budgetMetrics ? budgetMetrics.liveWorkers : trackedCoordSum
+    const totalAppLiveWorkers =
+      Math.max(budgetLive, trackedCoordSum) + backupMetrics.active + snapshotMetrics.active
+    const peakFromLimiters =
+      (budgetMetrics?.peakLiveWorkers ?? 0) + backupMetrics.peak + snapshotMetrics.peak
+    peakAppLiveWorkersObserved = Math.max(
+      peakAppLiveWorkersObserved,
+      totalAppLiveWorkers,
+      peakFromLimiters
+    )
+
     const combinedDiag = {
       ...diag,
       ...(searchDiag
@@ -1590,15 +1646,38 @@ export function registerIpcHandlers({
             ocrLiveWorkers: ocrDiag.liveWorkers
           }
         : {}),
-      ...(searchDiag || docDiag || ocrDiag
-        ? {
-            totalAppLiveWorkers:
-              (diag.liveWorkers ?? diag.activeWorkers) +
-              (searchDiag?.liveWorkers ?? 0) +
-              (docDiag?.liveWorkers ?? 0) +
-              (ocrDiag?.liveWorkers ?? 0)
-          }
-        : {})
+      totalAppLiveWorkers,
+      peakAppLiveWorkers: peakAppLiveWorkersObserved,
+      workerBreakdown: {
+        budgetLive: budgetMetrics?.liveWorkers ?? trackedCoordSum,
+        budgetReserved: budgetMetrics?.reserved ?? 0,
+        budgetPeak: budgetMetrics?.peakLiveWorkers ?? trackedCoordSum,
+        budgetMaxLive: appWorkerBudget?.getMaxLiveWorkers() ?? 3,
+        budgetWaitingInteractive: budgetMetrics?.waitingInteractive ?? 0,
+        budgetWaitingBackground: budgetMetrics?.waitingBackground ?? 0,
+        thumbnailLive: diag.liveWorkers ?? diag.activeWorkers,
+        semanticSearchLive: searchDiag?.liveWorkers ?? 0,
+        docExtractionLive: docDiag?.liveWorkers ?? 0,
+        docOcrLive: ocrDiag?.liveWorkers ?? 0,
+        docSemanticLive: docSemDiag?.liveWorkers ?? 0,
+        docSearchLive: docSearchDiag?.liveWorkers ?? 0,
+        docClassifyLive: docClassifyDiag?.liveWorkers ?? 0,
+        galleryPreviewLive: galleryDiag?.liveWorkers ?? 0,
+        peopleRecognitionLive: peopleDiag?.liveWorkers ?? 0,
+        onnxMediaLive: onnxDiag?.liveWorkers ?? 0,
+        backupWorkersLive: backupMetrics.active,
+        backupWorkersPeak: backupMetrics.peak,
+        snapshotWorkersLive: snapshotMetrics.active,
+        snapshotWorkersPeak: snapshotMetrics.peak
+      },
+      subprocessMetrics: {
+        activeFfmpeg: subprocessMetrics.activeFfmpeg,
+        liveFfmpegChildren: subprocessMetrics.liveFfmpegChildren,
+        peakFfmpeg: subprocessMetrics.peakFfmpeg,
+        totalFfmpegSpawns: subprocessMetrics.totalFfmpegSpawns,
+        waitingFfmpeg: subprocessMetrics.waitingFfmpeg,
+        maxConcurrentFfmpeg: subprocessMetrics.maxConcurrentFfmpeg
+      }
     }
     const validated = validatePayload(PhotosDiagnosticsResponseSchema, combinedDiag)
     if (!validated.success) {
@@ -2871,6 +2950,12 @@ export function registerIpcHandlers({
     selectModelFolder:
       selectPeopleModelFolder ??
       (async () => {
+        if (
+          (!app.isPackaged || testModeConfig?.enabled) &&
+          process.env.PV_TEST_PEOPLE_MODEL_IMPORT_DIR
+        ) {
+          return process.env.PV_TEST_PEOPLE_MODEL_IMPORT_DIR
+        }
         const win = getMainWindow?.() ?? null
         const opts = {
           title: 'Select People & Pets Model Folder',

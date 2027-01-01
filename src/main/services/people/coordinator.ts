@@ -73,6 +73,7 @@ export class PeopleRecognitionCoordinator {
   private listeners = new Set<(p: PeopleRecognitionProgressDto) => void>()
 
   private worker: Worker | null = null
+  private readonly terminatingWorkers = new Set<Worker>()
   private spawningWorkerPromise: Promise<Worker> | null = null
   private workerRequestSeq = 0
   private workerPending = new Map<
@@ -112,6 +113,10 @@ export class PeopleRecognitionCoordinator {
       this.log?.(`Removed ${cleanedRefs} incompatible reference vector link(s) on startup`)
     }
     this.emitProgress()
+  }
+
+  public getDiagnostics(): { readonly liveWorkers: number } {
+    return { liveWorkers: (this.worker ? 1 : 0) + this.terminatingWorkers.size }
   }
 
   public onProgress(cb: (progress: PeopleRecognitionProgressDto) => void): () => void {
@@ -544,6 +549,10 @@ export class PeopleRecognitionCoordinator {
         repo.updateRecognitionJobStatus(jobId, 'failed', msg)
         this.emitProgress()
       }
+    } finally {
+      if (!this.isShutdown) {
+        await this.releaseIdleWorker().catch(() => {})
+      }
     }
   }
 
@@ -869,6 +878,7 @@ export class PeopleRecognitionCoordinator {
         }
       })
       worker.on('exit', () => {
+        this.terminatingWorkers.delete(worker)
         if (this.worker === worker) {
           this.worker = null
           for (const [, p] of this.workerPending) {
@@ -902,7 +912,10 @@ export class PeopleRecognitionCoordinator {
         this.workerPending.delete(requestId)
         const stuck = this.worker
         this.worker = null
-        void stuck?.terminate().catch(() => {})
+        if (stuck) {
+          this.terminatingWorkers.add(stuck)
+          void stuck.terminate().catch(() => {})
+        }
         rejectPromise(new Error('Recognition worker timed out analyzing image'))
       }, INFERENCE_TIMEOUT_MS)
       timer.unref?.()
@@ -920,11 +933,38 @@ export class PeopleRecognitionCoordinator {
     if (this.workerPending.size > 0) return false
     const worker = this.worker
     this.worker = null
+    this.terminatingWorkers.add(worker)
     try {
-      await worker.terminate()
+      await new Promise<void>((resolveExit) => {
+        let settled = false
+        let fallbackTimer: ReturnType<typeof setTimeout> | null = null
+        const finish = (): void => {
+          if (settled) return
+          settled = true
+          if (fallbackTimer) {
+            clearTimeout(fallbackTimer)
+            fallbackTimer = null
+          }
+          worker.off('exit', finish)
+          resolveExit()
+        }
+        worker.once('exit', finish)
+        fallbackTimer = setTimeout(() => {
+          fallbackTimer = null
+          void worker.terminate().then(finish, finish)
+        }, 5_000)
+        fallbackTimer.unref?.()
+        try {
+          worker.postMessage({ type: 'shutdown' })
+        } catch {
+          void worker.terminate().then(finish, finish)
+        }
+      })
       return true
     } catch {
       return false
+    } finally {
+      this.terminatingWorkers.delete(worker)
     }
   }
 
@@ -937,10 +977,13 @@ export class PeopleRecognitionCoordinator {
     }
     this.workerPending.clear()
     if (worker) {
+      this.terminatingWorkers.add(worker)
       try {
         await worker.terminate()
       } catch {
         // ignore termination error
+      } finally {
+        this.terminatingWorkers.delete(worker)
       }
     }
   }

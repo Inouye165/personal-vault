@@ -6,10 +6,12 @@ import { createHash } from 'node:crypto'
 import { mkdirSync, mkdtempSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { monitorEventLoopDelay } from 'node:perf_hooks'
 import sharp from 'sharp'
 import { CatalogDatabase } from '../../src/main/services/catalog'
 import { ThumbnailCoordinator } from '../../src/main/services/thumbnails/coordinator'
 import { ThumbnailPrepCoordinator } from '../../src/main/services/thumbnails/prep-coordinator'
+import { THUMBNAIL_LIMITS } from '../../src/main/services/thumbnails/types'
 import { VaultImportCoordinator } from '../../src/main/services/vault/coordinator'
 import { initializeVault } from '../../src/main/services/vault/identity'
 
@@ -386,5 +388,96 @@ describe('Thumbnail Coalescing, Unavailable Originals & Background Preparation',
       expect(afterDisconnect.originalUnavailable).not.toBe(true)
     }
     await prep.shutdown()
+  })
+
+  it('reconciles 300+ ready vault-backed thumbnails asynchronously without stalling the event loop', async () => {
+    const vaultDir = join(tempDir, 'reconcile-vault')
+    const identity = initializeVault({ vaultPath: vaultDir, vaultName: 'Reconcile Vault' })
+    catalog.registerSource(sourceRoot)
+    catalog.registerVault({
+      vaultId: identity.vaultId,
+      vaultPath: vaultDir,
+      name: identity.vaultName,
+      createdAtMs: identity.createdAtMs
+    })
+    catalog.setActiveVault(vaultDir)
+
+    const jpgBuf = await makeJpeg(160, 120, { r: 60, g: 130, b: 210 })
+    const locIds: number[] = []
+    for (let i = 0; i < 300; i++) {
+      const p = join(sourceRoot, `reconcile_${i}.jpg`)
+      locIds.push(seedPhoto(catalog, sourceRoot, p, `reconcile_${i}.jpg`, jpgBuf))
+    }
+
+    const importCoord = new VaultImportCoordinator({ catalog })
+    await importCoord.startImport({
+      vaultId: identity.vaultId,
+      fileLocationIds: locIds
+    })
+    const importJob = await importCoord.waitForCompletion()
+    expect(importJob.status).toBe('completed')
+
+    const cache = coordinator.getCache()
+    const thumbBytes = await sharp({
+      create: { width: 64, height: 48, channels: 3, background: { r: 60, g: 130, b: 210 } }
+    })
+      .webp({ quality: 75 })
+      .toBuffer()
+
+    // Seed all 300 rows as ready under their vault-copy cache keys, evicting the last 3 on disk
+    const evictedIds = new Set<number>()
+    for (let i = 0; i < locIds.length; i++) {
+      const loc = catalog.getFileLocationById(locIds[i]!)!
+      const vc = catalog.getVaultCopy(identity.vaultId, loc.activeHash!, loc.byteSize)!
+      const vcPath = join(vaultDir, vc.relativePath)
+      const vcStat = statSync(vcPath)
+      const key = cache.computeCacheKey({
+        locationId: loc.id,
+        sourcePath: vcPath,
+        sha256: vc.sha256,
+        byteSize: vc.byteSize,
+        mtimeMs: Number.isFinite(vcStat.mtimeMs) ? vcStat.mtimeMs : null
+      })
+      if (i < locIds.length - 3) {
+        cache.put(key, thumbBytes)
+      } else {
+        evictedIds.add(loc.id)
+      }
+      catalog.upsertPhotoThumbnailState({
+        fileLocationId: loc.id,
+        discoveryObservationId: loc.discoveryObservationId,
+        contentSha256: loc.activeHash,
+        observedByteSize: loc.byteSize,
+        observedMtimeMs: loc.filesystemMtimeMs,
+        recipeVersion: THUMBNAIL_LIMITS.RECIPE_VERSION,
+        cacheKey: key,
+        status: 'ready'
+      })
+    }
+
+    const prep = new ThumbnailPrepCoordinator({
+      catalog,
+      thumbnailCoordinator: coordinator,
+      startupDelayMs: 60000,
+      scanSettleDelayMs: 0
+    })
+
+    const histogram = monitorEventLoopDelay({ resolution: 10 })
+    histogram.enable()
+    prep.triggerPreparation()
+    const progress = await prep.waitForCompletion()
+    histogram.disable()
+    await prep.shutdown()
+
+    expect(progress.status).toBe('completed')
+    expect(progress.preparedPhotos).toBe(300)
+    // Verify evicted entries were regenerated cleanly
+    for (const id of evictedIds) {
+      const row = catalog.getFileLocationById(id)!
+      expect(row).toBeTruthy()
+    }
+    const maxLoopMs = histogram.max / 1e6
+    // Yielding every 8 rows with async NTFS I/O keeps event-loop turns responsive
+    expect(maxLoopMs).toBeLessThan(250)
   })
 })

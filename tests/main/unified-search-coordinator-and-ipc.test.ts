@@ -125,6 +125,10 @@ async function waitForGate(gateFile) {
   });
 }
 parentPort.on('message', async (msg) => {
+  if (msg.action === 'shutdown') {
+    parentPort.close();
+    return;
+  }
   if (msg.action === 'embed_text') {
     const barrier = embedBarriers[msg.queryText];
     if (barrier && barrier.readyFile) {
@@ -1129,25 +1133,29 @@ describe('Stage 7F Slice 1: UnifiedSearchCoordinator, Ownership, Worker Budget &
     })
     coordinatorsToShutdown.push(photoCoord, docCoord)
 
-    // Overlapping photo cancel calls both await confirmed worker exit
+    // Warm idle photo worker is retained across clear/cancel when no request is in flight,
+    // and exits cleanly when released explicitly or cancelled mid-flight.
     await photoCoord.search({ queryText: 'warm' })
     expect(photoCoord.getDiagnostics().liveWorkers).toBe(1)
-    const pc1 = photoCoord.cancelActiveSearch()
-    const pc2 = photoCoord.cancelActiveSearch()
-    await pc2
+    await photoCoord.cancelActiveSearch()
+    expect(photoCoord.getDiagnostics().liveWorkers).toBe(1)
+    const pr1 = photoCoord.releaseIdleWorker()
+    const pr2 = photoCoord.releaseIdleWorker()
+    await Promise.all([pr1, pr2])
     expect(photoCoord.getDiagnostics().liveWorkers).toBe(0)
     expect(budget.getWorkerCount()).toBe(0)
-    await pc1
 
-    // Overlapping document cancel calls both await confirmed worker exit
+    // Warm idle doc worker is retained across clear/cancel when no request is in flight,
+    // and exits cleanly when released explicitly or cancelled mid-flight.
     await docCoord.search({ query: 'warm' })
     expect(docCoord.getDiagnostics().liveWorkers).toBe(1)
-    const dc1 = docCoord.cancelSearch()
-    const dc2 = docCoord.cancelSearch()
-    await dc2
+    await docCoord.cancelSearch()
+    expect(docCoord.getDiagnostics().liveWorkers).toBe(1)
+    const dr1 = docCoord.releaseIdleWorker()
+    const dr2 = docCoord.releaseIdleWorker()
+    await Promise.all([dr1, dr2])
     expect(docCoord.getDiagnostics().liveWorkers).toBe(0)
     expect(budget.getWorkerCount()).toBe(0)
-    await dc1
 
     // Immediate restart after cancel: older cancellation must not terminate or block newer search
     const pFirst = photoCoord.search({ queryText: 'first' }).catch((e) => e)

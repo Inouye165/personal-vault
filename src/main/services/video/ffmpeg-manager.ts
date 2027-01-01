@@ -13,6 +13,7 @@ import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs'
 import { delimiter, join, resolve } from 'node:path'
+import { globalFfmpegLimiter } from '../subprocess-budget'
 
 export interface VideoToolCapabilities {
   readonly mediaInspection: boolean
@@ -375,6 +376,26 @@ export async function probeVideoWithFfprobe(
     resolve(filePath)
   ]
 
+  let releaseLimiter: (() => void) | null = null
+  try {
+    releaseLimiter = await globalFfmpegLimiter.acquire('interactive')
+  } catch {
+    return {
+      containerReadable: false,
+      formatName: null,
+      durationMs: null,
+      hasVideoStream: false,
+      hasAudioStream: false,
+      videoCodec: null,
+      audioCodec: null,
+      widthPx: null,
+      heightPx: null,
+      rotationDeg: null,
+      frameRateFps: null,
+      rawError: 'ffprobe_limiter_rejected'
+    }
+  }
+
   return new Promise((resolvePromise) => {
     let stdout = ''
     let stderr = ''
@@ -383,6 +404,8 @@ export async function probeVideoWithFfprobe(
       if (settled) return
       settled = true
       clearTimeout(timer)
+      releaseLimiter?.()
+      releaseLimiter = null
       resolvePromise(summary)
     }
 
@@ -392,6 +415,7 @@ export async function probeVideoWithFfprobe(
         shell: false,
         stdio: ['ignore', 'pipe', 'pipe']
       })
+      globalFfmpegLimiter.trackChild(child)
     } catch (err) {
       finish({
         containerReadable: false,
@@ -623,6 +647,23 @@ export async function verifyVideoDecodeWithFfmpeg(
   ]
   const timeoutMs = options?.timeoutMs ?? (full ? 120_000 : 15_000)
 
+  let releaseLimiter: (() => void) | null = null
+  try {
+    releaseLimiter = await globalFfmpegLimiter.acquire('background', options?.signal)
+  } catch {
+    return {
+      ok: false,
+      level: 'failed',
+      errorDetail: options?.signal?.aborted ? 'cancelled' : 'decode_limiter_rejected'
+    }
+  }
+
+  if (options?.signal?.aborted) {
+    releaseLimiter?.()
+    releaseLimiter = null
+    return { ok: false, level: 'failed', errorDetail: 'cancelled' }
+  }
+
   return new Promise((resolvePromise) => {
     let stderr = ''
     let settled = false
@@ -634,20 +675,15 @@ export async function verifyVideoDecodeWithFfmpeg(
       if (settled) return
       settled = true
       clearTimeout(timer)
-      options?.signal?.removeEventListener('abort', onAbort)
+      options?.signal?.removeEventListener('abort', onAbortDelayed)
+      releaseLimiter?.()
+      releaseLimiter = null
       resolvePromise(res)
-    }
-    const onAbort = () => {
-      try {
-        child.kill('SIGKILL')
-      } catch {
-        // ignore
-      }
-      finish({ ok: false, level: 'failed', errorDetail: 'cancelled' })
     }
     let child: ReturnType<typeof spawn>
     try {
       child = spawn(ffmpegPath, args, { shell: false, stdio: ['ignore', 'ignore', 'pipe'] })
+      globalFfmpegLimiter.trackChild(child)
     } catch (err) {
       finish({
         ok: false,
@@ -656,23 +692,46 @@ export async function verifyVideoDecodeWithFfmpeg(
       })
       return
     }
+    let pendingOutcome: {
+      ok: boolean
+      level: 'full_decode' | 'sample_decode' | 'failed'
+      errorDetail: string | null
+    } | null = null
     const timer = setTimeout(() => {
+      pendingOutcome = { ok: false, level: 'failed', errorDetail: 'decode_timeout' }
       try {
         child.kill('SIGKILL')
       } catch {
-        // ignore
+        finish(pendingOutcome)
       }
-      finish({ ok: false, level: 'failed', errorDetail: 'decode_timeout' })
     }, timeoutMs)
-    options?.signal?.addEventListener('abort', onAbort, { once: true })
+    const onAbortDelayed = () => {
+      pendingOutcome = { ok: false, level: 'failed', errorDetail: 'cancelled' }
+      try {
+        child.kill('SIGKILL')
+      } catch {
+        finish(pendingOutcome)
+      }
+    }
+    options?.signal?.addEventListener('abort', onAbortDelayed, { once: true })
     child.stderr?.on('data', (chunk) => {
       if (stderr.length < 2048) stderr += String(chunk)
     })
-    child.on('error', (err) =>
-      finish({ ok: false, level: 'failed', errorDetail: err.message.slice(0, 256) })
-    )
+    child.on('error', (err) => {
+      options?.signal?.removeEventListener('abort', onAbortDelayed)
+      finish(
+        pendingOutcome ?? {
+          ok: false,
+          level: 'failed',
+          errorDetail: err.message.slice(0, 256)
+        }
+      )
+    })
     child.on('close', (code) => {
-      if (code === 0 && !stderr.trim()) {
+      options?.signal?.removeEventListener('abort', onAbortDelayed)
+      if (pendingOutcome) {
+        finish(pendingOutcome)
+      } else if (code === 0 && !stderr.trim()) {
         finish({ ok: true, level: full ? 'full_decode' : 'sample_decode', errorDetail: null })
       } else {
         finish({

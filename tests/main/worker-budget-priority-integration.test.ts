@@ -302,8 +302,8 @@ describe('Batch 5 Section 3A — AppWorkerBudget priority integration', () => {
                nestedWorkerAttempts: 0,
                outboundNetworkAttempts: 0
              });
-           } else if (msg.type === 'shutdown') {
-             process.exit(0);
+           } else if (msg.type === 'shutdown' || msg.type === 'abort_and_exit') {
+             parentPort.close();
            }
          });`,
         'utf8'

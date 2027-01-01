@@ -204,7 +204,7 @@ export class DocumentClassificationWorkerRunner {
       return false
     }
     this.worker = null
-    await this.terminateAndAwaitExit(activeWorker)
+    await this.terminateAndAwaitExit(activeWorker, true)
     return true
   }
 
@@ -507,7 +507,7 @@ export class DocumentClassificationWorkerRunner {
     }
   }
 
-  private async terminateAndAwaitExit(worker: Worker): Promise<void> {
+  private async terminateAndAwaitExit(worker: Worker, graceful = false): Promise<void> {
     if (this.exitedWorkers.has(worker)) {
       this.terminatingWorkers.delete(worker)
       return
@@ -515,15 +515,34 @@ export class DocumentClassificationWorkerRunner {
     this.terminatingWorkers.add(worker)
     await new Promise<void>((resolvePromise) => {
       let settled = false
+      let fallbackTimer: ReturnType<typeof setTimeout> | null = null
       const done = () => {
         if (settled) return
         settled = true
+        if (fallbackTimer) {
+          clearTimeout(fallbackTimer)
+          fallbackTimer = null
+        }
+        worker.off('exit', done)
         this.exitedWorkers.add(worker)
         this.terminatingWorkers.delete(worker)
         resolvePromise()
       }
       worker.once('exit', done)
-      void worker.terminate().then(done, done)
+      if (graceful) {
+        fallbackTimer = setTimeout(() => {
+          fallbackTimer = null
+          void worker.terminate().then(done, done)
+        }, 5_000)
+        fallbackTimer.unref?.()
+        try {
+          worker.postMessage({ id: 0, type: 'shutdown' })
+        } catch {
+          void worker.terminate().then(done, done)
+        }
+      } else {
+        void worker.terminate().then(done, done)
+      }
     })
   }
 }

@@ -1,5 +1,8 @@
 import * as ort from 'onnxruntime-node'
 import sharp from 'sharp'
+
+sharp.cache(false)
+sharp.concurrency(1)
 import {
   HUMAN_DETECTOR_MODEL_ID,
   HUMAN_EMBEDDER_MODEL_ID,
@@ -7,6 +10,7 @@ import {
   PEOPLE_MODEL_ARTIFACTS
 } from './manifest'
 import {
+  computeRgbSharpnessScore,
   computeSimilarityTransform2x3,
   l2NormalizeFloat32,
   normalizeBboxToUnit,
@@ -59,10 +63,17 @@ function nmsFaces(
   return kept
 }
 
-function computeQualityScore(bbox: NormalizedBbox, detConfidence: number): number {
+function computeQualityScore(
+  bbox: NormalizedBbox,
+  detConfidence: number,
+  sharpnessScore: number,
+  minSidePx: number
+): number {
   const area = Math.min(1, bbox.w * bbox.h)
   const sizeFactor = Math.min(1, Math.sqrt(area) * 4)
-  return Math.max(0, Math.min(1, detConfidence * 0.7 + sizeFactor * 0.3))
+  const tinyCropPenalty = minSidePx < 40 ? Math.max(0.35, minSidePx / 40) : 1
+  const raw = detConfidence * 0.5 + sizeFactor * 0.25 + sharpnessScore * 0.25
+  return Math.max(0, Math.min(1, raw * tinyCropPenalty))
 }
 
 export class HumanFaceAdapter {
@@ -270,8 +281,10 @@ export class HumanFaceAdapter {
     for (const face of faces) {
       const matrix = computeSimilarityTransform2x3(face.landmarks)
       const alignedRgb = warpRgbBilinear112(origRgb, origW, origH, matrix)
+      const sharpness = computeRgbSharpnessScore(alignedRgb, 112, 112)
       const vector = await this.runSfaceRgb112(alignedRgb)
       const bbox = normalizeBboxToUnit(face, origW, origH)
+      const minSidePx = Math.min(face.width, face.height)
       results.push({
         subjectKind: 'human_face',
         species: 'human',
@@ -284,7 +297,7 @@ export class HumanFaceAdapter {
         modelManifestSha256: this.sfaceMeta.sha256,
         preprocessingVersion: HUMAN_PREPROCESSING_VERSION,
         confidence: face.score,
-        qualityScore: computeQualityScore(bbox, face.score),
+        qualityScore: computeQualityScore(bbox, face.score, sharpness, minSidePx),
         vector
       })
     }

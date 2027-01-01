@@ -826,39 +826,78 @@ export const ThumbnailPrepProgressSchema = z.object({
 })
 export type ThumbnailPrepProgress = z.infer<typeof ThumbnailPrepProgressSchema>
 
-export const PhotosDiagnosticsResponseSchema = z.object({
-  activeWorkers: z.number().int().nonnegative(),
-  terminatingWorkers: z.number().int().nonnegative().optional(),
-  liveWorkers: z.number().int().nonnegative().optional(),
-  activeSemanticTasks: z.number().int().nonnegative().optional(),
-  activeMetadataTasks: z.number().int().nonnegative().optional(),
-  semanticModelLoadedWorkers: z.number().int().nonnegative().optional(),
-  queuedJobs: z.number().int().nonnegative(),
-  totalDecodes: z.number().int().nonnegative(),
-  cacheHits: z.number().int().nonnegative(),
-  cacheMisses: z.number().int().nonnegative(),
-  mainEventLoopDelayP95Ms: z.number().nonnegative().optional(),
-  mainEventLoopDelayMaxMs: z.number().nonnegative().optional(),
-  mainEventLoopDelayMeanMs: z.number().nonnegative().optional(),
-  mainProcessRssBytes: z.number().int().nonnegative().optional(),
-  mainProcessHeapUsedBytes: z.number().int().nonnegative().optional(),
-  workerIsolatePeakHeapUsedBytes: z.number().int().nonnegative().optional(),
-  workerIsolateLastHeapUsedBytes: z.number().int().nonnegative().optional(),
-  workerIsolatePeakExternalBytes: z.number().int().nonnegative().optional(),
-  searchActiveWorkers: z.number().int().nonnegative().optional(),
-  searchTerminatingWorkers: z.number().int().nonnegative().optional(),
-  searchLiveWorkers: z.number().int().nonnegative().optional(),
-  searchPendingRequests: z.number().int().nonnegative().optional(),
-  searchActiveCalls: z.number().int().nonnegative().optional(),
-  searchMaxPendingRequests: z.number().int().nonnegative().optional(),
-  documentActiveWorkers: z.number().int().nonnegative().optional(),
-  documentTerminatingWorkers: z.number().int().nonnegative().optional(),
-  documentLiveWorkers: z.number().int().nonnegative().optional(),
-  ocrActiveWorkers: z.number().int().nonnegative().optional(),
-  ocrTerminatingWorkers: z.number().int().nonnegative().optional(),
-  ocrLiveWorkers: z.number().int().nonnegative().optional(),
-  totalAppLiveWorkers: z.number().int().nonnegative().optional()
-})
+export const PhotosDiagnosticsResponseSchema = z
+  .object({
+    activeWorkers: z.number().int().nonnegative(),
+    terminatingWorkers: z.number().int().nonnegative().optional(),
+    liveWorkers: z.number().int().nonnegative().optional(),
+    activeSemanticTasks: z.number().int().nonnegative().optional(),
+    activeMetadataTasks: z.number().int().nonnegative().optional(),
+    semanticModelLoadedWorkers: z.number().int().nonnegative().optional(),
+    queuedJobs: z.number().int().nonnegative(),
+    totalDecodes: z.number().int().nonnegative(),
+    cacheHits: z.number().int().nonnegative(),
+    cacheMisses: z.number().int().nonnegative(),
+    mainEventLoopDelayP95Ms: z.number().nonnegative().optional(),
+    mainEventLoopDelayMaxMs: z.number().nonnegative().optional(),
+    mainEventLoopDelayMeanMs: z.number().nonnegative().optional(),
+    mainProcessRssBytes: z.number().int().nonnegative().optional(),
+    mainProcessHeapUsedBytes: z.number().int().nonnegative().optional(),
+    workerIsolatePeakHeapUsedBytes: z.number().int().nonnegative().optional(),
+    workerIsolateLastHeapUsedBytes: z.number().int().nonnegative().optional(),
+    workerIsolatePeakExternalBytes: z.number().int().nonnegative().optional(),
+    searchActiveWorkers: z.number().int().nonnegative().optional(),
+    searchTerminatingWorkers: z.number().int().nonnegative().optional(),
+    searchLiveWorkers: z.number().int().nonnegative().optional(),
+    searchPendingRequests: z.number().int().nonnegative().optional(),
+    searchActiveCalls: z.number().int().nonnegative().optional(),
+    searchMaxPendingRequests: z.number().int().nonnegative().optional(),
+    documentActiveWorkers: z.number().int().nonnegative().optional(),
+    documentTerminatingWorkers: z.number().int().nonnegative().optional(),
+    documentLiveWorkers: z.number().int().nonnegative().optional(),
+    ocrActiveWorkers: z.number().int().nonnegative().optional(),
+    ocrTerminatingWorkers: z.number().int().nonnegative().optional(),
+    ocrLiveWorkers: z.number().int().nonnegative().optional(),
+    totalAppLiveWorkers: z.number().int().nonnegative().optional(),
+    peakAppLiveWorkers: z.number().int().nonnegative().optional(),
+    workerBreakdown: z
+      .object({
+        budgetLive: z.number().int().nonnegative(),
+        budgetReserved: z.number().int().nonnegative(),
+        budgetPeak: z.number().int().nonnegative(),
+        budgetMaxLive: z.number().int().nonnegative(),
+        budgetWaitingInteractive: z.number().int().nonnegative(),
+        budgetWaitingBackground: z.number().int().nonnegative(),
+        thumbnailLive: z.number().int().nonnegative(),
+        semanticSearchLive: z.number().int().nonnegative(),
+        docExtractionLive: z.number().int().nonnegative(),
+        docOcrLive: z.number().int().nonnegative(),
+        docSemanticLive: z.number().int().nonnegative(),
+        docSearchLive: z.number().int().nonnegative(),
+        docClassifyLive: z.number().int().nonnegative(),
+        galleryPreviewLive: z.number().int().nonnegative(),
+        peopleRecognitionLive: z.number().int().nonnegative(),
+        onnxMediaLive: z.number().int().nonnegative(),
+        backupWorkersLive: z.number().int().nonnegative(),
+        backupWorkersPeak: z.number().int().nonnegative(),
+        snapshotWorkersLive: z.number().int().nonnegative(),
+        snapshotWorkersPeak: z.number().int().nonnegative()
+      })
+      .strict()
+      .optional(),
+    subprocessMetrics: z
+      .object({
+        activeFfmpeg: z.number().int().nonnegative(),
+        liveFfmpegChildren: z.number().int().nonnegative(),
+        peakFfmpeg: z.number().int().nonnegative(),
+        totalFfmpegSpawns: z.number().int().nonnegative(),
+        waitingFfmpeg: z.number().int().nonnegative(),
+        maxConcurrentFfmpeg: z.number().int().nonnegative()
+      })
+      .strict()
+      .optional()
+  })
+  .strict()
 export type PhotosDiagnosticsResponse = z.infer<typeof PhotosDiagnosticsResponseSchema>
 
 // --- Stage 5B: Photo Review, Annotations, and Custom Collections ---

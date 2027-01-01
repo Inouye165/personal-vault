@@ -13,12 +13,13 @@ import sharp, { type Metadata as SharpMetadata } from 'sharp'
 import { isPathContainedInRoot } from '../hashing/path-security'
 import { THUMBNAIL_LIMITS } from './types'
 import {
+  hasValidSharpRasterHeader,
   identifyNonPhotoImage,
   readPhotoshopThumbnail,
   unsupportedPhotoReason
 } from './file-content'
 import { extractDHash64FromImageBuffer } from '../similarity/fingerprint'
-import { HeicDecodeError, openSharpFromImageBuffer } from './heic-decoder'
+import { HeicDecodeError, isHeicBuffer, openSharpFromImageBuffer } from './heic-decoder'
 import {
   CLIP_IMAGE_SIZE,
   CLIP_MEAN,
@@ -28,9 +29,10 @@ import {
 } from '../semantic/manifest'
 import { normalizeEmbeddingVector } from '../semantic/vector'
 
-// Configure sharp bounds
+// Configure sharp bounds (disable process-global libvips C++ operation cache to avoid
+// cross-thread races; verified WebP thumbnails are cached on disk by ThumbnailDiskCache).
 sharp.concurrency(1)
-sharp.cache({ memory: 32, files: 0, items: 100 })
+sharp.cache(false)
 
 export interface DecodeInputParams {
   readonly sourcePath: string
@@ -748,6 +750,23 @@ export async function preprocessImageForClip(
   | { readonly status: 'error'; readonly code: string; readonly message: string }
 > {
   try {
+    if (isHeicBuffer(fileBuffer)) {
+      const ftypSize = fileBuffer.length >= 16 ? fileBuffer.readUInt32BE(0) : 0
+      if (fileBuffer.length < 32 || ftypSize < 16 || ftypSize >= fileBuffer.length) {
+        return {
+          status: 'error',
+          code: 'DECODE_FAILED',
+          message: 'Corrupt or truncated HEIC image: incomplete container'
+        }
+      }
+    } else if (!hasValidSharpRasterHeader(fileBuffer)) {
+      return {
+        status: 'error',
+        code: 'DECODE_FAILED',
+        message: 'Input buffer contains unsupported or truncated image header'
+      }
+    }
+
     let meta: SharpMetadata
     try {
       meta = await sharp(fileBuffer, { limitInputPixels: false }).metadata()

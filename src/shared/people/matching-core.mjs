@@ -155,11 +155,23 @@ export function isEmbeddingCompatible(obs, ref) {
  * maximizes minimum cosine distance from already-selected references in the
  * same bucket (pose, lighting, grooming diversity).
  */
-export function selectStratifiedReferenceBank(refs, maxPerBucket = 6) {
+export function selectStratifiedReferenceBank(refs, maxPerBucket = 6, minRefQuality = 0.25) {
   if (!refs || refs.length === 0) return []
   const cap = Math.max(1, Math.floor(maxPerBucket))
+  // Low-quality reference gating: exclude blurred/tiny confirmed references
+  // ONLY when at least one higher-quality confirmed reference exists for this identity.
+  // Never drop a 1-reference identity or leave an identity with zero references.
+  let pool = refs
+  if (refs.length > 1 && Number.isFinite(minRefQuality) && minRefQuality > 0) {
+    const highQuality = refs.filter(
+      (r) => !Number.isFinite(r.qualityScore) || Number(r.qualityScore) >= minRefQuality
+    )
+    if (highQuality.length > 0) {
+      pool = highQuality
+    }
+  }
   const byBucket = new Map()
-  for (const r of refs) {
+  for (const r of pool) {
     const bucket = r.ageBucket && typeof r.ageBucket === 'string' ? r.ageBucket : 'undated'
     const list = byBucket.get(bucket)
     if (list) list.push(r)

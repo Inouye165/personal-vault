@@ -31,6 +31,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { Worker } from 'node:worker_threads'
+import { globalBackupWorkerLimiter } from '../subprocess-budget'
 import {
   BACKUP_FORMAT_VERSION,
   BackupRepositoryIdentityV1Schema,
@@ -1173,6 +1174,23 @@ export async function validateCatalogSqliteFileAsync(
   signal?: AbortSignal
 ): Promise<void> {
   checkCancelled(signal)
+  let releaseLimiter: (() => void) | null = null
+  try {
+    releaseLimiter = await globalBackupWorkerLimiter.acquire('interactive', signal)
+  } catch (err) {
+    const isOverload =
+      !signal?.aborted && (err as { code?: string })?.code === 'RESOURCE_LIMITER_OVERLOAD'
+    throw new BackupRestoreError(
+      isOverload ? 'rate_limited' : 'restore_cancelled',
+      isOverload
+        ? 'Restore is busy right now. Please try again in a moment.'
+        : 'Restore operation cancelled'
+    )
+  }
+  const releaseOnce = (): void => {
+    releaseLimiter?.()
+    releaseLimiter = null
+  }
   let worker: Worker
   try {
     worker = new Worker(VALIDATE_CATALOG_WORKER_SCRIPT, {
@@ -1184,6 +1202,7 @@ export async function validateCatalogSqliteFileAsync(
       }
     })
   } catch (err) {
+    releaseOnce()
     console.warn(
       '[restore] Failed to start catalog validation worker; falling back to synchronous validation:',
       err
@@ -1191,6 +1210,7 @@ export async function validateCatalogSqliteFileAsync(
     validateCatalogSqliteFile(dbPath, expectedSchemaVersion)
     return
   }
+  worker.once('exit', releaseOnce)
 
   let fallbackToSync = false
   await new Promise<void>((resolvePromise, rejectPromise) => {
@@ -1205,6 +1225,7 @@ export async function validateCatalogSqliteFileAsync(
       settled = true
       cleanup()
       void worker.terminate().finally(() => {
+        releaseOnce()
         rejectPromise(new BackupRestoreError('restore_cancelled', 'Restore operation cancelled'))
       })
     }
@@ -1406,11 +1427,28 @@ function resolveRestoreRebindWorkerPath(customPath?: string): string {
   })
 }
 
-function runRestoreRebindWorker(
+async function runRestoreRebindWorker(
   request: RestoreRebindWorkerRequest,
   signal?: AbortSignal
 ): Promise<RestoreRebindWorkerResponse & { readonly ok: true }> {
   checkCancelled(signal)
+  let releaseLimiter: (() => void) | null = null
+  try {
+    releaseLimiter = await globalBackupWorkerLimiter.acquire('interactive', signal)
+  } catch (err) {
+    const isOverload =
+      !signal?.aborted && (err as { code?: string })?.code === 'RESOURCE_LIMITER_OVERLOAD'
+    throw new BackupRestoreError(
+      isOverload ? 'rate_limited' : 'restore_cancelled',
+      isOverload
+        ? 'Restore is busy right now. Please try again in a moment.'
+        : 'Restore operation cancelled'
+    )
+  }
+  const releaseOnce = (): void => {
+    releaseLimiter?.()
+    releaseLimiter = null
+  }
   return new Promise((resolvePromise, rejectPromise) => {
     let settled = false
     let hasExited = false
@@ -1419,6 +1457,7 @@ function runRestoreRebindWorker(
       const workerScriptPath = resolveRestoreRebindWorkerPath()
       worker = new Worker(workerScriptPath)
     } catch (err) {
+      releaseOnce()
       rejectPromise(
         new BackupRestoreError(
           'catalog_corrupt',
@@ -1427,6 +1466,7 @@ function runRestoreRebindWorker(
       )
       return
     }
+    worker.once('exit', releaseOnce)
 
     const cleanupAbort = (): void => {
       if (signal) {

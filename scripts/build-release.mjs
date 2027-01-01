@@ -68,10 +68,11 @@ function gitValue(args) {
   return res.stdout.trim() || null
 }
 
-function runStep(command, args, label) {
+function runStep(command, args, label, extraEnv = {}) {
   const res = spawnSync(command, args, {
     cwd: rootDir,
     stdio: 'inherit',
+    env: { ...process.env, ...extraEnv },
     shell: command !== process.execPath && process.platform === 'win32'
   })
   if (res.status !== 0) {
@@ -227,7 +228,26 @@ export async function buildReleaseBundle(args) {
 
   // 2. Build Vite bundles unless explicitly skipped.
   if (!skipViteBuild) {
-    runStep('npm', ['run', 'build'], 'electron-vite build')
+    runStep(
+      'npm',
+      ['run', 'build'],
+      'electron-vite build',
+      cfg.mode === 'rc' ? { PV_PRODUCTION_RELEASE: '1' } : {}
+    )
+  }
+  if (cfg.mode === 'rc') {
+    for (const rel of ['out/main/search_worker.js', 'out/main/doc_search_worker.js']) {
+      const p = join(rootDir, rel)
+      if (!existsSync(p)) {
+        throw new Error(`Refusing RC release: missing built worker bundle ${rel}`)
+      }
+      const txt = readFileSync(p, 'utf8')
+      if (txt.includes('PV_TEST_SEARCH_BARRIER_DIR') || txt.includes('barriers.json')) {
+        throw new Error(
+          `Refusing RC release: test-only search barrier leaked into ${rel}. Rebuild with PV_PRODUCTION_RELEASE=1.`
+        )
+      }
+    }
   }
 
   const workDir = mkdtempSync(join(tmpdir(), `pv-release-${cfg.mode}-`))
@@ -328,7 +348,7 @@ export async function buildReleaseBundle(args) {
 
     // 3. Verify the actual packaged executable reports Google Drive configured with ZERO runtime env vars.
     if (requireGoogleOAuth) {
-      const unpackedExe = join(ebOutDir, 'win-unpacked', 'Personal Vault.exe')
+      const unpackedExe = join(ebOutDir, 'win-unpacked', `${cfg.productName}.exe`)
       const oauthSummary = await verifyPackagedZeroEnvOAuth(unpackedExe, {
         expectedVersion: cfg.version
       })

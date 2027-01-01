@@ -3,6 +3,7 @@
  */
 
 import { existsSync, lstatSync, realpathSync } from 'node:fs'
+import { lstat, realpath } from 'node:fs/promises'
 import { relative, resolve, sep } from 'node:path'
 import { isPathContainedInRoot } from '../hashing/path-security'
 import { VaultOverlapError } from './errors'
@@ -57,6 +58,67 @@ export function assertPathContainedInVault(
           }
         } catch (err) {
           if (err instanceof VaultOverlapError) throw err
+        }
+      }
+    }
+  }
+}
+
+/**
+ * Non-blocking async variant of `assertPathContainedInVault` for background
+ * coordinators that must not block Electron's main thread on NTFS syscalls.
+ */
+export async function assertPathContainedInVaultAsync(
+  vaultPath: string,
+  targetPath: string,
+  contextDesc = 'path',
+  canonicalVaultOverride?: string
+): Promise<void> {
+  let canonicalVault = canonicalVaultOverride
+  if (!canonicalVault) {
+    try {
+      canonicalVault = await realpath(vaultPath)
+    } catch {
+      canonicalVault = resolve(vaultPath)
+    }
+  }
+
+  const resolvedTarget = resolve(targetPath)
+
+  // 1. Textual / normalized containment verification
+  if (!isPathContainedInRoot(canonicalVault, resolvedTarget)) {
+    throw new VaultOverlapError(
+      `${contextDesc} "${targetPath}" resolves outside vault boundary "${canonicalVault}"`
+    )
+  }
+
+  // 2. Walk path segments from canonicalVault to resolvedTarget checking for symlinks/junctions
+  const rel = relative(canonicalVault, resolvedTarget)
+  if (rel && rel !== '.' && !rel.startsWith('..')) {
+    const parts = rel.split(sep)
+    let current = canonicalVault
+    for (const part of parts) {
+      current = resolve(current, part)
+      try {
+        const st = await lstat(current)
+        if (st.isSymbolicLink()) {
+          throw new VaultOverlapError(
+            `Symlink or junction redirection rejected inside vault for ${contextDesc}: "${current}"`
+          )
+        }
+
+        // Verify realpath of existing directory/file doesn't redirect outside vault root
+        const realCurrent = await realpath(current)
+        if (!isPathContainedInRoot(canonicalVault, realCurrent)) {
+          throw new VaultOverlapError(
+            `Path redirection rejected inside vault: "${current}" resolves outside vault boundary`
+          )
+        }
+      } catch (err) {
+        if (err instanceof VaultOverlapError) throw err
+        const code = (err as NodeJS.ErrnoException | undefined)?.code
+        if (code === 'ENOENT' || code === 'ENOTDIR') {
+          continue
         }
       }
     }

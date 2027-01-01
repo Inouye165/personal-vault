@@ -453,9 +453,14 @@ export class DocumentSearchCoordinator {
     const cancelledSpawn = this.activeSpawn
     this.activeSpawn = null
     cancelledSpawn?.promise.catch(() => {})
+    const hadActiveCalls = this.pendingCalls.size > 0
     this.rejectPendingByPredicate(() => true, new DocSearchCancelledError(reason))
-    const target = this.worker
-    this.worker = null
+    // Retain warm idle worker on post-completion Clear; terminate immediately when in-flight or shutting down.
+    const shouldTerminateWorker = this.isShutdown || hadActiveCalls || cancelledSpawn !== null
+    const target = shouldTerminateWorker ? this.worker : null
+    if (shouldTerminateWorker) {
+      this.worker = null
+    }
     const terminationPromises: Promise<void>[] = Array.from(this.activeTerminations.values())
     if (target) {
       terminationPromises.push(this.terminateWorkerAndWaitExit(target))
@@ -470,6 +475,9 @@ export class DocumentSearchCoordinator {
     )
     if (cancelledSpawn && !this.pendingSpawns.has(cancelledSpawn.promise)) {
       spawnPromises.push(cancelledSpawn.promise.catch(() => {}))
+    }
+    if (!shouldTerminateWorker && this.worker && !this.isShutdown) {
+      this.scheduleIdleTimer()
     }
     await Promise.all([...terminationPromises, ...spawnPromises])
   }
@@ -746,7 +754,7 @@ export class DocumentSearchCoordinator {
       } catch {
         // ignore postMessage errors
       }
-      await this.waitForWorkerExit(target, 500)
+      await this.waitForWorkerExit(target, 5_000)
       if (!this.exitedWorkers.has(target)) {
         try {
           await target.terminate()

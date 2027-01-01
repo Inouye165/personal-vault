@@ -30,6 +30,7 @@ import type { DocumentVisualSearchCoordinator } from '../services/documents/visu
 import type { VideoPlaybackCoordinator } from '../services/video/coordinator'
 import type { VideoRecoveryService } from '../services/video/video-recovery-service'
 import type { VideoVisualIndexService } from '../services/video/video-visual-index-service'
+import { getGlobalMainStallTracker } from '../services/observability/main-stall-tracker'
 import type { SenderValidator } from './sender'
 
 export interface RegisterVideoDocVisualHandlersOptions {
@@ -63,6 +64,20 @@ export function registerVideoDocVisualHandlers(
 
   const activeVideoSearches = new Map<string, AbortController>()
   const activeDocVisualSearches = new Map<string, AbortController>()
+  const handleTracked = <Args extends unknown[], Result>(
+    channel: string,
+    fn: (event: Electron.IpcMainInvokeEvent, ...args: Args) => Promise<Result> | Result
+  ): void => {
+    ipcMain.handle(channel, async (event, ...args) => {
+      assertAuthorized(event, channel)
+      const endTrack = getGlobalMainStallTracker().begin(`ipc:${channel}`)
+      try {
+        return await fn(event, ...(args as Args))
+      } finally {
+        endTrack()
+      }
+    })
+  }
 
   ipcMain.handle(IPC_CHANNELS.VIDEO_GET_TOOL_STATUS, async (event) => {
     assertAuthorized(event, IPC_CHANNELS.VIDEO_GET_TOOL_STATUS)
@@ -72,8 +87,7 @@ export function registerVideoDocVisualHandlers(
     return validated.data
   })
 
-  ipcMain.handle(IPC_CHANNELS.VIDEO_CHECK_INTEGRITY, async (event, payload: unknown) => {
-    assertAuthorized(event, IPC_CHANNELS.VIDEO_CHECK_INTEGRITY)
+  handleTracked(IPC_CHANNELS.VIDEO_CHECK_INTEGRITY, async (_event, payload: unknown) => {
     const parsed = validatePayload(VideoCheckIntegrityRequestSchema, payload)
     if (!parsed.success) throw new Error(`Invalid VideoCheckIntegrityRequest: ${parsed.error}`)
     const raw = await videoRecoveryService.checkIntegrity(parsed.data.locationId)
@@ -82,8 +96,7 @@ export function registerVideoDocVisualHandlers(
     return validated.data
   })
 
-  ipcMain.handle(IPC_CHANNELS.VIDEO_RECOVER, async (event, payload: unknown) => {
-    assertAuthorized(event, IPC_CHANNELS.VIDEO_RECOVER)
+  handleTracked(IPC_CHANNELS.VIDEO_RECOVER, async (_event, payload: unknown) => {
     const parsed = validatePayload(VideoRecoverRequestSchema, payload)
     if (!parsed.success) throw new Error(`Invalid VideoRecoverRequest: ${parsed.error}`)
     const raw = await videoRecoveryService.recoverVideo(
@@ -139,8 +152,7 @@ export function registerVideoDocVisualHandlers(
     return validated.data
   })
 
-  ipcMain.handle(IPC_CHANNELS.VIDEO_INDEX_PENDING, async (event, payload: unknown) => {
-    assertAuthorized(event, IPC_CHANNELS.VIDEO_INDEX_PENDING)
+  handleTracked(IPC_CHANNELS.VIDEO_INDEX_PENDING, async (_event, payload: unknown) => {
     const parsed = validatePayload(VideoIndexPendingRequestSchema, payload ?? {})
     if (!parsed.success) throw new Error(`Invalid VideoIndexPendingRequest: ${parsed.error}`)
     videoVisualIndexService.resetIdentityRetryState()
@@ -153,8 +165,7 @@ export function registerVideoDocVisualHandlers(
     return validated.data
   })
 
-  ipcMain.handle(IPC_CHANNELS.VIDEO_SEARCH, async (event, payload: unknown) => {
-    assertAuthorized(event, IPC_CHANNELS.VIDEO_SEARCH)
+  handleTracked(IPC_CHANNELS.VIDEO_SEARCH, async (_event, payload: unknown) => {
     const parsed = validatePayload(VideoSearchRequestSchema, payload)
     if (!parsed.success) throw new Error(`Invalid VideoSearchRequest: ${parsed.error}`)
     const requestKey = parsed.data.requestId ?? 'video-search'
@@ -252,8 +263,7 @@ export function registerVideoDocVisualHandlers(
     return validated.data
   })
 
-  ipcMain.handle(IPC_CHANNELS.VIDEO_PREPARE_DERIVED_PLAYBACK, async (event, payload: unknown) => {
-    assertAuthorized(event, IPC_CHANNELS.VIDEO_PREPARE_DERIVED_PLAYBACK)
+  handleTracked(IPC_CHANNELS.VIDEO_PREPARE_DERIVED_PLAYBACK, async (_event, payload: unknown) => {
     const parsed = validatePayload(VideoPrepareDerivedPlaybackRequestSchema, payload)
     if (!parsed.success)
       throw new Error(`Invalid VideoPrepareDerivedPlaybackRequest: ${parsed.error}`)
@@ -298,8 +308,7 @@ export function registerVideoDocVisualHandlers(
     return validated.data
   })
 
-  ipcMain.handle(IPC_CHANNELS.DOC_VISUAL_INDEX_PENDING, async (event, payload: unknown) => {
-    assertAuthorized(event, IPC_CHANNELS.DOC_VISUAL_INDEX_PENDING)
+  handleTracked(IPC_CHANNELS.DOC_VISUAL_INDEX_PENDING, async (_event, payload: unknown) => {
     const parsed = validatePayload(DocVisualIndexPendingRequestSchema, payload ?? {})
     if (!parsed.success) throw new Error(`Invalid DocVisualIndexPendingRequest: ${parsed.error}`)
     const raw = await documentVisualSearchCoordinator.indexPendingDocuments({
@@ -333,8 +342,7 @@ export function registerVideoDocVisualHandlers(
     return validated.data
   })
 
-  ipcMain.handle(IPC_CHANNELS.DOC_VISUAL_SEARCH, async (event, payload: unknown) => {
-    assertAuthorized(event, IPC_CHANNELS.DOC_VISUAL_SEARCH)
+  handleTracked(IPC_CHANNELS.DOC_VISUAL_SEARCH, async (_event, payload: unknown) => {
     const parsed = validatePayload(DocVisualSearchRequestSchema, payload)
     if (!parsed.success) throw new Error(`Invalid DocVisualSearchRequest: ${parsed.error}`)
     const requestKey = parsed.data.requestId ?? 'doc-visual-search'

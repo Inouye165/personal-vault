@@ -434,4 +434,21 @@ describe('HEIC/HEIF Support (Decoding, Metadata, Similarity, Semantic Input & Up
     expect(unflaggedFirst.free).toHaveBeenCalledTimes(1)
     expect(unflaggedSecond.free).toHaveBeenCalledTimes(1)
   })
+
+  it('rejects truncated ftyp-only HEIC buffers before invoking libheif WASM', async () => {
+    const truncated = Buffer.concat([
+      Buffer.from([0x00, 0x00, 0x00, 0x18]),
+      Buffer.from('ftypheic\x00\x00\x00\x00heic\x00\x00\x00\x00')
+    ])
+    expect(truncated.length).toBe(24)
+    await expect(decodeHeicToRgba(truncated, 100_000_000)).rejects.toThrow(/truncated HEIC/i)
+
+    const ftypOnlyPadded = Buffer.concat([
+      Buffer.from([0x00, 0x00, 0x00, 0x24]),
+      Buffer.from('ftypheic\x00\x00\x00\x00heic'),
+      Buffer.alloc(16, 0)
+    ])
+    expect(ftypOnlyPadded.length).toBe(36)
+    await expect(decodeHeicToRgba(ftypOnlyPadded, 100_000_000)).rejects.toThrow(/truncated HEIC/i)
+  })
 })

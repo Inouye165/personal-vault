@@ -14,7 +14,7 @@ Personal Vault checks its configured update feed at startup. **Check for updates
 
 ## Move an existing installation onto the update feed
 
-Install the first feed-enabled Windows release manually (for example `Personal-Vault-Setup-0.1.1.exe` from the first automated GitHub Release). Original `0.1.0` builds use `updates.invalid` so local/unpacked builds never contact a live feed. Close Personal Vault before running that one-time bootstrap installer and keep the same installation location; your existing catalog and vault remain intact. Once installed, subsequent merges to `main` become available inside the app automatically via startup check or **Check for updates**.
+Install the first feed-enabled Windows release manually (for example `Personal-Vault-Setup-0.1.1.exe` from the first automated GitHub Release). Original `0.1.0` builds use `updates.invalid` so local/unpacked builds never contact a live feed. Close Personal Vault before running that one-time bootstrap installer and keep the same installation location; your existing catalog and vault remain intact. Once installed, subsequent published releases become available inside the app automatically via startup check or **Check for updates**.
 
 ## Manual release builds (GitHub or private HTTPS feed)
 
@@ -51,12 +51,13 @@ Personal Vault releases can embed the publisher's **Google OAuth 2.0 Desktop cli
 - Desktop OAuth client identifiers are non-confidential installed-app identifiers; actual user security comes from **PKCE S256**, local loopback redirect (`127.0.0.1`), minimal **`drive.file`** scope, per-user browser consent, OS `safeStorage` token encryption, and client-side `aes-256-gcm-v1` encryption. Never commit client credentials, tokens, or recovery keys into Git or logs.
 - In Google Cloud Console (**OAuth consent screen / Google Auth Platform**), confirm the **Google Drive API** is enabled and switch publishing status from **Testing** to **In production** (removes the 100-test-user limit and 7-day token expiry; `drive.file` qualifies for Google's free verification without a paid CASA audit).
 - **Fail-closed release gate (`scripts/verify-release-oauth.mjs`):** Production releases pass `--require-google-oauth` to `scripts/build-release.mjs`, which verifies OAuth env vars before building, launches the actual packaged `Personal Vault.exe` with **zero** runtime OAuth env vars to confirm `isConfigured: true` & `isFeatureEnabled: true`, and rejects any release metadata or `startup.log` containing credential strings. Use `workflow_dispatch` input `draft_only: true` to build and verify a draft release installer before publishing as `Latest`.
+- **Production test-hook stripping (`PV_PRODUCTION_RELEASE=1`):** Both `scripts/build-release.mjs --mode=rc` and `.github/workflows/release-windows.yml` set `PV_PRODUCTION_RELEASE=1`, causing `electron.vite.config.ts` to alias `search-test-barrier` to the pure no-op `src/main/services/search-test-barrier.prod.ts` stub. Isolated dev/test builds retain the strictly guarded test barrier (requiring both `PV_TEST_MODE=1` and `PV_TEST_ROOT` canonical containment).
 
 > **Historical note (`v0.1.3` provenance):** Published `v0.1.3` (`Personal-Vault-Setup-0.1.3.exe`) was accidentally auto-published by run `51974580264` from PR `#34` commit `35eed21` (before PR `#35` merged and before GitHub OAuth secrets were saved). It was superseded by `v0.1.4` built cleanly from `main` after PR `#35`.
 
 ## Windows code-signing options
 
-Currently, local and CI release builds skip Authenticode signing (`NotSigned`). Choose one of the following before publishing `v0.1.3`:
+Currently, local and CI release builds skip Authenticode signing (`NotSigned`). Choose one of the following before publishing a public release:
 
 1. **Azure Trusted Signing** (cloud HSM, low annual cost, good SmartScreen reputation ramp): sign via Microsoft Trusted Signing action/SignTool in release CI without storing raw `.pfx` files on disk.
 2. **OV or EV Code Signing Certificate**: provide `WIN_CSC_LINK` + `WIN_CSC_KEY_PASSWORD` (or cloud HSM equivalent) as GitHub release secrets and sign with RFC 3161 timestamping (`http://timestamp.digicert.com` or provider equivalent).

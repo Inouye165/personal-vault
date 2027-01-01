@@ -75,7 +75,9 @@ export interface ThumbnailCoordinatorOptions {
   readonly workerScriptPath?: string
   readonly maxAppLiveWorkers?: number
   readonly getExternalLiveWorkers?: () => number
+  readonly tryReleaseExternalIdleWorker?: () => Promise<boolean>
   readonly workerBudget?: import('../worker-budget').AppWorkerBudget
+  readonly idleWorkerTimeoutMs?: number
 }
 
 export interface ThumbnailRequestParams {

@@ -15,8 +15,12 @@ import { join } from 'node:path'
 import { parentPort } from 'node:worker_threads'
 import type * as OrtType from 'onnxruntime-node'
 import sharp from 'sharp'
+
+sharp.cache(false)
+sharp.concurrency(1)
 import { HumanFaceAdapter } from '../people/human-adapter'
 import { PetRecognitionAdapter } from '../people/pet-adapter'
+import { hasValidSharpRasterHeader } from '../thumbnails/file-content'
 import {
   CLIP_IMAGE_SIZE,
   CLIP_MEAN,
@@ -61,6 +65,7 @@ export type OnnxMediaWorkerRequest =
   | {
       readonly id: number
       readonly type: 'release'
+      readonly closePort?: boolean
     }
 
 export type OnnxMediaWorkerResponse =
@@ -164,6 +169,9 @@ async function handleEmbedClipImage(
   if (releasing) return null
   const session = await getVisionSession(modelDir)
   if (!session || !ortModule || releasing) return null
+  if (!hasValidSharpRasterHeader(imageBytes)) {
+    throw new Error('Unsupported or corrupt keyframe image buffer')
+  }
 
   const { data, info } = await sharp(
     Buffer.from(imageBytes.buffer, imageBytes.byteOffset, imageBytes.byteLength),
@@ -304,6 +312,9 @@ async function handleDetectVideoFrameIdentities(
   let rgb: Buffer
   let info: { width: number; height: number; channels: number }
   try {
+    if (!hasValidSharpRasterHeader(req.imageBytes)) {
+      throw new Error('Unsupported or corrupt keyframe image buffer')
+    }
     const decoded = await sharp(
       Buffer.from(req.imageBytes.buffer, req.imageBytes.byteOffset, req.imageBytes.byteLength),
       { failOn: 'none' }
@@ -503,14 +514,18 @@ if (port) {
 
     if (req.type === 'release') {
       void releaseAll()
-        .then(() => reply({ id: req.id, ok: true, result: null }))
-        .catch((err: unknown) =>
+        .then(() => {
+          reply({ id: req.id, ok: true, result: null })
+          if (req.closePort) port.close()
+        })
+        .catch((err: unknown) => {
           reply({
             id: req.id,
             ok: false,
             error: err instanceof Error ? err.message : String(err)
           })
-        )
+          if (req.closePort) port.close()
+        })
       return
     }
 

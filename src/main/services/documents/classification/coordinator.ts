@@ -127,6 +127,14 @@ export class DocumentClassificationCoordinator {
     this.runStartupRecovery()
   }
 
+  public getDiagnostics() {
+    return this.runner.getDiagnostics()
+  }
+
+  public async releaseIdleWorker(): Promise<boolean> {
+    return this.runner.releaseIdleWorker()
+  }
+
   public runStartupRecovery(): void {
     if (this.isShutdown) {
       throw new Error('SHUTDOWN: DocumentClassificationCoordinator is shut down')

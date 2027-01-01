@@ -16,6 +16,9 @@ import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type * as OrtType from 'onnxruntime-node'
 import sharp from 'sharp'
+
+sharp.cache(false)
+sharp.concurrency(1)
 import { resolveReadableFileLocation } from '../backup/recovered-file-resolver'
 import type { CatalogDatabase } from '../catalog/database'
 import {
