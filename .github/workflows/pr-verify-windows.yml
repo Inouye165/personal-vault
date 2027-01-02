@@ -129,6 +129,11 @@ jobs:
           PV_UNPACKED_DIR: ${{ github.workspace }}/dist/win-unpacked
         run: npm run verify:unified-search:unpacked
 
+      - name: Verify contract-strict document acceptance & OCR (unpacked)
+        env:
+          PV_UNPACKED_DIR: ${{ github.workspace }}/dist/win-unpacked
+        run: npm run verify:doc-acceptance:unpacked
+
       # Model-weight-dependent verifiers (BGE/YuNet/SFace/RT-DETR/DINOv2):
       # Run when pre-downloaded caches are explicitly provided via secrets/runner env;
       # never silently pass as verified when weights are absent.

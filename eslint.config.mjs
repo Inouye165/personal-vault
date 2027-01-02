@@ -11,6 +11,7 @@ export default tseslint.config(
       'dist-*/**',
       'build/**',
       'coverage/**',
+      'temp/**',
       'node_modules/**',
       '**/*.tsbuildinfo',
       'spikes/**/node_modules/**',
