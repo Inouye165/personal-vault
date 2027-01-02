@@ -191,7 +191,7 @@ describe('BackupRestorePanel — Redesigned everyday view', () => {
       })
       return { ...runningJob, status: 'capturing' }
     })
-    fireEvent.click(screen.getByRole('button', { name: /Back up now/i }))
+    fireEvent.click(screen.getByRole('button', { name: /Retry backup|Back up now/i }))
     expect(await screen.findByText('Backup completed successfully')).toBeInTheDocument()
     expect(screen.getByText('2 vault files')).toBeInTheDocument()
     expect(screen.queryByText(/Verified on/i)).not.toBeInTheDocument()
@@ -1209,7 +1209,7 @@ describe('BackupRestorePanel — Redesigned everyday view', () => {
       /Open Review/i
     )
     expect(screen.getByRole('button', { name: /Add files to backup/i })).toHaveClass('btn-primary')
-    expect(screen.getByRole('button', { name: /Back up catalog only/i })).toHaveClass(
+    expect(screen.getByRole('button', { name: /Back up library details only/i })).toHaveClass(
       'btn-secondary'
     )
 
@@ -1553,7 +1553,7 @@ describe('BackupRestorePanel — Redesigned everyday view', () => {
     // 75 browsable files, 0 in vault -> Add files to backup is primary, Back up catalog only is secondary
     const addBtn = await screen.findByRole('button', { name: /Add files to backup/i })
     expect(addBtn).toHaveClass('btn-primary')
-    expect(screen.getByRole('button', { name: /Back up catalog only/i })).toHaveClass(
+    expect(screen.getByRole('button', { name: /Back up library details only/i })).toHaveClass(
       'btn-secondary'
     )
     expect(screen.getByTestId('backup-prestart-files')).toHaveTextContent(
@@ -1706,7 +1706,9 @@ describe('BackupRestorePanel — Redesigned everyday view', () => {
     })
     fireEvent.click(screen.getByTestId('recover-catalog-submit-btn'))
     await waitFor(() => {
-      expect(screen.getByRole('alert')).toHaveTextContent(/This drive or folder is unavailable/i)
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        /Personal Vault lost connection to your backup drive/i
+      )
     })
     const alertEl = screen.getByRole('alert')
     const detailsEl = alertEl.querySelector('details')
@@ -1715,5 +1717,154 @@ describe('BackupRestorePanel — Redesigned everyday view', () => {
     expect(alertEl.querySelector('div > div > div')).not.toHaveTextContent(
       /Error invoking remote method/i
     )
+  })
+
+  it('classifies exact IPC Restore operation cancelled and verify cancel cleanly, and shows rate-limit guidance for paused backup', async () => {
+    const { formatBackupError, getOverviewStatusSummary } =
+      await import('../../src/renderer/src/components/backup/backup-utils')
+    const restoreCancel = formatBackupError(new Error('Restore operation cancelled'), {
+      operation: 'restore'
+    })
+    expect(restoreCancel.isCancelled).toBe(true)
+    expect(restoreCancel.message).toMatch(/Restore cancelled/i)
+
+    const verifyCancel = formatBackupError(new Error('Verification cancelled'), {
+      operation: 'verify'
+    })
+    expect(verifyCancel.isCancelled).toBe(true)
+    expect(verifyCancel.message).toBe('Backup check cancelled.')
+
+    const overview = getOverviewStatusSummary({
+      activeJob: null,
+      selectedDest: {
+        id: 'dest-1',
+        name: 'My Drive',
+        kind: 'google_drive',
+        targetPath: 'folder-1',
+        maxBytesPerSecond: null,
+        dailyBudgetBytes: null,
+        encryptionMode: 'aes-256-gcm-v1',
+        repositoryId: null,
+        isEnabled: true,
+        lastVerifiedSnapshotId: null,
+        lastVerifiedAtMs: null,
+        createdAtMs: 1,
+        updatedAtMs: 2
+      },
+      selectedStatus: undefined,
+      googleDriveAuth: {
+        status: 'connected',
+        accountEmail: 'test@example.invalid',
+        accountDisplayName: 'Test User',
+        lastError: null,
+        isConfigured: true,
+        isFeatureEnabled: true
+      },
+      summary: null,
+      isSimulatedDrive: true,
+      latestJob: {
+        id: 'job-rl',
+        destinationId: 'dest-1',
+        snapshotId: 'snap-1',
+        repositoryId: null,
+        status: 'paused',
+        pauseReason: 'destination_unavailable',
+        stagingDir: null,
+        verificationScope: null,
+        totalObjectCount: 10,
+        completedObjectCount: 2,
+        writtenChunkCount: 2,
+        reusedChunkCount: 0,
+        totalLogicalBytes: 1000,
+        totalStoredBytes: 1000,
+        transferredBytes: 200,
+        manifestSha256: null,
+        abandonedFromJobId: null,
+        errorCode: 'destination_rate_limited',
+        errorMessage: 'HTTP 429',
+        createdAtMs: 1,
+        startedAtMs: 1,
+        updatedAtMs: 2,
+        completedAtMs: null
+      }
+    })
+    expect(overview.detail).toMatch(/temporarily limiting requests/i)
+  })
+
+  it('shows catalog recovery progress, triggers cancel IPC, and renders calm cancellation notice (A4)', async () => {
+    const progressHolder: { fn: ((evt: unknown) => void) | null } = { fn: null }
+    const recoveryHolder: { reject: ((err: Error) => void) | null } = { reject: null }
+    const cancelCatalogRecovery = vi.fn().mockImplementation(async () => {
+      progressHolder.fn?.({
+        phase: 'cancelled',
+        statusText: 'Recovery cancelled. Your vault and existing library haven’t been changed.',
+        completedCount: 1,
+        totalCount: 5
+      })
+      recoveryHolder.reject?.(new Error('Catalog recovery was cancelled'))
+      return { cancelled: true, cleanedUp: true, message: 'Cancelled' }
+    })
+    const recoverCatalogFromVault = vi.fn().mockImplementation(
+      () =>
+        new Promise((_resolve, reject) => {
+          recoveryHolder.reject = reject
+        })
+    )
+
+    Object.defineProperty(window, 'api', {
+      value: {
+        listBackupDestinations: vi.fn().mockResolvedValue([]),
+        listBackupJobs: vi.fn().mockResolvedValue({ items: [], total: 0, limit: 20, offset: 0 }),
+        getActiveBackupJob: vi.fn().mockResolvedValue(null),
+        onBackupProgress: vi.fn().mockReturnValue(() => {}),
+        onCatalogRecoveryProgress: vi.fn().mockImplementation((cb) => {
+          progressHolder.fn = cb
+          return () => {
+            progressHolder.fn = null
+          }
+        }),
+        recoverCatalogFromVault,
+        cancelCatalogRecovery
+      },
+      configurable: true
+    })
+
+    render(<BackupRestorePanel />)
+    await screen.findByTestId('recover-from-vault-section')
+    fireEvent.change(screen.getByTestId('recover-vault-dir-input'), {
+      target: { value: 'D:\\SurvivingVault' }
+    })
+    fireEvent.change(screen.getByTestId('recover-profile-dir-input'), {
+      target: { value: 'D:\\NewRecoveredProfile' }
+    })
+    fireEvent.click(screen.getByTestId('recover-catalog-submit-btn'))
+
+    await waitFor(() => {
+      expect(screen.getByTestId('recover-catalog-cancel-btn')).toBeInTheDocument()
+    })
+    progressHolder.fn?.({
+      phase: 'verifying_vault',
+      statusText: 'Checking surviving vault files…',
+      completedCount: 2,
+      totalCount: 5
+    })
+    expect(await screen.findByTestId('recover-catalog-progress')).toHaveTextContent(/2 of 5/i)
+
+    fireEvent.click(screen.getByTestId('recover-catalog-cancel-btn'))
+    await waitFor(() => {
+      expect(cancelCatalogRecovery).toHaveBeenCalledTimes(1)
+    })
+    expect(await screen.findByTestId('recover-catalog-cancelled-notice')).toHaveTextContent(
+      /Recovery cancelled/i
+    )
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+
+    // Ensure non-cancelled recovery failure uses operation: 'catalog_recovery' fallback text
+    const { formatBackupError } =
+      await import('../../src/renderer/src/components/backup/backup-utils')
+    const recErr = formatBackupError(new Error('SQLITE_BUSY: database is locked'), {
+      operation: 'catalog_recovery'
+    })
+    expect(recErr.message).toMatch(/recovering your library catalog/i)
   })
 })

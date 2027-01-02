@@ -416,20 +416,23 @@ describe('Milestones 1–3: Video Identity Backfill Lifecycle, Independent Modal
         ).cnt
         expect(activeAutoHuman).toBe(0)
 
-        // Confirmed user labels MUST survive upgrades returning 0 detections
+        // Confirmed user labels MUST survive upgrades returning 0 detections (same current file hash)
         const obsRow = db
           .prepare(
-            `SELECT id FROM discovery_observations WHERE file_location_id = ? AND is_current = 1 LIMIT 1`
+            `SELECT obs.id, ho.sha256
+             FROM discovery_observations obs
+             INNER JOIN hash_observations ho ON ho.discovery_observation_id = obs.id AND ho.is_active = 1
+             WHERE obs.file_location_id = ? AND obs.is_current = 1 LIMIT 1`
           )
-          .get(locId) as { id: number }
+          .get(locId) as { id: number; sha256: string }
         db.prepare(
           `INSERT INTO identity_observations (
              id, file_location_id, discovery_observation_id, content_sha256, content_revision,
              media_kind, video_timestamp_ms, subject_kind, species,
              bbox_x, bbox_y, bbox_w, bbox_h,
              detection_source, assignment_state, is_active, created_at_ms, updated_at_ms
-           ) VALUES ('confirmed-keep', ?, ?, '0000000000000000000000000000000000000000000000000000000000000000', 'sha', 'video', 0, 'human_face', 'human', 0.1, 0.1, 0.2, 0.2, 'user_manual', 'confirmed', 1, ?, ?)`
-        ).run(locId, obsRow.id, now, now)
+           ) VALUES ('confirmed-keep', ?, ?, ?, ?, 'video', 0, 'human_face', 'human', 0.1, 0.1, 0.2, 0.2, 'user_manual', 'confirmed', 1, ?, ?)`
+        ).run(locId, obsRow.id, obsRow.sha256, `sha256:${obsRow.sha256}`, now, now)
         db.prepare(
           `UPDATE video_identity_processing SET model_version = 'old-v0' WHERE file_location_id = ? AND modality = 'human'`
         ).run(locId)

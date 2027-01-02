@@ -237,6 +237,7 @@ export class GoogleDriveAuthService {
 
   private cachedTokens: StoredOAuthTokens | null = null
   private authGeneration = 0
+  private inflightRefresh: { generation: number; promise: Promise<string> } | null = null
 
   public constructor(options: GoogleDriveAuthServiceOptions = {}) {
     if (options.tokenStore) {
@@ -330,6 +331,7 @@ export class GoogleDriveAuthService {
   ): void {
     const current = this.cachedTokens ?? this.tokenStore.load()
     if (!current) return
+    this.authGeneration += 1
     const updated: StoredOAuthTokens = {
       ...current,
       accessToken: '',
@@ -341,7 +343,7 @@ export class GoogleDriveAuthService {
     this.tokenStore.save(updated)
   }
 
-  public async getAccessToken(): Promise<string> {
+  public async getAccessToken(options?: { readonly forceRefresh?: boolean }): Promise<string> {
     const current = this.cachedTokens ?? this.tokenStore.load()
     this.cachedTokens = current
     if (!current) {
@@ -358,7 +360,7 @@ export class GoogleDriveAuthService {
     }
 
     const now = this.nowMs()
-    if (current.accessToken && current.expiresAtMs - now > 60_000) {
+    if (!options?.forceRefresh && current.accessToken && current.expiresAtMs - now > 60_000) {
       return current.accessToken
     }
 
@@ -371,44 +373,58 @@ export class GoogleDriveAuthService {
     }
 
     const refreshGeneration = this.authGeneration
-    try {
-      const refreshed = this.refreshFlow
-        ? await this.refreshFlow(current.refreshToken)
-        : await this.runTokenRefresh(current.refreshToken)
-      if (this.authGeneration !== refreshGeneration) {
-        throw new BackupSnapshotError(
-          'destination_access_denied',
-          'Google Drive authorization was disconnected or superseded during token refresh'
-        )
-      }
-      const nextTokens: StoredOAuthTokens = {
-        ...current,
-        accessToken: refreshed.accessToken,
-        refreshToken: refreshed.refreshToken ?? current.refreshToken,
-        expiresAtMs: this.nowMs() + Math.max(60, refreshed.expiresInSeconds) * 1000,
-        status: 'connected',
-        lastError: null
-      }
-      this.tokenStore.save(nextTokens)
-      this.cachedTokens = nextTokens
-      return nextTokens.accessToken
-    } catch (err) {
-      if (this.authGeneration !== refreshGeneration) {
-        if (err instanceof BackupSnapshotError && err.code === 'destination_access_denied') {
-          throw err
-        }
-        throw new BackupSnapshotError(
-          'destination_access_denied',
-          'Google Drive authorization was disconnected or superseded during token refresh'
-        )
-      }
-      const msg = err instanceof Error ? err.message : String(err)
-      this.markAuthorizationExpired(`Google Drive authorization expired: ${msg}`)
-      throw new BackupSnapshotError(
-        'destination_access_denied',
-        `Google Drive authorization expired; please reconnect your account (${msg})`
-      )
+    if (this.inflightRefresh && this.inflightRefresh.generation === refreshGeneration) {
+      return this.inflightRefresh.promise
     }
+
+    let refreshPromise: Promise<string> | null = null
+    refreshPromise = (async () => {
+      try {
+        const refreshed = this.refreshFlow
+          ? await this.refreshFlow(current.refreshToken!)
+          : await this.runTokenRefresh(current.refreshToken!)
+        if (this.authGeneration !== refreshGeneration) {
+          throw new BackupSnapshotError(
+            'destination_access_denied',
+            'Google Drive authorization was disconnected or superseded during token refresh'
+          )
+        }
+        const nextTokens: StoredOAuthTokens = {
+          ...current,
+          accessToken: refreshed.accessToken,
+          refreshToken: refreshed.refreshToken ?? current.refreshToken,
+          expiresAtMs: this.nowMs() + Math.max(60, refreshed.expiresInSeconds) * 1000,
+          status: 'connected',
+          lastError: null
+        }
+        this.tokenStore.save(nextTokens)
+        this.cachedTokens = nextTokens
+        return nextTokens.accessToken
+      } catch (err) {
+        if (this.authGeneration !== refreshGeneration) {
+          if (err instanceof BackupSnapshotError && err.code === 'destination_access_denied') {
+            throw err
+          }
+          throw new BackupSnapshotError(
+            'destination_access_denied',
+            'Google Drive authorization was disconnected or superseded during token refresh'
+          )
+        }
+        const msg = err instanceof Error ? err.message : String(err)
+        this.markAuthorizationExpired(`Google Drive authorization expired: ${msg}`)
+        throw new BackupSnapshotError(
+          'destination_access_denied',
+          `Google Drive authorization expired; please reconnect your account (${msg})`
+        )
+      } finally {
+        if (refreshPromise !== null && this.inflightRefresh?.promise === refreshPromise) {
+          this.inflightRefresh = null
+        }
+      }
+    })()
+
+    this.inflightRefresh = { generation: refreshGeneration, promise: refreshPromise }
+    return refreshPromise
   }
 
   public async listFolders(parentId = 'root'): Promise<GoogleDriveFolderSummary[]> {

@@ -23,7 +23,11 @@ import {
   type RankCandidate,
   type RankedItem
 } from './ranking'
-import { tryDeserializeEmbeddingVector, isSemanticEmbeddingRecordCompatible } from './vector'
+import {
+  tryViewAlignedEmbeddingVector,
+  isValidUnitEmbeddingVector,
+  isSemanticEmbeddingRecordCompatible
+} from './vector'
 import {
   SEMANTIC_MODEL_ID,
   SEMANTIC_MODEL_COMMIT,
@@ -229,13 +233,13 @@ export function executeSearchDatabaseQuery(
         COUNT(*) AS total_filtered_photos,
         COALESCE(SUM(CASE WHEN se.id IS NOT NULL THEN 1 ELSE 0 END), 0) AS candidate_count,
         COALESCE(SUM(CASE
-          WHEN se.id IS NULL AND EXISTS (
+          WHEN f.media_kind = 'photo' AND se.id IS NULL AND EXISTS (
             SELECT 1 FROM photo_semantic_embeddings h_se
             WHERE h_se.file_location_id = f.id
           ) THEN 1 ELSE 0 END
         ), 0) AS stale_count,
         COALESCE(SUM(CASE
-          WHEN se.id IS NULL AND NOT EXISTS (
+          WHEN f.media_kind = 'photo' AND se.id IS NULL AND NOT EXISTS (
             SELECT 1 FROM photo_semantic_embeddings h_se
             WHERE h_se.file_location_id = f.id
           ) THEN 1 ELSE 0 END
@@ -331,8 +335,8 @@ export function executeSearchDatabaseQuery(
           continue
         }
 
-        const vector = tryDeserializeEmbeddingVector(row.embedding_blob)
-        if (!vector) {
+        const vector = tryViewAlignedEmbeddingVector(row.embedding_blob)
+        if (!vector || !isValidUnitEmbeddingVector(vector)) {
           corruptCount++
           continue
         }
@@ -495,7 +499,8 @@ if (parentPort) {
     }) => {
       try {
         if (message.action === 'shutdown') {
-          process.exit(0)
+          await releaseTextSession().catch(() => {})
+          parentPort?.close()
           return
         }
 

@@ -13,6 +13,8 @@ import {
   readAndVerifySourceFile
 } from '../../src/main/services/thumbnails/decoder'
 import { analyzeImageInWorker } from '../../src/main/services/people/recognition-worker'
+import { hasValidSharpRasterHeader } from '../../src/main/services/thumbnails/file-content'
+import { openSharpFromImageBuffer } from '../../src/main/services/thumbnails/heic-decoder'
 
 /**
  * Helper: builds a valid PNG buffer, then truncates trailing bytes inside the last IDAT chunk
@@ -188,5 +190,59 @@ describe('Real-world trial photo processing failure fixes', () => {
     expect(tinyRes.status).toBe('unsupported')
     expect(tinyRes.errorCode).toBe('UNSUPPORTED_DIMENSIONS')
     expect(tinyRes.errorMessage).toContain('2×4')
+  })
+
+  it('rejects corrupt non-image, 10-byte PNG missing IHDR, and truncated HEIC headers in pure JS before invoking sharp', async () => {
+    const corruptJpg = Buffer.from('NOT-A-VALID-JPEG-HEADER-BYTES')
+    const corruptPng10 = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00])
+    const truncatedHeic = Buffer.from('\x00\x00\x00\x18ftypheic\x00\x00\x00\x00heicmif1', 'latin1')
+    const garbage = Buffer.from('CORRUPT-10')
+
+    for (const buf of [corruptJpg, corruptPng10, truncatedHeic, garbage]) {
+      expect(hasValidSharpRasterHeader(buf)).toBe(false)
+      const clipRes = await preprocessImageForClip(buf)
+      expect(clipRes.status).toBe('error')
+      const metaRes = await extractPhotoMetadataFromBuffer({
+        fileBuffer: buf,
+        recordedExtension: '.jpg',
+        computedSha256: 'c'.repeat(64),
+        observedByteSize: buf.length,
+        observedMtimeMs: Date.now()
+      })
+      expect(metaRes.extractionStatus).toBe('failed')
+    }
+
+    await expect(openSharpFromImageBuffer(corruptJpg, 16_000_000)).rejects.toThrow(
+      /unsupported or truncated/i
+    )
+    await expect(openSharpFromImageBuffer(corruptPng10, 16_000_000)).rejects.toThrow(
+      /unsupported or truncated/i
+    )
+    await expect(openSharpFromImageBuffer(truncatedHeic, 16_000_000)).rejects.toThrow(
+      /truncated HEIC/i
+    )
+
+    // Valid JPEG, PNG, WebP, GIF, and truncated-IDAT PNG must still pass pure-JS header validation
+    const validJpg = await sharp({
+      create: { width: 8, height: 8, channels: 3, background: 'red' }
+    })
+      .jpeg()
+      .toBuffer()
+    const validWebp = await sharp({
+      create: { width: 8, height: 8, channels: 3, background: 'blue' }
+    })
+      .webp()
+      .toBuffer()
+    const validGif = await sharp({
+      create: { width: 8, height: 8, channels: 3, background: 'green' }
+    })
+      .gif()
+      .toBuffer()
+    const truncatedPng = await buildTruncatedIdatPng()
+
+    expect(hasValidSharpRasterHeader(validJpg)).toBe(true)
+    expect(hasValidSharpRasterHeader(validWebp)).toBe(true)
+    expect(hasValidSharpRasterHeader(validGif)).toBe(true)
+    expect(hasValidSharpRasterHeader(truncatedPng)).toBe(true)
   })
 })

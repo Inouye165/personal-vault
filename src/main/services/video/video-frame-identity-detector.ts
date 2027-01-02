@@ -16,6 +16,9 @@
 
 import { existsSync } from 'node:fs'
 import sharp from 'sharp'
+
+sharp.cache(false)
+sharp.concurrency(1)
 import { HumanFaceAdapter } from '../people/human-adapter'
 import type { PeopleModelProvider } from '../people/coordinator'
 import { PetRecognitionAdapter } from '../people/pet-adapter'

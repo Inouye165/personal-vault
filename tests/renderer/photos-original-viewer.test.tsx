@@ -214,4 +214,51 @@ describe('Stage 8D: PhotosPanel Open original full-resolution viewer', () => {
     fireEvent.click(screen.getByLabelText('Close details'))
     expect(screen.queryByTestId('photos-original-modal')).not.toBeInTheDocument()
   })
+
+  it('shows plain-language guidance, original safety reassurance, Retry action, and hides raw decoder exceptions inside Technical details', async () => {
+    const getOriginalMock = window.api.getOriginalPhoto as ReturnType<typeof vi.fn>
+    getOriginalMock
+      .mockResolvedValueOnce({
+        status: 'error',
+        locationId: 1,
+        reason: 'VipsJpeg: premature end of JPEG image'
+      })
+      .mockResolvedValueOnce({
+        status: 'ready',
+        locationId: 1,
+        dataUrl: 'data:image/webp;base64,AAAA',
+        width: 1200,
+        height: 900,
+        mimeType: 'image/webp'
+      })
+
+    render(<PhotosPanel />)
+    await waitFor(() => {
+      expect(screen.getByText('landscape.jpg')).toBeInTheDocument()
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Details for landscape.jpg' }))
+    fireEvent.click(screen.getByTestId('photos-open-original-btn'))
+
+    await waitFor(() => {
+      expect(screen.getByTestId('photos-original-error')).toBeInTheDocument()
+    })
+
+    const alertEl = screen.getByTestId('photos-original-error')
+    expect(alertEl).not.toHaveTextContent(/VipsJpeg/i)
+    expect(alertEl).toHaveTextContent(/original file/i)
+    expect(alertEl).toHaveTextContent(/safe|unchanged|untouched/i)
+
+    // Raw exception stays tucked inside Technical details disclosure
+    const detailsBtn = screen.getByText(/Technical details/i)
+    expect(detailsBtn).toBeInTheDocument()
+
+    // Retry re-invokes getOriginalPhoto and recovers cleanly
+    const retryBtn = screen.getByTestId('photos-original-retry-btn')
+    fireEvent.click(retryBtn)
+    await waitFor(() => {
+      expect(screen.getByTestId('photos-original-img')).toBeInTheDocument()
+    })
+    expect(getOriginalMock).toHaveBeenCalledTimes(2)
+  })
 })

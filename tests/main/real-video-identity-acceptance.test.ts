@@ -18,8 +18,9 @@ import {
   VideoIdentityService,
   VideoVisualIndexService
 } from '../../src/main/services/video'
+import { resolveVerifiedPeopleModelsDir } from '../helpers/verified-model-paths'
 
-const MODELS_ROOT = join(process.cwd(), 'temp', 'people-models-eval')
+const MODELS_ROOT = resolveVerifiedPeopleModelsDir()
 const FIXTURES_ROOT = join(process.cwd(), 'temp', 'real-identity-fixtures')
 const VISUAL_ROOT = join(process.cwd(), 'temp', 'real-visual-fixtures')
 const FFMPEG_BIN = join(process.cwd(), 'build', 'ffmpeg-win-x64', 'ffmpeg.exe')

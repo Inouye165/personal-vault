@@ -167,6 +167,8 @@ export async function renderDocxPicture(bytes: Buffer): Promise<string | null> {
     if (!input.subarray(0, 8).equals(PNG_SIGNATURE) && !isJpeg) return null
     try {
       const { default: sharp } = await import('sharp')
+      sharp.cache(false)
+      sharp.concurrency(1)
       const output = await sharp(input, { limitInputPixels: 16_000_000 })
         .rotate()
         .resize(MAX_WIDTH, MAX_HEIGHT, { fit: 'inside', withoutEnlargement: true })

@@ -40,6 +40,15 @@ export const VaultStatusSchema = z.object({
   isReady: z.boolean()
 })
 
+export const OnboardingSummaryResponseSchema = z
+  .object({
+    photos: z.number().int().nonnegative(),
+    videos: z.number().int().nonnegative(),
+    documents: z.number().int().nonnegative()
+  })
+  .strict()
+export type OnboardingSummaryResponse = z.infer<typeof OnboardingSummaryResponseSchema>
+
 export type VaultStatus = z.infer<typeof VaultStatusSchema>
 
 export const SearchQuerySchema = z.object({
@@ -459,6 +468,15 @@ export const PhotoRecognizedSubjectSchema = z.object({
 })
 export type PhotoRecognizedSubject = z.infer<typeof PhotoRecognizedSubjectSchema>
 
+export const VideoDurationSourceSchema = z.enum([
+  'integrity_report',
+  'media_metadata',
+  'recovered_copy',
+  'partial_recovery',
+  'unknown'
+])
+export type VideoDurationSourceDto = z.infer<typeof VideoDurationSourceSchema>
+
 export const PhotoItemSchema = z.object({
   id: z.number().int().positive(),
   sourceId: z.number().int().positive(),
@@ -471,6 +489,7 @@ export const PhotoItemSchema = z.object({
   videoCodec: z.string().nullable().optional(),
   audioCodec: z.string().nullable().optional(),
   videoDurationMs: z.number().int().nonnegative().nullable().optional(),
+  videoDurationSource: VideoDurationSourceSchema.optional(),
   videoWidthPx: z.number().int().positive().nullable().optional(),
   videoHeightPx: z.number().int().positive().nullable().optional(),
   videoStructureError: z.string().nullable().optional(),
@@ -807,39 +826,78 @@ export const ThumbnailPrepProgressSchema = z.object({
 })
 export type ThumbnailPrepProgress = z.infer<typeof ThumbnailPrepProgressSchema>
 
-export const PhotosDiagnosticsResponseSchema = z.object({
-  activeWorkers: z.number().int().nonnegative(),
-  terminatingWorkers: z.number().int().nonnegative().optional(),
-  liveWorkers: z.number().int().nonnegative().optional(),
-  activeSemanticTasks: z.number().int().nonnegative().optional(),
-  activeMetadataTasks: z.number().int().nonnegative().optional(),
-  semanticModelLoadedWorkers: z.number().int().nonnegative().optional(),
-  queuedJobs: z.number().int().nonnegative(),
-  totalDecodes: z.number().int().nonnegative(),
-  cacheHits: z.number().int().nonnegative(),
-  cacheMisses: z.number().int().nonnegative(),
-  mainEventLoopDelayP95Ms: z.number().nonnegative().optional(),
-  mainEventLoopDelayMaxMs: z.number().nonnegative().optional(),
-  mainEventLoopDelayMeanMs: z.number().nonnegative().optional(),
-  mainProcessRssBytes: z.number().int().nonnegative().optional(),
-  mainProcessHeapUsedBytes: z.number().int().nonnegative().optional(),
-  workerIsolatePeakHeapUsedBytes: z.number().int().nonnegative().optional(),
-  workerIsolateLastHeapUsedBytes: z.number().int().nonnegative().optional(),
-  workerIsolatePeakExternalBytes: z.number().int().nonnegative().optional(),
-  searchActiveWorkers: z.number().int().nonnegative().optional(),
-  searchTerminatingWorkers: z.number().int().nonnegative().optional(),
-  searchLiveWorkers: z.number().int().nonnegative().optional(),
-  searchPendingRequests: z.number().int().nonnegative().optional(),
-  searchActiveCalls: z.number().int().nonnegative().optional(),
-  searchMaxPendingRequests: z.number().int().nonnegative().optional(),
-  documentActiveWorkers: z.number().int().nonnegative().optional(),
-  documentTerminatingWorkers: z.number().int().nonnegative().optional(),
-  documentLiveWorkers: z.number().int().nonnegative().optional(),
-  ocrActiveWorkers: z.number().int().nonnegative().optional(),
-  ocrTerminatingWorkers: z.number().int().nonnegative().optional(),
-  ocrLiveWorkers: z.number().int().nonnegative().optional(),
-  totalAppLiveWorkers: z.number().int().nonnegative().optional()
-})
+export const PhotosDiagnosticsResponseSchema = z
+  .object({
+    activeWorkers: z.number().int().nonnegative(),
+    terminatingWorkers: z.number().int().nonnegative().optional(),
+    liveWorkers: z.number().int().nonnegative().optional(),
+    activeSemanticTasks: z.number().int().nonnegative().optional(),
+    activeMetadataTasks: z.number().int().nonnegative().optional(),
+    semanticModelLoadedWorkers: z.number().int().nonnegative().optional(),
+    queuedJobs: z.number().int().nonnegative(),
+    totalDecodes: z.number().int().nonnegative(),
+    cacheHits: z.number().int().nonnegative(),
+    cacheMisses: z.number().int().nonnegative(),
+    mainEventLoopDelayP95Ms: z.number().nonnegative().optional(),
+    mainEventLoopDelayMaxMs: z.number().nonnegative().optional(),
+    mainEventLoopDelayMeanMs: z.number().nonnegative().optional(),
+    mainProcessRssBytes: z.number().int().nonnegative().optional(),
+    mainProcessHeapUsedBytes: z.number().int().nonnegative().optional(),
+    workerIsolatePeakHeapUsedBytes: z.number().int().nonnegative().optional(),
+    workerIsolateLastHeapUsedBytes: z.number().int().nonnegative().optional(),
+    workerIsolatePeakExternalBytes: z.number().int().nonnegative().optional(),
+    searchActiveWorkers: z.number().int().nonnegative().optional(),
+    searchTerminatingWorkers: z.number().int().nonnegative().optional(),
+    searchLiveWorkers: z.number().int().nonnegative().optional(),
+    searchPendingRequests: z.number().int().nonnegative().optional(),
+    searchActiveCalls: z.number().int().nonnegative().optional(),
+    searchMaxPendingRequests: z.number().int().nonnegative().optional(),
+    documentActiveWorkers: z.number().int().nonnegative().optional(),
+    documentTerminatingWorkers: z.number().int().nonnegative().optional(),
+    documentLiveWorkers: z.number().int().nonnegative().optional(),
+    ocrActiveWorkers: z.number().int().nonnegative().optional(),
+    ocrTerminatingWorkers: z.number().int().nonnegative().optional(),
+    ocrLiveWorkers: z.number().int().nonnegative().optional(),
+    totalAppLiveWorkers: z.number().int().nonnegative().optional(),
+    peakAppLiveWorkers: z.number().int().nonnegative().optional(),
+    workerBreakdown: z
+      .object({
+        budgetLive: z.number().int().nonnegative(),
+        budgetReserved: z.number().int().nonnegative(),
+        budgetPeak: z.number().int().nonnegative(),
+        budgetMaxLive: z.number().int().nonnegative(),
+        budgetWaitingInteractive: z.number().int().nonnegative(),
+        budgetWaitingBackground: z.number().int().nonnegative(),
+        thumbnailLive: z.number().int().nonnegative(),
+        semanticSearchLive: z.number().int().nonnegative(),
+        docExtractionLive: z.number().int().nonnegative(),
+        docOcrLive: z.number().int().nonnegative(),
+        docSemanticLive: z.number().int().nonnegative(),
+        docSearchLive: z.number().int().nonnegative(),
+        docClassifyLive: z.number().int().nonnegative(),
+        galleryPreviewLive: z.number().int().nonnegative(),
+        peopleRecognitionLive: z.number().int().nonnegative(),
+        onnxMediaLive: z.number().int().nonnegative(),
+        backupWorkersLive: z.number().int().nonnegative(),
+        backupWorkersPeak: z.number().int().nonnegative(),
+        snapshotWorkersLive: z.number().int().nonnegative(),
+        snapshotWorkersPeak: z.number().int().nonnegative()
+      })
+      .strict()
+      .optional(),
+    subprocessMetrics: z
+      .object({
+        activeFfmpeg: z.number().int().nonnegative(),
+        liveFfmpegChildren: z.number().int().nonnegative(),
+        peakFfmpeg: z.number().int().nonnegative(),
+        totalFfmpegSpawns: z.number().int().nonnegative(),
+        waitingFfmpeg: z.number().int().nonnegative(),
+        maxConcurrentFfmpeg: z.number().int().nonnegative()
+      })
+      .strict()
+      .optional()
+  })
+  .strict()
 export type PhotosDiagnosticsResponse = z.infer<typeof PhotosDiagnosticsResponseSchema>
 
 // --- Stage 5B: Photo Review, Annotations, and Custom Collections ---
@@ -2070,6 +2128,8 @@ export const MetadataAwarePhotoSearchRequestSchema = z
     fileTypeBasis: PhotoFileTypeBasisSchema.default('detected_format'),
     fileTypeValue: z.string().max(32).nullable().default(null),
     onlyUnknownDetectedFormat: z.boolean().default(false),
+    ownerSurface: z.enum(['photos-tab', 'unified']).optional(),
+    onlyIfStructuredOrSubject: z.boolean().optional(),
     ownerGen: z.number().int().nonnegative().optional()
   })
   .strict()

@@ -16,7 +16,11 @@ import type { SemanticModelManager } from './model-manager'
 import type { ThumbnailCoordinator } from '../thumbnails/coordinator'
 import { isObservationTimestampMatching } from './vector'
 import { resolveMainWorkerScriptPath } from '../worker-path'
-import { AppWorkerBudget, type WorkerBudgetReservation } from '../worker-budget'
+import {
+  AppWorkerBudget,
+  acquireWorkerBudgetSlot,
+  type WorkerBudgetReservation
+} from '../worker-budget'
 import type {
   SearchByPhotoReference,
   SearchByPhotoRequest,
@@ -179,6 +183,7 @@ export class SemanticSearchCoordinator {
   private activeSpawn: { readonly epoch: number; readonly promise: Promise<Worker> } | null = null
   private readonly pendingSpawns = new Set<Promise<unknown>>()
   private spawnEpoch = 0
+  private admissionAbortController = new AbortController()
   private idleTimer: ReturnType<typeof setTimeout> | null = null
   private isShuttingDown = false
   private nextMessageId = 1
@@ -291,7 +296,7 @@ export class SemanticSearchCoordinator {
       } catch {
         // fallback to terminate below
       }
-      await this.waitForWorkerExit(target, 500)
+      await this.waitForWorkerExit(target, 5_000)
       if (!this.exitedWorkers.has(target)) {
         try {
           await target.terminate()
@@ -311,6 +316,7 @@ export class SemanticSearchCoordinator {
     const isCallerCancelled = (): boolean =>
       this.isShuttingDown || generation !== this.currentQueryGeneration
     const epochAtSpawn = this.spawnEpoch
+    const admissionSignal = this.admissionAbortController.signal
     const isSpawnCancelled = (): boolean => this.isShuttingDown || this.spawnEpoch !== epochAtSpawn
 
     if (isCallerCancelled()) {
@@ -354,40 +360,37 @@ export class SemanticSearchCoordinator {
         return this.worker
       }
 
-      const admissionDeadline = Date.now() + this.requestTimeoutMs
-      let reservation: WorkerBudgetReservation | null = null
-      while (reservation === null) {
-        if (isSpawnCancelled()) {
-          throw new SearchCancelledError('Search cancelled before worker admission')
-        }
-        reservation = this.workerBudget.tryReserve(this.getExternalLiveWorkers)
-        if (reservation !== null) {
-          if (isSpawnCancelled()) {
-            this.workerBudget.releaseReservation(reservation)
-            throw new SearchCancelledError('Search cancelled after reservation')
-          }
-          break
-        }
-        const released = await this.tryReleaseExternalIdleWorker?.()
-        if (isSpawnCancelled()) {
-          throw new SearchCancelledError('Search cancelled during idle reclamation')
-        }
-        if (released) {
-          reservation = this.workerBudget.tryReserve(this.getExternalLiveWorkers)
-          if (reservation !== null) {
-            if (isSpawnCancelled()) {
-              this.workerBudget.releaseReservation(reservation)
-              throw new SearchCancelledError('Search cancelled after reclamation reservation')
-            }
-            break
-          }
-        }
-        if (Date.now() >= admissionDeadline) {
-          throw new SearchTimeoutError(
-            `Application worker budget (${this.maxAppLiveWorkers} live workers) is exhausted`
+      let reservation: WorkerBudgetReservation
+      try {
+        reservation = await acquireWorkerBudgetSlot({
+          budget: this.workerBudget,
+          priority: 'interactive',
+          label: 'photo-semantic-search',
+          signal: admissionSignal,
+          getExternalLiveWorkers: this.getExternalLiveWorkers,
+          tryReleaseExternalIdleWorker: this.tryReleaseExternalIdleWorker,
+          shouldCancel: isSpawnCancelled,
+          timeoutMs: this.requestTimeoutMs,
+          createCancelledError: () =>
+            new SearchCancelledError('Search cancelled before worker admission'),
+          createTimeoutError: () =>
+            new SearchTimeoutError(
+              `Application worker budget (${this.maxAppLiveWorkers} live workers) is exhausted`
+            )
+        })
+      } catch (err) {
+        const code = (err as { code?: string } | null)?.code
+        if (code === 'WORKER_BUDGET_OVERLOAD') {
+          throw new SearchOverloadError(
+            err instanceof Error ? err.message : 'Too many concurrent semantic search requests'
           )
         }
-        await new Promise((r) => setTimeout(r, 25))
+        if (code === 'WORKER_BUDGET_CANCELLED') {
+          throw new SearchCancelledError(
+            err instanceof Error ? err.message : 'Search cancelled before worker admission'
+          )
+        }
+        throw err
       }
 
       let worker: Worker
@@ -527,6 +530,9 @@ export class SemanticSearchCoordinator {
     this.clearIdleTimer()
     this.currentQueryGeneration++
     this.spawnEpoch++
+    const prevAdmission = this.admissionAbortController
+    this.admissionAbortController = new AbortController()
+    prevAdmission.abort()
     this.activeQueryKey = null
     this.cachedEmbeddingResult = null
     this.embeddingInFlightPromise = null
@@ -534,14 +540,22 @@ export class SemanticSearchCoordinator {
     this.activeSpawn = null
     cancelledSpawn?.promise.catch(() => {})
 
+    const hadActiveRequests = this.activeRequests.size > 0
     for (const [id, req] of this.activeRequests.entries()) {
       clearTimeout(req.timer)
       this.activeRequests.delete(id)
       req.reject(new SearchCancelledError('Search cancelled by user'))
     }
 
-    const target = this.worker
-    this.worker = null
+    // Retain the warm idle worker when clearing a completed search so the next
+    // query avoids a cold ONNX session reload (~500 ms). Terminate immediately
+    // whenever requests are in flight, a spawn was aborted, or shutting down.
+    const shouldTerminateWorker =
+      this.isShuttingDown || hadActiveRequests || cancelledSpawn !== null
+    const target = shouldTerminateWorker ? this.worker : null
+    if (shouldTerminateWorker) {
+      this.worker = null
+    }
     const terminationPromises: Promise<void>[] = Array.from(this.activeTerminations.values())
     if (target) {
       terminationPromises.push(this.terminateWorkerAndWaitExit(target))
@@ -556,6 +570,9 @@ export class SemanticSearchCoordinator {
     )
     if (cancelledSpawn && !this.pendingSpawns.has(cancelledSpawn.promise)) {
       spawnPromises.push(cancelledSpawn.promise.catch(() => {}))
+    }
+    if (!shouldTerminateWorker && this.worker && !this.isShuttingDown) {
+      this.scheduleIdleTimer()
     }
     return Promise.all([...terminationPromises, ...spawnPromises]).then(() => undefined)
   }
@@ -614,12 +631,18 @@ export class SemanticSearchCoordinator {
           timer
         })
 
-        worker.postMessage({
-          id: messageId,
-          action: 'embed_text',
-          modelDir,
-          queryText
-        })
+        try {
+          worker.postMessage({
+            id: messageId,
+            action: 'embed_text',
+            modelDir,
+            queryText
+          })
+        } catch (err) {
+          clearTimeout(timer)
+          this.activeRequests.delete(messageId)
+          reject(err)
+        }
       })
     })()
 

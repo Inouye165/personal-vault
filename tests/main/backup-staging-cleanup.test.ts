@@ -253,68 +253,71 @@ describe('AUD-01 — Safe backup staging & subsystem recursive cleanup', () => {
     } as ConstructorParameters<typeof BackupCoordinator>[0] & {
       onCleanupDiagnostic?: (d: { status: string; reason: string; jobId: string }) => void
     })
-    coord.initialize()
+    try {
+      coord.initialize()
 
-    const dest = coord.configureDestination({
-      name: 'AUD01 USB',
-      kind: 'local_fs',
-      targetPath: fx.backupDir
-    })
-    const repo = fx.catalog.getBackupRepository()
+      const dest = coord.configureDestination({
+        name: 'AUD01 USB',
+        kind: 'local_fs',
+        targetPath: fx.backupDir
+      })
+      const repo = fx.catalog.getBackupRepository()
 
-    // 1. Unrelated empty directory targeted via cancelBackup
-    const unrelatedEmpty = join(fx.rootDir, 'unrelated-empty-dir')
-    mkdirSync(unrelatedEmpty, { recursive: true })
-    const cancelJob = repo.createJob({
-      destinationId: dest.id,
-      snapshotId: 'snap-aud01-cancel',
-      status: 'paused',
-      pauseReason: 'user_paused',
-      stagingDir: unrelatedEmpty
-    })
-    expect(coord.cancelBackup(cancelJob.id)).toBe(true)
-    expect(existsSync(unrelatedEmpty)).toBe(true)
-    expect(coord.getJob(cancelJob.id)?.status).toBe('cancelled')
+      // 1. Unrelated empty directory targeted via cancelBackup
+      const unrelatedEmpty = join(fx.rootDir, 'unrelated-empty-dir')
+      mkdirSync(unrelatedEmpty, { recursive: true })
+      const cancelJob = repo.createJob({
+        destinationId: dest.id,
+        snapshotId: 'snap-aud01-cancel',
+        status: 'paused',
+        pauseReason: 'user_paused',
+        stagingDir: unrelatedEmpty
+      })
+      expect(coord.cancelBackup(cancelJob.id)).toBe(true)
+      expect(existsSync(unrelatedEmpty)).toBe(true)
+      expect(coord.getJob(cancelJob.id)?.status).toBe('cancelled')
 
-    // 2. Unrelated populated directory targeted via abandonment on resumeBackup
-    const unrelatedPopulated = join(fx.rootDir, 'unrelated-user-docs')
-    mkdirSync(unrelatedPopulated, { recursive: true })
-    const preciousFile = join(unrelatedPopulated, 'taxes.txt')
-    writeFileSync(preciousFile, 'important-user-data', 'utf8')
-    const abandonJob = repo.createJob({
-      destinationId: dest.id,
-      snapshotId: 'snap-aud01-abandon',
-      status: 'paused',
-      pauseReason: 'user_paused',
-      stagingDir: unrelatedPopulated
-    })
-    const replacement = await coord.resumeBackup(abandonJob.id)
-    await coord.waitForCompletion()
-    expect(coord.getJob(abandonJob.id)?.status).toBe('abandoned')
-    expect(replacement.status).toBe('capturing')
-    expect(existsSync(unrelatedPopulated)).toBe(true)
-    expect(readFileSync(preciousFile, 'utf8')).toBe('important-user-data')
+      // 2. Unrelated populated directory targeted via abandonment on resumeBackup
+      const unrelatedPopulated = join(fx.rootDir, 'unrelated-user-docs')
+      mkdirSync(unrelatedPopulated, { recursive: true })
+      const preciousFile = join(unrelatedPopulated, 'taxes.txt')
+      writeFileSync(preciousFile, 'important-user-data', 'utf8')
+      const abandonJob = repo.createJob({
+        destinationId: dest.id,
+        snapshotId: 'snap-aud01-abandon',
+        status: 'paused',
+        pauseReason: 'user_paused',
+        stagingDir: unrelatedPopulated
+      })
+      const replacement = await coord.resumeBackup(abandonJob.id)
+      await coord.waitForCompletion()
+      expect(coord.getJob(abandonJob.id)?.status).toBe('abandoned')
+      expect(replacement.status).toBe('capturing')
+      expect(existsSync(unrelatedPopulated)).toBe(true)
+      expect(readFileSync(preciousFile, 'utf8')).toBe('important-user-data')
 
-    // 3. Unrelated directory targeted during completion reconciliation
-    const completedJob = await coord.startBackup(dest.id, { snapshotId: 'snap-aud01-reconcile' })
-    await coord.waitForCompletion()
-    const unrelatedReconcile = join(fx.rootDir, 'unrelated-reconcile-dir')
-    mkdirSync(unrelatedReconcile, { recursive: true })
-    fx.catalog
-      .getRawDb()
-      .prepare(
-        `UPDATE backup_jobs
+      // 3. Unrelated directory targeted during completion reconciliation
+      const completedJob = await coord.startBackup(dest.id, { snapshotId: 'snap-aud01-reconcile' })
+      await coord.waitForCompletion()
+      const unrelatedReconcile = join(fx.rootDir, 'unrelated-reconcile-dir')
+      mkdirSync(unrelatedReconcile, { recursive: true })
+      fx.catalog
+        .getRawDb()
+        .prepare(
+          `UPDATE backup_jobs
          SET status = 'interrupted', staging_dir = ?, completed_at_ms = NULL
          WHERE id = ?`
-      )
-      .run(unrelatedReconcile, completedJob.id)
+        )
+        .run(unrelatedReconcile, completedJob.id)
 
-    const reconciled = await coord.resumeBackup(completedJob.id)
-    expect(reconciled.status).toBe('completed')
-    expect(existsSync(unrelatedReconcile)).toBe(true)
+      const reconciled = await coord.resumeBackup(completedJob.id)
+      expect(reconciled.status).toBe('completed')
+      expect(existsSync(unrelatedReconcile)).toBe(true)
 
-    expect(diagnostics.filter((d) => d.status === 'refused').length).toBeGreaterThanOrEqual(3)
-    await coord.shutdown()
+      expect(diagnostics.filter((d) => d.status === 'refused').length).toBeGreaterThanOrEqual(3)
+    } finally {
+      await coord.shutdown()
+    }
   })
 
   it('refuses path aliases/traversal, protected roots, and cross-job staging pointers while accepting benign case aliases', async () => {

@@ -14,7 +14,11 @@ import type { CatalogDatabase } from '../catalog/database'
 import { resolveReadableFileLocation } from '../backup/recovered-file-resolver'
 import type { DocumentPreviewPayload } from '../../../shared/validation/document-schemas'
 import { resolveMainWorkerScriptPath } from '../worker-path'
-import { AppWorkerBudget, type WorkerBudgetReservation } from '../worker-budget'
+import {
+  AppWorkerBudget,
+  acquireWorkerBudgetSlot,
+  type WorkerBudgetReservation
+} from '../worker-budget'
 import {
   DOCUMENT_EXTRACTION_LIMITS,
   DOCUMENT_EXTRACTION_RECIPE_VERSION,
@@ -71,6 +75,7 @@ export class DocumentExtractionCoordinator {
   private pauseRequested = false
   private cancelRequested = false
   private isShutdown = false
+  private admissionAbortController = new AbortController()
   private startPromise: Promise<DocumentExtractionProgress> | null = null
   private loopPromise: Promise<DocumentExtractionProgress> | null = null
   private listeners = new Set<(progress: DocumentExtractionProgress) => void>()
@@ -259,6 +264,7 @@ export class DocumentExtractionCoordinator {
     this.isStarting = true
     this.cancelRequested = false
     this.pauseRequested = false
+    this.resetAdmissionAbortController()
     let startOp: Promise<DocumentExtractionProgress> | null = null
     startOp = (async () => {
       try {
@@ -271,7 +277,7 @@ export class DocumentExtractionCoordinator {
           fileLocationIds: input.fileLocationIds,
           forceReextract: input.forceReextract === true,
           shouldCancel: () => this.cancelRequested || this.isShutdown || this.catalog.isClosed(),
-          awaitWorkerAdmission: () => this.waitForWorkerAdmission(),
+          awaitWorkerAdmission: () => this.waitForWorkerAdmission('snapshot'),
           snapshotWorkerHooks: this.createSnapshotWorkerHooks()
         })
 
@@ -322,6 +328,7 @@ export class DocumentExtractionCoordinator {
     this.isStarting = true
     this.cancelRequested = false
     this.pauseRequested = false
+    this.resetAdmissionAbortController()
     let startOp: Promise<DocumentExtractionProgress> | null = null
     startOp = (async () => {
       try {
@@ -336,7 +343,7 @@ export class DocumentExtractionCoordinator {
           filenameQuery: input?.filenameQuery,
           retryFailed: input?.retryFailed,
           shouldCancel: () => this.cancelRequested || this.isShutdown || this.catalog.isClosed(),
-          awaitWorkerAdmission: () => this.waitForWorkerAdmission(),
+          awaitWorkerAdmission: () => this.waitForWorkerAdmission('snapshot'),
           snapshotWorkerHooks: this.createSnapshotWorkerHooks()
         })
 
@@ -371,6 +378,18 @@ export class DocumentExtractionCoordinator {
     return startOp
   }
 
+  private resetAdmissionAbortController(): void {
+    if (this.admissionAbortController.signal.aborted) {
+      this.admissionAbortController = new AbortController()
+    }
+  }
+
+  private abortAdmission(): void {
+    const prev = this.admissionAbortController
+    this.admissionAbortController = new AbortController()
+    prev.abort()
+  }
+
   public pauseExtraction(): DocumentExtractionProgress {
     if (this.isStarting || this.startPromise) {
       this.pauseRequested = true
@@ -380,6 +399,7 @@ export class DocumentExtractionCoordinator {
       return this.getProgress()
     }
     this.pauseRequested = true
+    this.abortAdmission()
     return this.getProgress()
   }
 
@@ -406,6 +426,7 @@ export class DocumentExtractionCoordinator {
       }
 
       repo.updateDocumentExtractionJobStatus(latest.id, 'running')
+      this.resetAdmissionAbortController()
       this.launchJobLoop(latest.id)
       this.emitProgress()
       return this.getProgress()
@@ -416,6 +437,7 @@ export class DocumentExtractionCoordinator {
 
   public async cancelExtraction(): Promise<DocumentExtractionProgress> {
     this.cancelRequested = true
+    this.abortAdmission()
     if (this.startPromise) {
       try {
         await this.startPromise
@@ -459,6 +481,7 @@ export class DocumentExtractionCoordinator {
   public async shutdown(): Promise<void> {
     this.isShutdown = true
     this.cancelRequested = true
+    this.abortAdmission()
     if (this.startPromise) {
       try {
         await this.startPromise
@@ -805,7 +828,9 @@ export class DocumentExtractionCoordinator {
     }
   }
 
-  private async waitForWorkerAdmission(): Promise<WorkerBudgetReservation> {
+  private async waitForWorkerAdmission(
+    purpose: 'snapshot' | 'worker' = 'worker'
+  ): Promise<WorkerBudgetReservation> {
     // Never release capacity merely because a termination wait timed out:
     // wait until every terminating worker actually emits 'exit'.
     while (this.terminatingWorkers.size >= DOCUMENT_EXTRACTION_LIMITS.MAX_WORKERS) {
@@ -822,31 +847,24 @@ export class DocumentExtractionCoordinator {
       )
     }
 
-    const admissionDeadline = Date.now() + this.workerTimeoutMs
-    let reservation: WorkerBudgetReservation | null = null
-    while (reservation === null) {
-      if (this.isShutdown || this.cancelRequested || this.pauseRequested) {
-        throw new Error('Document extraction cancelled before worker admission')
-      }
-      reservation = this.workerBudget.tryReserve(this.getExternalLiveWorkers)
-      if (reservation !== null) {
-        return reservation
-      }
-      const released = await this.tryReleaseExternalIdleWorker?.()
-      if (released) {
-        reservation = this.workerBudget.tryReserve(this.getExternalLiveWorkers)
-        if (reservation !== null) {
-          return reservation
-        }
-      }
-      if (Date.now() >= admissionDeadline) {
-        throw new Error(
-          `Application worker budget (${this.maxAppLiveWorkers} live workers) is exhausted`
-        )
-      }
-      await new Promise((r) => setTimeout(r, 25))
-    }
-    return reservation
+    const admissionSignal = this.admissionAbortController.signal
+    return acquireWorkerBudgetSlot({
+      budget: this.workerBudget,
+      priority: 'background',
+      label: purpose === 'snapshot' ? 'doc-extract-snapshot' : 'doc-extract',
+      signal: admissionSignal,
+      getExternalLiveWorkers: this.getExternalLiveWorkers,
+      tryReleaseExternalIdleWorker: this.tryReleaseExternalIdleWorker,
+      shouldCancel: () =>
+        purpose === 'snapshot'
+          ? this.isShutdown || this.cancelRequested
+          : this.isShutdown || this.cancelRequested || this.pauseRequested,
+      timeoutMs: this.workerTimeoutMs,
+      createCancelledError: () =>
+        new Error('Document extraction cancelled before worker admission'),
+      createTimeoutError: () =>
+        new Error(`Application worker budget (${this.maxAppLiveWorkers} live workers) is exhausted`)
+    })
   }
 
   private async ensureWorker(): Promise<Worker> {

@@ -410,7 +410,7 @@ async function main() {
         hasOther:
           purposeText.includes('Other / No structured match') && !otherOpt.includes('(0)'),
         hasUnknown:
-          purposeText.includes('Unclassified / Needs text extraction or OCR') &&
+          purposeText.includes('Unclassified / Needs text reading') &&
           !unknownOpt.includes('(0)')
       };
     })()`)
@@ -457,7 +457,11 @@ async function main() {
         hasLicense: listText.includes('LICENSE.txt')
       };
     })()`)
-    if (!hideCheck.hasNote || hideCheck.hasLicense || !hideCheck.banner.includes('1 clutter')) {
+    if (
+      !hideCheck.hasNote ||
+      hideCheck.hasLicense ||
+      !hideCheck.banner.includes('1 background file')
+    ) {
       throw new Error(`Hide clutter check failed: ${JSON.stringify(hideCheck)}`)
     }
     console.log('[PASS] 5. Opt-in Hide clutter hides LICENSE.txt while preserving personal note')

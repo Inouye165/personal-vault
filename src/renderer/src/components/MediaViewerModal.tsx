@@ -31,6 +31,7 @@ import {
 } from 'lucide-react'
 import { useFocusTrap } from '../hooks/useFocusTrap'
 import { usePeopleDisplayPreferences } from '../hooks/usePeopleDisplayPreferences'
+import { describeProcessingFileError, sanitizeDiagnosticDetail } from '../utils/processing-errors'
 import type {
   OpenInDefaultPlayerResponse,
   OriginalPhotoResult,
@@ -177,6 +178,8 @@ function MediaViewerItemContent({
   const frameRef = useRef<HTMLDivElement>(null)
   const videoContainerRef = useRef<HTMLDivElement>(null)
   const videoRef = useRef<HTMLVideoElement>(null)
+  const derivedTokensRef = useRef<Set<string>>(new Set())
+  const itemActiveRef = useRef(true)
   const dragRef = useRef<{
     active: boolean
     startX: number
@@ -198,6 +201,11 @@ function MediaViewerItemContent({
   const [photoError, setPhotoError] = useState<string | null>(
     !isVideo && !hasOriginalPhotoApi ? 'Original photograph viewer API is unavailable.' : null
   )
+  const [photoErrorRaw, setPhotoErrorRaw] = useState<string | null>(null)
+  const [photoErrorStatus, setPhotoErrorStatus] = useState<
+    'missing' | 'unsupported' | 'corrupt' | 'error' | null
+  >(null)
+  const [photoRetryCount, setPhotoRetryCount] = useState(0)
   const [zoomMode, setZoomMode] = useState<'fit' | 'zoom'>('fit')
   const [zoomScale, setZoomScale] = useState<number>(1)
   const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 })
@@ -304,6 +312,8 @@ function MediaViewerItemContent({
   useEffect(() => {
     let cancelled = false
     let issuedToken: string | null = null
+    itemActiveRef.current = true
+    const derivedTokens = derivedTokensRef.current
 
     if (isVideo) {
       if (window.api?.prepareVideoPlayback) {
@@ -341,23 +351,75 @@ function MediaViewerItemContent({
           setPhotoLoading(false)
           setPhotoResult(res)
           if (res.status !== 'ready') {
-            setPhotoError(res.reason)
+            setPhotoErrorStatus(res.status)
+            setPhotoErrorRaw(res.reason)
+            const rawLower = res.reason.toLowerCase()
+            const looksTechnicalDecoderError =
+              /vips|libpng|libheif|huffman|premature end|corrupt jpeg|input buffer|heic pixel|worker|invoke remote|enoent|eacces|eperm/.test(
+                rawLower
+              )
+            if (res.status === 'missing') {
+              setPhotoError(res.reason)
+            } else if (res.status === 'unsupported') {
+              const code = 'UNSUPPORTED_FORMAT'
+              setPhotoError(
+                `${describeProcessingFileError(code, res.reason)} Your original file is safe and unchanged.`
+              )
+            } else if (res.status === 'corrupt' || looksTechnicalDecoderError) {
+              const code = res.status === 'corrupt' ? 'CORRUPT_IMAGE' : 'DECODE_FAILED'
+              setPhotoError(
+                `${describeProcessingFileError(code, res.reason)} Your original file is safe and unchanged.`
+              )
+            } else {
+              setPhotoError(`${res.reason} Your original file is safe and unchanged.`)
+            }
           }
         })
         .catch((err: unknown) => {
           if (cancelled) return
           setPhotoLoading(false)
-          setPhotoError(err instanceof Error ? err.message : 'Failed to load full photograph')
+          const raw = err instanceof Error ? err.message : 'Failed to load full photograph'
+          setPhotoErrorStatus('error')
+          setPhotoErrorRaw(raw)
+          setPhotoError(
+            `${describeProcessingFileError('DECODE_FAILED', raw)} Your original file is safe and unchanged.`
+          )
         })
     }
 
     return () => {
       cancelled = true
+      itemActiveRef.current = false
       if (issuedToken) {
         void window.api?.revokeVideoPlaybackToken?.({ token: issuedToken })
       }
+      if (derivedTokens.size > 0) {
+        for (const token of derivedTokens) {
+          void window.api?.revokeVideoPlaybackToken?.({ token })
+        }
+        derivedTokens.clear()
+      }
     }
-  }, [item.id, isVideo])
+  }, [item.id, isVideo, photoRetryCount])
+
+  // Ensure mounted <video> stops and detaches its pv-media:// range stream on unmount or item switch
+  const activeVideoStreamUrl =
+    !videoLoading && !runtimeVideoFailure && videoResult?.status === 'ready'
+      ? videoResult.streamUrl
+      : null
+  useEffect(() => {
+    const el = videoRef.current
+    if (!activeVideoStreamUrl || !el) return
+    return () => {
+      try {
+        el.pause()
+        el.removeAttribute('src')
+        el.load()
+      } catch {
+        // ignore media element teardown errors
+      }
+    }
+  }, [activeVideoStreamUrl])
 
   // Load People & Pets observations and known identities for photo items
   const reloadPeopleData = useCallback(async () => {
@@ -884,19 +946,36 @@ function MediaViewerItemContent({
       setRuntimeVideoFailure(null)
       try {
         const derivedRes = await window.api.prepareDerivedVideoPlayback(item.id, recoveryId)
+        if (!itemActiveRef.current) {
+          if (derivedRes.status === 'ready') {
+            void window.api?.revokeVideoPlaybackToken?.({ token: derivedRes.token })
+          }
+          return
+        }
         if (derivedRes.status !== 'ready') {
           setVideoError(derivedRes.reason || 'Could not play recovered copy.')
           return
         }
+        for (const oldToken of derivedTokensRef.current) {
+          if (oldToken !== derivedRes.token) {
+            void window.api?.revokeVideoPlaybackToken?.({ token: oldToken })
+            derivedTokensRef.current.delete(oldToken)
+          }
+        }
+        derivedTokensRef.current.add(derivedRes.token)
         if (!playingDerived && videoResult) {
           setOriginalVideoResult(videoResult)
         }
         setVideoResult(derivedRes)
         setPlayingDerived(true)
       } catch {
-        setVideoError('Could not load the recovered video copy.')
+        if (itemActiveRef.current) {
+          setVideoError('Could not load the recovered video copy.')
+        }
       } finally {
-        setVideoLoading(false)
+        if (itemActiveRef.current) {
+          setVideoLoading(false)
+        }
       }
     },
     [item.id, playingDerived, videoResult]
@@ -1052,6 +1131,7 @@ function MediaViewerItemContent({
               {(readyVideo?.videoCodec ?? item.videoCodec)
                 ? ` · ${String(readyVideo?.videoCodec ?? item.videoCodec).toUpperCase()}`
                 : ''}
+              {item.videoDurationSource === 'partial_recovery' ? ' · Partial recovered copy' : ''}
             </span>
           )}
         </div>
@@ -1265,18 +1345,61 @@ function MediaViewerItemContent({
           role="status"
         >
           <Info size={16} aria-hidden="true" />
-          <span>{readyPhoto.notice ?? 'Showing your verified vault copy.'}</span>
+          <span>
+            {readyPhoto.notice ??
+              "Showing your protected vault copy — original folder isn't connected."}
+          </span>
+          <details className="media-viewer-copy-legend" data-testid="media-viewer-copy-legend">
+            <summary>About copies</summary>
+            <ul>
+              <li>
+                <strong>Original file:</strong> stays untouched in your folder.
+              </li>
+              <li>
+                <strong>Protected vault copy:</strong> verified copy stored in Personal Vault.
+              </li>
+              <li>
+                <strong>Backup copy:</strong> separate snapshot on another drive or cloud.
+              </li>
+              <li>
+                <strong>Recovered copy:</strong> playable copy created without altering the
+                original.
+              </li>
+              <li>
+                <strong>Unavailable original:</strong> original folder isn&apos;t connected right
+                now.
+              </li>
+              <li>
+                <strong>Verified copy / Verification pending:</strong> confirms file integrity
+                against its recorded fingerprint. A catalog entry alone is not a protected backup.
+              </li>
+            </ul>
+          </details>
         </div>
       )}
 
-      {isVideo && readyVideo?.sourceKind === 'vault_copy' && (
+      {isVideo && readyVideo?.sourceKind === 'vault_copy' && !playingDerived && (
         <div
           className="media-viewer-banner media-viewer-banner-info"
           data-testid="media-viewer-source-notice"
           role="status"
         >
           <Info size={16} aria-hidden="true" />
-          <span>{readyVideo.notice ?? 'Playing your verified vault copy.'}</span>
+          <span>
+            {readyVideo.notice ??
+              "Showing your protected vault copy — original folder isn't connected."}
+          </span>
+        </div>
+      )}
+
+      {isVideo && playingDerived && (
+        <div
+          className="media-viewer-banner media-viewer-banner-info"
+          data-testid="media-viewer-recovered-notice"
+          role="status"
+        >
+          <Info size={16} aria-hidden="true" />
+          <span>Playing a recovered copy — created without altering the original file.</span>
         </div>
       )}
 
@@ -1384,13 +1507,46 @@ function MediaViewerItemContent({
               </p>
             )}
             {!photoLoading && photoError && (
-              <p
-                className="original-photo-error error-text"
-                data-testid="photos-original-error"
-                role="alert"
-              >
-                {photoError}
-              </p>
+              <div className="original-photo-error-panel">
+                <p
+                  className="original-photo-error error-text"
+                  data-testid="photos-original-error"
+                  role="alert"
+                >
+                  {photoError}
+                </p>
+                <div className="original-photo-error-actions">
+                  {photoErrorStatus !== 'unsupported' && hasOriginalPhotoApi && (
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      data-testid="photos-original-retry-btn"
+                      onClick={() => {
+                        setPhotoLoading(true)
+                        setPhotoError(null)
+                        setPhotoErrorRaw(null)
+                        setPhotoErrorStatus(null)
+                        setPhotoRetryCount((c) => c + 1)
+                      }}
+                    >
+                      Retry
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => onOpenDetails(item)}
+                  >
+                    Open details
+                  </button>
+                </div>
+                {photoErrorRaw && sanitizeDiagnosticDetail(photoErrorRaw) !== photoError && (
+                  <details className="original-photo-tech-details">
+                    <summary>Technical details</summary>
+                    <code>{sanitizeDiagnosticDetail(photoErrorRaw)}</code>
+                  </details>
+                )}
+              </div>
             )}
             {!photoLoading &&
               readyPhoto &&
@@ -1614,6 +1770,7 @@ function MediaViewerItemContent({
               <>
                 <div className="video-element-wrapper">
                   <video
+                    key={readyVideo.streamUrl}
                     ref={videoRef}
                     className="video-player-element"
                     data-testid="media-viewer-video"

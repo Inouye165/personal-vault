@@ -2,6 +2,9 @@ import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import sharp from 'sharp'
+
+sharp.cache(false)
+sharp.concurrency(1)
 import type { CatalogDatabase } from '../catalog/database'
 import { resolveReadableFileLocation } from '../backup/recovered-file-resolver'
 import { readAndVerifySourceFile } from '../thumbnails/decoder'

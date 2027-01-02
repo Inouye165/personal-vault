@@ -21,6 +21,7 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import type { DatabaseSync } from 'node:sqlite'
 import { Worker } from 'node:worker_threads'
+import { globalSnapshotQueryLimiter } from '../subprocess-budget'
 import { isObservationTimestampMatching } from '../semantic/vector'
 import type { WorkerBudgetReservation } from '../worker-budget'
 import { resolveMainWorkerScriptPath } from '../worker-path'
@@ -1537,7 +1538,7 @@ export class DocumentOcrRepository {
     return count
   }
 
-  private runSnapshotWorker(
+  private async runSnapshotWorker(
     catalogPath: string,
     stagingFilePath: string,
     input: OcrSnapshotJobInput,
@@ -1550,6 +1551,14 @@ export class DocumentOcrRepository {
     },
     reservation?: WorkerBudgetReservation
   ): Promise<{ cancelled: boolean; count: number }> {
+    let releaseSnapshotLimiter: (() => void) | null = null
+    if (!reservation) {
+      releaseSnapshotLimiter = await globalSnapshotQueryLimiter.acquire('background')
+    }
+    const releaseLimiterOnce = (): void => {
+      releaseSnapshotLimiter?.()
+      releaseSnapshotLimiter = null
+    }
     return new Promise((resolvePromise, rejectPromise) => {
       let settled = false
       let cancelled = false
@@ -1563,6 +1572,7 @@ export class DocumentOcrRepository {
           if (reservation) {
             hooks?.onSpawnFailure?.(reservation)
           }
+          releaseLimiterOnce()
           resolvePromise({ cancelled: true, count: 0 })
           return
         }
@@ -1576,6 +1586,7 @@ export class DocumentOcrRepository {
           if (reservation) {
             hooks?.onSpawnFailure?.(reservation)
           }
+          releaseLimiterOnce()
           resolvePromise({ cancelled: true, count: 0 })
           return
         }
@@ -1585,6 +1596,7 @@ export class DocumentOcrRepository {
         hooks?.onSpawn?.(worker, reservation)
         promoted = true
       } catch (err) {
+        releaseLimiterOnce()
         if (!promoted && reservation) {
           hooks?.onSpawnFailure?.(reservation)
         }
@@ -1611,8 +1623,10 @@ export class DocumentOcrRepository {
         if (settled) return
         settled = true
         if (cancelPoll) clearInterval(cancelPoll)
+        releaseLimiterOnce()
         fn()
       }
+      worker.once('exit', releaseLimiterOnce)
 
       worker.on('message', (msg: { ok: boolean; count?: number; errorMessage?: string }) => {
         pendingMessage = msg

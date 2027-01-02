@@ -23,6 +23,7 @@ import {
 } from '../metadata/extractor'
 
 if (parentPort) {
+  parentPort.postMessage({ id: -1, status: 'worker_ready' })
   parentPort.on(
     'message',
     async (message: {
@@ -39,6 +40,7 @@ if (parentPort) {
         | 'verify_model'
         | 'release_model'
         | 'worker_memory'
+        | 'shutdown'
       params?: DecodeInputParams | SemanticDecodeInputParams | ExtractPhotoMetadataInput
       buffer?: Buffer | Uint8Array
       maxBytes?: number
@@ -48,6 +50,12 @@ if (parentPort) {
       specs?: readonly SemanticModelArtifactSpec[]
     }) => {
       try {
+        if (message.action === 'shutdown') {
+          await releaseSemanticModelSessionInWorker().catch(() => {})
+          parentPort?.close()
+          return
+        }
+
         if (message.action === 'release_model') {
           await releaseSemanticModelSessionInWorker()
           parentPort!.postMessage({

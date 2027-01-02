@@ -264,7 +264,7 @@ if (parentPort) {
       abortRequested = true
       if (inFlightCount === 0) {
         await releaseModelSession().catch(() => {})
-        process.exit(0)
+        parentPort?.close()
       }
       return
     }
@@ -341,7 +341,7 @@ if (parentPort) {
       inFlightCount = Math.max(0, inFlightCount - 1)
       if (abortRequested && inFlightCount === 0) {
         await releaseModelSession().catch(() => {})
-        process.exit(0)
+        parentPort?.close()
       }
     }
   })

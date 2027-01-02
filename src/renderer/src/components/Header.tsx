@@ -21,6 +21,9 @@ import {
 import type { BridgeState } from '../hooks/useVaultApi'
 import type { ThemeMode } from '../hooks/useTheme'
 import type { NavigationTab } from '../../../shared/validation/ipc-schemas'
+import type { UnifiedActivityState } from '../hooks/useUnifiedActivity'
+import { ActivityIndicator } from './ActivityIndicator'
+import { ActivityPanel } from './ActivityPanel'
 import { SearchByPhotoButton } from './SearchByPhotoButton'
 import { PeopleNameLookupDropdown } from './home/PeopleNameLookupDropdown'
 
@@ -46,6 +49,8 @@ interface HeaderProps {
   theme?: ThemeMode
   onSelectTheme?: (theme: ThemeMode) => void
   onSelectIdentity?: (identityId: string) => void
+  activity?: UnifiedActivityState
+  onOpenActivityDetails?: (tab: NavigationTab, taskId: string) => void
 }
 
 function statusLabel(state: BridgeState): string {
@@ -82,13 +87,16 @@ export function Header({
   navToggleRef,
   theme = 'light',
   onSelectTheme,
-  onSelectIdentity
+  onSelectIdentity,
+  activity,
+  onOpenActivityDetails
 }: HeaderProps) {
   const internalInputRef = useRef<HTMLInputElement | null>(null)
   const resolvedInputRef = searchInputRef ?? internalInputRef
   const [isAppMenuOpen, setIsAppMenuOpen] = useState(false)
   const [isSearchFocused, setIsSearchFocused] = useState(false)
   const searchFormRef = useRef<HTMLFormElement>(null)
+  const activityBtnRef = useRef<HTMLButtonElement>(null)
   const appMenuWrapperRef = useRef<HTMLDivElement>(null)
   const internalAppMenuBtnRef = useRef<HTMLButtonElement>(null)
   const resolvedAppMenuBtnRef = externalAppMenuBtnRef ?? internalAppMenuBtnRef
@@ -274,7 +282,11 @@ export function Header({
             <span id="search-help" className="visually-hidden">
               {searchAvailable
                 ? 'Press Enter to search across photos and documents.'
-                : 'Search is unavailable until a source has been connected.'}
+                : state.phase === 'loading'
+                  ? 'Loading your library…'
+                  : state.phase === 'error'
+                    ? 'Search is temporarily unavailable.'
+                    : 'Search is unavailable until a source folder has been connected.'}
             </span>
           </div>
           {onSelectIdentity && (
@@ -293,6 +305,17 @@ export function Header({
       )}
 
       <div className="top-status">
+        {activity && (
+          <div className="activity-wrapper">
+            <ActivityIndicator activity={activity} buttonRef={activityBtnRef} />
+            <ActivityPanel
+              activity={activity}
+              triggerRef={activityBtnRef}
+              onOpenDetails={onOpenActivityDetails}
+            />
+          </div>
+        )}
+
         <span className="status-badge">
           {state.phase !== 'ready' && (
             <span className={`status-dot ${state.phase}`} aria-hidden="true" />

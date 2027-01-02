@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactElement } from 'react'
+import { useEffect, useRef, useState, type ReactElement } from 'react'
 import type { ScanJobProgress } from '../../../../shared/validation/ipc-schemas'
 import type { FeatureReadinessState } from '../../hooks/useFeatureReadiness'
 import { ChooseFeaturesStep, type FeatureSelection } from './ChooseFeaturesStep'
@@ -17,6 +17,17 @@ const STEP_ORDER: readonly OnboardingStep[] = [
   'complete'
 ]
 
+type OnboardingSummaryApiShape = {
+  readonly getOnboardingSummary?: () => Promise<{
+    readonly photos?: number
+    readonly videos?: number
+    readonly documents?: number
+    readonly photoCount?: number
+    readonly videoCount?: number
+    readonly documentCount?: number
+  }>
+}
+
 export interface OnboardingFlowProps {
   readonly isTestMode: boolean
   readonly sampleFolderPath: string | null
@@ -34,6 +45,8 @@ export interface OnboardingFlowProps {
   readonly onRestoreBackup: () => void
   readonly onExploreFirst: () => void
   readonly onCompleteOnboarding: () => void
+  readonly onRetryScan?: () => void
+  readonly onChooseAnotherFolder?: () => void
   readonly initialStep?: OnboardingStep
   readonly completionCounts?: LibraryMediaCounts
 }
@@ -55,6 +68,8 @@ export function OnboardingFlow({
   onRestoreBackup,
   onExploreFirst,
   onCompleteOnboarding,
+  onRetryScan,
+  onChooseAnotherFolder,
   initialStep = 'welcome',
   completionCounts
 }: OnboardingFlowProps): ReactElement {
@@ -69,16 +84,42 @@ export function OnboardingFlow({
     completionCounts ?? { photos: 0, videos: 0, documents: 0 }
   )
   const [hasStartedBrowsing, setHasStartedBrowsing] = useState(false)
+  const summaryPollInFlightRef = useRef(false)
+  const didAutoResumeRef = useRef(false)
+  const scanStatus = scanJob?.status ?? null
+  const scanDiscoveredCount = scanJob?.discoveredCount ?? 0
 
-  // Refresh accurate photo/video/document counts while preparing
+  useEffect(() => {
+    if (initialStep === 'preparing' && step === 'welcome' && !didAutoResumeRef.current) {
+      didAutoResumeRef.current = true
+      setStep('preparing')
+    }
+  }, [initialStep, step])
+
+  // Refresh accurate photo/video/document counts with single non-overlapping poll.
   useEffect(() => {
     if (completionCounts) return
     if (step !== 'preparing' && step !== 'complete') return
     const api = window.api
     if (!api) return
     let cancelled = false
+
     const poll = async () => {
+      if (summaryPollInFlightRef.current) return
+      summaryPollInFlightRef.current = true
       try {
+        const getSummary = (api as unknown as OnboardingSummaryApiShape).getOnboardingSummary
+        if (typeof getSummary === 'function') {
+          const summary = await getSummary()
+          if (cancelled) return
+          setLiveCounts({
+            photos: summary?.photos ?? summary?.photoCount ?? 0,
+            videos: summary?.videos ?? summary?.videoCount ?? 0,
+            documents: summary?.documents ?? summary?.documentCount ?? 0
+          })
+          return
+        }
+
         const [photosRes, videosRes, docsRes] = await Promise.all([
           api.getPhotosPage?.({ offset: 0, limit: 1, mediaKindFilter: 'photo' }).catch(() => null),
           api.getPhotosPage?.({ offset: 0, limit: 1, mediaKindFilter: 'video' }).catch(() => null),
@@ -92,15 +133,19 @@ export function OnboardingFlow({
         })
       } catch {
         // Ignore poll error
+      } finally {
+        summaryPollInFlightRef.current = false
       }
     }
+
     void poll()
-    const timer = step === 'preparing' ? setInterval(() => void poll(), 800) : null
+    const shouldInterval = step === 'preparing' && (!scanStatus || scanStatus === 'running')
+    const timer = shouldInterval ? setInterval(() => void poll(), 800) : null
     return () => {
       cancelled = true
       if (timer) clearInterval(timer)
     }
-  }, [completionCounts, step, scanJob?.discoveredCount, scanJob?.status])
+  }, [completionCounts, step, scanDiscoveredCount, scanStatus])
 
   // Advance to Step 5 automatically when scan finishes (unless user already clicked Start browsing)
   useEffect(() => {
@@ -125,6 +170,25 @@ export function OnboardingFlow({
     if (!started) {
       setStep('folders')
     }
+  }
+
+  const handleRetryScan = () => {
+    if (onRetryScan) {
+      onRetryScan()
+      return
+    }
+    if (selectedRoots.length > 0) {
+      void beginScanAndFeatures(selection)
+    } else {
+      setStep('folders')
+    }
+  }
+
+  const handleChooseAnotherFolder = () => {
+    if (onChooseAnotherFolder) {
+      onChooseAnotherFolder()
+    }
+    setStep('folders')
   }
 
   const currentIdx = STEP_ORDER.indexOf(step)
@@ -221,6 +285,8 @@ export function OnboardingFlow({
             setHasStartedBrowsing(true)
             onCompleteOnboarding()
           }}
+          onRetryScan={handleRetryScan}
+          onChooseAnotherFolder={handleChooseAnotherFolder}
         />
       )}
 
@@ -228,8 +294,10 @@ export function OnboardingFlow({
         <SetupCompleteStep
           counts={displayCounts}
           featureReadiness={featureReadiness}
+          scanJob={scanJob}
           onExplore={onCompleteOnboarding}
           onRetryFailed={() => void featureReadiness.retryAllFailed()}
+          onChooseAnotherFolder={handleChooseAnotherFolder}
         />
       )}
     </section>

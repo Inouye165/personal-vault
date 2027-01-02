@@ -53,6 +53,10 @@ import { UnifiedSearchCoordinator } from './services/unified-search'
 import { PhotoSearchCoordinator } from './services/search'
 import { ExportCoordinator } from './services/export'
 import { BackupCoordinator } from './services/backup/coordinator'
+import { AutoBackupScheduler } from './services/backup/auto-backup-scheduler'
+import { BackupOperationsCoordinator } from './services/backup/operations-coordinator'
+import { drainRecoveredLibraryIndexWrites } from './ipc/backup-handlers'
+import { BackupSelfTestCoordinator } from './services/backup/self-test-coordinator'
 import { GoogleDriveAuthService } from './services/backup/google-drive-auth'
 import {
   isSimulatedGoogleDriveFolderId,
@@ -64,7 +68,17 @@ import { RestoreIncompleteError } from './services/backup/errors'
 import { inspectRestoredProfileStatus } from './services/backup/restore'
 import { withProfileStartupCoordination } from './services/backup/catalog-recovery'
 import { createElectronUpdaterAdapter, UpdateCoordinator } from './services/updater'
-import { AppWorkerBudget } from './services/worker-budget'
+import { cpus, totalmem } from 'node:os'
+import { AppWorkerBudget, computeHardwareResourceProfile } from './services/worker-budget'
+import {
+  globalBackupWorkerLimiter,
+  globalFfmpegLimiter,
+  globalSnapshotQueryLimiter
+} from './services/subprocess-budget'
+import {
+  createMainStallTracker,
+  setGlobalMainStallTracker
+} from './services/observability/main-stall-tracker'
 import {
   AutoVideoIndexScheduler,
   VideoFrameIdentityDetector,
@@ -136,12 +150,24 @@ function getStartupLogPath(): string {
   return join(app.getPath('userData'), 'startup.log')
 }
 
+function redactStartupLogSecrets(message: string): string {
+  return message
+    .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer [REDACTED]')
+    .replace(/\bya29\.[A-Za-z0-9._-]+/g, '[REDACTED_OAUTH_TOKEN]')
+    .replace(/\b1\/\/[A-Za-z0-9._-]+/g, '[REDACTED_REFRESH_TOKEN]')
+    .replace(
+      /(["']?(?:access_token|refresh_token|client_secret|recoverySecret|recoveryKey|recovery_key|id_token)["']?\s*[:=]\s*["']?)[^"',\s&]+/gi,
+      '$1[REDACTED]'
+    )
+    .replace(/\b[A-Z0-9]{4}(?:-[A-Z0-9]{4}){3,}\b/gi, '[REDACTED_KEY]')
+}
+
 function logStartup(message: string): void {
   try {
     const logPath = getStartupLogPath()
     appendFileSync(
       logPath,
-      `[${new Date().toISOString()}] [PID:${process.pid}] ${message}\n`,
+      `[${new Date().toISOString()}] [PID:${process.pid}] ${redactStartupLogSecrets(message)}\n`,
       'utf8'
     )
   } catch {
@@ -153,6 +179,29 @@ if (!testModeFatalError) {
   logStartup(
     `Process start: version=${app.getVersion()}, isPackaged=${app.isPackaged}, execPath=${process.execPath}, argv=${JSON.stringify(process.argv)}`
   )
+  process.on('uncaughtExceptionMonitor', (err, origin) => {
+    const detail = redactStartupLogSecrets(
+      err instanceof Error ? (err.stack ?? err.message) : String(err)
+    )
+    logStartup(`UNCAUGHT_EXCEPTION (${origin}): ${detail}`)
+    if (process.env.PV_TEST_MODE === '1') {
+      console.error(`[MAIN UNCAUGHT_EXCEPTION] (${origin}) ${detail}`)
+    }
+  })
+  process.on('unhandledRejection', (reason) => {
+    const detail = redactStartupLogSecrets(
+      reason instanceof Error ? (reason.stack ?? reason.message) : String(reason)
+    )
+    logStartup(`UNHANDLED_REJECTION: ${detail}`)
+    if (process.env.PV_TEST_MODE === '1') {
+      console.error(`[MAIN UNHANDLED_REJECTION] ${detail}`)
+    }
+  })
+  app.on('child-process-gone', (_event, details) => {
+    logStartup(
+      `CHILD_PROCESS_GONE: type=${details.type} name=${details.name ?? ''} reason=${details.reason} exitCode=${details.exitCode}`
+    )
+  })
 }
 
 const documentPath = join(__dirname, '../renderer/index.html')
@@ -194,7 +243,12 @@ let documentClassificationCoordinator: DocumentClassificationCoordinator | null 
 let documentGalleryPreviewCoordinator: DocumentGalleryPreviewCoordinator | null = null
 let exportCoordinator: ExportCoordinator | null = null
 let backupCoordinator: BackupCoordinator | null = null
+let autoBackupScheduler: AutoBackupScheduler | null = null
+let backupOperationsCoordinator: BackupOperationsCoordinator | null = null
+let annotationJournal: AnnotationJournal | null = null
+let backupSelfTestCoordinator: BackupSelfTestCoordinator | null = null
 let updateCoordinator: UpdateCoordinator | null = null
+let simulatedGoogleDrive: SimulatedGoogleDriveService | undefined = undefined
 let videoPlaybackCoordinator: VideoPlaybackCoordinator | null = null
 let onnxMediaWorkerClient: OnnxMediaWorkerClient | null = null
 let videoRecoveryService: VideoRecoveryService | null = null
@@ -211,6 +265,7 @@ let disposeScanPeopleAuto: (() => void) | null = null
 let disposeImportPeopleAuto: (() => void) | null = null
 let disposeSemanticVideoAuto: (() => void) | null = null
 let disposePeopleVideoAuto: (() => void) | null = null
+let activeAppWorkerBudget: AppWorkerBudget | null = null
 
 function createWindow(): BrowserWindow {
   logStartup('createWindow: initializing BrowserWindow')
@@ -303,6 +358,17 @@ if (testModeFatalError) {
     }
     shutdownPromise = (async () => {
       try {
+        if (activeAppWorkerBudget) {
+          logStartup('draining app worker budget')
+          activeAppWorkerBudget.drain('Application shutting down')
+          logStartup('app worker budget drained')
+        }
+        const killedFfmpeg = globalFfmpegLimiter.shutdown()
+        globalSnapshotQueryLimiter.drainAll('Application shutting down')
+        globalBackupWorkerLimiter.drainAll('Application shutting down')
+        if (killedFfmpeg > 0) {
+          logStartup(`killed ${killedFfmpeg} live FFmpeg subprocess(es) during shutdown`)
+        }
         if (updateCoordinator && !options?.skipUpdaterShutdown) {
           logStartup('shutting down update coordinator')
           updateCoordinator.shutdown()
@@ -474,12 +540,45 @@ if (testModeFatalError) {
           await exportCoordinator.shutdown()
           logStartup('export coordinator shutdown done')
         }
+        if (backupOperationsCoordinator) {
+          logStartup('shutting down backup operations coordinator')
+          await backupOperationsCoordinator.shutdown()
+          logStartup('backup operations coordinator shutdown done')
+        }
+        if (backupSelfTestCoordinator) {
+          logStartup('shutting down backup self-test coordinator')
+          await backupSelfTestCoordinator.shutdown()
+          logStartup('backup self-test coordinator shutdown done')
+        }
+        if (autoBackupScheduler) {
+          logStartup('shutting down auto backup scheduler')
+          autoBackupScheduler.shutdown()
+          autoBackupScheduler = null
+          logStartup('auto backup scheduler shutdown done')
+        }
         if (backupCoordinator) {
           logStartup('shutting down backup coordinator')
           await backupCoordinator.shutdown()
           logStartup('backup coordinator shutdown done')
         }
+        if (annotationJournal) {
+          logStartup('draining annotation journal writes')
+          await annotationJournal.drainPendingWrites()
+          logStartup('annotation journal writes drained')
+        }
+        logStartup('draining recovered library index writes')
+        await drainRecoveredLibraryIndexWrites()
+        logStartup('recovered library index writes drained')
       } finally {
+        if (simulatedGoogleDrive) {
+          try {
+            simulatedGoogleDrive.flushState()
+          } catch (err) {
+            logStartup(
+              `failed to flush simulated Google Drive state: ${err instanceof Error ? err.message : String(err)}`
+            )
+          }
+        }
         if (catalog && !catalog.isClosed()) {
           logStartup('closing catalog')
           catalog.close()
@@ -502,13 +601,13 @@ if (testModeFatalError) {
       logStartup('setupSecurityPolicies completed')
 
       const userDataDir = app.getPath('userData')
-      const restoreStatus = inspectRestoredProfileStatus(userDataDir)
-      if (restoreStatus.status === 'interrupted' || restoreStatus.status === 'corrupt') {
-        throw new RestoreIncompleteError(
-          `Refusing startup: restored profile at "${userDataDir}" is ${restoreStatus.status}${restoreStatus.reason ? ` (${restoreStatus.reason})` : ''}`
-        )
-      }
       const openedCatalog = await withProfileStartupCoordination(userDataDir, async () => {
+        const restoreStatus = inspectRestoredProfileStatus(userDataDir)
+        if (restoreStatus.status === 'interrupted' || restoreStatus.status === 'corrupt') {
+          throw new RestoreIncompleteError(
+            `Refusing startup: restored profile at "${userDataDir}" is ${restoreStatus.status}${restoreStatus.reason ? ` (${restoreStatus.reason})` : ''}`
+          )
+        }
         const catalogPath = join(userDataDir, 'vault-catalog.db')
         logStartup(`Opening catalog at ${catalogPath}`)
         const db = CatalogDatabase.open({ catalogPath })
@@ -550,6 +649,7 @@ if (testModeFatalError) {
         })
         await journal.initialize()
         logStartup('journal.initialize completed')
+        annotationJournal = journal
 
         db.setJournal(journal)
         logStartup('catalog.setJournal completed with startup reconciliation')
@@ -585,20 +685,46 @@ if (testModeFatalError) {
       await vaultCoordinator.initialize()
       logStartup('vaultCoordinator.initialize completed')
 
-      const appWorkerBudget = new AppWorkerBudget(3)
+      const resourceProfile = computeHardwareResourceProfile({
+        cpuCount: cpus().length,
+        totalMemoryMB: Math.round(totalmem() / (1024 * 1024)),
+        env: process.env
+      })
+      globalFfmpegLimiter.setMaxConcurrent(resourceProfile.maxConcurrentFfmpeg)
+      const appWorkerBudget = new AppWorkerBudget({
+        maxLiveWorkers: resourceProfile.maxLiveWorkers,
+        reserveInteractiveAtTwo: resourceProfile.reserveInteractiveAtTwo
+      })
+      activeAppWorkerBudget = appWorkerBudget
+      logStartup(`hardware resource profile: ${JSON.stringify(resourceProfile)}`)
       let releasingExternalIdle = false
       const tryReleaseExternalIdleWorker = async (
-        exclude?: 'semantic-search' | 'doc-search'
+        exclude?: 'thumbnail' | 'semantic-search' | 'doc-search'
       ): Promise<boolean> => {
         if (releasingExternalIdle) return false
         releasingExternalIdle = true
         try {
-          if ((await thumbnailCoordinator?.releaseOneIdleWorker()) ?? false) {
+          if ((await documentGalleryPreviewCoordinator?.releaseIdleWorker()) ?? false) {
+            return true
+          }
+          if ((await docSemanticCoordinator?.releaseIdleWorker()) ?? false) {
+            return true
+          }
+          if ((await documentClassificationCoordinator?.releaseIdleWorker()) ?? false) {
+            return true
+          }
+          if ((await documentOcrCoordinator?.tryReleaseIdleWorker()) ?? false) {
+            return true
+          }
+          if ((await peopleRecognitionCoordinator?.releaseIdleWorker()) ?? false) {
+            return true
+          }
+          if ((await onnxMediaWorkerClient?.releaseIdleWorker()) ?? false) {
             return true
           }
           if (
-            exclude !== 'semantic-search' &&
-            ((await semanticSearchCoordinator?.releaseIdleWorker()) ?? false)
+            exclude !== 'thumbnail' &&
+            ((await thumbnailCoordinator?.releaseOneIdleWorker()) ?? false)
           ) {
             return true
           }
@@ -608,10 +734,10 @@ if (testModeFatalError) {
           ) {
             return true
           }
-          if ((await documentGalleryPreviewCoordinator?.releaseIdleWorker()) ?? false) {
-            return true
-          }
-          if ((await peopleRecognitionCoordinator?.releaseIdleWorker()) ?? false) {
+          if (
+            exclude !== 'semantic-search' &&
+            ((await semanticSearchCoordinator?.releaseIdleWorker()) ?? false)
+          ) {
             return true
           }
           return false
@@ -625,7 +751,9 @@ if (testModeFatalError) {
         approvedRoots: () => (catalog ? catalog.getAllSourceRoots() : []),
         vaultPath: () => (catalog ? (catalog.getActiveVault()?.vaultPath ?? null) : null),
         maxAppLiveWorkers: 3,
-        workerBudget: appWorkerBudget
+        workerBudget: appWorkerBudget,
+        tryReleaseExternalIdleWorker: () => tryReleaseExternalIdleWorker('thumbnail'),
+        idleWorkerTimeoutMs: resourceProfile.workerIdleMs
       })
       await thumbnailCoordinator.initialize()
       logStartup('thumbnailCoordinator initialized')
@@ -756,7 +884,9 @@ if (testModeFatalError) {
         getVaultRoot: () => (catalog ? (catalog.getActiveVault()?.vaultPath ?? null) : null),
         baseDownloadUrl: customOcrDownloadBaseUrl,
         allowedHosts: ocrAllowedHosts,
-        allowLoopbackHttpForTests: allowOcrLoopbackForTests
+        allowLoopbackHttpForTests: allowOcrLoopbackForTests,
+        verifyDirectoryOffMain: (dirPath, specs) =>
+          thumbnailCoordinator!.verifyModelDirectory(dirPath, specs)
       })
       await ocrModelManager.initialize()
       logStartup('ocrModelManager initialized')
@@ -785,7 +915,9 @@ if (testModeFatalError) {
         allowedHosts: customDocModelBaseUrl
           ? ['127.0.0.1', 'localhost', ...APPROVED_DOC_SEMANTIC_DOWNLOAD_HOSTS]
           : undefined,
-        allowLoopbackHttpForTests: Boolean(customDocModelBaseUrl)
+        allowLoopbackHttpForTests: Boolean(customDocModelBaseUrl),
+        verifyDirectoryOffMain: (dirPath, specs) =>
+          thumbnailCoordinator!.verifyModelDirectory(dirPath, specs)
       })
       await docSemanticModelManager.initialize()
       logStartup('docSemanticModelManager initialized')
@@ -811,6 +943,9 @@ if (testModeFatalError) {
         semanticModelManager: docSemanticModelManager,
         isCatalogClosed: () => !catalog || catalog.isClosed(),
         isDisabled: () => process.env.PV_DISABLE_AUTO_DOCUMENT_PROCESSING === '1',
+        shouldYield: () =>
+          Boolean(thumbnailCoordinator?.hasInteractiveWorkPending()) ||
+          Boolean(semanticSearchCoordinator?.hasActiveSearch()),
         log: logStartup
       })
       disposeAutoDocumentScheduler = attachedDocScheduler.dispose
@@ -855,7 +990,10 @@ if (testModeFatalError) {
       documentGalleryPreviewCoordinator = new DocumentGalleryPreviewCoordinator({
         catalog,
         appPath: app.getAppPath(),
-        isPackaged: app.isPackaged
+        isPackaged: app.isPackaged,
+        workerBudget: appWorkerBudget,
+        tryReleaseExternalIdleWorker: () => tryReleaseExternalIdleWorker(),
+        idleWorkerTimeoutMs: resourceProfile.workerIdleMs
       })
       logStartup('documentGalleryPreviewCoordinator initialized')
 
@@ -867,9 +1005,10 @@ if (testModeFatalError) {
       const recoveredExportJobs = exportCoordinator.initialize()
       logStartup(`exportCoordinator initialized (recovered=${recoveredExportJobs})`)
 
-      const simulatedGoogleDrive = testModeConfig.enabled
+      const activeSimulatedDrive = testModeConfig.enabled
         ? new SimulatedGoogleDriveService({ testModeConfig })
         : undefined
+      simulatedGoogleDrive = activeSimulatedDrive
       const googleDriveAuth = testModeConfig.enabled
         ? undefined
         : new GoogleDriveAuthService({
@@ -884,29 +1023,99 @@ if (testModeFatalError) {
         vaultImportCoordinator: vaultCoordinator,
         appPath: app.getAppPath(),
         isPackaged: app.isPackaged,
-        googleDrive: simulatedGoogleDrive
+        googleDrive: activeSimulatedDrive
           ? {
-              getAccessToken: () => simulatedGoogleDrive.getAccessToken(),
-              fetchFn: simulatedGoogleDrive.createFetch(),
+              getAccessToken: () => activeSimulatedDrive.getAccessToken(),
+              fetchFn: activeSimulatedDrive.createFetch(),
               apiBaseUrl: SIMULATED_DRIVE_API_BASE_URL,
               uploadBaseUrl: SIMULATED_DRIVE_UPLOAD_BASE_URL,
               retryDelaysMs: [0],
-              isAvailable: () => simulatedGoogleDrive.getStatus().status === 'connected'
+              isAvailable: () => activeSimulatedDrive.getStatus().status === 'connected'
             }
           : googleDriveAuth
             ? {
                 getAccessToken: () => googleDriveAuth.getAccessToken(),
+                forceRefreshAccessToken: () =>
+                  googleDriveAuth.getAccessToken({ forceRefresh: true }),
+                onAuthExpired: (reason) => googleDriveAuth.markAuthorizationExpired(reason),
                 isAvailable: () => googleDriveAuth.getStatus().status === 'connected'
               }
             : undefined
       })
       const backupInit = backupCoordinator.initialize()
+      // Strictly opt-in per destination (empty set by default: zero unrequested auto backups).
+      const enabledAutoBackupDestinationIds = new Set<string>()
+      const activeBackupCoordForScheduler = backupCoordinator
+      autoBackupScheduler = new AutoBackupScheduler({
+        isDestinationEnabled: (destinationId) => enabledAutoBackupDestinationIds.has(destinationId),
+        listDestinationStatuses: () => activeBackupCoordForScheduler.getDestinationStatusesAsync(),
+        hasUnprotectedChanges: (destinationId) => {
+          const dest = activeBackupCoordForScheduler.getDestination(destinationId)
+          if (!dest || !dest.isEnabled) return false
+          if (!dest.lastVerifiedSnapshotId || !dest.lastVerifiedFingerprint) return true
+          return (
+            dest.lastVerifiedFingerprint !==
+            activeBackupCoordForScheduler.computeCurrentLibraryFingerprint()
+          )
+        },
+        canStartBackup: (destinationId) => {
+          const dest = activeBackupCoordForScheduler.getDestination(destinationId)
+          if (!dest || !dest.isEnabled) return { ok: false, reason: 'disabled' }
+          if (activeBackupCoordForScheduler.getActiveBackupJob())
+            return { ok: false, reason: 'busy' }
+          if (dest.encryptionMode === 'aes-256-gcm-v1')
+            return { ok: false, reason: 'waiting_for_key' }
+          return { ok: true }
+        },
+        startBackup: async (destinationId) => {
+          const job = await activeBackupCoordForScheduler.startBackup(destinationId)
+          return { status: job.status, errorCode: job.errorCode }
+        },
+        isBackupActive: (destinationId) => {
+          const active = activeBackupCoordForScheduler.getActiveBackupJob()
+          return Boolean(active && active.destinationId === destinationId)
+        },
+        log: logStartup
+      })
+      const activeSchedulerForProgress = autoBackupScheduler
+      activeBackupCoordForScheduler.onProgress((job) => {
+        if (
+          job.status === 'completed' ||
+          job.status === 'cancelled' ||
+          job.status === 'failed' ||
+          job.status === 'abandoned'
+        ) {
+          activeSchedulerForProgress.notifyBackupFinished(job.destinationId)
+        }
+      })
+      backupOperationsCoordinator = new BackupOperationsCoordinator()
       logStartup(
         `backupCoordinator initialized (interrupted=${backupInit.interruptedCount}, cleanedStaging=${backupInit.cleanedStagingDirs.length})`
       )
+      backupSelfTestCoordinator = new BackupSelfTestCoordinator({
+        isConflictingBackupActive: (expectedRepositoryId) => {
+          const active = backupCoordinator?.getActiveBackupJob() ?? null
+          if (!active) return false
+          if (!expectedRepositoryId) return true
+          return (
+            !active.repositoryId ||
+            active.repositoryId.toLowerCase() === expectedRepositoryId.toLowerCase()
+          )
+        }
+      })
+      const orphanSelfTestSweep = backupSelfTestCoordinator.initialize(userDataDir)
+      if (orphanSelfTestSweep.removed.length > 0 || orphanSelfTestSweep.skipped.length > 0) {
+        logStartup(
+          `backupSelfTestCoordinator sweep (removed=${orphanSelfTestSweep.removed.length}, skipped=${orphanSelfTestSweep.skipped.length})`
+        )
+      }
+      const activeBackupSelfTestCoordinator = backupSelfTestCoordinator
 
       const activeVaultCoordinator = vaultCoordinator
       const activeBackupCoordinator = backupCoordinator
+      const activeBackupOperationsCoordinator = backupOperationsCoordinator
+      const activeExportCoordinator = exportCoordinator
+      const activeAnnotationJournal = annotationJournal
       videoPlaybackCoordinator = new VideoPlaybackCoordinator({
         catalog,
         userDataDir,
@@ -987,8 +1196,14 @@ if (testModeFatalError) {
       peopleRecognitionCoordinator.initialize()
 
       disposeScanPeopleAuto = coordinator.onProgress((progress) => {
-        if (progress.status === 'completed' && process.env.PV_DISABLE_AUTO_PEOPLE_INDEX !== '1') {
-          void peopleRecognitionCoordinator?.triggerAutoIncrementalIfOptedIn()
+        if (progress.status === 'completed') {
+          if (process.env.PV_DISABLE_AUTO_PEOPLE_INDEX !== '1') {
+            void peopleRecognitionCoordinator?.triggerAutoIncrementalIfOptedIn()
+          }
+          if (autoBackupScheduler && backupCoordinator) {
+            const ids = backupCoordinator.listDestinations({ enabledOnly: true }).map((d) => d.id)
+            autoBackupScheduler.notifyAllDestinations(ids, 'scan_completed')
+          }
         }
       })
       disposeImportPeopleAuto = vaultCoordinator.onProgress((progress) => {
@@ -999,6 +1214,10 @@ if (testModeFatalError) {
           if (process.env.PV_DISABLE_AUTO_VIDEO_INDEX !== '1') {
             autoVideoIndexScheduler?.schedule(5_000)
           }
+          if (autoBackupScheduler && backupCoordinator) {
+            const ids = backupCoordinator.listDestinations({ enabledOnly: true }).map((d) => d.id)
+            autoBackupScheduler.notifyAllDestinations(ids, 'vault_import_completed')
+          }
         }
       })
       logStartup('peopleRecognitionCoordinator initialized')
@@ -1007,7 +1226,23 @@ if (testModeFatalError) {
         currentVersion: app.getVersion(),
         isPackaged: app.isPackaged,
         vaultDrain: activeVaultCoordinator,
-        backupDrain: activeBackupCoordinator,
+        backupDrain: {
+          isRunningJob: () =>
+            activeBackupCoordinator.isRunningJob() || activeBackupSelfTestCoordinator.isActive(),
+          waitForActiveJobToFinish: async () => {
+            await Promise.all([
+              activeBackupCoordinator.waitForActiveJobToFinish(),
+              activeBackupSelfTestCoordinator.waitForCompletion()
+            ])
+          },
+          setUpdateInstallPending: (pending: boolean) => {
+            activeBackupCoordinator.setUpdateInstallPending(pending)
+            activeBackupSelfTestCoordinator.setUpdateInstallPending(pending)
+          }
+        },
+        backupOperationsDrain: activeBackupOperationsCoordinator,
+        exportDrain: activeExportCoordinator,
+        journalDrain: activeAnnotationJournal ?? undefined,
         prepareForUpdateQuit: async () => {
           isQuitting = true
           await shutdownServicesForQuit({ skipUpdaterShutdown: true })
@@ -1020,7 +1255,12 @@ if (testModeFatalError) {
         location
       })
 
-      onnxMediaWorkerClient = new OnnxMediaWorkerClient({ log: logStartup })
+      onnxMediaWorkerClient = new OnnxMediaWorkerClient({
+        log: logStartup,
+        workerBudget: appWorkerBudget,
+        tryReleaseExternalIdleWorker: () => tryReleaseExternalIdleWorker(),
+        idleReleaseMs: resourceProfile.workerIdleMs
+      })
 
       videoRecoveryService = new VideoRecoveryService({
         catalog,
@@ -1067,6 +1307,17 @@ if (testModeFatalError) {
         videoVisualIndexService,
         batchSize: 3,
         idleIntervalMs: 2_000,
+        shouldYield: () =>
+          Boolean(thumbnailCoordinator?.hasInteractiveWorkPending()) ||
+          Boolean(semanticSearchCoordinator?.hasActiveSearch()),
+        onBatchIndexed: () => {
+          const win = mainWindow
+          if (win && !win.isDestroyed()) {
+            win.webContents.send(IPC_CHANNELS.MEDIA_LIBRARY_UPDATED_EVENT, {
+              reclassifiedCount: 0
+            })
+          }
+        },
         log: logStartup
       })
       if (process.env.PV_DISABLE_AUTO_VIDEO_INDEX !== '1') {
@@ -1137,7 +1388,12 @@ if (testModeFatalError) {
         documentGalleryPreviewCoordinator,
         exportCoordinator,
         backupCoordinator,
+        autoBackupScheduler,
+        backupOperationsCoordinator,
+        backupSelfTestCoordinator,
         videoPlaybackCoordinator,
+        appWorkerBudget,
+        onnxMediaWorkerClient,
         googleDriveAuth,
         simulatedGoogleDrive,
         updateCoordinator,
@@ -1163,21 +1419,29 @@ if (testModeFatalError) {
       )
       // Strictly gated TEST MODE main-process responsiveness logger (no overhead unless enabled).
       if (testModeConfig.enabled && process.env.PV_TEST_PERF_LOG === '1') {
+        const stallTracker = createMainStallTracker(true)
+        setGlobalMainStallTracker(stallTracker)
         const perfLogPath = join(testModeConfig.userDataDir, 'main-perf.jsonl')
         const loopHist = monitorEventLoopDelay({ resolution: 20 })
         loopHist.enable()
         const flushPerfSample = (): void => {
           try {
             const mem = process.memoryUsage()
+            const maxMs = Number((loopHist.max / 1e6).toFixed(2))
+            const stall = stallTracker.snapshotAndReset(maxMs)
             const line = JSON.stringify({
               ts: Date.now(),
               p50Ms: Number((loopHist.percentile(50) / 1e6).toFixed(2)),
               p95Ms: Number((loopHist.percentile(95) / 1e6).toFixed(2)),
               p99Ms: Number((loopHist.percentile(99) / 1e6).toFixed(2)),
-              maxMs: Number((loopHist.max / 1e6).toFixed(2)),
+              maxMs,
               meanMs: Number((loopHist.mean / 1e6).toFixed(2)),
               rssMB: Number((mem.rss / (1024 * 1024)).toFixed(1)),
-              heapUsedMB: Number((mem.heapUsed / (1024 * 1024)).toFixed(1))
+              heapUsedMB: Number((mem.heapUsed / (1024 * 1024)).toFixed(1)),
+              stallOver250ms: stall.stallOver250ms,
+              stallOver1000ms: stall.stallOver1000ms,
+              activeOps: stall.activeOps,
+              recentOps: stall.recentOps
             })
             appendFileSync(perfLogPath, `${line}\n`, 'utf8')
             loopHist.reset()

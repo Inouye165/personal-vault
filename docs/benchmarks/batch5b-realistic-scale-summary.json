@@ -1,0 +1,67 @@
+{
+  "generatedAtIso": "2026-12-31T14:11:10.354Z",
+  "physical1k": {
+    "generationMs": 5921.4,
+    "physicalFiles": 1110,
+    "uniquePayloads": 1034,
+    "duplicateFiles": 76,
+    "logicalCatalogEntries": 1110,
+    "totalLogicalMB": 22.96,
+    "uniqueStorageMB": 21.97,
+    "generatedFixturesCount": 1095,
+    "realLicensedMediaCount": 15,
+    "videoFiles": 12,
+    "hasFfmpeg": true,
+    "vaultCopiedSample": 150,
+    "vaultCopyHashVerified": 150,
+    "catalogOpenMs": 49.53,
+    "ingestAndHashMs": 933.2,
+    "galleryQueryMs": {
+      "p50": 0.33,
+      "p95": 0.37,
+      "max": 0.37,
+      "count": 15
+    },
+    "searchQueryMs": {
+      "p50": 0.1,
+      "p95": 0.14,
+      "max": 0.14,
+      "count": 20
+    },
+    "backupMs": 2308,
+    "verifyMs": 384.1,
+    "verifyObjects": 303,
+    "restoreMs": 1630.3,
+    "restoreVerifiedFiles": 304,
+    "restoreIntegrity": "ok",
+    "restoreFkViolations": 0
+  },
+  "catalog10k": {
+    "physicalFilesBackedOnDisk": 1110,
+    "syntheticLogicalRowsAdded": 9390,
+    "logicalCatalogEntries": 10500,
+    "extendMs": 189.2,
+    "catalogReopenMs": 4.45,
+    "dbSizeMB": 11.04,
+    "galleryQueryMs": {
+      "p50": 2.54,
+      "p95": 4.5,
+      "max": 4.5,
+      "count": 20
+    },
+    "searchQueryMs": {
+      "p50": 0.09,
+      "p95": 0.13,
+      "max": 0.16,
+      "count": 25
+    },
+    "peopleListQueryMs": {
+      "p50": 0.01,
+      "p95": 0.03,
+      "max": 0.03,
+      "count": 10
+    },
+    "integrityCheck": "ok",
+    "foreignKeyViolations": 0
+  }
+}

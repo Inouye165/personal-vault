@@ -14,7 +14,11 @@
 
 import { resolve } from 'node:path'
 import { Worker } from 'node:worker_threads'
-import { AppWorkerBudget, type WorkerBudgetReservation } from '../../worker-budget'
+import {
+  AppWorkerBudget,
+  acquireWorkerBudgetSlot,
+  type WorkerBudgetReservation
+} from '../../worker-budget'
 import { resolveMainWorkerScriptPath } from '../../worker-path'
 import {
   DOCUMENT_OCR_LIMITS,
@@ -149,6 +153,7 @@ export class DocumentOcrWorkerRunner {
   private activeRequest: PendingRunnerRequest | null = null
   private nextRequestId = 1
   private isShutdown = false
+  private admissionAbortController = new AbortController()
 
   public constructor(options: DocumentOcrWorkerRunnerOptions = {}) {
     this.workerBudget = options.workerBudget ?? new AppWorkerBudget(options.maxAppLiveWorkers ?? 3)
@@ -219,30 +224,20 @@ export class DocumentOcrWorkerRunner {
       )
     }
 
-    const deadline = Date.now() + this.admissionWaitTimeoutMs
-    while (true) {
-      if (this.isShutdown || this.shouldCancelAdmission?.()) {
-        throw new Error('CANCELLED: OCR worker admission cancelled')
-      }
-
-      let reservation = this.workerBudget.tryReserve(this.getExternalLiveWorkers)
-      if (reservation) {
-        return reservation
-      }
-      if (this.tryReleaseExternalIdleWorker) {
-        const released = await this.tryReleaseExternalIdleWorker()
-        if (released) {
-          reservation = this.workerBudget.tryReserve(this.getExternalLiveWorkers)
-          if (reservation) {
-            return reservation
-          }
-        }
-      }
-      if (Date.now() >= deadline) {
-        throw new Error('WORKER_BUDGET_EXHAUSTED: Unable to reserve AppWorkerBudget slot for OCR')
-      }
-      await new Promise((r) => setTimeout(r, 25))
-    }
+    const admissionSignal = this.admissionAbortController.signal
+    return acquireWorkerBudgetSlot({
+      budget: this.workerBudget,
+      priority: 'background',
+      label: 'doc-ocr',
+      signal: admissionSignal,
+      getExternalLiveWorkers: this.getExternalLiveWorkers,
+      tryReleaseExternalIdleWorker: this.tryReleaseExternalIdleWorker,
+      shouldCancel: () => this.isShutdown || Boolean(this.shouldCancelAdmission?.()),
+      timeoutMs: this.admissionWaitTimeoutMs,
+      createCancelledError: () => new Error('CANCELLED: OCR worker admission cancelled'),
+      createTimeoutError: () =>
+        new Error('WORKER_BUDGET_EXHAUSTED: Unable to reserve AppWorkerBudget slot for OCR')
+    })
   }
 
   private async ensureWorker(): Promise<Worker> {
@@ -401,23 +396,17 @@ export class DocumentOcrWorkerRunner {
     if (graceful) {
       try {
         const shutdownId = this.nextRequestId++
-        await new Promise<void>((resolveAck) => {
+        await new Promise<void>((resolveExit) => {
           let settled = false
           const finish = (): void => {
             if (settled) return
             settled = true
             clearTimeout(timer)
-            w.off('message', onMsg)
             w.off('exit', finish)
-            resolveAck()
+            resolveExit()
           }
-          const timer = setTimeout(finish, 1500)
-          const onMsg = (msg: DocumentOcrWorkerResponseMessage): void => {
-            if (msg?.type === 'shutdown_ack' && msg.id === shutdownId) {
-              finish()
-            }
-          }
-          w.on('message', onMsg)
+          const timer = setTimeout(finish, 5_000)
+          timer.unref?.()
           w.once('exit', finish)
           w.postMessage({ id: shutdownId, type: 'shutdown' })
         })
@@ -610,6 +599,9 @@ export class DocumentOcrWorkerRunner {
   }
 
   public async cancelActiveRequests(): Promise<void> {
+    const prevAdmission = this.admissionAbortController
+    this.admissionAbortController = new AbortController()
+    prevAdmission.abort()
     const pending = this.activeRequest
     if (pending) {
       clearTimeout(pending.timer)
@@ -631,6 +623,9 @@ export class DocumentOcrWorkerRunner {
 
   public async shutdown(): Promise<void> {
     this.isShutdown = true
+    const prevAdmission = this.admissionAbortController
+    this.admissionAbortController = new AbortController()
+    prevAdmission.abort()
     const pending = this.activeRequest
     if (pending) {
       clearTimeout(pending.timer)

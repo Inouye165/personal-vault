@@ -12,6 +12,7 @@ import {
   constants as fsConstants,
   createReadStream,
   existsSync,
+  fstatSync,
   fsyncSync,
   linkSync,
   lstatSync,
@@ -20,9 +21,13 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
+  statfsSync,
+  unlinkSync,
   writeSync
 } from 'node:fs'
+import { DatabaseSync } from 'node:sqlite'
 import { createServer as createNetServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join, relative, resolve, sep } from 'node:path'
@@ -48,7 +53,11 @@ import {
   CatalogRecoveryError,
   RecoveryIncompleteError
 } from './errors'
-import { findSymlinkOrJunctionInChain, safeRemoveContainedEntry } from './staging-cleanup'
+import {
+  findSymlinkOrJunctionInChain,
+  safeRemoveContainedEntry,
+  safeRemoveContainedEntryAsync
+} from './staging-cleanup'
 
 export const RECOVERY_IN_PROGRESS_MARKER = '.pv-recovery-in-progress.json'
 export const RECOVERY_COMPLETE_MARKER = '.pv-recovery-complete.json'
@@ -139,6 +148,27 @@ export type CatalogRecoveryPhaseHook = (
   phase: 'after_verify' | 'after_stage_db' | 'after_record_staged_hash' | 'after_publish_db'
 ) => void | Promise<void>
 
+export interface CatalogRecoveryProgress {
+  readonly phase:
+    | 'preparing'
+    | 'verifying_vault'
+    | 'building_catalog'
+    | 'checking_space'
+    | 'publishing'
+    | 'completed'
+    | 'cancelled'
+    | 'failed'
+  readonly statusText: string
+  readonly completedCount: number
+  readonly totalCount: number | null
+}
+
+export interface CatalogRecoveryPublishOps {
+  readonly linkSync?: typeof linkSync
+  readonly openSync?: typeof openSync
+  readonly statfsSync?: typeof statfsSync
+}
+
 export interface RecoverCatalogOptions {
   readonly sourceVaultDir: string
   readonly targetProfileDir: string
@@ -148,6 +178,87 @@ export interface RecoverCatalogOptions {
   readonly recoveryJobId?: string
   readonly signal?: AbortSignal
   readonly onPhase?: CatalogRecoveryPhaseHook
+  readonly onProgress?: (progress: CatalogRecoveryProgress) => void
+  readonly publishOps?: CatalogRecoveryPublishOps
+}
+
+const RECOVERY_SQLITE_SIDECARS = [
+  'vault-catalog.db-wal',
+  'vault-catalog.db-shm',
+  'vault-catalog.db-journal'
+] as const
+
+const RECOVERY_LINK_FALLBACK_CODES = new Set([
+  'EPERM',
+  'EACCES',
+  'EXDEV',
+  'ENOTSUP',
+  'ENOSYS',
+  'EINVAL',
+  'EMLINK'
+])
+
+function hasAnySqliteSidecar(profileDir: string): boolean {
+  return RECOVERY_SQLITE_SIDECARS.some((name) =>
+    Boolean(lstatSync(join(profileDir, name), { throwIfNoEntry: false }))
+  )
+}
+
+function getAvailableBytesForPath(targetPath: string, statfsFn: typeof statfsSync): number | null {
+  let probe = resolve(targetPath)
+  while (!existsSync(probe)) {
+    const parent = dirname(probe)
+    if (parent === probe) return null
+    probe = parent
+  }
+  try {
+    const stats = statfsFn(probe)
+    if (typeof stats.bavail === 'number' && typeof stats.bsize === 'number') {
+      return stats.bavail * stats.bsize
+    }
+    return null
+  } catch {
+    return null
+  }
+}
+
+function isUnavailableFsError(err: unknown): boolean {
+  const code = (err as NodeJS.ErrnoException | null)?.code
+  return (
+    code === 'EIO' ||
+    code === 'ENOTCONN' ||
+    code === 'ENXIO' ||
+    code === 'EBUSY' ||
+    code === 'ERROR_NOT_READY' ||
+    code === 'ERROR_DEV_NOT_EXIST' ||
+    code === 'ERROR_NETNAME_DELETED' ||
+    code === 'ERROR_BAD_NETPATH'
+  )
+}
+
+async function copyFileToOpenFdStreaming(
+  srcPath: string,
+  destFd: number,
+  signal?: AbortSignal
+): Promise<void> {
+  const stream = createReadStream(srcPath, { highWaterMark: STREAM_CHUNK_BYTES })
+  try {
+    for await (const chunk of stream) {
+      checkAborted(signal)
+      const buf = chunk as Buffer
+      let offset = 0
+      while (offset < buf.length) {
+        const written = writeSync(destFd, buf, offset, buf.length - offset, null)
+        if (written <= 0) {
+          throw new Error(`Zero bytes written while copying recovered catalog`)
+        }
+        offset += written
+      }
+    }
+    fsyncSync(destFd)
+  } finally {
+    stream.destroy()
+  }
 }
 
 export interface CatalogRecoveryReport {
@@ -183,19 +294,68 @@ function checkAborted(signal?: AbortSignal): void {
 
 function writeJsonAtomicFsync(filePath: string, data: unknown, exclusive = false): void {
   const bytes = Buffer.from(JSON.stringify(data, null, 2), 'utf8')
-  const flags =
-    fsConstants.O_WRONLY |
-    fsConstants.O_CREAT |
-    (exclusive ? fsConstants.O_EXCL : fsConstants.O_TRUNC)
-  const fd = openSync(filePath, flags, 0o600)
+  if (exclusive) {
+    const fd = openSync(
+      filePath,
+      fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL,
+      0o600
+    )
+    try {
+      let offset = 0
+      while (offset < bytes.length) {
+        const written = closeSafeWrite(fd, bytes, offset)
+        if (written <= 0) {
+          throw new Error(`Zero bytes written to "${filePath}"`)
+        }
+        offset += written
+      }
+      fsyncSync(fd)
+    } finally {
+      closeSync(fd)
+    }
+    return
+  }
+
+  // Never truncate an existing marker in place with O_TRUNC: write temp + fsync + atomic rename.
+  const tempPath = `${filePath}.${randomUUID()}.tmp`
+  const fd = openSync(
+    tempPath,
+    fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL,
+    0o600
+  )
   try {
     let offset = 0
     while (offset < bytes.length) {
-      offset += closeSafeWrite(fd, bytes, offset)
+      const written = closeSafeWrite(fd, bytes, offset)
+      if (written <= 0) {
+        throw new Error(`Zero bytes written to "${tempPath}"`)
+      }
+      offset += written
     }
     fsyncSync(fd)
-  } finally {
     closeSync(fd)
+  } catch (err) {
+    try {
+      closeSync(fd)
+    } catch {
+      // ignore
+    }
+    try {
+      unlinkSync(tempPath)
+    } catch {
+      // ignore
+    }
+    throw err
+  }
+  try {
+    renameSync(tempPath, filePath)
+  } catch (renameErr) {
+    try {
+      unlinkSync(tempPath)
+    } catch {
+      // ignore
+    }
+    throw renameErr
   }
 }
 
@@ -317,6 +477,12 @@ export async function recoverCatalogFromVaultManifests(
   checkAborted(options.signal)
 
   const recoveryJobId = options.recoveryJobId ?? randomUUID()
+  options.onProgress?.({
+    phase: 'preparing',
+    statusText: 'Checking your vault folder…',
+    completedCount: 0,
+    totalCount: null
+  })
 
   // 1. Validate source vault directory & identity strictly read-only
   const canonicalVaultDir = assertNoSymlinkDir(options.sourceVaultDir, 'Source vault directory')
@@ -631,6 +797,13 @@ export async function recoverCatalogFromVaultManifests(
   await options.onPhase?.('after_verify')
   checkAborted(options.signal)
 
+  options.onProgress?.({
+    phase: 'building_catalog',
+    statusText: `Building recovered library from ${vaultCopies.length} verified ${vaultCopies.length === 1 ? 'file' : 'files'}…`,
+    completedCount: vaultCopies.length,
+    totalCount: vaultCopies.length > 0 ? vaultCopies.length : null
+  })
+
   // 5. Atomic staged publication into targetProfileDir (under OS-released profile lock)
   const releaseLock = await acquireOsProfileLock(
     canonicalTargetProfileDir,
@@ -644,6 +817,13 @@ export async function recoverCatalogFromVaultManifests(
     const tempDir = join(canonicalTargetProfileDir, RECOVERY_TEMP_DIR)
     const stagedDbPath = join(tempDir, 'vault-catalog.db')
     const publishedDbPath = join(canonicalTargetProfileDir, 'vault-catalog.db')
+
+    if (existsSync(publishedDbPath) || hasAnySqliteSidecar(canonicalTargetProfileDir)) {
+      throw new CatalogRecoveryError(
+        'recovery_target_invalid',
+        `Target catalog or SQLite sidecar already exists in "${canonicalTargetProfileDir}"; refusing to overwrite`
+      )
+    }
 
     writeJsonAtomicFsync(
       inProgressMarkerPath,
@@ -663,30 +843,111 @@ export async function recoverCatalogFromVaultManifests(
     mkdirSync(tempDir, { recursive: false })
 
     let populateResult
-    const stagedCatalog = CatalogDatabase.open({ catalogPath: stagedDbPath })
     try {
-      populateResult = stagedCatalog.populateRecoveredCatalog({
-        vaultId: vaultIdentity.vaultId,
-        vaultPath: canonicalVaultDir,
-        normalizedVaultPath: normalizePathForLookup(canonicalVaultDir),
-        vaultName: vaultIdentity.vaultName,
-        vaultCreatedAtMs: vaultIdentity.createdAtMs,
-        recoveredAtMs: recoveryVerifiedAtMs,
-        vaultCopies,
-        fileLocations
-      })
-    } finally {
-      stagedCatalog.close()
+      const stagedCatalog = CatalogDatabase.open({ catalogPath: stagedDbPath })
+      try {
+        populateResult = stagedCatalog.populateRecoveredCatalog({
+          vaultId: vaultIdentity.vaultId,
+          vaultPath: canonicalVaultDir,
+          normalizedVaultPath: normalizePathForLookup(canonicalVaultDir),
+          vaultName: vaultIdentity.vaultName,
+          vaultCreatedAtMs: vaultIdentity.createdAtMs,
+          recoveredAtMs: recoveryVerifiedAtMs,
+          vaultCopies,
+          fileLocations
+        })
+      } finally {
+        stagedCatalog.close()
+      }
+
+      // Checkpoint and switch staged catalog to DELETE journal mode so no -wal/-shm sidecars linger.
+      const finalizeDb = new DatabaseSync(stagedDbPath)
+      try {
+        const walRow = finalizeDb.prepare('PRAGMA wal_checkpoint(TRUNCATE);').get() as
+          { busy?: number } | undefined
+        if (!walRow || typeof walRow.busy !== 'number' || walRow.busy !== 0) {
+          throw new CatalogRecoveryError(
+            'recovery_target_invalid',
+            'Recovered catalog could not finish checkpointing its temporary database journal.'
+          )
+        }
+        const modeRow = finalizeDb.prepare('PRAGMA journal_mode = DELETE;').get() as
+          { journal_mode?: string } | undefined
+        if (
+          !modeRow ||
+          typeof modeRow.journal_mode !== 'string' ||
+          modeRow.journal_mode.toLowerCase() !== 'delete'
+        ) {
+          throw new CatalogRecoveryError(
+            'recovery_target_invalid',
+            `Recovered catalog remained in unexpected journal mode "${String(modeRow?.journal_mode)}".`
+          )
+        }
+      } finally {
+        finalizeDb.close()
+      }
+      if (hasAnySqliteSidecar(tempDir)) {
+        throw new CatalogRecoveryError(
+          'recovery_target_invalid',
+          'Temporary SQLite journal files remained after staging recovery catalog.'
+        )
+      }
+      const syncFd = openSync(stagedDbPath, 'r+')
+      try {
+        fsyncSync(syncFd)
+      } finally {
+        closeSync(syncFd)
+      }
+    } catch (err) {
+      const nodeErr = err as (NodeJS.ErrnoException & { errcode?: number }) | null
+      if (nodeErr?.code === 'ENOSPC' || nodeErr?.errcode === 13) {
+        throw new CatalogRecoveryError(
+          'recovery_insufficient_space',
+          'Not enough free space to build the recovered library catalog.'
+        )
+      }
+      if (isUnavailableFsError(err)) {
+        throw new CatalogRecoveryError(
+          'recovery_target_unavailable',
+          `The recovery folder became unavailable: ${(err as Error).message}`
+        )
+      }
+      throw err
     }
 
     await options.onPhase?.('after_stage_db')
     checkAborted(options.signal)
 
-    if (existsSync(publishedDbPath)) {
+    if (
+      lstatSync(publishedDbPath, { throwIfNoEntry: false }) ||
+      hasAnySqliteSidecar(canonicalTargetProfileDir)
+    ) {
       throw new CatalogRecoveryError(
         'recovery_target_invalid',
-        `Target catalog "${publishedDbPath}" already exists; refusing to overwrite`
+        `Target catalog or SQLite sidecar already exists in "${canonicalTargetProfileDir}"; refusing to overwrite`
       )
+    }
+
+    options.onProgress?.({
+      phase: 'checking_space',
+      statusText: 'Checking available disk space…',
+      completedCount: vaultCopies.length,
+      totalCount: vaultCopies.length > 0 ? vaultCopies.length : null
+    })
+
+    const stagedSize = lstatSync(stagedDbPath).size
+    const statfsFn = options.publishOps?.statfsSync ?? statfsSync
+    const availableBytes = getAvailableBytesForPath(canonicalTargetProfileDir, statfsFn)
+    // Reserve modest headroom (1 MiB) beyond staged catalog size when copying without hard links.
+    const requiredCopyBytes = stagedSize + 1024 * 1024
+    if (availableBytes !== null && availableBytes < requiredCopyBytes) {
+      // Hard-linking uses minimal space; if space is critically below even 64 KiB, fail immediately.
+      if (availableBytes < 64 * 1024) {
+        throw new CatalogRecoveryError(
+          'recovery_insufficient_space',
+          'Not enough free space in the recovery folder to finish saving your library catalog.'
+        )
+      }
     }
 
     const catalogSha256 = await hashFileSha256(stagedDbPath)
@@ -700,6 +961,8 @@ export async function recoverCatalogFromVaultManifests(
         sourceVaultDir: canonicalVaultDir,
         targetProfileDir: canonicalTargetProfileDir,
         stagedCatalogSha256: catalogSha256,
+        publishMethod: 'hardlink',
+        publishedFileIdentity: null,
         startedAtMs: recoveryVerifiedAtMs
       },
       false
@@ -708,8 +971,20 @@ export async function recoverCatalogFromVaultManifests(
     await options.onPhase?.('after_record_staged_hash')
     checkAborted(options.signal)
 
+    options.onProgress?.({
+      phase: 'publishing',
+      statusText: 'Finishing your recovered library…',
+      completedCount: vaultCopies.length,
+      totalCount: vaultCopies.length > 0 ? vaultCopies.length : null
+    })
+
+    const linkFn = options.publishOps?.linkSync ?? linkSync
+    const openFn = options.publishOps?.openSync ?? openSync
+    let publishedViaHardLink = false
+
     try {
-      linkSync(stagedDbPath, publishedDbPath)
+      linkFn(stagedDbPath, publishedDbPath)
+      publishedViaHardLink = true
     } catch (err) {
       const code = (err as NodeJS.ErrnoException | null)?.code
       if (code === 'EEXIST') {
@@ -718,7 +993,149 @@ export async function recoverCatalogFromVaultManifests(
           `Target catalog "${publishedDbPath}" appeared before publication; refusing to overwrite`
         )
       }
-      throw err
+      if (!code || !RECOVERY_LINK_FALLBACK_CODES.has(code)) {
+        if (code === 'ENOSPC') {
+          throw new CatalogRecoveryError(
+            'recovery_insufficient_space',
+            'Not enough free space to save the recovered library catalog.'
+          )
+        }
+        if (isUnavailableFsError(err)) {
+          throw new CatalogRecoveryError(
+            'recovery_target_unavailable',
+            `The recovery folder became unavailable: ${(err as Error).message}`
+          )
+        }
+        throw err
+      }
+    }
+
+    if (!publishedViaHardLink) {
+      // Restricted Windows sandbox, FAT32/exFAT, SMB, or cross-volume target where hard links are denied/unsupported.
+      // Use kernel-enforced O_EXCL creation and record exact (dev, ino) ownership BEFORE writing bytes!
+      if (
+        lstatSync(publishedDbPath, { throwIfNoEntry: false }) ||
+        hasAnySqliteSidecar(canonicalTargetProfileDir)
+      ) {
+        throw new CatalogRecoveryError(
+          'recovery_target_invalid',
+          `Target catalog or SQLite sidecar appeared before publication in "${canonicalTargetProfileDir}"; refusing to overwrite`
+        )
+      }
+      if (availableBytes !== null && availableBytes < requiredCopyBytes) {
+        throw new CatalogRecoveryError(
+          'recovery_insufficient_space',
+          `Not enough free space to copy the recovered library catalog (${requiredCopyBytes} bytes required, ${availableBytes} available).`
+        )
+      }
+
+      let destFd: number
+      try {
+        destFd = openFn(
+          publishedDbPath,
+          fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL,
+          0o600
+        )
+      } catch (openErr) {
+        const openCode = (openErr as NodeJS.ErrnoException | null)?.code
+        if (openCode === 'EEXIST') {
+          throw new CatalogRecoveryError(
+            'recovery_target_invalid',
+            `Target catalog "${publishedDbPath}" appeared before publication; refusing to overwrite`
+          )
+        }
+        if (openCode === 'ENOSPC') {
+          throw new CatalogRecoveryError(
+            'recovery_insufficient_space',
+            'Not enough free space to save the recovered library catalog.'
+          )
+        }
+        if (isUnavailableFsError(openErr)) {
+          throw new CatalogRecoveryError(
+            'recovery_target_unavailable',
+            `The recovery folder became unavailable: ${(openErr as Error).message}`
+          )
+        }
+        throw openErr
+      }
+
+      let copiedDestStat: { dev: bigint; ino: bigint } | null = null
+      try {
+        const destStat = fstatSync(destFd, { bigint: true })
+        copiedDestStat = { dev: destStat.dev, ino: destStat.ino }
+        // Persist exclusive-copy ownership identity WHILE holding destFd open before writing data.
+        writeJsonAtomicFsync(
+          inProgressMarkerPath,
+          {
+            formatVersion: BACKUP_FORMAT_VERSION,
+            schema: 'pv_recovery_in_progress_v1',
+            recoveryJobId,
+            vaultId: vaultIdentity.vaultId,
+            sourceVaultDir: canonicalVaultDir,
+            targetProfileDir: canonicalTargetProfileDir,
+            stagedCatalogSha256: catalogSha256,
+            publishMethod: 'exclusive_copy',
+            publishedFileIdentity: {
+              dev: destStat.dev.toString(),
+              ino: destStat.ino.toString()
+            },
+            startedAtMs: recoveryVerifiedAtMs
+          },
+          false
+        )
+
+        await copyFileToOpenFdStreaming(stagedDbPath, destFd, options.signal)
+      } catch (copyErr) {
+        const copyCode = (copyErr as NodeJS.ErrnoException | null)?.code
+        if (copyCode === 'ENOSPC') {
+          throw new CatalogRecoveryError(
+            'recovery_insufficient_space',
+            'Not enough free space to finish saving the recovered library catalog.'
+          )
+        }
+        if (isUnavailableFsError(copyErr)) {
+          throw new CatalogRecoveryError(
+            'recovery_target_unavailable',
+            `The recovery folder became unavailable: ${(copyErr as Error).message}`
+          )
+        }
+        throw copyErr
+      } finally {
+        try {
+          closeSync(destFd)
+        } catch {
+          // ignore close error
+        }
+      }
+
+      let postCopyStat
+      try {
+        postCopyStat = lstatSync(publishedDbPath, { bigint: true })
+      } catch {
+        throw new CatalogRecoveryError(
+          'recovery_target_invalid',
+          'Recovered catalog file disappeared or became inaccessible during verification.'
+        )
+      }
+      if (
+        postCopyStat.isSymbolicLink() ||
+        !postCopyStat.isFile() ||
+        !copiedDestStat ||
+        (copiedDestStat.ino !== 0n &&
+          (postCopyStat.dev !== copiedDestStat.dev || postCopyStat.ino !== copiedDestStat.ino))
+      ) {
+        throw new CatalogRecoveryError(
+          'recovery_target_invalid',
+          'Recovered catalog file was replaced concurrently during verification; leaving existing file unchanged.'
+        )
+      }
+      const publishedSha256 = await hashFileSha256(publishedDbPath)
+      if (publishedSha256 !== catalogSha256) {
+        throw new CatalogRecoveryError(
+          'recovery_payload_hash_mismatch',
+          'Recovered catalog SHA-256 verification failed after publication'
+        )
+      }
     }
 
     await options.onPhase?.('after_publish_db')
@@ -726,25 +1143,36 @@ export async function recoverCatalogFromVaultManifests(
 
     const recoveredAtMs = Date.now()
 
-    writeJsonAtomicFsync(completeMarkerPath, {
-      formatVersion: BACKUP_FORMAT_VERSION,
-      schema: 'pv_recovery_complete_v1',
-      recoveryJobId,
-      vaultId: vaultIdentity.vaultId,
-      sourceVaultDir: canonicalVaultDir,
-      targetProfileDir: canonicalTargetProfileDir,
-      catalogSha256,
-      recoveredVaultCopies: populateResult.recoveredVaultCopies,
-      recoveredFileLocations: populateResult.recoveredFileLocations,
-      recoveredObservations: populateResult.recoveredObservations,
-      recoveredAtMs
-    })
+    writeJsonAtomicFsync(
+      completeMarkerPath,
+      {
+        formatVersion: BACKUP_FORMAT_VERSION,
+        schema: 'pv_recovery_complete_v1',
+        recoveryJobId,
+        vaultId: vaultIdentity.vaultId,
+        sourceVaultDir: canonicalVaultDir,
+        targetProfileDir: canonicalTargetProfileDir,
+        catalogSha256,
+        recoveredVaultCopies: populateResult.recoveredVaultCopies,
+        recoveredFileLocations: populateResult.recoveredFileLocations,
+        recoveredObservations: populateResult.recoveredObservations,
+        recoveredAtMs
+      },
+      true
+    )
 
     rmSync(inProgressMarkerPath, { force: true })
     safeRemoveContainedEntry({
       parentDir: canonicalTargetProfileDir,
       entryName: RECOVERY_TEMP_DIR,
       jobId: recoveryJobId
+    })
+
+    options.onProgress?.({
+      phase: 'completed',
+      statusText: 'Library recovered',
+      completedCount: vaultCopies.length,
+      totalCount: vaultCopies.length > 0 ? vaultCopies.length : null
     })
 
     return {
@@ -909,6 +1337,13 @@ function areSameHardLinkedFile(pathA: string, pathB: string): boolean {
   }
 }
 
+export async function cleanupInterruptedCatalogRecoveryTargetAsync(params: {
+  readonly targetProfileDir: string
+  readonly expectedRecoveryJobId?: string
+}): Promise<void> {
+  return cleanupInterruptedCatalogRecoveryTarget(params)
+}
+
 export async function cleanupInterruptedCatalogRecoveryTarget(params: {
   readonly targetProfileDir: string
   readonly expectedRecoveryJobId?: string
@@ -970,24 +1405,60 @@ export async function cleanupInterruptedCatalogRecoveryTarget(params: {
       )
     }
 
-    // Verify hard-link identity (dev + ino) against the staged DB BEFORE removing staging.
-    // SQLite sidecars (-wal / -shm) are never created in targetProfileDir by recovery, so leave them in place.
+    // Verify ownership of vault-catalog.db BEFORE removing staging.
+    // SQLite sidecars (-wal / -shm / -journal) are never created in targetProfileDir by recovery;
+    // if any sidecar exists, treat vault-catalog.db as foreign and preserve both catalog and sidecars!
     const stagedDbPath = join(canonicalTarget, RECOVERY_TEMP_DIR, 'vault-catalog.db')
     const publishedDbPath = join(canonicalTarget, 'vault-catalog.db')
-    const isOwnedPublishedDb =
-      marker.stagedCatalogSha256 !== null &&
-      areSameHardLinkedFile(stagedDbPath, publishedDbPath) &&
-      (await hashFileSha256(publishedDbPath)) === marker.stagedCatalogSha256
+    let isOwnedPublishedDb = false
+    if (!hasAnySqliteSidecar(canonicalTarget) && existsSync(publishedDbPath)) {
+      if (marker.publishMethod === 'exclusive_copy') {
+        try {
+          const pubStat = lstatSync(publishedDbPath, { bigint: true })
+          if (!pubStat.isSymbolicLink() && pubStat.isFile()) {
+            const expectedId = marker.publishedFileIdentity
+            // Strictly require matching non-zero (dev, ino) ownership proof; fail closed on FAT32/exFAT/SMB
+            // or missing identity markers so unrelated 0-byte or foreign catalogs are never deleted.
+            if (expectedId && expectedId.ino !== '0' && pubStat.ino !== 0n) {
+              isOwnedPublishedDb =
+                pubStat.dev.toString() === expectedId.dev &&
+                pubStat.ino.toString() === expectedId.ino
+            }
+          }
+        } catch {
+          isOwnedPublishedDb = false
+        }
+      } else {
+        isOwnedPublishedDb =
+          marker.stagedCatalogSha256 !== null &&
+          areSameHardLinkedFile(stagedDbPath, publishedDbPath) &&
+          (await hashFileSha256(publishedDbPath)) === marker.stagedCatalogSha256
+      }
+    }
+
+    const completeMarkerPath = join(canonicalTarget, RECOVERY_COMPLETE_MARKER)
+    let shouldRemoveCompleteMarker = false
+    if (existsSync(completeMarkerPath)) {
+      try {
+        const completeMarker = CatalogRecoveryCompleteMarkerV1Schema.parse(
+          JSON.parse(readFileSync(completeMarkerPath, 'utf8'))
+        )
+        shouldRemoveCompleteMarker = completeMarker.recoveryJobId === marker.recoveryJobId
+      } catch {
+        // Invalid/truncated complete marker left alongside this interrupted recovery; safe to clean.
+        shouldRemoveCompleteMarker = true
+      }
+    }
 
     const entriesToRemove = [
       RECOVERY_TEMP_DIR,
-      RECOVERY_COMPLETE_MARKER,
+      ...(shouldRemoveCompleteMarker ? [RECOVERY_COMPLETE_MARKER] : []),
       ...(isOwnedPublishedDb ? ['vault-catalog.db'] : []),
       RECOVERY_IN_PROGRESS_MARKER
     ]
 
     for (const entryName of entriesToRemove) {
-      const res = safeRemoveContainedEntry({
+      const res = await safeRemoveContainedEntryAsync({
         parentDir: canonicalTarget,
         entryName,
         jobId: marker.recoveryJobId

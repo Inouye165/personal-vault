@@ -406,6 +406,7 @@ describe('Photos search results hierarchy and Copy text UX', () => {
     for (const stop of scrollStops) {
       await act(async () => {
         fireEvent.scroll(grid, { target: { scrollTop: stop } })
+        await new Promise<void>((r) => requestAnimationFrame(() => r()))
       })
       await waitFor(() => {
         expect(grid.querySelectorAll('.photo-skeleton').length).toBe(0)
@@ -525,6 +526,7 @@ describe('Photos search results hierarchy and Copy text UX', () => {
       )
       await act(async () => {
         fireEvent.scroll(grid, { target: { scrollTop: targetScroll } })
+        await new Promise<void>((r) => requestAnimationFrame(() => r()))
       })
       await waitFor(() => {
         const pagesAttr = grid.getAttribute('data-cached-pages') ?? ''
@@ -547,6 +549,7 @@ describe('Photos search results hierarchy and Copy text UX', () => {
     // Scroll back to top (scrollTop = 0) and confirm Page 0 reloads cleanly in the grid
     await act(async () => {
       fireEvent.scroll(grid, { target: { scrollTop: 0 } })
+      await new Promise<void>((r) => requestAnimationFrame(() => r()))
     })
     await waitFor(() => {
       const cached = (grid.getAttribute('data-cached-pages') ?? '')

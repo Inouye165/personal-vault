@@ -9,7 +9,7 @@
  *    OCR (offline tessdata_fast), semantic search (offline CLIP + BGE), photo annotations,
  *    and verified vault import using disposable fixtures.
  * 3. Case A (Older Profile Upgrade): Creates a genuine v1 `vault-catalog.db` with sample
- *    rows and verifies the installed app migrates it cleanly to schema v19 without data loss.
+ *    rows and verifies the installed app migrates it cleanly to the current schema without data loss.
  * 4. Case B (Build Upgrade, Uninstall, Reinstall):
  *    - Upgrades the installed build in-place via the NSIS installer and verifies catalog,
  *      annotations, and vault files (SHA-256) survive.
@@ -25,6 +25,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readdirSync,
+  realpathSync,
   readFileSync,
   rmSync,
   statSync,
@@ -35,6 +36,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { fileURLToPath } from 'node:url'
+import { listPackage } from '@electron/asar'
 import { createCanvas } from '@napi-rs/canvas'
 import sharp from 'sharp'
 
@@ -225,6 +227,9 @@ async function launchInstalledApp(exePath, userDataDir, cwd, extraEnv = {}) {
       await sleep(200)
     }
     if (Date.now() >= deadline) throw new Error('Timed out waiting for the Electron bridge')
+    if (process.env.PV_BUILD_TEST_MODE === '1' || process.env.PV_TEST_MODE === '1') {
+      verifyTestLaunch(await cdp.evaluate('window.api.getAppInfo()'), process.env.PV_TEST_ROOT)
+    }
   } catch (error) {
     cdp?.close()
     killTree(child)
@@ -370,7 +375,7 @@ async function buildDisposableFixtures(fixturesDir) {
   }
 }
 
-function createOlderV1Profile(olderProfileDir, fixturesDir, photoPath, photoSha256) {
+export function createOlderV1Profile(olderProfileDir, fixturesDir, photoPath, photoSha256) {
   mkdirSync(olderProfileDir, { recursive: true })
   const dbPath = join(olderProfileDir, 'vault-catalog.db')
   const db = new DatabaseSync(dbPath)
@@ -479,20 +484,30 @@ function verifyVaultAndSourceHashes(vaultDir, fixtures) {
 }
 
 function buildOlderInstaller(oldVersion, outputDir) {
-  const electronBuilderBin = join(rootDir, 'node_modules', '.bin', 'electron-builder.cmd')
+  const cli = join(rootDir, 'node_modules', 'electron-builder', 'cli.js')
   const res = spawnSync(
-    electronBuilderBin,
+    process.execPath,
     [
+      cli,
       '--win',
       'nsis',
       '--x64',
-      `-c.extraMetadata.version=${oldVersion}`,
-      `-c.directories.output=${outputDir}`
+      '--publish',
+      'never',
+      ...(process.env.PV_BUILD_TEST_MODE === '1'
+        ? [
+            '--config.appId=com.personalvault.acceptance',
+            '--config.nsis.createDesktopShortcut=false',
+            '--config.nsis.createStartMenuShortcut=false'
+          ]
+        : []),
+      `--config.extraMetadata.version=${oldVersion}`,
+      `--config.directories.output=${outputDir}`
     ],
     {
       cwd: rootDir,
       stdio: 'pipe',
-      shell: true,
+      shell: false,
       timeout: 180_000
     }
   )
@@ -504,6 +519,57 @@ function buildOlderInstaller(oldVersion, outputDir) {
   const oldInstaller = join(outputDir, `Personal Vault Setup ${oldVersion}.exe`)
   assert(existsSync(oldInstaller), `Expected older installer at ${oldInstaller}`)
   return oldInstaller
+}
+
+// The verifier runs under plain Node, outside the TypeScript app bundle.
+// Resolve the target from the checked-out release source, never from the installed DB.
+export function verifyInstalledSchema(actual) {
+  const source = readFileSync(join(rootDir, 'src/main/services/catalog/migrations.ts'), 'utf8')
+  const declarations = [...source.matchAll(/^export const CURRENT_SCHEMA_VERSION = (\d+);?\s*$/gm)]
+  assert(declarations.length === 1, 'Cannot determine the expected catalog schema version')
+  const expected = Number(declarations[0][1])
+  assert(
+    Number.isSafeInteger(expected) && expected > 0 && actual === expected,
+    `Expected migrated schema version ${expected}, got ${actual}`
+  )
+  return expected
+}
+
+export function verifyMigratedProfile(catalogPath, photoPath, hash) {
+  const db = new DatabaseSync(catalogPath, { readOnly: true })
+  try {
+    const version = db.prepare('SELECT MAX(version) AS version FROM schema_migrations').get()
+    const expected = verifyInstalledSchema(version.version)
+    const rows = db
+      .prepare(
+        `
+      SELECT f.original_path, h.sha256 FROM file_locations f
+      JOIN hash_observations h ON h.file_location_id = f.id WHERE h.is_active = 1
+    `
+      )
+      .all()
+    assert(
+      rows.length === 1 && rows[0].original_path === photoPath && rows[0].sha256 === hash,
+      'Migration changed the original photo path or active hash'
+    )
+    assert(
+      db.prepare('PRAGMA integrity_check').get().integrity_check === 'ok',
+      'Catalog integrity check failed'
+    )
+    assert(!db.prepare('PRAGMA foreign_key_check').get(), 'Broken catalog references')
+    return expected
+  } finally {
+    db.close()
+  }
+}
+
+export function verifyTestLaunch(info, root) {
+  assert(info?.isPackaged === true, 'Expected a packaged app')
+  assert(info.testMode?.enabled === true, 'Expected test mode')
+  assert(
+    root && realpathSync.native(info.testMode.rootDir) === realpathSync.native(root),
+    'Unexpected test root'
+  )
 }
 
 async function main() {
@@ -552,8 +618,20 @@ async function main() {
       'LICENSES.chromium.html missing in installDir'
     )
     assert(!existsSync(join(installDir, 'resources', 'spikes')), 'spikes/ must not be packaged')
+    const asarPath = join(installDir, 'resources', 'app.asar')
+    assert(existsSync(asarPath), `resources/app.asar missing at ${asarPath}`)
+    const asarEntries = listPackage(asarPath).map((entry) => entry.replace(/\\/g, '/'))
+    assert(
+      asarEntries.some((entry) => entry.endsWith('/out/main/backup_restore_rebind_worker.js')),
+      'resources/app.asar must contain out/main/backup_restore_rebind_worker.js'
+    )
+    const vitestBundles = asarEntries.filter((entry) => /\.vitest\..*\.cjs$/i.test(entry))
+    assert(
+      vitestBundles.length === 0,
+      `resources/app.asar must not contain *.vitest.*.cjs bundles, found: ${vitestBundles.join(', ')}`
+    )
     console.log(
-      `[PASS] 1. Isolated Windows NSIS install (${olderVersion}) & bundled notice/license layout verified`
+      `[PASS] 1. Isolated Windows NSIS install (${olderVersion}), app.asar worker/bundle checks & bundled notice/license layout verified`
     )
 
     // 2. Build disposable fixtures and seed catalog, annotation & vault on older installed version (0.0.9)
@@ -638,7 +716,7 @@ async function main() {
       await session.shutdown()
     }
 
-    // 3. Distinct-version installer upgrade (0.0.9 -> 0.1.0), then verify version, preservation, hashes, thumbnails, OCR, semantic search
+    // 3. Distinct-version installer upgrade (${olderVersion} -> ${pkg.version}), then verify version, preservation, hashes, thumbnails, OCR, semantic search
     runNsisInstaller(installerExe, installDir)
     session = await launchInstalledApp(installedExe, profileDir, workRoot)
     try {
@@ -678,7 +756,7 @@ async function main() {
         `[PASS] 2A. Distinct-version installer upgrade (${olderVersion} -> ${pkg.version}) preserved catalog, annotations, active vault, and exact SHA-256 vault/source hashes`
       )
 
-      // Verify thumbnail generation on upgraded 0.1.0 installed app
+      // Verify thumbnail generation on upgraded ${pkg.version} installed app
       const thumbRes = await session.cdp.evaluate(
         `window.api.getThumbnail(${JSON.stringify({ locationId: photoItem.id })})`
       )
@@ -836,18 +914,12 @@ async function main() {
     } finally {
       await session.shutdown()
     }
-    const migratedDb = new DatabaseSync(join(olderProfileDir, 'vault-catalog.db'))
-    const versionRow = migratedDb
-      .prepare('SELECT MAX(version) as max_version FROM schema_migrations;')
-      .get()
-    migratedDb.close()
-    assert(
-      versionRow.max_version === 19,
-      `Expected migrated schema version 19, got ${versionRow.max_version}`
+    const expected = verifyMigratedProfile(
+      join(olderProfileDir, 'vault-catalog.db'),
+      fixtures.photoPath,
+      fixtures.hashes.photo
     )
-    console.log(
-      '[PASS] 3A. Schema migration (v1 -> v19) on older profile preserved existing catalog row'
-    )
+    console.log(`[PASS] 3A. Migration from v1 to v${expected} preserved the photo path and hash`)
 
     // 5. Case B (Uninstall & Same-Version Reinstall — separate):
     await runNsisUninstaller(uninstallerExe, installedExe)

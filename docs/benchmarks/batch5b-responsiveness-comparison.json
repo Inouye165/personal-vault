@@ -1,0 +1,263 @@
+{
+  "generatedAtIso": "2026-12-31T15:11:20.194Z",
+  "batch5HistoricalBaseline": {
+    "worstObservedEventLoopSpikeMs": 5129.63,
+    "spikeTimestampMinutes": 19.91,
+    "rootCause": "Synchronous execFileSync(powershell.exe Get-CimInstance) inside backup/location-info.ts (5s timeout hit)",
+    "activeEventLoopMedianMs": "710-727 ms"
+  },
+  "runs": {
+    "runA_quiet": {
+      "interactionsMs": {
+        "galleryScroll": {
+          "p50": 9.6,
+          "p95": 23.4,
+          "p99": 23.4,
+          "max": 23.4,
+          "count": 12
+        },
+        "photoOpen": {
+          "p50": 324.7,
+          "p95": 430.4,
+          "p99": 430.4,
+          "max": 430.4,
+          "count": 6
+        },
+        "videoPlayStart": {
+          "p50": 0,
+          "p95": 0,
+          "p99": 0,
+          "max": 0,
+          "count": 0
+        },
+        "videoSeek": {
+          "p50": 0,
+          "p95": 0,
+          "p99": 0,
+          "max": 0,
+          "count": 0
+        },
+        "unifiedSearch": {
+          "p50": 396.6,
+          "p95": 535.7,
+          "p99": 535.7,
+          "max": 535.7,
+          "count": 12
+        },
+        "openPeople": {
+          "p50": 8.1,
+          "p95": 8.1,
+          "p99": 8.1,
+          "max": 8.1,
+          "count": 2
+        },
+        "sectionSwitch": {
+          "p50": 7.4,
+          "p95": 20.3,
+          "p99": 20.3,
+          "max": 20.3,
+          "count": 12
+        },
+        "cancelOp": {
+          "p50": 1.2,
+          "p95": 1.6,
+          "p99": 1.6,
+          "max": 1.6,
+          "count": 4
+        }
+      },
+      "mainProcess": {
+        "eventLoopMaxMs": {
+          "p50": 32.51,
+          "p95": 84.87,
+          "p99": 92.14,
+          "max": 92.14,
+          "count": 67
+        },
+        "eventLoopP50Ms": {
+          "p50": 31.08,
+          "p95": 31.36,
+          "p99": 31.51,
+          "max": 31.51,
+          "count": 67
+        },
+        "stallOver250ms": 0,
+        "stallOver1000ms": 0,
+        "worstOps": []
+      }
+    },
+    "runB_activeBackground": {
+      "interactionsMs": {
+        "galleryScroll": {
+          "p50": 8.2,
+          "p95": 9.2,
+          "p99": 9.2,
+          "max": 9.2,
+          "count": 12
+        },
+        "photoOpen": {
+          "p50": 259.6,
+          "p95": 259.6,
+          "p99": 259.6,
+          "max": 259.6,
+          "count": 1
+        },
+        "videoPlayStart": {
+          "p50": 124.5,
+          "p95": 379.3,
+          "p99": 379.3,
+          "max": 379.3,
+          "count": 5
+        },
+        "videoSeek": {
+          "p50": 9.2,
+          "p95": 51.5,
+          "p99": 51.5,
+          "max": 51.5,
+          "count": 5
+        },
+        "unifiedSearch": {
+          "p50": 313.9,
+          "p95": 1252,
+          "p99": 1252,
+          "max": 1252,
+          "count": 12
+        },
+        "openPeople": {
+          "p50": 11.4,
+          "p95": 11.4,
+          "p99": 11.4,
+          "max": 11.4,
+          "count": 2
+        },
+        "sectionSwitch": {
+          "p50": 7.1,
+          "p95": 11.4,
+          "p99": 11.4,
+          "max": 11.4,
+          "count": 12
+        },
+        "cancelOp": {
+          "p50": 0.5,
+          "p95": 0.5,
+          "p99": 0.5,
+          "max": 0.5,
+          "count": 4
+        }
+      },
+      "mainProcess": {
+        "eventLoopMaxMs": {
+          "p50": 32.59,
+          "p95": 96.01,
+          "p99": 102.37,
+          "max": 102.37,
+          "count": 67
+        },
+        "eventLoopP50Ms": {
+          "p50": 31.11,
+          "p95": 31.38,
+          "p99": 31.82,
+          "max": 31.82,
+          "count": 67
+        },
+        "stallOver250ms": 0,
+        "stallOver1000ms": 0,
+        "worstOps": []
+      },
+      "peakAppLiveWorkers": 4
+    },
+    "runC_constrainedContention": {
+      "resourceProfile": "low (maxLiveWorkers=2, maxConcurrentFfmpeg=1, reserveInteractiveAtTwo=true)",
+      "interactionsMs": {
+        "galleryScroll": {
+          "p50": 9.6,
+          "p95": 19.4,
+          "p99": 19.4,
+          "max": 19.4,
+          "count": 12
+        },
+        "photoOpen": {
+          "p50": 425.2,
+          "p95": 648.9,
+          "p99": 648.9,
+          "max": 648.9,
+          "count": 3
+        },
+        "videoPlayStart": {
+          "p50": 127.2,
+          "p95": 445.1,
+          "p99": 445.1,
+          "max": 445.1,
+          "count": 4
+        },
+        "videoSeek": {
+          "p50": 14.3,
+          "p95": 100.1,
+          "p99": 100.1,
+          "max": 100.1,
+          "count": 4
+        },
+        "unifiedSearch": {
+          "p50": 1511.1,
+          "p95": 1730.5,
+          "p99": 1730.5,
+          "max": 1730.5,
+          "count": 12
+        },
+        "openPeople": {
+          "p50": 13.1,
+          "p95": 13.1,
+          "p99": 13.1,
+          "max": 13.1,
+          "count": 2
+        },
+        "sectionSwitch": {
+          "p50": 10.5,
+          "p95": 17.8,
+          "p99": 17.8,
+          "max": 17.8,
+          "count": 12
+        },
+        "cancelOp": {
+          "p50": 1.5,
+          "p95": 5.3,
+          "p99": 5.3,
+          "max": 5.3,
+          "count": 4
+        }
+      },
+      "mainProcess": {
+        "eventLoopMaxMs": {
+          "p50": 40.96,
+          "p95": 95.62,
+          "p99": 291.24,
+          "max": 291.24,
+          "count": 74
+        },
+        "eventLoopP50Ms": {
+          "p50": 31.05,
+          "p95": 31.29,
+          "p99": 31.34,
+          "max": 31.34,
+          "count": 74
+        },
+        "stallOver250ms": 1,
+        "stallOver1000ms": 0,
+        "worstOps": [
+          {
+            "ts": 1798729806916,
+            "maxMs": 291.24,
+            "activeOps": ["ipc:media:prepare-video"],
+            "recentOps": [
+              "ipc:photos:get-thumbnail",
+              "ipc:photos:cancel-thumbnail",
+              "ipc:media:prepare-video",
+              "ipc:photos:get-page"
+            ]
+          }
+        ]
+      },
+      "peakAppLiveWorkers": 3
+    }
+  }
+}

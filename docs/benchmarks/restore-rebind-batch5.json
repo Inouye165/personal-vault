@@ -1,0 +1,76 @@
+{
+  "generatedAt": "2026-12-30T13:27:07.156Z",
+  "nodeVersion": "v22.18.0",
+  "platform": "win32",
+  "workerScript": "out/main/backup_restore_rebind_worker.js",
+  "scales": [
+    {
+      "rowCount": 100000,
+      "sync": {
+        "wallMs": 209.36,
+        "syncBlockMs": 208.73,
+        "eventLoopDelayMs": {
+          "p50": 208.93,
+          "p95": 208.93,
+          "max": 208.93
+        }
+      },
+      "asyncWorker": {
+        "wallMs": 224.94,
+        "eventLoopDelayMs": {
+          "p50": 15.22,
+          "p95": 16.01,
+          "max": 16.02
+        }
+      },
+      "asyncWorkerCount": {
+        "wallMs": 146.43,
+        "eventLoopDelayMs": {
+          "p50": 15.13,
+          "p95": 16.01,
+          "max": 16.05
+        },
+        "counts": {
+          "verifiedPhotoCount": 70000,
+          "verifiedVideoCount": 20000,
+          "verifiedDocumentCount": 10000,
+          "hasOnlyPhotos": false
+        }
+      }
+    },
+    {
+      "rowCount": 500000,
+      "sync": {
+        "wallMs": 1123.87,
+        "syncBlockMs": 1123.35,
+        "eventLoopDelayMs": {
+          "p50": 1124.07,
+          "p95": 1124.07,
+          "max": 1124.07
+        }
+      },
+      "asyncWorker": {
+        "wallMs": 1280.84,
+        "eventLoopDelayMs": {
+          "p50": 15.51,
+          "p95": 16.07,
+          "max": 16.25
+        }
+      },
+      "asyncWorkerCount": {
+        "wallMs": 531.93,
+        "eventLoopDelayMs": {
+          "p50": 15.82,
+          "p95": 16.06,
+          "max": 16.18
+        },
+        "counts": {
+          "verifiedPhotoCount": 350000,
+          "verifiedVideoCount": 100000,
+          "verifiedDocumentCount": 50000,
+          "hasOnlyPhotos": false
+        }
+      }
+    }
+  ]
+}

@@ -23,6 +23,13 @@ import { ExportRepository } from './export-repository'
 import { BackupRepository } from './backup-repository'
 import { IdentityRepository } from '../people/identity-repository'
 import {
+  currentVirJoinSql,
+  currentVmmJoinSql,
+  guardedEffectiveDurationMsSql,
+  guardedEffectiveDurationSourceSql,
+  type VideoDurationSource
+} from '../video/video-metadata-policy'
+import {
   UserPhotoMetadataRepository,
   type SetPhotoUserPlaceInput,
   type UpsertCameraLabelInput,
@@ -162,6 +169,7 @@ interface RawFileRow {
   video_codec?: string | null
   audio_codec?: string | null
   video_duration_ms?: number | null
+  video_duration_source?: VideoDurationSource | null
   video_width_px?: number | null
   video_height_px?: number | null
   video_structure_error?: string | null
@@ -612,14 +620,28 @@ export class CatalogDatabase {
         mkdirSync(dirname(options.catalogPath), { recursive: true })
       }
 
+      const busyTimeoutMs =
+        typeof options.timeoutMs === 'number' && Number.isFinite(options.timeoutMs)
+          ? Math.max(0, Math.floor(options.timeoutMs))
+          : 5000
+
       rawDb = new DatabaseSync(options.catalogPath, {
         enableForeignKeyConstraints: options.enableForeignKeyConstraints ?? true,
-        timeout: options.timeoutMs ?? 5000,
+        timeout: busyTimeoutMs,
         readOnly: options.readOnly ?? false
       })
 
       // Compatibility check must run before any mutations or journal mode changes
       checkSchemaCompatibility(rawDb)
+
+      // Safe per-connection performance PRAGMAs (durability stays WAL + NORMAL in runMigrations)
+      try {
+        rawDb.exec(`PRAGMA busy_timeout = ${busyTimeoutMs};`)
+        rawDb.exec('PRAGMA cache_size = -16000;')
+        rawDb.exec('PRAGMA temp_store = MEMORY;')
+      } catch {
+        // Ignore if unsupported by environment
+      }
 
       if (!options.readOnly) {
         runMigrations(rawDb)
@@ -658,6 +680,28 @@ export class CatalogDatabase {
 
   public isClosed(): boolean {
     return this.closed
+  }
+
+  /**
+   * Triggers a non-blocking PASSIVE WAL checkpoint for long sustained sessions.
+   * Safe to call concurrently; returns null for in-memory catalogs.
+   */
+  public checkpointWalPassive(): { busy: number; log: number; checkpointed: number } | null {
+    this.assertOpen()
+    if (this.catalogPath === ':memory:') {
+      return null
+    }
+    try {
+      const row = this.db.prepare('PRAGMA wal_checkpoint(PASSIVE);').get() as
+        { busy?: number; log?: number; checkpointed?: number } | undefined
+      return {
+        busy: Number(row?.busy ?? 0),
+        log: Number(row?.log ?? 0),
+        checkpointed: Number(row?.checkpointed ?? 0)
+      }
+    } catch {
+      return null
+    }
   }
 
   /**
@@ -898,12 +942,17 @@ export class CatalogDatabase {
 
       const upsertVideoMetaStmt = this.db.prepare(`
         INSERT INTO video_media_metadata (
-          file_location_id, discovery_observation_id, container_format,
+          file_location_id, discovery_observation_id, content_sha256, container_format,
           video_codec, audio_codec, duration_ms, width_px, height_px,
           is_playable_structure, structure_error, inspected_at_ms
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(file_location_id) DO UPDATE SET
           discovery_observation_id = excluded.discovery_observation_id,
+          content_sha256 = CASE
+            WHEN video_media_metadata.discovery_observation_id = excluded.discovery_observation_id
+              THEN COALESCE(excluded.content_sha256, video_media_metadata.content_sha256)
+            ELSE excluded.content_sha256
+          END,
           container_format = excluded.container_format,
           video_codec = excluded.video_codec,
           audio_codec = excluded.audio_codec,
@@ -912,11 +961,39 @@ export class CatalogDatabase {
           height_px = excluded.height_px,
           is_playable_structure = excluded.is_playable_structure,
           structure_error = excluded.structure_error,
+          capture_date_ms = CASE
+            WHEN video_media_metadata.discovery_observation_id = excluded.discovery_observation_id
+              THEN video_media_metadata.capture_date_ms
+            ELSE NULL
+          END,
+          capture_calendar_date = CASE
+            WHEN video_media_metadata.discovery_observation_id = excluded.discovery_observation_id
+              THEN video_media_metadata.capture_calendar_date
+            ELSE NULL
+          END,
+          capture_date_source = CASE
+            WHEN video_media_metadata.discovery_observation_id = excluded.discovery_observation_id
+              THEN video_media_metadata.capture_date_source
+            ELSE NULL
+          END,
           inspected_at_ms = excluded.inspected_at_ms;
       `)
 
       const deleteVideoMetaStmt = this.db.prepare(
         'DELETE FROM video_media_metadata WHERE file_location_id = ?;'
+      )
+      const clearThumbStateForChangedStmt = this.db.prepare(
+        'DELETE FROM photo_thumbnail_state WHERE file_location_id = ?;'
+      )
+      const deactivateStaleVideoKeyframesByLocStmt = this.db.prepare(
+        'UPDATE video_keyframes SET is_current = 0 WHERE file_location_id = ? AND is_current = 1;'
+      )
+      const deactivateStaleIdentityObsByObsStmt = this.db.prepare(
+        `UPDATE identity_observations
+         SET is_active = 0, updated_at_ms = ?
+         WHERE file_location_id = ?
+           AND is_active = 1
+           AND (discovery_observation_id IS NULL OR discovery_observation_id != ?);`
       )
       const clearThumbErrorForVideoStmt = this.db.prepare(
         "DELETE FROM photo_thumbnail_state WHERE file_location_id = ? AND status IN ('unsupported', 'failed');"
@@ -930,6 +1007,12 @@ export class CatalogDatabase {
         SET is_active = 0
         WHERE discovery_observation_id = ? AND is_active = 1;
       `)
+      const deactivateSemanticEmbByLocStmt = this.db.prepare(
+        'UPDATE photo_semantic_embeddings SET is_current = 0 WHERE file_location_id = ? AND is_current = 1;'
+      )
+      const deactivateTechMetaByLocStmt = this.db.prepare(
+        'UPDATE photo_technical_metadata SET is_current = 0 WHERE file_location_id = ? AND is_current = 1;'
+      )
 
       const now = Date.now()
 
@@ -976,6 +1059,7 @@ export class CatalogDatabase {
             upsertVideoMetaStmt.run(
               fileRow.id,
               obsRow.id,
+              null,
               candidate.videoMetadata.containerFormat,
               candidate.videoMetadata.videoCodec,
               candidate.videoMetadata.audioCodec,
@@ -1058,6 +1142,7 @@ export class CatalogDatabase {
               upsertVideoMetaStmt.run(
                 existingFile.id,
                 obsRow.id,
+                null,
                 candidate.videoMetadata.containerFormat,
                 candidate.videoMetadata.videoCodec,
                 candidate.videoMetadata.audioCodec,
@@ -1073,16 +1158,11 @@ export class CatalogDatabase {
             } else {
               deleteVideoMetaStmt.run(existingFile.id)
             }
-            this.db
-              .prepare(
-                'UPDATE photo_semantic_embeddings SET is_current = 0 WHERE file_location_id = ? AND is_current = 1;'
-              )
-              .run(existingFile.id)
-            this.db
-              .prepare(
-                'UPDATE photo_technical_metadata SET is_current = 0 WHERE file_location_id = ? AND is_current = 1;'
-              )
-              .run(existingFile.id)
+            clearThumbStateForChangedStmt.run(existingFile.id)
+            deactivateStaleVideoKeyframesByLocStmt.run(existingFile.id)
+            deactivateStaleIdentityObsByObsStmt.run(now, existingFile.id, obsRow.id)
+            deactivateSemanticEmbByLocStmt.run(existingFile.id)
+            deactivateTechMetaByLocStmt.run(existingFile.id)
             this.reconcilePhotoAnnotations(existingFile.id)
             this.documentClassificationRepository.reconcileForLocationInActiveTx(existingFile.id)
             updatedCount++
@@ -1093,6 +1173,7 @@ export class CatalogDatabase {
               upsertVideoMetaStmt.run(
                 existingFile.id,
                 currentObs.id,
+                null,
                 candidate.videoMetadata.containerFormat,
                 candidate.videoMetadata.videoCodec,
                 candidate.videoMetadata.audioCodec,
@@ -1194,6 +1275,13 @@ export class CatalogDatabase {
         WHERE discovery_observation_id = ? AND is_active = 1;
       `)
 
+      const checkAnyPriorHashStmt = this.db.prepare(`
+        SELECT 1 AS has_prior
+        FROM hash_observations
+        WHERE discovery_observation_id = ?
+        LIMIT 1;
+      `)
+
       const invalidateExistingStmt = this.db.prepare(`
         UPDATE hash_observations
         SET is_active = 0
@@ -1208,6 +1296,54 @@ export class CatalogDatabase {
         RETURNING id, file_location_id, discovery_observation_id, sha256,
                   observed_byte_size, observed_mtime_ms, hashed_at_ms, is_active;
       `)
+      const deactivateSemanticEmbByHashStmt = this.db.prepare(
+        'UPDATE photo_semantic_embeddings SET is_current = 0 WHERE file_location_id = ? AND is_current = 1 AND content_sha256 != ?;'
+      )
+      const deactivateTechMetaByHashStmt = this.db.prepare(
+        'UPDATE photo_technical_metadata SET is_current = 0 WHERE file_location_id = ? AND is_current = 1 AND content_sha256 IS NOT NULL AND content_sha256 != ?;'
+      )
+      const deleteStaleVideoMetaByHashStmt = this.db.prepare(
+        'DELETE FROM video_media_metadata WHERE file_location_id = ? AND content_sha256 IS NOT NULL AND content_sha256 != ?;'
+      )
+      const bindVideoMetaHashStmt = this.db.prepare(
+        'UPDATE video_media_metadata SET content_sha256 = ? WHERE file_location_id = ? AND discovery_observation_id = ? AND content_sha256 IS NULL;'
+      )
+      const deactivateVideoKeyframesByHashStmt = this.db.prepare(
+        'UPDATE video_keyframes SET is_current = 0 WHERE file_location_id = ? AND is_current = 1 AND content_sha256 != ?;'
+      )
+      const deactivateStaleIdentityObsStmt = this.db.prepare(
+        `UPDATE identity_observations
+         SET is_active = 0, updated_at_ms = ?
+         WHERE file_location_id = ?
+           AND is_active = 1
+           AND (
+             (content_sha256 IS NOT NULL AND content_sha256 != ?)
+             OR (content_sha256 IS NULL AND discovery_observation_id IS NULL)
+             OR (content_sha256 IS NULL AND discovery_observation_id != ?)
+           );`
+      )
+      const bindIdentityObsHashStmt = this.db.prepare(
+        `UPDATE identity_observations
+         SET content_sha256 = ?, updated_at_ms = ?
+         WHERE file_location_id = ?
+           AND is_active = 1
+           AND content_sha256 IS NULL
+           AND discovery_observation_id = ?;`
+      )
+      const deactivateNullHashIdentityObsStmt = this.db.prepare(
+        `UPDATE identity_observations
+         SET is_active = 0, updated_at_ms = ?
+         WHERE file_location_id = ?
+           AND is_active = 1
+           AND content_sha256 IS NULL
+           AND discovery_observation_id = ?;`
+      )
+      const deleteStaleThumbStateStmt = this.db.prepare(
+        `DELETE FROM photo_thumbnail_state
+         WHERE file_location_id = ?
+           AND content_sha256 IS NOT NULL
+           AND content_sha256 != ?;`
+      )
 
       for (const input of inputs) {
         const fileAndObs = selectFileAndObsStmt.get(input.originalPath) as unknown as
@@ -1244,6 +1380,9 @@ export class CatalogDatabase {
         const existingHash = checkExistingHashStmt.get(
           fileAndObs.discovery_observation_id
         ) as unknown as RawHashRow | undefined
+        const hadAnyPriorHash = Boolean(
+          checkAnyPriorHashStmt.get(fileAndObs.discovery_observation_id)
+        )
 
         if (existingHash && existingHash.sha256 === normalizedSha256) {
           results.push(this.mapHashRow(existingHash))
@@ -1265,16 +1404,36 @@ export class CatalogDatabase {
         ) as unknown as RawHashRow
 
         results.push(this.mapHashRow(row))
-        this.db
-          .prepare(
-            'UPDATE photo_semantic_embeddings SET is_current = 0 WHERE file_location_id = ? AND is_current = 1 AND content_sha256 != ?;'
+        deactivateSemanticEmbByHashStmt.run(fileAndObs.file_id, normalizedSha256)
+        deactivateTechMetaByHashStmt.run(fileAndObs.file_id, normalizedSha256)
+        deleteStaleVideoMetaByHashStmt.run(fileAndObs.file_id, normalizedSha256)
+        bindVideoMetaHashStmt.run(
+          normalizedSha256,
+          fileAndObs.file_id,
+          fileAndObs.discovery_observation_id
+        )
+        deactivateVideoKeyframesByHashStmt.run(fileAndObs.file_id, normalizedSha256)
+        deactivateStaleIdentityObsStmt.run(
+          input.hashedAtMs,
+          fileAndObs.file_id,
+          normalizedSha256,
+          fileAndObs.discovery_observation_id
+        )
+        if (!hadAnyPriorHash) {
+          bindIdentityObsHashStmt.run(
+            normalizedSha256,
+            input.hashedAtMs,
+            fileAndObs.file_id,
+            fileAndObs.discovery_observation_id
           )
-          .run(fileAndObs.file_id, normalizedSha256)
-        this.db
-          .prepare(
-            'UPDATE photo_technical_metadata SET is_current = 0 WHERE file_location_id = ? AND is_current = 1 AND content_sha256 IS NOT NULL AND content_sha256 != ?;'
+        } else {
+          deactivateNullHashIdentityObsStmt.run(
+            input.hashedAtMs,
+            fileAndObs.file_id,
+            fileAndObs.discovery_observation_id
           )
-          .run(fileAndObs.file_id, normalizedSha256)
+        }
+        deleteStaleThumbStateStmt.run(fileAndObs.file_id, normalizedSha256)
         this.reconcilePhotoAnnotations(fileAndObs.file_id)
         this.documentClassificationRepository.reconcileForLocationInActiveTx(fileAndObs.file_id)
       }
@@ -1308,7 +1467,8 @@ export class CatalogDatabase {
         vm.container_format as video_container,
         vm.video_codec as video_codec,
         vm.audio_codec as audio_codec,
-        vm.duration_ms as video_duration_ms,
+        ${guardedEffectiveDurationMsSql('vir', 'vm', 'f', 'h')} as video_duration_ms,
+        ${guardedEffectiveDurationSourceSql('vir', 'vm', 'f', 'h')} as video_duration_source,
         vm.width_px as video_width_px,
         vm.height_px as video_height_px,
         vm.structure_error as video_structure_error,
@@ -1324,7 +1484,8 @@ export class CatalogDatabase {
       FROM file_locations f
       JOIN discovery_observations d ON d.file_location_id = f.id AND d.is_current = 1
       LEFT JOIN hash_observations h ON h.discovery_observation_id = d.id AND h.is_active = 1
-      LEFT JOIN video_media_metadata vm ON vm.file_location_id = f.id
+      ${currentVirJoinSql('vir', 'f', 'h')}
+      ${currentVmmJoinSql('vm', 'f', 'h', 'd')}
       LEFT JOIN photo_annotations a ON a.file_location_id = f.id AND a.is_current = 1
         AND (a.discovery_observation_id = d.id OR (a.content_sha256 IS NOT NULL AND h.sha256 IS NOT NULL AND a.content_sha256 = h.sha256))
       LEFT JOIN photo_favorites pf ON pf.file_location_id = f.id AND pf.is_current = 1
@@ -1347,7 +1508,8 @@ export class CatalogDatabase {
         vm.container_format as video_container,
         vm.video_codec as video_codec,
         vm.audio_codec as audio_codec,
-        vm.duration_ms as video_duration_ms,
+        ${guardedEffectiveDurationMsSql('vir', 'vm', 'f', 'h')} as video_duration_ms,
+        ${guardedEffectiveDurationSourceSql('vir', 'vm', 'f', 'h')} as video_duration_source,
         vm.width_px as video_width_px,
         vm.height_px as video_height_px,
         vm.structure_error as video_structure_error,
@@ -1363,7 +1525,8 @@ export class CatalogDatabase {
       FROM file_locations f
       JOIN discovery_observations d ON d.file_location_id = f.id AND d.is_current = 1
       LEFT JOIN hash_observations h ON h.discovery_observation_id = d.id AND h.is_active = 1
-      LEFT JOIN video_media_metadata vm ON vm.file_location_id = f.id
+      ${currentVirJoinSql('vir', 'f', 'h')}
+      ${currentVmmJoinSql('vm', 'f', 'h', 'd')}
       LEFT JOIN photo_annotations a ON a.file_location_id = f.id AND a.is_current = 1
         AND (a.discovery_observation_id = d.id OR (a.content_sha256 IS NOT NULL AND h.sha256 IS NOT NULL AND a.content_sha256 = h.sha256))
       LEFT JOIN photo_favorites pf ON pf.file_location_id = f.id AND pf.is_current = 1
@@ -1372,6 +1535,62 @@ export class CatalogDatabase {
     `)
     const row = stmt.get(id) as unknown as RawFileRow | undefined
     return row ? this.mapFileRow(row) : null
+  }
+
+  /**
+   * Batch-retrieves catalog file records by ID using bounded SQLite parameter chunks
+   * to avoid N+1 queries and SQLite bind-parameter limits.
+   */
+  public getFileLocationsByIds(ids: readonly number[]): Map<number, CatalogFileRecord> {
+    this.assertOpen()
+    const out = new Map<number, CatalogFileRecord>()
+    const unique = Array.from(new Set(ids.filter((id) => Number.isInteger(id) && id > 0)))
+    if (unique.length === 0) return out
+    const chunkSize = 500
+    for (let i = 0; i < unique.length; i += chunkSize) {
+      const chunk = unique.slice(i, i + chunkSize)
+      const placeholders = chunk.map(() => '?').join(', ')
+      const rows = this.db
+        .prepare(
+          `
+          SELECT
+            f.id, f.source_id, f.original_path, f.normalized_path, f.file_name, f.extension, f.category,
+            f.media_kind,
+            vm.container_format as video_container,
+            vm.video_codec as video_codec,
+            vm.audio_codec as audio_codec,
+            ${guardedEffectiveDurationMsSql('vir', 'vm', 'f', 'h')} as video_duration_ms,
+            ${guardedEffectiveDurationSourceSql('vir', 'vm', 'f', 'h')} as video_duration_source,
+            vm.width_px as video_width_px,
+            vm.height_px as video_height_px,
+            vm.structure_error as video_structure_error,
+            d.id as discovery_observation_id,
+            d.byte_size, d.filesystem_birthtime_ms, d.filesystem_mtime_ms, d.inferred_capture_time_ms,
+            d.observed_at_ms as first_discovered_at_ms, d.last_seen_at_ms,
+            h.sha256 as active_hash,
+            h.hashed_at_ms as active_hash_verified_at_ms,
+            a.rating as annotation_rating,
+            a.flag as annotation_flag,
+            COALESCE(pf.is_favorite, 0) as is_favorite,
+            a.version as annotation_version
+          FROM file_locations f
+          JOIN discovery_observations d ON d.file_location_id = f.id AND d.is_current = 1
+          LEFT JOIN hash_observations h ON h.discovery_observation_id = d.id AND h.is_active = 1
+          ${currentVirJoinSql('vir', 'f', 'h')}
+          ${currentVmmJoinSql('vm', 'f', 'h', 'd')}
+          LEFT JOIN photo_annotations a ON a.file_location_id = f.id AND a.is_current = 1
+            AND (a.discovery_observation_id = d.id OR (a.content_sha256 IS NOT NULL AND h.sha256 IS NOT NULL AND a.content_sha256 = h.sha256))
+          LEFT JOIN photo_favorites pf ON pf.file_location_id = f.id AND pf.is_current = 1
+            AND (pf.discovery_observation_id = d.id OR (pf.content_sha256 IS NOT NULL AND h.sha256 IS NOT NULL AND pf.content_sha256 = h.sha256))
+          WHERE f.id IN (${placeholders});
+        `
+        )
+        .all(...chunk) as unknown as RawFileRow[]
+      for (const row of rows) {
+        out.set(row.id, this.mapFileRow(row))
+      }
+    }
+    return out
   }
 
   /**
@@ -1453,7 +1672,13 @@ export class CatalogDatabase {
     this.assertOpen()
     const { offset, limit } = validatePagination(options)
 
-    const { conditions, params, techMetaJoinClause, joinParams } = buildPhotoFilterClauses(options)
+    const {
+      conditions,
+      params,
+      techMetaJoinClause,
+      joinParams,
+      needsHashJoin: filterNeedsHashJoin
+    } = buildPhotoFilterClauses(options)
 
     const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : ''
     const allFilterParams = [...joinParams, ...params]
@@ -1462,6 +1687,7 @@ export class CatalogDatabase {
       (options.flagFilter && options.flagFilter !== 'all')
     )
     const needsHashJoin =
+      filterNeedsHashJoin ||
       typeof options.hasActiveHash === 'boolean' ||
       Boolean(options.sha256) ||
       typeof options.collectionId === 'number' ||
@@ -1551,7 +1777,8 @@ export class CatalogDatabase {
         vm.container_format as video_container,
         vm.video_codec as video_codec,
         vm.audio_codec as audio_codec,
-        vm.duration_ms as video_duration_ms,
+        ${guardedEffectiveDurationMsSql('vir', 'vm', 'f', 'h')} as video_duration_ms,
+        ${guardedEffectiveDurationSourceSql('vir', 'vm', 'f', 'h')} as video_duration_source,
         vm.width_px as video_width_px,
         vm.height_px as video_height_px,
         vm.structure_error as video_structure_error,
@@ -1568,7 +1795,8 @@ export class CatalogDatabase {
       JOIN file_locations f ON f.id = p.file_id
       JOIN discovery_observations d ON d.id = p.obs_id
       LEFT JOIN hash_observations h ON h.discovery_observation_id = d.id AND h.is_active = 1
-      LEFT JOIN video_media_metadata vm ON vm.file_location_id = f.id
+      ${currentVirJoinSql('vir', 'f', 'h')}
+      ${currentVmmJoinSql('vm', 'f', 'h', 'd')}
       LEFT JOIN photo_annotations a ON a.file_location_id = f.id AND a.is_current = 1
         AND (a.discovery_observation_id = d.id OR (a.content_sha256 IS NOT NULL AND h.sha256 IS NOT NULL AND a.content_sha256 = h.sha256))
       ${orderClause};
@@ -1580,7 +1808,8 @@ export class CatalogDatabase {
         vm.container_format as video_container,
         vm.video_codec as video_codec,
         vm.audio_codec as audio_codec,
-        vm.duration_ms as video_duration_ms,
+        ${guardedEffectiveDurationMsSql('vir', 'vm', 'f', 'h')} as video_duration_ms,
+        ${guardedEffectiveDurationSourceSql('vir', 'vm', 'f', 'h')} as video_duration_source,
         vm.width_px as video_width_px,
         vm.height_px as video_height_px,
         vm.structure_error as video_structure_error,
@@ -1596,7 +1825,8 @@ export class CatalogDatabase {
       FROM file_locations f
       JOIN discovery_observations d ON d.file_location_id = f.id AND d.is_current = 1
       LEFT JOIN hash_observations h ON h.discovery_observation_id = d.id AND h.is_active = 1
-      LEFT JOIN video_media_metadata vm ON vm.file_location_id = f.id
+      ${currentVirJoinSql('vir', 'f', 'h')}
+      ${currentVmmJoinSql('vm', 'f', 'h', 'd')}
       LEFT JOIN photo_annotations a ON a.file_location_id = f.id AND a.is_current = 1
         AND (a.discovery_observation_id = d.id OR (a.content_sha256 IS NOT NULL AND h.sha256 IS NOT NULL AND a.content_sha256 = h.sha256))
       ${favoriteJoinClause}
@@ -2244,6 +2474,7 @@ export class CatalogDatabase {
             videoCodec: row.video_codec ?? null,
             audioCodec: row.audio_codec ?? null,
             videoDurationMs: row.video_duration_ms ?? null,
+            videoDurationSource: row.video_duration_source ?? 'unknown',
             videoWidthPx: row.video_width_px ?? null,
             videoHeightPx: row.video_height_px ?? null,
             videoStructureError: row.video_structure_error ?? null
@@ -2272,7 +2503,13 @@ export class CatalogDatabase {
     > = {}
   ): VisualLibraryMediaCounts {
     this.assertOpen()
-    const { conditions, params, techMetaJoinClause, joinParams } = buildPhotoFilterClauses({
+    const {
+      conditions,
+      params,
+      techMetaJoinClause,
+      joinParams,
+      needsHashJoin: filterNeedsHashJoin
+    } = buildPhotoFilterClauses({
       ...options,
       category: 'photo',
       mediaKindFilter: 'all'
@@ -2284,6 +2521,7 @@ export class CatalogDatabase {
     )
     const needsFavoriteJoin = Boolean(options.onlyFavorites)
     const needsHashJoin =
+      filterNeedsHashJoin ||
       typeof options.hasActiveHash === 'boolean' ||
       Boolean(options.sha256) ||
       typeof options.collectionId === 'number' ||
@@ -2406,6 +2644,11 @@ export class CatalogDatabase {
           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT(file_location_id) DO UPDATE SET
             discovery_observation_id = excluded.discovery_observation_id,
+            content_sha256 = CASE
+              WHEN video_media_metadata.discovery_observation_id = excluded.discovery_observation_id
+                THEN video_media_metadata.content_sha256
+              ELSE NULL
+            END,
             container_format = excluded.container_format,
             video_codec = excluded.video_codec,
             audio_codec = excluded.audio_codec,
@@ -2414,6 +2657,21 @@ export class CatalogDatabase {
             height_px = excluded.height_px,
             is_playable_structure = excluded.is_playable_structure,
             structure_error = excluded.structure_error,
+            capture_date_ms = CASE
+              WHEN video_media_metadata.discovery_observation_id = excluded.discovery_observation_id
+                THEN video_media_metadata.capture_date_ms
+              ELSE NULL
+            END,
+            capture_calendar_date = CASE
+              WHEN video_media_metadata.discovery_observation_id = excluded.discovery_observation_id
+                THEN video_media_metadata.capture_calendar_date
+              ELSE NULL
+            END,
+            capture_date_source = CASE
+              WHEN video_media_metadata.discovery_observation_id = excluded.discovery_observation_id
+                THEN video_media_metadata.capture_date_source
+              ELSE NULL
+            END,
             inspected_at_ms = excluded.inspected_at_ms;
         `
         )
@@ -8212,9 +8470,12 @@ export class CatalogDatabase {
   }
 
   public getThumbnailPrepSummary(
-    recipeVersion: string
+    recipeVersion: string,
+    compatibleReadyVersions: readonly string[] = []
   ): import('./types').PhotoThumbnailPrepSummary {
     this.assertOpen()
+    const readyVersions = Array.from(new Set([recipeVersion, ...compatibleReadyVersions]))
+    const readyPlaceholders = readyVersions.map(() => '?').join(', ')
     const row = this.db
       .prepare(
         `
@@ -8222,7 +8483,7 @@ export class CatalogDatabase {
           COUNT(*) AS total_photos,
           COALESCE(SUM(CASE
             WHEN ts.file_location_id IS NOT NULL
-              AND ts.recipe_version = ?
+              AND ts.recipe_version IN (${readyPlaceholders})
               AND ts.discovery_observation_id = d.id
               AND ts.observed_byte_size = d.byte_size
               AND ((ts.observed_mtime_ms IS NULL AND d.filesystem_mtime_ms IS NULL) OR ts.observed_mtime_ms = d.filesystem_mtime_ms)
@@ -8264,7 +8525,7 @@ export class CatalogDatabase {
           AND fl.media_kind = 'photo';
       `
       )
-      .get(recipeVersion, recipeVersion, recipeVersion, recipeVersion) as {
+      .get(...readyVersions, recipeVersion, recipeVersion, recipeVersion) as {
       total_photos: number
       prepared_photos: number
       unsupported_photos: number
@@ -8293,12 +8554,17 @@ export class CatalogDatabase {
 
   public getNextPendingThumbnailPrepBatch(params: {
     recipeVersion: string
+    compatibleReadyVersions?: readonly string[]
     limit: number
     afterLocationId?: number
   }): import('./types').PhotoThumbnailPrepCandidate[] {
     this.assertOpen()
     const limit = Math.max(1, Math.min(200, Math.floor(params.limit)))
     const afterId = Math.max(0, Math.floor(params.afterLocationId ?? 0))
+    const readyVersions = Array.from(
+      new Set([params.recipeVersion, ...(params.compatibleReadyVersions ?? [])])
+    )
+    const readyPlaceholders = readyVersions.map(() => '?').join(', ')
     const rows = this.db
       .prepare(
         `
@@ -8322,7 +8588,10 @@ export class CatalogDatabase {
           AND fl.id > ?
           AND (
             ts.file_location_id IS NULL
-            OR ts.recipe_version != ?
+            OR (
+              ts.recipe_version != ?
+              AND NOT (ts.status = 'ready' AND ts.recipe_version IN (${readyPlaceholders}))
+            )
             OR ts.discovery_observation_id != d.id
             OR ts.observed_byte_size != d.byte_size
             OR NOT ((ts.observed_mtime_ms IS NULL AND d.filesystem_mtime_ms IS NULL) OR ts.observed_mtime_ms = d.filesystem_mtime_ms)
@@ -8332,7 +8601,7 @@ export class CatalogDatabase {
         LIMIT ?;
       `
       )
-      .all(afterId, params.recipeVersion, limit) as Array<{
+      .all(afterId, params.recipeVersion, ...readyVersions, limit) as Array<{
       file_location_id: number
       source_id: number
       source_root_path: string
@@ -8359,25 +8628,30 @@ export class CatalogDatabase {
 
   public getReadyThumbnailStateRowsBatch(params: {
     recipeVersion: string
+    compatibleReadyVersions?: readonly string[]
     limit: number
     afterLocationId?: number
   }): import('./types').PhotoThumbnailReadyStateRow[] {
     this.assertOpen()
     const limit = Math.max(1, Math.min(500, Math.floor(params.limit)))
     const afterId = Math.max(0, Math.floor(params.afterLocationId ?? 0))
+    const readyVersions = Array.from(
+      new Set([params.recipeVersion, ...(params.compatibleReadyVersions ?? [])])
+    )
+    const readyPlaceholders = readyVersions.map(() => '?').join(', ')
     const rows = this.db
       .prepare(
         `
         SELECT file_location_id, cache_key
         FROM photo_thumbnail_state
-        WHERE recipe_version = ?
+        WHERE recipe_version IN (${readyPlaceholders})
           AND status = 'ready'
           AND file_location_id > ?
         ORDER BY file_location_id ASC
         LIMIT ?;
       `
       )
-      .all(params.recipeVersion, afterId, limit) as Array<{
+      .all(...readyVersions, afterId, limit) as Array<{
       file_location_id: number
       cache_key: string | null
     }>

@@ -23,6 +23,7 @@ import {
   writeFileSync
 } from 'node:fs'
 import { createServer as createNetServer } from 'node:net'
+import { DatabaseSync } from 'node:sqlite'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -1012,6 +1013,82 @@ async function main() {
           '[data-testid="onboarding-use-sample-folder-btn"]',
           'One-click Use sample photos and documents button in TEST MODE'
         )
+      }
+    })
+
+    // ── Session 7: Real packaged onboarding cancellation before 0 files discovered (exact 05b evidence)
+    const cancelZeroRoot = join(workRoot, 'cancel-zero-sandbox')
+    const cancelZeroProfile = join(cancelZeroRoot, 'profile')
+    const cancelZeroSources = join(cancelZeroRoot, 'sources')
+    mkdirSync(cancelZeroProfile, { recursive: true })
+    mkdirSync(cancelZeroSources, { recursive: true })
+    await runSession({
+      userDataDir: cancelZeroProfile,
+      extraFlags: ['--test-mode', `--test-root=${cancelZeroRoot}`],
+      extraEnv: {
+        PV_TEST_MODE: '1',
+        PV_TEST_ROOT: cancelZeroRoot
+      },
+      fn: async (cdp) => {
+        await waitForSelector(cdp, '[data-testid="onboarding-add-btn"]', 'Bootstrap DB')
+      }
+    })
+    {
+      const db = new DatabaseSync(join(cancelZeroProfile, 'vault-catalog.db'))
+      try {
+        const now = Date.now()
+        db.prepare(
+          `INSERT INTO sources (root_path, normalized_root_path, created_at_ms, updated_at_ms)
+           VALUES (?, ?, ?, ?);`
+        ).run(cancelZeroSources, cancelZeroSources.toLowerCase(), now, now)
+        db.prepare(
+          `INSERT INTO scan_jobs (
+             status, roots_json, phase, discovered_count, hashed_count,
+             total_files_to_hash, total_bytes, hashed_bytes, skipped_count,
+             error_count, error_message, is_dismissed,
+             created_at_ms, updated_at_ms, started_at_ms, completed_at_ms
+           ) VALUES ('cancelled', ?, 'discovery', 0, 0, 0, 0, 0, 0, 0, NULL, 0, ?, ?, ?, ?);`
+        ).run(JSON.stringify([cancelZeroSources]), now - 500, now, now - 500, now)
+      } finally {
+        db.close()
+      }
+    }
+    await runSession({
+      userDataDir: cancelZeroProfile,
+      extraFlags: ['--test-mode', `--test-root=${cancelZeroRoot}`],
+      extraEnv: {
+        PV_TEST_MODE: '1',
+        PV_TEST_ROOT: cancelZeroRoot
+      },
+      fn: async (cdp) => {
+        await setViewport(cdp, 1280, 720)
+        await waitForSelector(
+          cdp,
+          '[data-testid="onboarding-preparing"]',
+          'Onboarding recovery screen for cancelled zero-discovered scan'
+        )
+        await waitForSelector(
+          cdp,
+          '[data-testid="onboarding-retry-scan-btn"]',
+          'Try again button visible'
+        )
+        await waitForSelector(
+          cdp,
+          '[data-testid="onboarding-choose-another-folder-btn"]',
+          'Choose another folder button visible'
+        )
+        await waitForSelector(
+          cdp,
+          '[data-testid="onboarding-explore-vault-btn"]',
+          'Explore Personal Vault button visible'
+        )
+        const bodyText = await evaluate(cdp, `document.body.innerText`)
+        if (/Your library is ready/i.test(bodyText)) {
+          throw new Error(
+            'Zero-discovered cancelled onboarding MUST NOT say "Your library is ready"'
+          )
+        }
+        await capture(cdp, '05b-onboarding-cancelled-zero.png')
       }
     })
 

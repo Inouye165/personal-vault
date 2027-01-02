@@ -28,6 +28,7 @@ export function DuplicateNameDialog({
   onCancel
 }: DuplicateNameDialogProps): ReactElement {
   const [busy, setBusy] = useState(false)
+  const inFlightRef = useRef(false)
   const cardRef = useRef<HTMLDivElement | null>(null)
   const combineBtnRef = useRef<HTMLButtonElement | null>(null)
   const noun = getSubjectNoun(existingIdentity.kind, existingIdentity.species)
@@ -127,8 +128,13 @@ export function DuplicateNameDialog({
             data-testid="people-dup-combine-btn"
             disabled={busy}
             onClick={() => {
+              if (inFlightRef.current || busy) return
+              inFlightRef.current = true
               setBusy(true)
-              void onCombine().finally(() => setBusy(false))
+              void onCombine().finally(() => {
+                inFlightRef.current = false
+                setBusy(false)
+              })
             }}
           >
             {combineLabel}
@@ -139,8 +145,13 @@ export function DuplicateNameDialog({
             data-testid="people-dup-separate-btn"
             disabled={busy}
             onClick={() => {
+              if (inFlightRef.current || busy) return
+              inFlightRef.current = true
               setBusy(true)
-              void onKeepSeparate().finally(() => setBusy(false))
+              void onKeepSeparate().finally(() => {
+                inFlightRef.current = false
+                setBusy(false)
+              })
             }}
           >
             {keepSeparateLabel}

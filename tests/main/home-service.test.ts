@@ -228,4 +228,36 @@ describe('HomeService & Deterministic Memories', () => {
     const afterRestore = await svc.getSecondary({ nowMs })
     expect(afterRestore.memories.some((m) => m.key === oneYear.key)).toBe(true)
   })
+
+  it('sanitizes raw backup error messages and paths in HomeService backupStatus.detail', async () => {
+    const destId = 'dest-home-err'
+    const rawDb = catalog.getRawDb()
+    rawDb
+      .prepare(
+        `INSERT INTO backup_destinations (
+           id, name, kind, target_path, encryption_mode, is_enabled, created_at_ms, updated_at_ms
+         ) VALUES (?, 'Test USB', 'local_fs', 'E:\\Backup', 'none', 1, 1000, 1000);`
+      )
+      .run(destId)
+    rawDb
+      .prepare(
+        `INSERT INTO backup_jobs (
+           id, destination_id, snapshot_id, status, total_object_count, completed_object_count,
+           written_chunk_count, reused_chunk_count, total_logical_bytes, total_stored_bytes,
+           transferred_bytes, error_code, error_message, created_at_ms, updated_at_ms
+         ) VALUES (
+           'job-err-1', ?, '2026-12-28T00-00-00Z_abc12345', 'failed', 10, 2,
+           2, 0, 1000, 1000, 200, 'destination_disk_full',
+           'Failed writing C:\\Users\\Ron Inouye\\My Vault\\chunk.bin (ENOSPC)',
+           1000, 2000
+         );`
+      )
+      .run(destId)
+
+    const svc = new HomeService({ catalog })
+    const overview = await svc.getOverview({ nowMs: Date.UTC(2026, 11, 28) })
+    expect(overview.backupStatus.state).toBe('needs_attention')
+    expect(overview.backupStatus.detail).not.toMatch(/ENOSPC|Ron Inouye|C:\\Users|chunk\.bin/i)
+    expect(overview.backupStatus.detail).toMatch(/backup drive is full/i)
+  })
 })

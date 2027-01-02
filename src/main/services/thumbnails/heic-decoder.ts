@@ -1,4 +1,8 @@
 import sharp, { type Sharp } from 'sharp'
+import { hasValidSharpRasterHeader } from './file-content'
+
+sharp.cache(false)
+sharp.concurrency(1)
 
 const HEIC_BRANDS = new Set(['heic', 'heix', 'hevc', 'hevx', 'mif1', 'msf1'])
 
@@ -94,6 +98,23 @@ export async function decodeHeicToRgba(
   maxInputPixels: number,
   decoderOverride?: LibheifDecoderInstance
 ): Promise<{ readonly data: Buffer; readonly width: number; readonly height: number }> {
+  if (!decoderOverride) {
+    if (fileBuffer.length < 32) {
+      throw new HeicDecodeError(
+        'CORRUPT_IMAGE',
+        'Corrupt or truncated HEIC image: file size too small'
+      )
+    }
+    if (fileBuffer.subarray(4, 8).toString('ascii') === 'ftyp') {
+      const ftypSize = fileBuffer.readUInt32BE(0)
+      if (ftypSize < 16 || ftypSize >= fileBuffer.length) {
+        throw new HeicDecodeError(
+          'CORRUPT_IMAGE',
+          'Corrupt or truncated HEIC image: incomplete container'
+        )
+      }
+    }
+  }
   const decoder = decoderOverride ?? getHeifDecoder()
   let images: LibheifImageHandle[]
   try {
@@ -173,6 +194,10 @@ export async function openSharpFromImageBuffer(
       }),
       isHeic: true
     }
+  }
+
+  if (!hasValidSharpRasterHeader(fileBuffer)) {
+    throw new Error('Input buffer contains unsupported or truncated image header')
   }
 
   return {

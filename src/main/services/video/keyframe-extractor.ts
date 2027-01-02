@@ -8,6 +8,7 @@
  */
 
 import { spawn } from 'node:child_process'
+import { globalFfmpegLimiter } from '../subprocess-budget'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 
@@ -147,6 +148,34 @@ export async function extractVideoKeyframes(options: {
   ]
 
   const timeoutMs = Math.max(5_000, Math.min(5 * 60_000, options.timeoutMs ?? 60_000))
+  let releaseLimiter: (() => void) | null = null
+  try {
+    releaseLimiter = await globalFfmpegLimiter.acquire('background', options.signal)
+  } catch {
+    cleanupKeyframeJobDir(jobTempDir)
+    const isCancelled = Boolean(options.signal?.aborted)
+    return {
+      status: isCancelled ? 'cancelled' : 'failed',
+      jobTempDir: null,
+      frames: [],
+      plainSummary: isCancelled
+        ? 'Video frame analysis was cancelled. Your original video was not changed.'
+        : 'Video frame analysis is busy. Please try again in a moment.',
+      technicalDetail: isCancelled ? 'cancelled_before_spawn' : 'ffmpeg_limiter_rejected'
+    }
+  }
+  if (options.signal?.aborted) {
+    releaseLimiter?.()
+    releaseLimiter = null
+    cleanupKeyframeJobDir(jobTempDir)
+    return {
+      status: 'cancelled',
+      jobTempDir: null,
+      frames: [],
+      plainSummary: 'Video frame analysis was cancelled. Your original video was not changed.',
+      technicalDetail: 'cancelled_after_acquire'
+    }
+  }
   const outcome = await new Promise<{
     exitCode: number | null
     stderr: string
@@ -159,7 +188,10 @@ export async function extractVideoKeyframes(options: {
     let child: ReturnType<typeof spawn>
     try {
       child = spawn(ffmpegBin, args, { shell: false, stdio: ['ignore', 'ignore', 'pipe'] })
+      globalFfmpegLimiter.trackChild(child)
     } catch (err) {
+      releaseLimiter?.()
+      releaseLimiter = null
       resolvePromise({
         exitCode: -1,
         stderr: err instanceof Error ? err.message.slice(0, 512) : 'spawn_error',
@@ -191,11 +223,15 @@ export async function extractVideoKeyframes(options: {
     child.on('error', (err) => {
       clearTimeout(timer)
       options.signal?.removeEventListener('abort', onAbort)
+      releaseLimiter?.()
+      releaseLimiter = null
       resolvePromise({ exitCode: -1, stderr: err.message.slice(0, 512), cancelled, timedOut })
     })
     child.on('close', (code) => {
       clearTimeout(timer)
       options.signal?.removeEventListener('abort', onAbort)
+      releaseLimiter?.()
+      releaseLimiter = null
       resolvePromise({ exitCode: code, stderr: stderr.slice(0, 512), cancelled, timedOut })
     })
   })

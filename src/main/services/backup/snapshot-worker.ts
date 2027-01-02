@@ -17,6 +17,7 @@ import { findBackupRecoveryKeyFiles } from './recovery-key-files'
 export interface BackupSnapshotWorkerData {
   readonly catalogPath: string
   readonly stagingCatalogPath: string
+  readonly cancelFlag?: Int32Array
 }
 
 export interface StagedVaultCopyMeta {
@@ -58,12 +59,23 @@ export type BackupSnapshotWorkerMessage =
   | { readonly ok: true; readonly result: BackupSnapshotWorkerSuccessResult }
   | { readonly ok: false; readonly errorMessage: string }
 
-function hashFileStream(filePath: string): Promise<{ sha256: string; byteSize: number }> {
+function isCancelled(data?: BackupSnapshotWorkerData): boolean {
+  return Boolean(data?.cancelFlag && Atomics.load(data.cancelFlag, 0) !== 0)
+}
+
+function hashFileStream(
+  filePath: string,
+  data?: BackupSnapshotWorkerData
+): Promise<{ sha256: string; byteSize: number }> {
   return new Promise((resolve, reject) => {
     const hash = createHash('sha256')
     let byteSize = 0
     const stream = createReadStream(filePath, { highWaterMark: 64 * 1024 })
     stream.on('data', (chunk: string | Buffer) => {
+      if (isCancelled(data)) {
+        stream.destroy(new Error('Backup cancelled'))
+        return
+      }
       const buf = typeof chunk === 'string' ? Buffer.from(chunk) : chunk
       hash.update(buf)
       byteSize += buf.length
@@ -94,6 +106,14 @@ async function run(): Promise<void> {
     return
   }
 
+  if (isCancelled(data)) {
+    parentPort?.postMessage({
+      ok: false,
+      errorMessage: 'Backup cancelled'
+    } satisfies BackupSnapshotWorkerMessage)
+    return
+  }
+
   let liveDb: DatabaseSync | null = null
   let stagedDb: DatabaseSync | null = null
 
@@ -104,9 +124,17 @@ async function run(): Promise<void> {
       enableForeignKeyConstraints: true
     })
 
+    if (isCancelled(data)) {
+      throw new Error('Backup cancelled')
+    }
+
     liveDb.prepare('VACUUM INTO ?').run(data.stagingCatalogPath)
     liveDb.close()
     liveDb = null
+
+    if (isCancelled(data)) {
+      throw new Error('Backup cancelled')
+    }
 
     // Strip any excluded vault copies from the STAGED SQLite copy only (live catalog & originals stay untouched)
     const stagedWritableDb = new DatabaseSync(data.stagingCatalogPath, {
@@ -138,7 +166,16 @@ async function run(): Promise<void> {
         ...excludedRows.map((row) => row.sha256),
         ...recoveryKeyFiles.flatMap((file) => (file.sha256 ? [file.sha256] : []))
       ])
-      if (excludedShas.size > 0 || recoveryKeyFiles.length > 0) {
+      const needsExclusionCleanup = excludedShas.size > 0 || recoveryKeyFiles.length > 0
+      const hasTable = (tableName: string): boolean => {
+        const row = stagedWritableDb
+          .prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = ?;")
+          .get(tableName) as { ok?: number } | undefined
+        return row?.ok === 1
+      }
+      let strippedOperationalRows = 0
+
+      if (needsExclusionCleanup) {
         stagedWritableDb.exec('PRAGMA secure_delete = ON; BEGIN IMMEDIATE;')
         try {
           const deleteLocation = stagedWritableDb.prepare(
@@ -174,10 +211,67 @@ async function run(): Promise<void> {
           stagedWritableDb.exec('ROLLBACK;')
           throw err
         }
+      }
+
+      // Strip transient backup operational history from the STAGED catalog snapshot only.
+      // Preserves `backup_destinations`, `backup_excluded_vault_copies`,
+      // `backup_snapshot_verifications`, non-terminal `backup_jobs`, and every user/media/
+      // identity/document/vault/journal table so snapshots stay constant-size O(library)
+      // instead of growing quadratically O(N^2) with backup count.
+      const transientBackupTables = [
+        'backup_bandwidth_ledger',
+        'backup_drive_upload_state',
+        'backup_job_units',
+        'backup_destination_objects'
+      ].filter(hasTable)
+      const hasBackupJobsTable = hasTable('backup_jobs')
+      if (transientBackupTables.length > 0 || hasBackupJobsTable) {
+        stagedWritableDb.exec('BEGIN IMMEDIATE;')
+        try {
+          for (const tbl of transientBackupTables) {
+            const res = stagedWritableDb.prepare(`DELETE FROM ${tbl};`).run()
+            strippedOperationalRows += Number(res.changes)
+          }
+          if (hasBackupJobsTable) {
+            const hasDestinationsTable = hasTable('backup_destinations')
+            const res = hasDestinationsTable
+              ? stagedWritableDb
+                  .prepare(
+                    `DELETE FROM backup_jobs
+                     WHERE status IN ('completed', 'cancelled', 'failed', 'abandoned')
+                       AND NOT (
+                         status = 'completed'
+                         AND EXISTS (
+                           SELECT 1 FROM backup_destinations d
+                           WHERE d.id = backup_jobs.destination_id
+                             AND d.last_verified_snapshot_id = backup_jobs.snapshot_id
+                         )
+                       );`
+                  )
+                  .run()
+              : stagedWritableDb
+                  .prepare(
+                    "DELETE FROM backup_jobs WHERE status IN ('completed', 'cancelled', 'failed', 'abandoned');"
+                  )
+                  .run()
+            strippedOperationalRows += Number(res.changes)
+          }
+          stagedWritableDb.exec('COMMIT;')
+        } catch (err) {
+          stagedWritableDb.exec('ROLLBACK;')
+          throw err
+        }
+      }
+
+      if (needsExclusionCleanup || strippedOperationalRows > 0) {
         stagedWritableDb.exec('VACUUM;')
       }
     } finally {
       stagedWritableDb.close()
+    }
+
+    if (isCancelled(data)) {
+      throw new Error('Backup cancelled')
     }
 
     stagedDb = new DatabaseSync(data.stagingCatalogPath, {
@@ -192,6 +286,10 @@ async function run(): Promise<void> {
       throw new Error(
         `Staged catalog failed PRAGMA integrity_check: ${String(integrityRow?.integrity_check)}`
       )
+    }
+
+    if (isCancelled(data)) {
+      throw new Error('Backup cancelled')
     }
 
     const fkRows = stagedDb.prepare('PRAGMA foreign_key_check;').all()
@@ -300,7 +398,8 @@ async function run(): Promise<void> {
     stagedDb = null
 
     const { sha256: catalogSha256, byteSize: catalogByteSize } = await hashFileStream(
-      data.stagingCatalogPath
+      data.stagingCatalogPath,
+      data
     )
 
     parentPort?.postMessage({

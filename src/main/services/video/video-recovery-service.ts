@@ -103,7 +103,11 @@ export class VideoRecoveryService {
         codecLabel: null,
         checkedAtMs: nowMs
       }
-      this.saveIntegrityReport(dto)
+      // Do not overwrite an existing current integrity report for the same file version
+      // with a transient "temporarily unavailable" check result.
+      if (!this.getIntegrityReport(locationId)) {
+        this.saveIntegrityReport(dto)
+      }
       return dto
     }
 
@@ -192,16 +196,20 @@ export class VideoRecoveryService {
   }
 
   private saveIntegrityReport(dto: VideoIntegrityReportDto): void {
+    const loc = this.catalog.getFileLocationById(dto.locationId)
     this.catalog
       .getRawDb()
       .prepare(
         `INSERT INTO video_integrity_reports (
-          file_location_id, detected_format, extension_mismatch, copy_verified,
+          file_location_id, content_sha256, discovery_observation_id,
+          detected_format, extension_mismatch, copy_verified,
           container_readable, video_stream_detected, audio_stream_detected, playback_supported,
           integrity_level, review_category, plain_summary, technical_detail,
           duration_ms, width_px, height_px, rotation_deg, codec_label, checked_at_ms
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(file_location_id) DO UPDATE SET
+          content_sha256 = excluded.content_sha256,
+          discovery_observation_id = excluded.discovery_observation_id,
           detected_format = excluded.detected_format,
           extension_mismatch = excluded.extension_mismatch,
           copy_verified = excluded.copy_verified,
@@ -222,6 +230,8 @@ export class VideoRecoveryService {
       )
       .run(
         dto.locationId,
+        loc?.activeHash ?? null,
+        loc?.discoveryObservationId ?? null,
         dto.detectedFormat,
         dto.extensionMismatch ? 1 : 0,
         dto.copyVerified ? 1 : 0,
@@ -240,6 +250,71 @@ export class VideoRecoveryService {
         dto.codecLabel,
         dto.checkedAtMs
       )
+  }
+
+  /**
+   * Returns the current integrity report for `locationId`, or `null` if absent or stale
+   * (does not match the file's current active SHA-256 / discovery observation).
+   */
+  public getIntegrityReport(locationId: number): VideoIntegrityReportDto | null {
+    const loc = this.catalog.getFileLocationById(locationId)
+    if (!loc) return null
+    const row = this.catalog
+      .getRawDb()
+      .prepare(`SELECT * FROM video_integrity_reports WHERE file_location_id = ? LIMIT 1`)
+      .get(locationId) as
+      | {
+          file_location_id: number
+          content_sha256: string | null
+          discovery_observation_id: number | null
+          detected_format: string
+          extension_mismatch: number
+          copy_verified: number
+          container_readable: number
+          video_stream_detected: number
+          audio_stream_detected: number
+          playback_supported: number
+          integrity_level: VideoIntegrityReportDto['integrityLevel']
+          review_category: VideoIntegrityReportDto['reviewCategory']
+          plain_summary: string
+          technical_detail: string | null
+          duration_ms: number | null
+          width_px: number | null
+          height_px: number | null
+          rotation_deg: number | null
+          codec_label: string | null
+          checked_at_ms: number
+        }
+      | undefined
+    if (!row) return null
+    if (loc.activeHash) {
+      if (!row.content_sha256 || row.content_sha256 !== loc.activeHash) return null
+    } else if (
+      row.discovery_observation_id === null ||
+      row.discovery_observation_id !== loc.discoveryObservationId
+    ) {
+      return null
+    }
+    return {
+      locationId: row.file_location_id,
+      detectedFormat: row.detected_format,
+      extensionMismatch: row.extension_mismatch === 1,
+      copyVerified: row.copy_verified === 1,
+      containerReadable: row.container_readable === 1,
+      videoStreamDetected: row.video_stream_detected === 1,
+      audioStreamDetected: row.audio_stream_detected === 1,
+      playbackSupported: row.playback_supported === 1,
+      integrityLevel: row.integrity_level,
+      reviewCategory: row.review_category,
+      plainSummary: row.plain_summary,
+      technicalDetail: row.technical_detail,
+      durationMs: row.duration_ms,
+      widthPx: row.width_px,
+      heightPx: row.height_px,
+      rotationDeg: row.rotation_deg,
+      codecLabel: row.codec_label,
+      checkedAtMs: row.checked_at_ms
+    }
   }
 
   public async recoverVideo(
@@ -262,11 +337,15 @@ export class VideoRecoveryService {
         allowVaultCopyFallbackForUnavailableSource: true
       })
 
-      // Reuse an existing verified derived copy of the same mode ONLY after checking containment, size, and SHA-256
-      const existingHistory = this.getRecoveryHistory(locationId)
+      // Reuse an existing verified derived copy of the same mode ONLY when bound to current source SHA-256
+      // AND passing containment, size, and SHA-256 checks.
+      const currentLoc = this.catalog.getFileLocationById(locationId)
+      const currentSha = currentLoc?.activeHash ?? null
+      const existingHistory = currentSha ? this.getRecoveryHistoryInternal(locationId) : []
       const derivedRoot = resolve(this.derivedMediaDir)
       for (const rec of existingHistory) {
         if (
+          rec.sourceContentSha256 !== currentSha ||
           rec.mode !== mode ||
           !rec.decodeVerified ||
           !rec.derivedPath ||
@@ -363,17 +442,21 @@ export class VideoRecoveryService {
   }
 
   private insertRecoveryRecord(rec: Omit<VideoRecoveryRecordDto, 'id'>): VideoRecoveryRecordDto {
+    const loc = this.catalog.getFileLocationById(rec.sourceLocationId)
     const info = this.catalog
       .getRawDb()
       .prepare(
         `INSERT INTO video_recovery_records (
-          source_location_id, mode, status, derived_path, derived_sha256, derived_byte_size,
+          source_location_id, source_content_sha256, source_discovery_observation_id,
+          mode, status, derived_path, derived_sha256, derived_byte_size,
           duration_ms, width_px, height_px, video_stream_preserved, audio_stream_preserved,
           decode_verified, comparison_notes, plain_summary, technical_detail, created_at_ms
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         rec.sourceLocationId,
+        loc?.activeHash ?? null,
+        loc?.discoveryObservationId ?? null,
         rec.mode,
         rec.status,
         rec.derivedPath,
@@ -400,9 +483,20 @@ export class VideoRecoveryService {
     locationId: number,
     recoveryId: number
   ): Promise<VideoRecoveryRecordDto | null> {
-    const history = this.getRecoveryHistory(locationId)
+    const currentLoc = this.catalog.getFileLocationById(locationId)
+    const history = this.getRecoveryHistoryInternal(locationId)
     const record = history.find((r) => r.id === recoveryId)
-    if (!record) return null
+    if (!record || !currentLoc) return null
+    if (currentLoc.activeHash) {
+      if (!record.sourceContentSha256 || record.sourceContentSha256 !== currentLoc.activeHash) {
+        return null
+      }
+    } else if (
+      record.sourceDiscoveryObservationId === null ||
+      record.sourceDiscoveryObservationId !== currentLoc.discoveryObservationId
+    ) {
+      return null
+    }
 
     const isRecoverableStatus =
       record.status === 'recovered' ||
@@ -539,7 +633,12 @@ export class VideoRecoveryService {
     }
   }
 
-  public getRecoveryHistory(locationId: number): VideoRecoveryRecordDto[] {
+  private getRecoveryHistoryInternal(locationId: number): Array<
+    VideoRecoveryRecordDto & {
+      readonly sourceContentSha256: string | null
+      readonly sourceDiscoveryObservationId: number | null
+    }
+  > {
     const rows = this.catalog
       .getRawDb()
       .prepare(
@@ -551,6 +650,8 @@ export class VideoRecoveryService {
       .all(locationId) as Array<{
       id: number
       source_location_id: number
+      source_content_sha256: string | null
+      source_discovery_observation_id: number | null
       mode: VideoRecoveryMode
       status: VideoRecoveryRecordDto['status']
       derived_path: string | null
@@ -571,6 +672,8 @@ export class VideoRecoveryService {
     return rows.map((r) => ({
       id: r.id,
       sourceLocationId: r.source_location_id,
+      sourceContentSha256: r.source_content_sha256 ?? null,
+      sourceDiscoveryObservationId: r.source_discovery_observation_id ?? null,
       mode: r.mode,
       status: r.status,
       derivedPath: r.derived_path,
@@ -589,6 +692,37 @@ export class VideoRecoveryService {
       technicalDetail: r.technical_detail,
       createdAtMs: r.created_at_ms
     }))
+  }
+
+  public getRecoveryHistory(locationId: number): VideoRecoveryRecordDto[] {
+    const currentLoc = this.catalog.getFileLocationById(locationId)
+    return this.getRecoveryHistoryInternal(locationId).map((record) => {
+      const matchesCurrentFile = currentLoc
+        ? currentLoc.activeHash
+          ? record.sourceContentSha256 === currentLoc.activeHash
+          : record.sourceDiscoveryObservationId === currentLoc.discoveryObservationId
+        : false
+      return {
+        id: record.id,
+        sourceLocationId: record.sourceLocationId,
+        mode: record.mode,
+        status: record.status,
+        derivedPath: record.derivedPath,
+        derivedSha256: record.derivedSha256,
+        derivedByteSize: record.derivedByteSize,
+        durationMs: record.durationMs,
+        widthPx: record.widthPx,
+        heightPx: record.heightPx,
+        videoStreamPreserved: record.videoStreamPreserved,
+        audioStreamPreserved: record.audioStreamPreserved,
+        decodeVerified: record.decodeVerified,
+        comparisonNotes: record.comparisonNotes,
+        plainSummary: record.plainSummary,
+        technicalDetail: record.technicalDetail,
+        createdAtMs: record.createdAtMs,
+        matchesCurrentFile
+      }
+    })
   }
 
   public cancelOperation(jobId: string): boolean {

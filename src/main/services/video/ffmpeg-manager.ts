@@ -13,6 +13,7 @@ import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs'
 import { delimiter, join, resolve } from 'node:path'
+import { globalFfmpegLimiter } from '../subprocess-budget'
 
 export interface VideoToolCapabilities {
   readonly mediaInspection: boolean
@@ -47,6 +48,9 @@ export interface FfprobeMediaSummary {
   readonly heightPx: number | null
   readonly rotationDeg: number | null
   readonly frameRateFps: number | null
+  readonly captureDateMs?: number | null
+  readonly captureCalendarDate?: string | null
+  readonly captureDateSource?: string | null
   readonly rawError: string | null
 }
 
@@ -372,14 +376,42 @@ export async function probeVideoWithFfprobe(
     resolve(filePath)
   ]
 
+  let releaseLimiter: (() => void) | null = null
+  try {
+    releaseLimiter = await globalFfmpegLimiter.acquire('interactive')
+  } catch {
+    return {
+      containerReadable: false,
+      formatName: null,
+      durationMs: null,
+      hasVideoStream: false,
+      hasAudioStream: false,
+      videoCodec: null,
+      audioCodec: null,
+      widthPx: null,
+      heightPx: null,
+      rotationDeg: null,
+      frameRateFps: null,
+      rawError: 'ffprobe_limiter_rejected'
+    }
+  }
+
   return new Promise((resolvePromise) => {
     let stdout = ''
     let stderr = ''
     let settled = false
+    let timedOutOutcome: FfprobeMediaSummary | null = null
+    let killFallbackTimer: ReturnType<typeof setTimeout> | null = null
     const finish = (summary: FfprobeMediaSummary) => {
       if (settled) return
       settled = true
       clearTimeout(timer)
+      if (killFallbackTimer) {
+        clearTimeout(killFallbackTimer)
+        killFallbackTimer = null
+      }
+      releaseLimiter?.()
+      releaseLimiter = null
       resolvePromise(summary)
     }
 
@@ -389,6 +421,7 @@ export async function probeVideoWithFfprobe(
         shell: false,
         stdio: ['ignore', 'pipe', 'pipe']
       })
+      globalFfmpegLimiter.trackChild(child)
     } catch (err) {
       finish({
         containerReadable: false,
@@ -408,12 +441,7 @@ export async function probeVideoWithFfprobe(
     }
 
     const timer = setTimeout(() => {
-      try {
-        child.kill('SIGKILL')
-      } catch {
-        // ignore
-      }
-      finish({
+      timedOutOutcome = {
         containerReadable: false,
         formatName: null,
         durationMs: null,
@@ -426,7 +454,17 @@ export async function probeVideoWithFfprobe(
         rotationDeg: null,
         frameRateFps: null,
         rawError: 'ffprobe_timeout'
-      })
+      }
+      try {
+        child.kill('SIGKILL')
+      } catch {
+        // ignore
+      }
+      // Defer limiter release until child emits 'close'/'error' (bounded safety fallback).
+      killFallbackTimer = setTimeout(() => {
+        if (timedOutOutcome) finish(timedOutOutcome)
+      }, 2_000)
+      killFallbackTimer.unref?.()
     }, timeoutMs)
 
     child.stdout?.on('data', (chunk) => {
@@ -436,6 +474,10 @@ export async function probeVideoWithFfprobe(
       if (stderr.length < 2048) stderr += String(chunk)
     })
     child.on('error', (err) => {
+      if (timedOutOutcome) {
+        finish(timedOutOutcome)
+        return
+      }
       finish({
         containerReadable: false,
         formatName: null,
@@ -452,6 +494,10 @@ export async function probeVideoWithFfprobe(
       })
     })
     child.on('close', (code) => {
+      if (timedOutOutcome) {
+        finish(timedOutOutcome)
+        return
+      }
       if (code !== 0 || !stdout.trim()) {
         finish({
           containerReadable: false,
@@ -471,7 +517,7 @@ export async function probeVideoWithFfprobe(
       }
       try {
         const parsed = JSON.parse(stdout) as {
-          format?: { format_name?: string; duration?: string }
+          format?: { format_name?: string; duration?: string; tags?: Record<string, string> }
           streams?: Array<{
             codec_type?: string
             codec_name?: string
@@ -511,6 +557,45 @@ export async function probeVideoWithFfprobe(
           }
         }
 
+        // Extract genuine embedded container creation_time (never fabricate from filesystem mtime)
+        const rawCreationTime =
+          vStream?.tags?.creation_time ??
+          vStream?.tags?.CREATION_TIME ??
+          parsed.format?.tags?.creation_time ??
+          parsed.format?.tags?.CREATION_TIME ??
+          null
+        let captureDateMs: number | null = null
+        let captureCalendarDate: string | null = null
+        let captureDateSource: string | null = null
+        if (typeof rawCreationTime === 'string' && rawCreationTime.trim().length > 0) {
+          const trimmedTime = rawCreationTime.trim()
+          const isoMatch = /^(\d{4})-(\d{2})-(\d{2})/.exec(trimmedTime)
+          const parsedMs = Date.parse(trimmedTime)
+          if (isoMatch && Number.isFinite(parsedMs) && parsedMs > 0) {
+            const yr = Number(isoMatch[1])
+            const mo = Number(isoMatch[2])
+            const dy = Number(isoMatch[3])
+            const probe = new Date(Date.UTC(yr, mo - 1, dy))
+            const isValidCal =
+              yr >= 1970 &&
+              yr <= 2100 &&
+              mo >= 1 &&
+              mo <= 12 &&
+              dy >= 1 &&
+              probe.getUTCFullYear() === yr &&
+              probe.getUTCMonth() === mo - 1 &&
+              probe.getUTCDate() === dy
+            if (isValidCal) {
+              captureDateMs = parsedMs
+              captureCalendarDate = `${isoMatch[1]}-${isoMatch[2]}-${isoMatch[3]}`
+              captureDateSource =
+                vStream?.tags?.creation_time || vStream?.tags?.CREATION_TIME
+                  ? 'stream_creation_time'
+                  : 'format_creation_time'
+            }
+          }
+        }
+
         finish({
           containerReadable: true,
           formatName: parsed.format?.format_name ?? null,
@@ -523,6 +608,9 @@ export async function probeVideoWithFfprobe(
           heightPx: typeof vStream?.height === 'number' ? vStream.height : null,
           rotationDeg,
           frameRateFps,
+          captureDateMs,
+          captureCalendarDate,
+          captureDateSource,
           rawError: null
         })
       } catch {
@@ -578,6 +666,23 @@ export async function verifyVideoDecodeWithFfmpeg(
   ]
   const timeoutMs = options?.timeoutMs ?? (full ? 120_000 : 15_000)
 
+  let releaseLimiter: (() => void) | null = null
+  try {
+    releaseLimiter = await globalFfmpegLimiter.acquire('background', options?.signal)
+  } catch {
+    return {
+      ok: false,
+      level: 'failed',
+      errorDetail: options?.signal?.aborted ? 'cancelled' : 'decode_limiter_rejected'
+    }
+  }
+
+  if (options?.signal?.aborted) {
+    releaseLimiter?.()
+    releaseLimiter = null
+    return { ok: false, level: 'failed', errorDetail: 'cancelled' }
+  }
+
   return new Promise((resolvePromise) => {
     let stderr = ''
     let settled = false
@@ -589,20 +694,15 @@ export async function verifyVideoDecodeWithFfmpeg(
       if (settled) return
       settled = true
       clearTimeout(timer)
-      options?.signal?.removeEventListener('abort', onAbort)
+      options?.signal?.removeEventListener('abort', onAbortDelayed)
+      releaseLimiter?.()
+      releaseLimiter = null
       resolvePromise(res)
-    }
-    const onAbort = () => {
-      try {
-        child.kill('SIGKILL')
-      } catch {
-        // ignore
-      }
-      finish({ ok: false, level: 'failed', errorDetail: 'cancelled' })
     }
     let child: ReturnType<typeof spawn>
     try {
       child = spawn(ffmpegPath, args, { shell: false, stdio: ['ignore', 'ignore', 'pipe'] })
+      globalFfmpegLimiter.trackChild(child)
     } catch (err) {
       finish({
         ok: false,
@@ -611,23 +711,46 @@ export async function verifyVideoDecodeWithFfmpeg(
       })
       return
     }
+    let pendingOutcome: {
+      ok: boolean
+      level: 'full_decode' | 'sample_decode' | 'failed'
+      errorDetail: string | null
+    } | null = null
     const timer = setTimeout(() => {
+      pendingOutcome = { ok: false, level: 'failed', errorDetail: 'decode_timeout' }
       try {
         child.kill('SIGKILL')
       } catch {
-        // ignore
+        finish(pendingOutcome)
       }
-      finish({ ok: false, level: 'failed', errorDetail: 'decode_timeout' })
     }, timeoutMs)
-    options?.signal?.addEventListener('abort', onAbort, { once: true })
+    const onAbortDelayed = () => {
+      pendingOutcome = { ok: false, level: 'failed', errorDetail: 'cancelled' }
+      try {
+        child.kill('SIGKILL')
+      } catch {
+        finish(pendingOutcome)
+      }
+    }
+    options?.signal?.addEventListener('abort', onAbortDelayed, { once: true })
     child.stderr?.on('data', (chunk) => {
       if (stderr.length < 2048) stderr += String(chunk)
     })
-    child.on('error', (err) =>
-      finish({ ok: false, level: 'failed', errorDetail: err.message.slice(0, 256) })
-    )
+    child.on('error', (err) => {
+      options?.signal?.removeEventListener('abort', onAbortDelayed)
+      finish(
+        pendingOutcome ?? {
+          ok: false,
+          level: 'failed',
+          errorDetail: err.message.slice(0, 256)
+        }
+      )
+    })
     child.on('close', (code) => {
-      if (code === 0 && !stderr.trim()) {
+      options?.signal?.removeEventListener('abort', onAbortDelayed)
+      if (pendingOutcome) {
+        finish(pendingOutcome)
+      } else if (code === 0 && !stderr.trim()) {
         finish({ ok: true, level: full ? 'full_decode' : 'sample_decode', errorDetail: null })
       } else {
         finish({

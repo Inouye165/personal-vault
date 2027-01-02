@@ -695,8 +695,9 @@ async function main() {
     shots.push(await capturePng(app.cdp, 'ui-search-doc-pictures.png'))
     await app.cdp.send('Runtime.evaluate', {
       expression:
-        'document.querySelector(\'[data-testid="unified-videos-section"]\')?.scrollIntoView({ block: "center" })'
+        '(() => { const el = document.querySelector(\'[data-testid^="video-search-match-"]\'); el?.scrollIntoView({ block: "center" }); el?.focus?.(); })()'
     })
+    await sleep(150)
     shots.push(await capturePng(app.cdp, 'ui-search-video.png'))
 
     // Click the matching buffalo video result -> verify MediaViewerModal opens at buffalo scene!

@@ -7,10 +7,10 @@ import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { CatalogDatabase } from '../../src/main/services/catalog/database'
 import { VideoVisualIndexService } from '../../src/main/services/video'
+import { resolveVerifiedClipModelDir } from '../helpers/verified-model-paths'
 
 const FFMPEG_BIN = join(process.cwd(), 'build', 'ffmpeg-win-x64', 'ffmpeg.exe')
-const MODEL_DIR =
-  'D:\\organizer\\spikes\\semantic-eval\\.model-cache\\Xenova--clip-vit-base-patch32'
+const MODEL_DIR = resolveVerifiedClipModelDir()
 const FIXTURE_DIR = join(process.cwd(), 'temp', 'real-visual-fixtures')
 
 const CAN_RUN =

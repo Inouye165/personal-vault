@@ -30,7 +30,11 @@ import type {
   OcrCompatibilitySpec
 } from '../../catalog/document-ocr-snapshot-query'
 import { DOCUMENT_EXTRACTION_LIMITS } from '../types'
-import { AppWorkerBudget, type WorkerBudgetReservation } from '../../worker-budget'
+import {
+  AppWorkerBudget,
+  acquireWorkerBudgetSlot,
+  type WorkerBudgetReservation
+} from '../../worker-budget'
 import type { OcrModelManager } from './model-manager'
 import {
   DOCUMENT_OCR_LIMITS,
@@ -120,6 +124,7 @@ export class DocumentOcrCoordinator {
   private pauseRequested = false
   private cancelRequested = false
   private isShutdown = false
+  private admissionAbortController = new AbortController()
   private startPromise: Promise<DocumentOcrProgress> | null = null
   private loopPromise: Promise<DocumentOcrProgress> | null = null
   private readonly listeners = new Set<(progress: DocumentOcrProgress) => void>()
@@ -500,6 +505,7 @@ export class DocumentOcrCoordinator {
     this.isStarting = true
     this.cancelRequested = false
     this.pauseRequested = false
+    this.resetAdmissionAbortController()
 
     let startOp: Promise<DocumentOcrProgress> | null = null
     startOp = (async () => {
@@ -571,6 +577,7 @@ export class DocumentOcrCoordinator {
     this.isStarting = true
     this.cancelRequested = false
     this.pauseRequested = false
+    this.resetAdmissionAbortController()
 
     let startOp: Promise<DocumentOcrProgress> | null = null
     startOp = (async () => {
@@ -628,6 +635,18 @@ export class DocumentOcrCoordinator {
     return startOp
   }
 
+  private resetAdmissionAbortController(): void {
+    if (this.admissionAbortController.signal.aborted) {
+      this.admissionAbortController = new AbortController()
+    }
+  }
+
+  private abortAdmission(): void {
+    const prev = this.admissionAbortController
+    this.admissionAbortController = new AbortController()
+    prev.abort()
+  }
+
   public pauseOcr(): DocumentOcrProgress {
     if (this.isStarting || this.startPromise || (this.activeJobId && this.loopPromise)) {
       this.pauseRequested = true
@@ -672,6 +691,7 @@ export class DocumentOcrCoordinator {
       }
 
       repo.updateDocumentOcrJobStatus(latest.id, 'running')
+      this.resetAdmissionAbortController()
       this.launchJobLoop(latest.id, verifiedModel.modelDir)
       this.emitProgress()
       return this.getProgress()
@@ -682,6 +702,7 @@ export class DocumentOcrCoordinator {
 
   public async cancelOcr(): Promise<DocumentOcrProgress> {
     this.cancelRequested = true
+    this.abortAdmission()
     if (this.startPromise) {
       try {
         await this.startPromise
@@ -728,6 +749,7 @@ export class DocumentOcrCoordinator {
   public async shutdown(): Promise<void> {
     this.isShutdown = true
     this.cancelRequested = true
+    this.abortAdmission()
     if (this.coverageRefreshPromise) {
       try {
         await this.coverageRefreshPromise
@@ -1137,29 +1159,21 @@ export class DocumentOcrCoordinator {
       )
     }
 
-    const deadline = Date.now() + this.workerTimeoutMs
-    while (true) {
-      if (this.isShutdown || this.cancelRequested || this.pauseRequested) {
-        throw new Error('Document OCR cancelled before snapshot worker admission')
-      }
-      let reservation = this.workerBudget.tryReserve(this.getExternalLiveWorkers)
-      if (reservation) {
-        return reservation
-      }
-      const released = await this.tryReleaseExternalIdleWorker?.()
-      if (released) {
-        reservation = this.workerBudget.tryReserve(this.getExternalLiveWorkers)
-        if (reservation) {
-          return reservation
-        }
-      }
-      if (Date.now() >= deadline) {
-        throw new Error(
-          `Application worker budget (${this.maxAppLiveWorkers} live workers) is exhausted`
-        )
-      }
-      await new Promise((r) => setTimeout(r, 25))
-    }
+    const admissionSignal = this.admissionAbortController.signal
+    return acquireWorkerBudgetSlot({
+      budget: this.workerBudget,
+      priority: 'background',
+      label: 'doc-ocr-snapshot',
+      signal: admissionSignal,
+      getExternalLiveWorkers: this.getExternalLiveWorkers,
+      tryReleaseExternalIdleWorker: this.tryReleaseExternalIdleWorker,
+      shouldCancel: () => this.isShutdown || this.cancelRequested,
+      timeoutMs: this.workerTimeoutMs,
+      createCancelledError: () =>
+        new Error('Document OCR cancelled before snapshot worker admission'),
+      createTimeoutError: () =>
+        new Error(`Application worker budget (${this.maxAppLiveWorkers} live workers) is exhausted`)
+    })
   }
 
   private commitExtractionAndUpdateCoverage(

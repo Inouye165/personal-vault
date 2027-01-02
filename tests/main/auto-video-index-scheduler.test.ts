@@ -63,4 +63,51 @@ describe('Batch A3: AutoVideoIndexScheduler', () => {
     const afterShutdown = await scheduler.runPass()
     expect(afterShutdown.stoppedReason).toBe('aborted')
   })
+
+  it('invokes onBatchIndexed only when indexedVideos > 0 and ignores listener errors', async () => {
+    const batches = [
+      { processedVideos: 2, indexedVideos: 2, skippedVideos: 0, pendingVideos: 1 },
+      { processedVideos: 1, indexedVideos: 0, skippedVideos: 1, pendingVideos: 0 }
+    ]
+    let idx = 0
+    const indexPendingVideos = vi.fn().mockImplementation(async () => {
+      const b = batches[idx++] ?? {
+        processedVideos: 0,
+        indexedVideos: 0,
+        skippedVideos: 0,
+        pendingVideos: 0
+      }
+      return {
+        processedVideos: b.processedVideos,
+        indexedVideos: b.indexedVideos,
+        skippedVideos: b.skippedVideos,
+        keyframesStored: b.indexedVideos,
+        duplicatesSuppressed: 0,
+        toolsAvailable: true,
+        modelReady: true,
+        coverage: {
+          totalVideos: 3,
+          indexedVideos: 2,
+          pendingVideos: b.pendingVideos,
+          totalKeyframes: 2
+        }
+      }
+    })
+
+    const onBatchIndexed = vi.fn(() => {
+      throw new Error('listener boom')
+    })
+    const scheduler = new AutoVideoIndexScheduler({
+      videoVisualIndexService: { indexPendingVideos } as unknown as VideoVisualIndexService,
+      batchSize: 2,
+      idleIntervalMs: 50,
+      onBatchIndexed
+    })
+
+    const res = await scheduler.runPass()
+    expect(res).toEqual({ indexedVideos: 2, skippedVideos: 1, stoppedReason: 'complete' })
+    expect(onBatchIndexed).toHaveBeenCalledTimes(1)
+    expect(onBatchIndexed).toHaveBeenCalledWith(expect.objectContaining({ indexedVideos: 2 }))
+    scheduler.shutdown()
+  })
 })

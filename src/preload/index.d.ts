@@ -32,7 +32,11 @@ import type {
   BackupGetDestinationStatusesResponse,
   BackupGoogleDriveAuthStatusDto,
   BackupGoogleDriveCreateFolderRequest,
+  BackupCancelOperationRequest,
+  BackupCancelOperationResponse,
   BackupGoogleDriveFolderDto,
+  BackupRestoreProgressEvent,
+  CatalogRecoveryProgressEvent,
   BackupGoogleDriveListFoldersRequest,
   BackupGoogleDriveListFoldersResponse,
   BackupGoogleDrivePrepareDefaultDestinationResponse,
@@ -69,10 +73,19 @@ import type {
   BackupShowItemInFolderRequest,
   BackupShowItemInFolderResponse,
   BackupStartRequest,
+  BackupStorageOverviewRequest,
+  BackupStorageOverviewDto,
+  BackupPreviewRetentionRequest,
+  BackupPreviewRetentionResponse,
   BackupSummaryDto,
   BackupVerifyProgressEvent,
   BackupVerifyRecoveryPointRequest,
-  BackupVerifyRecoveryPointResponse
+  BackupVerifyRecoveryPointResponse,
+  BackupCancelSelfTestRequest,
+  BackupCancelSelfTestResponse,
+  BackupSelfTestProgressEvent,
+  BackupSelfTestRequest,
+  BackupSelfTestResult
 } from '../shared/validation/backup-ipc-schemas.js'
 import type {
   ExportCancelResponse,
@@ -88,6 +101,7 @@ import type {
 import type {
   AppInfo,
   NavigationTab,
+  OnboardingSummaryResponse,
   VaultStatus,
   SelectRootsResponse,
   StartScanRequest,
@@ -258,6 +272,7 @@ export type { PeopleApi }
 export interface VaultApi extends PeopleApi {
   getAppInfo: () => Promise<AppInfo>
   getVaultStatus: () => Promise<VaultStatus>
+  getOnboardingSummary: () => Promise<OnboardingSummaryResponse>
   setTab: (tab: NavigationTab) => Promise<boolean>
   selectRoots: () => Promise<SelectRootsResponse>
   startScan: (request: StartScanRequest) => Promise<JobActionResponse>
@@ -489,6 +504,12 @@ export interface VaultApi extends PeopleApi {
     request?: BackupListDestinationsRequest
   ) => Promise<BackupListDestinationsResponse>
   getBackupSummary: () => Promise<BackupSummaryDto>
+  getBackupStorageOverview: (
+    request?: BackupStorageOverviewRequest
+  ) => Promise<BackupStorageOverviewDto>
+  previewBackupRetention: (
+    request: BackupPreviewRetentionRequest
+  ) => Promise<BackupPreviewRetentionResponse>
   startBackup: (request: BackupStartRequest) => Promise<BackupJobRecordDto>
   pauseBackup: (jobId: string) => Promise<BackupJobActionResponse>
   resumeBackup: (jobId: string, recoverySecret?: string) => Promise<BackupJobRecordDto>
@@ -502,6 +523,11 @@ export interface VaultApi extends PeopleApi {
   verifyRecoveryPoint: (
     request: BackupVerifyRecoveryPointRequest
   ) => Promise<BackupVerifyRecoveryPointResponse>
+  testBackupRecoveryPoint: (request: BackupSelfTestRequest) => Promise<BackupSelfTestResult>
+  cancelBackupSelfTest?: (
+    request?: BackupCancelSelfTestRequest
+  ) => Promise<BackupCancelSelfTestResponse>
+  onBackupSelfTestProgress?: (listener: (event: BackupSelfTestProgressEvent) => void) => () => void
   restoreRecoveryPoint: (request: BackupRestoreRequest) => Promise<BackupRestoreResponse>
   recoverCatalogFromVault: (
     request: BackupRecoverCatalogRequest
@@ -543,6 +569,15 @@ export interface VaultApi extends PeopleApi {
   ) => Promise<BackupOpenRecoveredLibraryResponse>
   onBackupProgress: (listener: (event: BackupProgressEvent) => void) => () => void
   onBackupVerifyProgress: (listener: (event: BackupVerifyProgressEvent) => void) => () => void
+  cancelBackupVerify: (
+    request?: BackupCancelOperationRequest
+  ) => Promise<BackupCancelOperationResponse>
+  cancelRestore: (request?: BackupCancelOperationRequest) => Promise<BackupCancelOperationResponse>
+  onBackupRestoreProgress: (listener: (event: BackupRestoreProgressEvent) => void) => () => void
+  cancelCatalogRecovery: (
+    request?: BackupCancelOperationRequest
+  ) => Promise<BackupCancelOperationResponse>
+  onCatalogRecoveryProgress: (listener: (event: CatalogRecoveryProgressEvent) => void) => () => void
   getUpdateState: () => Promise<UpdateStateDto>
   checkForUpdates: () => Promise<UpdateActionResponseDto>
   installUpdateNow: () => Promise<UpdateActionResponseDto>
@@ -578,7 +613,13 @@ export interface VaultApi extends PeopleApi {
   }) => Promise<VideoIndexPendingResponse>
   searchVideos: (
     query: string,
-    options?: { limit?: number; minScore?: number }
+    options?: {
+      limit?: number
+      offset?: number
+      minScore?: number
+      requestId?: string
+      selectedIdentityIds?: readonly string[]
+    }
   ) => Promise<VideoSearchResponse>
   prepareDerivedVideoPlayback: (
     locationId: number,
@@ -588,8 +629,9 @@ export interface VaultApi extends PeopleApi {
   indexDocVisualPending: (limit?: number) => Promise<DocVisualIndexPendingResponse>
   searchDocumentsVisual: (
     query: string,
-    options?: { limit?: number; minScore?: number }
+    options?: { limit?: number; offset?: number; minScore?: number; requestId?: string }
   ) => Promise<DocVisualSearchResponse>
+  cancelDocVisualOperation: (jobId: string) => Promise<boolean>
 }
 
 declare global {

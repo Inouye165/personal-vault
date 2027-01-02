@@ -543,8 +543,8 @@ async function main() {
       await checkDoc('synthetic_table.csv', 'alpha\t10', 'Extracted')
     )
     record(
-      'Scanned PDF reports No text / OCR required',
-      await checkDoc('synthetic_scanned.pdf', null, 'No text / OCR required')
+      'Scanned PDF reports No embedded text (scanned)',
+      await checkDoc('synthetic_scanned.pdf', null, 'No embedded text (scanned)')
     )
     record(
       'Encrypted PDF reports Password protected',

@@ -4,6 +4,11 @@ import { lstat } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { app, dialog, ipcMain, shell, type BrowserWindow } from 'electron'
 import sharp from 'sharp'
+
+// Disable libvips' process-global C++ operation cache on the main thread so concurrent
+// worker threads using sharp/libvips-cpp cannot race on shared cached operations.
+sharp.cache(false)
+sharp.concurrency(1)
 import { IPC_CHANNELS } from '../../shared/contracts/channels'
 import {
   AppInfoSchema,
@@ -14,6 +19,7 @@ import {
   JobActionResponseSchema,
   JobIdRequestSchema,
   NavigationTabSchema,
+  OnboardingSummaryResponseSchema,
   ScanJobProgressSchema,
   SelectRootsResponseSchema,
   StartScanRequestSchema,
@@ -230,6 +236,9 @@ import { UnifiedSearchCoordinator } from '../services/unified-search'
 import { PhotoSearchCoordinator } from '../services/search'
 import type { ExportCoordinator } from '../services/export/coordinator'
 import type { BackupCoordinator } from '../services/backup/coordinator'
+import type { AutoBackupScheduler } from '../services/backup/auto-backup-scheduler'
+import type { BackupOperationsCoordinator } from '../services/backup/operations-coordinator'
+import type { BackupSelfTestCoordinator } from '../services/backup/self-test-coordinator'
 import type { VideoPlaybackCoordinator } from '../services/video'
 import type { GoogleDriveAuthService } from '../services/backup/google-drive-auth'
 import type { SimulatedGoogleDriveService } from '../services/backup/simulated-google-drive'
@@ -239,6 +248,7 @@ import type { IpcSenderEvent, SenderValidator } from './sender'
 import { registerDocumentIpcHandlers } from './document-handlers'
 import { registerExportIpcHandlers } from './export-handlers'
 import { registerBackupIpcHandlers } from './backup-handlers'
+import { getGlobalMainStallTracker } from '../services/observability/main-stall-tracker'
 import { registerUpdateIpcHandlers } from './update-handlers'
 import {
   registerPeopleIpcHandlers,
@@ -248,6 +258,13 @@ import {
 import { registerHomeIpcHandlers } from './home-handlers'
 import { HomeService } from '../services/home/home-service'
 import type { PortraitCropService } from '../services/people/portrait-cache'
+import type { AppWorkerBudget } from '../services/worker-budget'
+import type { OnnxMediaWorkerClient } from '../services/onnx/media-inference-client'
+import {
+  globalBackupWorkerLimiter,
+  globalFfmpegLimiter,
+  globalSnapshotQueryLimiter
+} from '../services/subprocess-budget'
 import type { TestModeConfig } from '../test-mode'
 import { validateSourceRootNotAppInternal } from '../services/discovery/app-exclusions'
 import {
@@ -285,7 +302,12 @@ export interface IpcHandlerOptions {
   readonly documentGalleryPreviewCoordinator?: DocumentGalleryPreviewCoordinator
   readonly exportCoordinator?: ExportCoordinator
   readonly backupCoordinator?: BackupCoordinator
+  readonly autoBackupScheduler?: AutoBackupScheduler
+  readonly backupOperationsCoordinator?: BackupOperationsCoordinator
+  readonly backupSelfTestCoordinator?: BackupSelfTestCoordinator
   readonly videoPlaybackCoordinator?: VideoPlaybackCoordinator
+  readonly appWorkerBudget?: AppWorkerBudget
+  readonly onnxMediaWorkerClient?: OnnxMediaWorkerClient
   readonly googleDriveAuth?: GoogleDriveAuthService
   readonly simulatedGoogleDrive?: SimulatedGoogleDriveService
   readonly updateCoordinator?: UpdateCoordinator
@@ -335,7 +357,12 @@ export function registerIpcHandlers({
   documentGalleryPreviewCoordinator,
   exportCoordinator,
   backupCoordinator,
+  autoBackupScheduler,
+  backupOperationsCoordinator,
+  backupSelfTestCoordinator,
   videoPlaybackCoordinator,
+  appWorkerBudget,
+  onnxMediaWorkerClient,
   googleDriveAuth,
   simulatedGoogleDrive,
   updateCoordinator,
@@ -382,7 +409,12 @@ export function registerIpcHandlers({
       if (!validateSender(event as IpcSenderEvent)) {
         throw new Error(`Unauthorized IPC sender for ${channel}`)
       }
-      return fn(...(args as Args))
+      const endTrack = getGlobalMainStallTracker().begin(`ipc:${channel}`)
+      try {
+        return await fn(...(args as Args))
+      } finally {
+        endTrack()
+      }
     })
   }
 
@@ -479,6 +511,38 @@ export function registerIpcHandlers({
       isReady: true
     })
     if (!result.success) throw new Error(`Invalid VaultStatus in main process: ${result.error}`)
+    return result.data
+  })
+
+  handle(IPC_CHANNELS.LIBRARY_GET_ONBOARDING_SUMMARY, () => {
+    let photos = 0
+    let videos = 0
+    let documents = 0
+    if (catalog && !catalog.isClosed()) {
+      const rows = catalog
+        .getRawDb()
+        .prepare(
+          `SELECT f.category, f.media_kind, COUNT(*) AS cnt
+           FROM file_locations f
+           JOIN discovery_observations d ON d.file_location_id = f.id AND d.is_current = 1
+           GROUP BY f.category, f.media_kind`
+        )
+        .all() as Array<{ category: string; media_kind: string; cnt: number }>
+      for (const r of rows) {
+        const cnt = Number(r.cnt ?? 0)
+        if (r.category === 'document' || r.media_kind === 'document') documents += cnt
+        else if (r.media_kind === 'video') videos += cnt
+        else if (r.category === 'photo') photos += cnt
+      }
+    }
+    const result = validatePayload(OnboardingSummaryResponseSchema, {
+      photos,
+      videos,
+      documents
+    })
+    if (!result.success) {
+      throw new Error(`Invalid OnboardingSummaryResponse in main process: ${result.error}`)
+    }
     return result.data
   })
 
@@ -904,6 +968,9 @@ export function registerIpcHandlers({
     }
     if (testModeConfig?.enabled) {
       testModeConfig.assertPathAllowed(parsed.data.vaultPath, 'vault folder')
+    }
+    if (updateCoordinator?.isInstallPending()) {
+      throw new Error('Wait for the application update to finish before changing the active vault.')
     }
     if (vaultCoordinator?.hasActiveJob()) {
       throw new Error(
@@ -1514,6 +1581,7 @@ export function registerIpcHandlers({
     return validated.data
   })
 
+  let peakAppLiveWorkersObserved = 0
   handle(IPC_CHANNELS.PHOTOS_GET_DIAGNOSTICS, (): PhotosDiagnosticsResponse => {
     if (!thumbnailCoordinator) {
       return { activeWorkers: 0, queuedJobs: 0, totalDecodes: 0, cacheHits: 0, cacheMisses: 0 }
@@ -1522,6 +1590,39 @@ export function registerIpcHandlers({
     const searchDiag = semanticSearchCoordinator?.getDiagnostics()
     const docDiag = documentExtractionCoordinator?.getDiagnostics()
     const ocrDiag = documentOcrCoordinator?.getDiagnostics()
+    const docSemDiag = docSemanticCoordinator?.getDiagnostics?.()
+    const docSearchDiag = docSearchCoordinator?.getDiagnostics?.()
+    const docClassifyDiag = documentClassificationCoordinator?.getDiagnostics?.()
+    const galleryDiag = documentGalleryPreviewCoordinator?.getDiagnostics?.()
+    const peopleDiag = peopleRecognitionCoordinator?.getDiagnostics?.()
+    const onnxDiag = onnxMediaWorkerClient?.getDiagnostics?.()
+    const budgetMetrics = appWorkerBudget?.getMetrics()
+    const backupMetrics = globalBackupWorkerLimiter.getMetrics()
+    const snapshotMetrics = globalSnapshotQueryLimiter.getMetrics()
+    const subprocessMetrics = globalFfmpegLimiter.getSubprocessMetrics()
+
+    const trackedCoordSum =
+      (diag.liveWorkers ?? diag.activeWorkers) +
+      (searchDiag?.liveWorkers ?? 0) +
+      (docDiag?.liveWorkers ?? 0) +
+      (ocrDiag?.liveWorkers ?? 0) +
+      (docSemDiag?.liveWorkers ?? 0) +
+      (docSearchDiag?.liveWorkers ?? 0) +
+      (docClassifyDiag?.liveWorkers ?? 0) +
+      (galleryDiag?.liveWorkers ?? 0) +
+      (peopleDiag?.liveWorkers ?? 0) +
+      (onnxDiag?.liveWorkers ?? 0)
+    const budgetLive = budgetMetrics ? budgetMetrics.liveWorkers : trackedCoordSum
+    const totalAppLiveWorkers =
+      Math.max(budgetLive, trackedCoordSum) + backupMetrics.active + snapshotMetrics.active
+    peakAppLiveWorkersObserved = Math.max(
+      peakAppLiveWorkersObserved,
+      totalAppLiveWorkers,
+      budgetMetrics?.peakLiveWorkers ?? 0,
+      backupMetrics.peak,
+      snapshotMetrics.peak
+    )
+
     const combinedDiag = {
       ...diag,
       ...(searchDiag
@@ -1548,15 +1649,38 @@ export function registerIpcHandlers({
             ocrLiveWorkers: ocrDiag.liveWorkers
           }
         : {}),
-      ...(searchDiag || docDiag || ocrDiag
-        ? {
-            totalAppLiveWorkers:
-              (diag.liveWorkers ?? diag.activeWorkers) +
-              (searchDiag?.liveWorkers ?? 0) +
-              (docDiag?.liveWorkers ?? 0) +
-              (ocrDiag?.liveWorkers ?? 0)
-          }
-        : {})
+      totalAppLiveWorkers,
+      peakAppLiveWorkers: peakAppLiveWorkersObserved,
+      workerBreakdown: {
+        budgetLive: budgetMetrics?.liveWorkers ?? trackedCoordSum,
+        budgetReserved: budgetMetrics?.reserved ?? 0,
+        budgetPeak: budgetMetrics?.peakLiveWorkers ?? trackedCoordSum,
+        budgetMaxLive: appWorkerBudget?.getMaxLiveWorkers() ?? 3,
+        budgetWaitingInteractive: budgetMetrics?.waitingInteractive ?? 0,
+        budgetWaitingBackground: budgetMetrics?.waitingBackground ?? 0,
+        thumbnailLive: diag.liveWorkers ?? diag.activeWorkers,
+        semanticSearchLive: searchDiag?.liveWorkers ?? 0,
+        docExtractionLive: docDiag?.liveWorkers ?? 0,
+        docOcrLive: ocrDiag?.liveWorkers ?? 0,
+        docSemanticLive: docSemDiag?.liveWorkers ?? 0,
+        docSearchLive: docSearchDiag?.liveWorkers ?? 0,
+        docClassifyLive: docClassifyDiag?.liveWorkers ?? 0,
+        galleryPreviewLive: galleryDiag?.liveWorkers ?? 0,
+        peopleRecognitionLive: peopleDiag?.liveWorkers ?? 0,
+        onnxMediaLive: onnxDiag?.liveWorkers ?? 0,
+        backupWorkersLive: backupMetrics.active,
+        backupWorkersPeak: backupMetrics.peak,
+        snapshotWorkersLive: snapshotMetrics.active,
+        snapshotWorkersPeak: snapshotMetrics.peak
+      },
+      subprocessMetrics: {
+        activeFfmpeg: subprocessMetrics.activeFfmpeg,
+        liveFfmpegChildren: subprocessMetrics.liveFfmpegChildren,
+        peakFfmpeg: subprocessMetrics.peakFfmpeg,
+        totalFfmpegSpawns: subprocessMetrics.totalFfmpegSpawns,
+        waitingFfmpeg: subprocessMetrics.waitingFfmpeg,
+        maxConcurrentFfmpeg: subprocessMetrics.maxConcurrentFfmpeg
+      }
     }
     const validated = validatePayload(PhotosDiagnosticsResponseSchema, combinedDiag)
     if (!validated.success) {
@@ -2802,6 +2926,9 @@ export function registerIpcHandlers({
   registerBackupIpcHandlers({
     handle,
     backupCoordinator,
+    autoBackupScheduler,
+    backupOperationsCoordinator,
+    backupSelfTestCoordinator,
     googleDriveAuth,
     simulatedGoogleDrive,
     catalog,
@@ -2827,6 +2954,16 @@ export function registerIpcHandlers({
     selectModelFolder:
       selectPeopleModelFolder ??
       (async () => {
+        if (
+          (!app.isPackaged || testModeConfig?.enabled) &&
+          process.env.PV_TEST_PEOPLE_MODEL_IMPORT_DIR
+        ) {
+          const envDir = process.env.PV_TEST_PEOPLE_MODEL_IMPORT_DIR
+          if (testModeConfig?.enabled) {
+            testModeConfig.assertPathAllowed(envDir, 'People & Pets offline model folder')
+          }
+          return envDir
+        }
         const win = getMainWindow?.() ?? null
         const opts = {
           title: 'Select People & Pets Model Folder',
@@ -2914,6 +3051,13 @@ export function registerIpcHandlers({
         success: false,
         removedSourceId: null,
         error: 'Wait for the current folder scan to finish or cancel it before removing a folder.'
+      })
+    }
+    if (updateCoordinator?.isInstallPending()) {
+      return RemoveSourceResponseSchema.parse({
+        success: false,
+        removedSourceId: null,
+        error: 'Wait for the application update to finish before removing a folder.'
       })
     }
     if (vaultCoordinator?.hasActiveJob()) {

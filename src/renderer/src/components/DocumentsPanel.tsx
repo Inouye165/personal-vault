@@ -13,7 +13,8 @@ import type {
   DocumentOriginFilter,
   DocumentOriginLabel,
   DocumentPurposeFilter,
-  DocumentPurposeLabel
+  DocumentPurposeLabel,
+  DocumentSearchExceptionItemDto
 } from '../../../shared/validation/document-schemas'
 import {
   DOC_SEMANTIC_MODEL_TOTAL_BYTES,
@@ -45,7 +46,7 @@ export function formatExtractionStatusLabel(status: DocumentExtractionStatus): s
     case 'extracted':
       return 'Extracted'
     case 'no_text_ocr_required':
-      return 'No text / OCR required'
+      return 'No embedded text (scanned)'
     case 'password_protected':
       return 'Password protected'
     case 'unsupported':
@@ -66,7 +67,7 @@ export function formatOcrStatusLabel(status: DocumentOcrStatusDto): string {
     case 'processing':
       return 'Processing'
     case 'extracted':
-      return 'OCR Extracted'
+      return 'Scanned text read'
     case 'ocr_no_text':
       return 'No text recognized'
     case 'truncated':
@@ -104,7 +105,7 @@ function formatPurposeSummary(cls: DocumentEffectiveClassificationSummary | unde
       .join(', ')
   }
   if (cls.effectivePurposeStatus === 'other') return 'Other / No structured match'
-  return 'Unclassified / Needs text extraction or OCR'
+  return 'Unclassified / Needs text reading'
 }
 
 function formatOriginSummary(cls: DocumentEffectiveClassificationSummary | undefined): string {
@@ -231,6 +232,25 @@ export function DocumentsPanel({ scanJobs }: { readonly scanJobs?: ScanJobsPanel
   const [searchModeChoice, setSearchModeChoice] = useState<'auto' | 'content' | 'filename'>('auto')
   const [showScanPanel, setShowScanPanel] = useState(false)
   const [documentView, setDocumentView] = useState<'gallery' | 'list'>('gallery')
+  const [skippedFiles, setSkippedFiles] = useState<readonly DocumentSearchExceptionItemDto[]>([])
+  const [skippedTotalCount, setSkippedTotalCount] = useState(0)
+  const [skippedLoading, setSkippedLoading] = useState(false)
+  const [skippedError, setSkippedError] = useState<string | null>(null)
+
+  const loadSkippedFiles = useCallback(async () => {
+    if (typeof window.api?.getDocumentSearchExceptions !== 'function') return
+    setSkippedLoading(true)
+    setSkippedError(null)
+    try {
+      const res = await window.api.getDocumentSearchExceptions({ limit: 100, offset: 0 })
+      setSkippedFiles(res.items ?? [])
+      setSkippedTotalCount(res.totalCount ?? res.items?.length ?? 0)
+    } catch {
+      setSkippedError('Could not load the list of skipped files. Please try again.')
+    } finally {
+      setSkippedLoading(false)
+    }
+  }, [])
   const canBrowse = docs.totalCount > 0 || docs.items.length > 0 || hasActiveFilter
   const isEmpty = !canBrowse && !docs.isLoading && !docs.error
   const documentScanJob =
@@ -263,7 +283,7 @@ export function DocumentsPanel({ scanJobs }: { readonly scanJobs?: ScanJobsPanel
           : 'content'
   const showContentSearchResults =
     effectiveSearchMode === 'content' &&
-    (docs.docSearchResults !== null || docs.docSearchError !== null)
+    (docs.docSearchResults !== null || docs.docSearchError !== null || docs.docSearchCancelled)
 
   const setup = docs.setupState
   const isBackendRunning =
@@ -441,7 +461,7 @@ export function DocumentsPanel({ scanJobs }: { readonly scanJobs?: ScanJobsPanel
                   type="search"
                   className="documents-search-input"
                   data-testid="doc-semantic-search-input"
-                  placeholder="Search words inside documents, e.g. ‘my lease’"
+                  placeholder="Search documents…"
                   aria-label="Search your documents"
                   maxLength={500}
                   value={docSearchDraft}
@@ -613,7 +633,7 @@ export function DocumentsPanel({ scanJobs }: { readonly scanJobs?: ScanJobsPanel
                     : ''}
                 </option>
                 <option value="unknown">
-                  Unclassified / Needs text extraction or OCR
+                  Unclassified / Needs text reading
                   {docs.classificationFacets
                     ? ` (${docs.classificationFacets.purposeCounts.unknown})`
                     : ''}
@@ -712,9 +732,12 @@ export function DocumentsPanel({ scanJobs }: { readonly scanJobs?: ScanJobsPanel
               data-testid="documents-setup-status"
               role="status"
             >
-              <div className="documents-setup-status-row">
-                <span className="documents-setup-status-text">
-                  Getting your documents ready for search…
+              <div
+                className="documents-setup-status-row"
+                style={{ flexWrap: 'wrap', gap: '8px', alignItems: 'center' }}
+              >
+                <span className="documents-setup-status-text" style={{ minWidth: 0 }}>
+                  Search preparation underway — getting your documents ready for search…
                 </span>
                 <button
                   type="button"
@@ -735,8 +758,11 @@ export function DocumentsPanel({ scanJobs }: { readonly scanJobs?: ScanJobsPanel
             </div>
           ) : hasSetupFailure ? (
             <div className="documents-setup-error" data-testid="documents-setup-error" role="alert">
-              <div className="documents-setup-status-row">
-                <div>
+              <div
+                className="documents-setup-status-row"
+                style={{ flexWrap: 'wrap', gap: '8px', alignItems: 'center' }}
+              >
+                <div style={{ minWidth: 0, flex: '1 1 240px' }}>
                   <p className="documents-setup-error-summary">
                     {setup.failure?.summary ?? classifyFeatureError(rawBackendError).userMessage}{' '}
                     Completed work was saved.
@@ -762,8 +788,16 @@ export function DocumentsPanel({ scanJobs }: { readonly scanJobs?: ScanJobsPanel
               data-testid="documents-setup-interrupted"
               role="status"
             >
-              <div className="documents-setup-status-row">
-                <p className="documents-setup-summary-line">{interruptedSummary}</p>
+              <div
+                className="documents-setup-status-row"
+                style={{ flexWrap: 'wrap', gap: '8px', alignItems: 'center' }}
+              >
+                <p
+                  className="documents-setup-summary-line"
+                  style={{ minWidth: 0, flex: '1 1 240px' }}
+                >
+                  {interruptedSummary}
+                </p>
                 <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
                   <button
                     type="button"
@@ -804,20 +838,22 @@ export function DocumentsPanel({ scanJobs }: { readonly scanJobs?: ScanJobsPanel
               passwordProtectedCount === 0 ? (
                 <>
                   <p className="documents-setup-summary-line">
+                    Your documents are ready to search.
+                  </p>
+                  <p className="documents-subtitle" style={{ marginTop: '2px' }}>
                     {indexedDocs === 1
                       ? "Your document is searchable. You're all set."
                       : `All ${indexedDocs} documents are searchable. You're all set.`}
+                    {isDocSemModelReady ? ' New documents you add are prepared automatically.' : ''}
                   </p>
-                  {isDocSemModelReady && (
-                    <p className="documents-subtitle" style={{ marginTop: '2px' }}>
-                      New documents you add are prepared automatically.
-                    </p>
-                  )}
                 </>
               ) : (
                 <>
-                  <div className="documents-setup-status-row">
-                    <div>
+                  <div
+                    className="documents-setup-status-row"
+                    style={{ flexWrap: 'wrap', gap: '8px', alignItems: 'center' }}
+                  >
+                    <div style={{ minWidth: 0, flex: '1 1 240px' }}>
                       <p className="documents-setup-summary-line">
                         {unpreparedCount > 0
                           ? `${indexedDocs} of ${libraryCount} ${libraryCount === 1 ? 'document is' : 'documents are'} ready.`
@@ -859,6 +895,45 @@ export function DocumentsPanel({ scanJobs }: { readonly scanJobs?: ScanJobsPanel
                       )}
                     </div>
                   </div>
+
+                  <div
+                    className="documents-status-summary-grid"
+                    data-testid="documents-status-breakdown"
+                    style={{
+                      display: 'flex',
+                      flexWrap: 'wrap',
+                      gap: '6px 14px',
+                      marginTop: '8px',
+                      fontSize: '0.85rem'
+                    }}
+                  >
+                    <span>
+                      <strong>Documents found:</strong> {libraryCount}
+                    </span>
+                    <span>
+                      <strong>Text available:</strong> {extCov?.extractedDocuments ?? 0}
+                    </span>
+                    {scannedNoTextCount > 0 && (
+                      <span>
+                        <strong>Scanned pages needing text reading:</strong> {scannedNoTextCount}
+                      </span>
+                    )}
+                    <span>
+                      <strong>Ready to search:</strong> {indexedDocs}
+                    </span>
+                    {failedCount > 0 && (
+                      <span>
+                        <strong>Files that could not be processed:</strong> {failedCount}
+                      </span>
+                    )}
+                    {unsupportedCount + passwordProtectedCount > 0 && (
+                      <span>
+                        <strong>Unsupported or password-protected files:</strong>{' '}
+                        {unsupportedCount + passwordProtectedCount}
+                      </span>
+                    )}
+                  </div>
+
                   <details
                     className="documents-setup-details"
                     data-testid="documents-setup-details"
@@ -923,6 +998,112 @@ export function DocumentsPanel({ scanJobs }: { readonly scanJobs?: ScanJobsPanel
                       This searches document text and words read from scans. Pictures and charts
                       without words aren’t analyzed yet.
                     </p>
+                  </details>
+
+                  <details
+                    className="documents-setup-details"
+                    data-testid="documents-review-skipped"
+                    onToggle={(e) => {
+                      if ((e.currentTarget as HTMLDetailsElement).open) {
+                        void loadSkippedFiles()
+                      }
+                    }}
+                  >
+                    <summary>Review skipped files</summary>
+                    <div
+                      className="documents-review-skipped-body"
+                      data-testid="documents-review-skipped-body"
+                      style={{ marginTop: '8px' }}
+                    >
+                      {skippedLoading && (
+                        <p className="documents-subtitle" role="status">
+                          Loading skipped files…
+                        </p>
+                      )}
+                      {skippedError && (
+                        <p className="notice notice-error" role="alert">
+                          {skippedError}
+                        </p>
+                      )}
+                      {!skippedLoading && !skippedError && skippedFiles.length === 0 && (
+                        <p className="documents-subtitle">
+                          No individual skipped file entries were returned.
+                        </p>
+                      )}
+                      {!skippedLoading && skippedFiles.length > 0 && (
+                        <ul
+                          className="documents-setup-reasons"
+                          style={{ listStyle: 'none', paddingLeft: 0 }}
+                        >
+                          {skippedFiles.map((item) => (
+                            <li
+                              key={item.fileLocationId}
+                              data-testid={`documents-skipped-item-${item.fileLocationId}`}
+                              style={{
+                                display: 'flex',
+                                flexWrap: 'wrap',
+                                justifyContent: 'space-between',
+                                alignItems: 'center',
+                                gap: '8px',
+                                padding: '6px 0',
+                                borderBottom: '1px solid var(--border-subtle, rgba(0,0,0,0.08))'
+                              }}
+                            >
+                              <div style={{ minWidth: 0, flex: '1 1 220px' }}>
+                                <strong>{item.fileName}</strong>
+                                <div className="documents-subtitle" style={{ marginTop: '2px' }}>
+                                  {item.plainReason} {item.guidance}
+                                </div>
+                              </div>
+                              {item.reasonCode === 'no_readable_text' ||
+                              item.reasonCode === 'ocr_failed' ? (
+                                <button
+                                  type="button"
+                                  className="btn btn-secondary btn-xs"
+                                  data-testid={`documents-skipped-retry-${item.fileLocationId}`}
+                                  disabled={isOcrRunning}
+                                  onClick={() => {
+                                    if (isOcrModelReady) {
+                                      void Promise.resolve(
+                                        docs.ocrDocument(item.fileLocationId, true)
+                                      ).finally(() => void loadSkippedFiles())
+                                    } else {
+                                      void docs.startOrResumeSetup({
+                                        includeScannedPages: true,
+                                        ocrOnly: true
+                                      })
+                                    }
+                                  }}
+                                >
+                                  {item.reasonCode === 'ocr_failed'
+                                    ? 'Retry reading pages'
+                                    : 'Read scanned pages'}
+                                </button>
+                              ) : item.recoverable ? (
+                                <button
+                                  type="button"
+                                  className="btn btn-secondary btn-xs"
+                                  data-testid={`documents-skipped-retry-${item.fileLocationId}`}
+                                  disabled={isJobRunning}
+                                  onClick={() =>
+                                    void Promise.resolve(
+                                      docs.extractDocument(item.fileLocationId, true)
+                                    ).finally(() => void loadSkippedFiles())
+                                  }
+                                >
+                                  Retry
+                                </button>
+                              ) : null}
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                      {skippedTotalCount > skippedFiles.length && (
+                        <p className="documents-subtitle">
+                          Showing {skippedFiles.length} of {skippedTotalCount} skipped files.
+                        </p>
+                      )}
+                    </div>
                   </details>
                 </>
               )}
@@ -1008,8 +1189,8 @@ export function DocumentsPanel({ scanJobs }: { readonly scanJobs?: ScanJobsPanel
           data-testid="documents-hidden-clutter-banner"
         >
           <span>
-            {docs.hiddenClutterCount} clutter{' '}
-            {docs.hiddenClutterCount === 1 ? 'document' : 'documents'} hidden in this view.
+            {docs.hiddenClutterCount} background {docs.hiddenClutterCount === 1 ? 'file' : 'files'}{' '}
+            hidden in this view.
           </span>
           <div className="documents-clutter-banner-actions">
             <button
@@ -1038,7 +1219,7 @@ export function DocumentsPanel({ scanJobs }: { readonly scanJobs?: ScanJobsPanel
           role="status"
           data-testid="documents-inspect-hidden-banner"
         >
-          <span>Inspecting hidden clutter documents only.</span>
+          <span>Showing background files only.</span>
           <button
             type="button"
             className="btn btn-secondary"
@@ -1104,6 +1285,27 @@ export function DocumentsPanel({ scanJobs }: { readonly scanJobs?: ScanJobsPanel
               </div>
               {showContentSearchResults ? (
                 <div className="documents-content-results-pane">
+                  {docs.docSearchCancelled && !docs.docSearchError && (
+                    <div
+                      className="notice"
+                      role="status"
+                      data-testid="doc-semantic-search-cancelled"
+                      style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}
+                    >
+                      <span>Document content search cancelled. You can run it again anytime.</span>
+                      {docSearchDraft.trim().length > 0 && (
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          data-testid="doc-semantic-search-rerun-btn"
+                          onClick={() => void docs.runDocSemanticSearch(docSearchDraft, 0)}
+                        >
+                          Search again
+                        </button>
+                      )}
+                    </div>
+                  )}
+
                   {docs.docSearchError && (
                     <div
                       className="notice notice-error"
@@ -1143,9 +1345,20 @@ export function DocumentsPanel({ scanJobs }: { readonly scanJobs?: ScanJobsPanel
                       </div>
 
                       {docs.docSearchResults.items.length === 0 ? (
-                        <p className="doc-semantic-empty" data-testid="doc-semantic-search-empty">
-                          No matching document text found.
-                        </p>
+                        <div className="doc-semantic-empty" data-testid="doc-semantic-search-empty">
+                          <p>No matching document text found.</p>
+                          {(docs.docSearchResults.coverage.unindexedTracks > 0 ||
+                            docs.docSearchResults.coverage.staleTracks > 0) && (
+                            <p role="status" data-testid="doc-semantic-empty-coverage-notice">
+                              {docs.docSearchResults.coverage.unindexedTracks > 0
+                                ? `${docs.docSearchResults.coverage.unindexedTracks} document${docs.docSearchResults.coverage.unindexedTracks === 1 ? ' is' : 's are'} still waiting to be indexed. `
+                                : ''}
+                              {docs.docSearchResults.coverage.staleTracks > 0
+                                ? `${docs.docSearchResults.coverage.staleTracks} document${docs.docSearchResults.coverage.staleTracks === 1 ? ' needs' : 's need'} updating after file changes.`
+                                : ''}
+                            </p>
+                          )}
+                        </div>
                       ) : documentView === 'gallery' ? (
                         <ul
                           className="documents-list documents-list--gallery"
@@ -1935,11 +2148,11 @@ export function DocumentsPanel({ scanJobs }: { readonly scanJobs?: ScanJobsPanel
 
                     <section
                       className="documents-preview-section"
-                      aria-label="OCR text (machine-recognized)"
+                      aria-label="Text from scanned pages"
                       data-testid="document-ocr-section"
                     >
                       <div className="documents-preview-header">
-                        <h4>OCR text (machine-recognized)</h4>
+                        <h4>Text from scanned pages</h4>
                         {docs.ocrPreview && docs.ocrPreview.extractedCharCount > 0 && (
                           <span className="documents-preview-meta">
                             {docs.ocrPreview.previewCharCount.toLocaleString()} /{' '}
@@ -1949,63 +2162,78 @@ export function DocumentsPanel({ scanJobs }: { readonly scanJobs?: ScanJobsPanel
                       </div>
 
                       {docs.ocrState && (
-                        <dl className="documents-detail-list" data-testid="document-ocr-provenance">
-                          <div className="documents-detail-row">
-                            <dt>OCR Status</dt>
-                            <dd data-testid="document-detail-ocr-status">
-                              {formatOcrStatusLabel(docs.ocrState.ocrStatus)}
-                            </dd>
-                          </div>
-                          {docs.ocrState.ocrModelId && (
+                        <div data-testid="document-ocr-provenance">
+                          <dl className="documents-detail-list">
                             <div className="documents-detail-row">
-                              <dt>OCR Model</dt>
-                              <dd>
-                                {docs.ocrState.ocrModelId} ({docs.ocrState.ocrLanguage ?? 'eng'})
-                                {docs.ocrState.recipeVersion
-                                  ? ` · ${docs.ocrState.recipeVersion}`
-                                  : ''}
+                              <dt>Status</dt>
+                              <dd data-testid="document-detail-ocr-status">
+                                {formatOcrStatusLabel(docs.ocrState.ocrStatus)}
                               </dd>
                             </div>
-                          )}
-                          {docs.ocrState.extractionMethod &&
-                            docs.ocrState.extractionMethod !== 'none' && (
+                            {docs.ocrState.pageCount !== null && (
                               <div className="documents-detail-row">
-                                <dt>OCR Method</dt>
-                                <dd>{docs.ocrState.extractionMethod}</dd>
+                                <dt>Pages read</dt>
+                                <dd>
+                                  {docs.ocrState.ocrPageCount} scanned / {docs.ocrState.pageCount}{' '}
+                                  total
+                                  {docs.ocrState.nativeOnlyPageCount > 0
+                                    ? ` (${docs.ocrState.nativeOnlyPageCount} with embedded text)`
+                                    : ''}
+                                  {docs.ocrState.skippedBlankPageCount > 0
+                                    ? ` (${docs.ocrState.skippedBlankPageCount} blank skipped)`
+                                    : ''}
+                                </dd>
                               </div>
                             )}
-                          {docs.ocrState.pageCount !== null && (
-                            <div className="documents-detail-row">
-                              <dt>OCR Pages</dt>
-                              <dd>
-                                {docs.ocrState.ocrPageCount} OCR / {docs.ocrState.pageCount} total
-                                {docs.ocrState.nativeOnlyPageCount > 0
-                                  ? ` (${docs.ocrState.nativeOnlyPageCount} native-only)`
-                                  : ''}
-                                {docs.ocrState.skippedBlankPageCount > 0
-                                  ? ` (${docs.ocrState.skippedBlankPageCount} blank skipped)`
-                                  : ''}
-                              </dd>
-                            </div>
+                          </dl>
+                          {(docs.ocrState.ocrModelId ||
+                            (docs.ocrState.extractionMethod &&
+                              docs.ocrState.extractionMethod !== 'none') ||
+                            docs.ocrState.meanConfidence !== null ||
+                            docs.ocrState.extractedAtMs) && (
+                            <details className="documents-disclosure-inline">
+                              <summary>Recognition details</summary>
+                              <dl className="documents-detail-list">
+                                {docs.ocrState.ocrModelId && (
+                                  <div className="documents-detail-row">
+                                    <dt>Model</dt>
+                                    <dd>
+                                      {docs.ocrState.ocrModelId} (
+                                      {docs.ocrState.ocrLanguage ?? 'eng'})
+                                      {docs.ocrState.recipeVersion
+                                        ? ` · ${docs.ocrState.recipeVersion}`
+                                        : ''}
+                                    </dd>
+                                  </div>
+                                )}
+                                {docs.ocrState.extractionMethod &&
+                                  docs.ocrState.extractionMethod !== 'none' && (
+                                    <div className="documents-detail-row">
+                                      <dt>Method</dt>
+                                      <dd>{docs.ocrState.extractionMethod}</dd>
+                                    </div>
+                                  )}
+                                {docs.ocrState.meanConfidence !== null && (
+                                  <div className="documents-detail-row">
+                                    <dt>Average confidence</dt>
+                                    <dd>{Math.round(docs.ocrState.meanConfidence)}%</dd>
+                                  </div>
+                                )}
+                                {docs.ocrState.extractedAtMs && (
+                                  <div className="documents-detail-row">
+                                    <dt>Recorded</dt>
+                                    <dd>{formatTimestampOrUnknown(docs.ocrState.extractedAtMs)}</dd>
+                                  </div>
+                                )}
+                              </dl>
+                            </details>
                           )}
-                          {docs.ocrState.meanConfidence !== null && (
-                            <div className="documents-detail-row">
-                              <dt>Mean Confidence</dt>
-                              <dd>{Math.round(docs.ocrState.meanConfidence)}%</dd>
-                            </div>
-                          )}
-                          {docs.ocrState.extractedAtMs && (
-                            <div className="documents-detail-row">
-                              <dt>OCR Recorded</dt>
-                              <dd>{formatTimestampOrUnknown(docs.ocrState.extractedAtMs)}</dd>
-                            </div>
-                          )}
-                        </dl>
+                        </div>
                       )}
 
                       {docs.isOcrPreviewLoading && (
                         <p className="documents-detail-status" role="status">
-                          Loading OCR text…
+                          Loading scanned text…
                         </p>
                       )}
 
@@ -2025,7 +2253,7 @@ export function DocumentsPanel({ scanJobs }: { readonly scanJobs?: ScanJobsPanel
                             >
                               <strong>Truncated:</strong>{' '}
                               {docs.ocrPreview.truncationReason ??
-                                'OCR preview truncated to bounded display length.'}
+                                'Showing the beginning of the scanned text.'}
                             </div>
                           )}
 
@@ -2036,7 +2264,7 @@ export function DocumentsPanel({ scanJobs }: { readonly scanJobs?: ScanJobsPanel
                                 <CopyTextButton
                                   text={docs.ocrPreview.extractedText}
                                   testId="document-copy-ocr-text-btn"
-                                  ariaLabel="Copy document OCR text"
+                                  ariaLabel="Copy document scanned text"
                                 />
                               </div>
                               <pre
@@ -2053,8 +2281,8 @@ export function DocumentsPanel({ scanJobs }: { readonly scanJobs?: ScanJobsPanel
                             >
                               {docs.ocrPreview.statusDetail ??
                                 (docs.ocrPreview.ocrStatus === 'not_processed'
-                                  ? 'Not OCR-processed yet. Click "Run OCR" when the offline model is ready.'
-                                  : `No OCR text available (${formatOcrStatusLabel(docs.ocrPreview.ocrStatus)}).`)}
+                                  ? 'Scanned text has not been read yet. Use "Make documents searchable" with "Read scanned pages" enabled.'
+                                  : `No scanned text available (${formatOcrStatusLabel(docs.ocrPreview.ocrStatus)}).`)}
                             </p>
                           )}
                         </>

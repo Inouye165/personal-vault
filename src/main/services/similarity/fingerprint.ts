@@ -13,7 +13,11 @@
  */
 
 import sharp from 'sharp'
-import { openSharpFromImageBuffer } from '../thumbnails/heic-decoder'
+import { hasValidSharpRasterHeader } from '../thumbnails/file-content'
+import { isHeicBuffer, openSharpFromImageBuffer } from '../thumbnails/heic-decoder'
+
+sharp.cache(false)
+sharp.concurrency(1)
 
 export const DHASH_ALGORITHM_VERSION = 'dhash64_v1'
 
@@ -117,6 +121,15 @@ export async function extractDHash64FromImageBuffer(
   imageBuffer: Buffer,
   maxInputPixels: number = 100_000_000
 ): Promise<ImageFingerprintResult> {
+  if (isHeicBuffer(imageBuffer)) {
+    const ftypSize = imageBuffer.length >= 16 ? imageBuffer.readUInt32BE(0) : 0
+    if (imageBuffer.length < 32 || ftypSize < 16 || ftypSize >= imageBuffer.length) {
+      throw new Error('Corrupt or truncated HEIC image: incomplete container')
+    }
+  } else if (!hasValidSharpRasterHeader(imageBuffer)) {
+    throw new Error('Input buffer contains unsupported or truncated image header')
+  }
+
   const meta = await sharp(imageBuffer, { limitInputPixels: maxInputPixels }).metadata()
   const width = meta.width ?? 0
   const height = meta.height ?? 0

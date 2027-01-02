@@ -62,6 +62,8 @@ export interface AutoDocumentSchedulerOptions {
   readonly semanticModelManager: AutoDocumentModelManagerPort
   readonly isCatalogClosed: () => boolean
   readonly isDisabled?: () => boolean
+  readonly shouldYield?: () => boolean
+  readonly yieldRetryMs?: number
   readonly log?: (message: string) => void
 }
 
@@ -109,6 +111,8 @@ export class AutoDocumentProcessingScheduler {
   private readonly semanticModelManager: AutoDocumentModelManagerPort
   private readonly isCatalogClosed: () => boolean
   private readonly isDisabled: () => boolean
+  private readonly shouldYield?: () => boolean
+  private readonly yieldRetryMs: number
   private readonly log?: (message: string) => void
 
   private readonly scanJobLastStatus = new Map<number, string>()
@@ -116,6 +120,7 @@ export class AutoDocumentProcessingScheduler {
   private queuedFollowUp = false
   private disposed = false
   private activeRunPromise: Promise<void> | null = null
+  private yieldTimer: ReturnType<typeof setTimeout> | null = null
 
   public constructor(options: AutoDocumentSchedulerOptions) {
     this.extraction = options.extractionCoordinator
@@ -125,7 +130,20 @@ export class AutoDocumentProcessingScheduler {
     this.semanticModelManager = options.semanticModelManager
     this.isCatalogClosed = options.isCatalogClosed
     this.isDisabled = options.isDisabled ?? (() => false)
+    this.shouldYield = options.shouldYield
+    this.yieldRetryMs = Math.max(50, options.yieldRetryMs ?? 5_000)
     this.log = options.log
+  }
+
+  private scheduleYieldRetry(): void {
+    if (this.disposed || this.yieldTimer !== null) return
+    this.yieldTimer = setTimeout(() => {
+      this.yieldTimer = null
+      if (this.isEnabled()) {
+        void this.triggerPipeline('yield_retry')
+      }
+    }, this.yieldRetryMs)
+    this.yieldTimer.unref?.()
   }
 
   public isEnabled(): boolean {
@@ -166,6 +184,11 @@ export class AutoDocumentProcessingScheduler {
 
   private async executePipeline(reason: string): Promise<void> {
     try {
+      if (this.shouldYield?.()) {
+        this.log?.(`autoDocumentScheduler: yielding to interactive work (${reason})`)
+        this.scheduleYieldRetry()
+        return
+      }
       this.log?.(`autoDocumentScheduler: starting pipeline (${reason})`)
       // 1. Extract text for new/changed documents (current revisions reused)
       const extStart = await this.extraction.startExtraction({ scope: 'all', retryFailed: false })
@@ -176,6 +199,12 @@ export class AutoDocumentProcessingScheduler {
       )
       if (this.disposed || this.isCatalogClosed() || !this.isEnabled()) return
 
+      if (this.shouldYield?.()) {
+        this.log?.(`autoDocumentScheduler: yielding before OCR (${reason})`)
+        this.scheduleYieldRetry()
+        return
+      }
+
       // 2. Run OCR only when authorized (OCR model ready) and needed
       if (this.ocr && this.ocrModelManager?.getStatus().state === 'ready') {
         const ocrStart = await this.ocr.startOcr({ scope: 'ocr_needed', retryFailed: false })
@@ -185,6 +214,12 @@ export class AutoDocumentProcessingScheduler {
           () => this.disposed || this.isCatalogClosed()
         )
         if (this.disposed || this.isCatalogClosed() || !this.isEnabled()) return
+      }
+
+      if (this.shouldYield?.()) {
+        this.log?.(`autoDocumentScheduler: yielding before indexing (${reason})`)
+        this.scheduleYieldRetry()
+        return
       }
 
       // 3. Index unindexed or stale document tracks for search
@@ -205,6 +240,10 @@ export class AutoDocumentProcessingScheduler {
   public dispose(): void {
     this.disposed = true
     this.queuedFollowUp = false
+    if (this.yieldTimer) {
+      clearTimeout(this.yieldTimer)
+      this.yieldTimer = null
+    }
   }
 }
 

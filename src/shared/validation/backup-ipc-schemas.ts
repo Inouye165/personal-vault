@@ -749,6 +749,7 @@ export const BackupVerifyProgressEventSchema = z
       'checking_files',
       'retrying',
       'completed',
+      'cancelled',
       'failed'
     ]),
     statusText: z.string().min(1),
@@ -762,3 +763,254 @@ export const BackupVerifyProgressEventSchema = z
   })
   .strict()
 export type BackupVerifyProgressEvent = z.infer<typeof BackupVerifyProgressEventSchema>
+
+export const BackupRestoreProgressEventSchema = z
+  .object({
+    snapshotId: z.string().min(1),
+    phase: z.enum([
+      'preparing',
+      'checking_space',
+      'restoring_files',
+      'restoring_catalog',
+      'restoring_annotations',
+      'verifying',
+      'publishing',
+      'completed',
+      'cancelled',
+      'failed'
+    ]),
+    statusText: z.string().min(1),
+    completedCount: z.number().int().nonnegative(),
+    totalCount: z.number().int().positive().nullable(),
+    restoredBytes: z.number().int().nonnegative(),
+    totalBytes: z.number().int().positive().nullable()
+  })
+  .strict()
+export type BackupRestoreProgressEvent = z.infer<typeof BackupRestoreProgressEventSchema>
+
+export const CatalogRecoveryProgressEventSchema = z
+  .object({
+    phase: z.enum([
+      'preparing',
+      'verifying_vault',
+      'building_catalog',
+      'checking_space',
+      'publishing',
+      'completed',
+      'cancelled',
+      'failed'
+    ]),
+    statusText: z.string().min(1),
+    completedCount: z.number().int().nonnegative(),
+    totalCount: z.number().int().positive().nullable()
+  })
+  .strict()
+export type CatalogRecoveryProgressEvent = z.infer<typeof CatalogRecoveryProgressEventSchema>
+
+export const BackupCancelOperationRequestSchema = z
+  .object({
+    id: z.string().trim().min(1).optional()
+  })
+  .strict()
+export type BackupCancelOperationRequest = z.input<typeof BackupCancelOperationRequestSchema>
+
+export const BackupCancelOperationResponseSchema = z
+  .object({
+    cancelled: z.boolean(),
+    cleanedUp: z.boolean(),
+    message: z.string().min(1)
+  })
+  .strict()
+export type BackupCancelOperationResponse = z.infer<typeof BackupCancelOperationResponseSchema>
+
+export const BackupSelfTestRequestSchema = z
+  .object({
+    backupRepoDir: z.string().trim().min(1).optional(),
+    snapshotId: z.string().trim().pipe(BackupSnapshotIdSchema),
+    destinationKind: z.enum(['local_fs', 'google_drive']).default('local_fs'),
+    driveFolderId: z.string().trim().min(1).optional(),
+    expectedRepositoryId: z.string().uuid().optional(),
+    recoverySecret: z.string().min(1).optional()
+  })
+  .strict()
+export type BackupSelfTestRequest = z.input<typeof BackupSelfTestRequestSchema>
+
+export const BackupSelfTestOutcomeSchema = z.enum([
+  'full_restore_test',
+  'sample_restore_test',
+  'incomplete',
+  'failed',
+  'cancelled'
+])
+export type BackupSelfTestOutcome = z.infer<typeof BackupSelfTestOutcomeSchema>
+
+export const BackupSelfTestProgressEventSchema = z
+  .object({
+    runId: z.string().min(1),
+    snapshotId: BackupSnapshotIdSchema,
+    phase: z.enum([
+      'checking_space',
+      'restoring_files',
+      'restoring_catalog',
+      'restoring_annotations',
+      'publishing',
+      'verifying',
+      'cleaning_up'
+    ]),
+    statusText: z.string().min(1),
+    completedCount: z.number().int().nonnegative(),
+    totalCount: z.number().int().nonnegative().nullable(),
+    restoredBytes: z.number().int().nonnegative(),
+    totalBytes: z.number().int().nonnegative()
+  })
+  .strict()
+export type BackupSelfTestProgressEvent = z.infer<typeof BackupSelfTestProgressEventSchema>
+
+export const BackupCancelSelfTestRequestSchema = z
+  .object({
+    runId: z.string().min(1).optional()
+  })
+  .strict()
+export type BackupCancelSelfTestRequest = z.input<typeof BackupCancelSelfTestRequestSchema>
+
+export const BackupCancelSelfTestResponseSchema = z
+  .object({
+    cancelled: z.boolean(),
+    runId: z.string().min(1).nullable(),
+    message: z.string().min(1)
+  })
+  .strict()
+export type BackupCancelSelfTestResponse = z.infer<typeof BackupCancelSelfTestResponseSchema>
+
+export const BackupSelfTestResultSchema = z
+  .object({
+    passed: z.boolean(),
+    cancelled: z.boolean().optional(),
+    outcome: BackupSelfTestOutcomeSchema.optional(),
+    verificationScope: BackupSelfTestOutcomeSchema.optional(),
+    snapshotId: BackupSnapshotIdSchema,
+    repositoryId: z.string().min(1).nullable(),
+    verifiedFileCount: z.number().int().nonnegative(),
+    catalogOpenedReadOnly: z.boolean(),
+    catalogIntegrityOk: z.boolean(),
+    catalogTableCount: z.number().int().nonnegative(),
+    catalogHashMatched: z.boolean(),
+    hasVault: z.boolean(),
+    hasAnnotations: z.boolean(),
+    durationMs: z.number().int().nonnegative(),
+    cleanupVerified: z.boolean(),
+    cleanupError: z.string().nullable(),
+    failureCode: z.string().nullable(),
+    failureReason: z.string().nullable()
+  })
+  .strict()
+export type BackupSelfTestResult = z.infer<typeof BackupSelfTestResultSchema>
+
+export const BackupAutoScheduleStateSchema = z.enum([
+  'disabled',
+  'idle_protected',
+  'idle_unprotected',
+  'scheduled',
+  'running',
+  'pending_after_active',
+  'waiting_for_key',
+  'retry_backoff',
+  'disconnected'
+])
+export type BackupAutoScheduleState = z.infer<typeof BackupAutoScheduleStateSchema>
+
+export const BackupStorageOverviewRequestSchema = z
+  .object({
+    destinationId: z.string().min(1).optional()
+  })
+  .strict()
+export type BackupStorageOverviewRequest = z.infer<typeof BackupStorageOverviewRequestSchema>
+
+export const BackupStorageOverviewResponseSchema = z
+  .object({
+    destinationId: z.string().nullable(),
+    freshnessStatus: z.enum([
+      'up_to_date',
+      'changes_to_back_up',
+      'never_backed_up',
+      'disconnected',
+      'unknown'
+    ]),
+    lastSuccessfulBackupAtMs: z.number().int().nonnegative().nullable(),
+    lastVerifiedAtMs: z.number().int().nonnegative().nullable(),
+    recoveryPointCount: z.number().int().nonnegative(),
+    repositoryPhysicalBytes: z.number().int().nonnegative().nullable(),
+    destinationFreeBytes: z.number().int().nonnegative().nullable(),
+    destinationTotalBytes: z.number().int().nonnegative().nullable(),
+    scheduleState: BackupAutoScheduleStateSchema,
+    nextScheduledAtMs: z.number().int().nonnegative().nullable(),
+    needsAttention: z.boolean(),
+    attentionMessage: z.string().nullable(),
+    retentionMode: z.enum(['keep_all', 'gfs_tiered']),
+    isEncrypted: z.boolean()
+  })
+  .strict()
+export type BackupStorageOverviewDto = z.infer<typeof BackupStorageOverviewResponseSchema>
+
+export const BackupRetentionPolicySchema = z
+  .object({
+    mode: z.enum(['keep_all', 'gfs_tiered']).default('keep_all'),
+    keepRecentCount: z.number().int().min(1).max(1000).default(5),
+    keepDailyDays: z.number().int().min(0).max(3650).default(30),
+    keepWeeklyWeeks: z.number().int().min(0).max(520).default(12),
+    keepMonthlyMonths: z.number().int().min(0).max(240).default(12),
+    protectedSnapshotIds: z.array(BackupSnapshotIdSchema).default([])
+  })
+  .strict()
+export type BackupRetentionPolicyDto = z.infer<typeof BackupRetentionPolicySchema>
+
+export const BackupPreviewRetentionRequestSchema = z
+  .object({
+    backupRepoDir: z.string().trim().min(1),
+    policy: BackupRetentionPolicySchema.optional(),
+    recoverySecret: z.string().min(1).optional()
+  })
+  .strict()
+export type BackupPreviewRetentionRequest = z.input<typeof BackupPreviewRetentionRequestSchema>
+
+export const BackupRetentionSnapshotEntrySchema = z
+  .object({
+    snapshotId: BackupSnapshotIdSchema,
+    createdAtMs: z.number().int().nonnegative(),
+    isComplete: z.boolean(),
+    isVerified: z.boolean(),
+    isEncrypted: z.boolean(),
+    decision: z.enum(['retain', 'remove']),
+    reasons: z.array(
+      z.enum([
+        'keep_all_policy',
+        'newest_verified',
+        'manually_protected',
+        'recent_window',
+        'daily_tier',
+        'weekly_tier',
+        'monthly_tier',
+        'incomplete_or_unreadable'
+      ])
+    ),
+    exclusiveReclaimableBytes: z.number().int().nonnegative()
+  })
+  .strict()
+
+export const BackupPreviewRetentionResponseSchema = z
+  .object({
+    backupRepoDir: z.string().min(1),
+    policy: BackupRetentionPolicySchema,
+    recoveryPointCount: z.number().int().nonnegative(),
+    totalPhysicalBytes: z.number().int().nonnegative(),
+    estimatedReclaimableBytes: z.number().int().nonnegative(),
+    reclaimableUncertain: z.boolean(),
+    canSafelyPrune: z.boolean(),
+    blockingReason: z.string().nullable(),
+    retainedCount: z.number().int().nonnegative(),
+    proposedRemovalCount: z.number().int().nonnegative(),
+    retainedSnapshots: z.array(BackupRetentionSnapshotEntrySchema),
+    proposedRemovalSnapshots: z.array(BackupRetentionSnapshotEntrySchema)
+  })
+  .strict()
+export type BackupPreviewRetentionResponse = z.infer<typeof BackupPreviewRetentionResponseSchema>

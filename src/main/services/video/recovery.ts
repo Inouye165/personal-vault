@@ -12,6 +12,7 @@
  */
 
 import { spawn } from 'node:child_process'
+import { globalFfmpegLimiter } from '../subprocess-budget'
 import { createHash, randomUUID } from 'node:crypto'
 import {
   createReadStream,
@@ -270,59 +271,105 @@ export async function runSafeVideoRecovery(
 
     const args = buildFfmpegArgs(request.mode, resolvedSource, tmpPath)
     const timeoutMs = Math.max(5_000, Math.min(30 * 60_000, request.timeoutMs ?? 120_000))
+    let releaseLimiter: (() => void) | null = null
+    try {
+      releaseLimiter = await globalFfmpegLimiter.acquire('interactive', request.signal)
+    } catch {
+      return {
+        status: request.signal?.aborted ? 'cancelled' : 'unable_to_recover',
+        originalPreserved: true,
+        outputPath: null,
+        outputSha256: null,
+        outputByteSize: null,
+        comparison: null,
+        plainSummary: request.signal?.aborted
+          ? 'Video recovery was cancelled. Your original file was not changed.'
+          : 'Video recovery is busy. Please try again in a moment.',
+        technicalDetail: request.signal?.aborted
+          ? 'cancelled_before_spawn'
+          : 'ffmpeg_limiter_rejected'
+      }
+    }
 
-    const runOutcome = await new Promise<{
+    if (request.signal?.aborted) {
+      releaseLimiter?.()
+      releaseLimiter = null
+      return {
+        status: 'cancelled',
+        originalPreserved: true,
+        outputPath: null,
+        outputSha256: null,
+        outputByteSize: null,
+        comparison: null,
+        plainSummary: 'Video recovery was cancelled. Your original file was not changed.',
+        technicalDetail: 'cancelled_after_acquire'
+      }
+    }
+
+    let runOutcome: {
       exitCode: number | null
       stderr: string
       timedOut: boolean
       cancelled: boolean
-    }>((resolvePromise) => {
-      let stderr = ''
-      let timedOut = false
-      let cancelled = false
-      let child: ReturnType<typeof spawn>
-      try {
-        child = spawn(ffmpegBin, args, { shell: false, stdio: ['ignore', 'ignore', 'pipe'] })
-      } catch (err) {
-        resolvePromise({
-          exitCode: -1,
-          stderr: err instanceof Error ? err.message.slice(0, 512) : 'spawn_error',
-          timedOut: false,
-          cancelled: false
+    }
+    try {
+      runOutcome = await new Promise<{
+        exitCode: number | null
+        stderr: string
+        timedOut: boolean
+        cancelled: boolean
+      }>((resolvePromise) => {
+        let stderr = ''
+        let timedOut = false
+        let cancelled = false
+        let child: ReturnType<typeof spawn>
+        try {
+          child = spawn(ffmpegBin, args, { shell: false, stdio: ['ignore', 'ignore', 'pipe'] })
+          globalFfmpegLimiter.trackChild(child)
+        } catch (err) {
+          resolvePromise({
+            exitCode: -1,
+            stderr: err instanceof Error ? err.message.slice(0, 512) : 'spawn_error',
+            timedOut: false,
+            cancelled: false
+          })
+          return
+        }
+        child.stderr?.on('data', (chunk) => {
+          if (stderr.length < 2048) stderr += String(chunk)
         })
-        return
-      }
-      child.stderr?.on('data', (chunk) => {
-        if (stderr.length < 2048) stderr += String(chunk)
-      })
-      const timer = setTimeout(() => {
-        timedOut = true
-        try {
-          child.kill('SIGKILL')
-        } catch {
-          // ignore
+        const timer = setTimeout(() => {
+          timedOut = true
+          try {
+            child.kill('SIGKILL')
+          } catch {
+            // ignore
+          }
+        }, timeoutMs)
+        const onAbort = () => {
+          cancelled = true
+          try {
+            child.kill('SIGKILL')
+          } catch {
+            // ignore
+          }
         }
-      }, timeoutMs)
-      const onAbort = () => {
-        cancelled = true
-        try {
-          child.kill('SIGKILL')
-        } catch {
-          // ignore
-        }
-      }
-      request.signal?.addEventListener('abort', onAbort, { once: true })
-      child.on('close', (code) => {
-        clearTimeout(timer)
-        request.signal?.removeEventListener('abort', onAbort)
-        resolvePromise({ exitCode: code, stderr: stderr.slice(0, 512), timedOut, cancelled })
+        request.signal?.addEventListener('abort', onAbort, { once: true })
+        child.on('close', (code) => {
+          clearTimeout(timer)
+          request.signal?.removeEventListener('abort', onAbort)
+          resolvePromise({ exitCode: code, stderr: stderr.slice(0, 512), timedOut, cancelled })
+        })
+        child.on('error', (err) => {
+          clearTimeout(timer)
+          request.signal?.removeEventListener('abort', onAbort)
+          resolvePromise({ exitCode: -1, stderr: err.message.slice(0, 512), timedOut, cancelled })
+        })
       })
-      child.on('error', (err) => {
-        clearTimeout(timer)
-        request.signal?.removeEventListener('abort', onAbort)
-        resolvePromise({ exitCode: -1, stderr: err.message.slice(0, 512), timedOut, cancelled })
-      })
-    })
+    } finally {
+      releaseLimiter?.()
+      releaseLimiter = null
+    }
 
     if (runOutcome.cancelled) {
       return {

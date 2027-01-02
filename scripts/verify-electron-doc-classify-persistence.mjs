@@ -10,7 +10,7 @@
  */
 
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -32,12 +32,34 @@ const unpackedOutputDirName = outputDirArg
   : 'dist-stage-7e-persistence-verify'
 const unpackedOutputRoot = resolve(rootDir, unpackedOutputDirName)
 
+function readExpectedSchemaVersionFromSource() {
+  const migrationsPath = join(rootDir, 'src', 'main', 'services', 'catalog', 'migrations.ts')
+  const source = readFileSync(migrationsPath, 'utf8')
+  const match = source.match(/export\s+const\s+CURRENT_SCHEMA_VERSION\s*=\s*(\d+)/)
+  if (!match) {
+    throw new Error(`Could not determine CURRENT_SCHEMA_VERSION from ${migrationsPath}`)
+  }
+  const version = Number(match[1])
+  if (!Number.isInteger(version) || version < 15) {
+    throw new Error(`Unexpected CURRENT_SCHEMA_VERSION in source: ${match[1]}`)
+  }
+  return version
+}
+
 function getUnpackedExecutablePath(outRoot) {
   if (executableArg) {
     const val = executableArg.startsWith('--exe=')
       ? executableArg.slice('--exe='.length)
       : executableArg.slice('--executable='.length)
     return resolve(val)
+  }
+  if (process.env.PV_UNPACKED_DIR) {
+    const base = resolve(process.env.PV_UNPACKED_DIR)
+    if (process.platform === 'win32') return join(base, 'Personal Vault.exe')
+    if (process.platform === 'darwin') {
+      return join(base, 'Personal Vault.app', 'Contents', 'MacOS', 'Personal Vault')
+    }
+    return join(base, 'personal-vault')
   }
   if (process.platform === 'win32') {
     return join(outRoot, 'win-unpacked', 'Personal Vault.exe')
@@ -175,10 +197,19 @@ if (!process.versions.electron) {
       const catalogPath = join(tempDir, 'catalog.db')
       let catalog = CatalogDatabase.open({ catalogPath, journal })
 
-      record(CURRENT_SCHEMA_VERSION === 15, 'Migration 15 schema version === 15')
+      const expectedSchemaVersion = readExpectedSchemaVersionFromSource()
+      record(
+        CURRENT_SCHEMA_VERSION === expectedSchemaVersion,
+        `Schema version matches authoritative migrations.ts (${expectedSchemaVersion})`
+      )
 
       // Seed 3 documents (missing on disk to verify zero source-file reads)
       const db = catalog.getRawDb()
+      const appliedRow = db.prepare('SELECT MAX(version) AS v FROM schema_migrations').get()
+      record(
+        Number(appliedRow?.v) === expectedSchemaVersion,
+        `Applied schema_migrations MAX(version) === ${expectedSchemaVersion}`
+      )
       const now = Date.now()
       const sourceRoot = join(tempDir, 'nonexistent-source')
       const sourceId = Number(

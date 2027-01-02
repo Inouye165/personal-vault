@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import sharp from 'sharp'
 import { afterEach, describe, expect, it } from 'vitest'
-import { decodeThumbnail } from '../../src/main/services/thumbnails/decoder'
+import { decodeOriginalPhoto, decodeThumbnail } from '../../src/main/services/thumbnails/decoder'
 
 const tempDirs: string[] = []
 
@@ -117,5 +117,62 @@ describe('Thumbnail failure recovery and format classification', () => {
 
     const res = await decodeThumbnail({ sourcePath: badPath, approvedRoots: [dir] })
     expect(res.status).toBe('error')
+  })
+
+  it('decodes embedded JPEG preview for Photoshop documents in both thumbnail and original viewers, including oversized PSDs', async () => {
+    const dir = makeTempDir('pv-thumb-psd-')
+    const psdPath = join(dir, 'layered_photo.jpg')
+    const previewJpeg = await sharp({
+      create: { width: 16, height: 12, channels: 3, background: { r: 10, g: 90, b: 200 } }
+    })
+      .jpeg({ quality: 85 })
+      .toBuffer()
+
+    const psdHeader = Buffer.alloc(26)
+    psdHeader.write('8BPS')
+    psdHeader.writeUInt16BE(1, 4)
+    const resource = Buffer.alloc(12 + 28 + previewJpeg.length + (previewJpeg.length % 2))
+    resource.write('8BIM')
+    resource.writeUInt16BE(1036, 4)
+    resource.writeUInt32BE(28 + previewJpeg.length, 8)
+    resource.writeUInt32BE(1, 12)
+    resource.writeUInt32BE(previewJpeg.length, 32)
+    previewJpeg.copy(resource, 40)
+    const sectionHeader = Buffer.alloc(8)
+    sectionHeader.writeUInt32BE(resource.length, 4)
+    const psdBytes = Buffer.concat([psdHeader, sectionHeader, resource])
+    writeFileSync(psdPath, psdBytes)
+
+    // Standard size PSD: decodeOriginalPhoto must return ready preview (matching decodeThumbnail)
+    const origRes = await decodeOriginalPhoto({ sourcePath: psdPath, approvedRoots: [dir] })
+    expect(origRes.status).toBe('ready')
+    if (origRes.status === 'ready') {
+      expect(origRes.width).toBe(16)
+      expect(origRes.height).toBe(12)
+    }
+
+    // Oversized PSD (simulated via tight maxSourceSizeBytes): bounded preview read succeeds without lifting limit
+    const paddedPath = join(dir, 'oversized_layered.jpg')
+    writeFileSync(paddedPath, Buffer.concat([psdBytes, Buffer.alloc(4096)]))
+    const thumbOver = await decodeThumbnail({
+      sourcePath: paddedPath,
+      approvedRoots: [dir],
+      maxSourceSizeBytes: 1024
+    })
+    expect(thumbOver.status).toBe('ready')
+    if (thumbOver.status === 'ready') {
+      expect(thumbOver.width).toBe(16)
+      expect(thumbOver.height).toBe(12)
+    }
+    const origOver = await decodeOriginalPhoto({
+      sourcePath: paddedPath,
+      approvedRoots: [dir],
+      maxSourceSizeBytes: 1024
+    })
+    expect(origOver.status).toBe('ready')
+    if (origOver.status === 'ready') {
+      expect(origOver.width).toBe(16)
+      expect(origOver.height).toBe(12)
+    }
   })
 })

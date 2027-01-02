@@ -8,9 +8,9 @@ import sharp from 'sharp'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { CatalogDatabase } from '../../src/main/services/catalog/database'
 import { DocumentVisualSearchCoordinator } from '../../src/main/services/documents/visual-search-coordinator'
+import { resolveVerifiedClipModelDir } from '../helpers/verified-model-paths'
 
-const MODEL_DIR =
-  'D:\\organizer\\spikes\\semantic-eval\\.model-cache\\Xenova--clip-vit-base-patch32'
+const MODEL_DIR = resolveVerifiedClipModelDir()
 const FIXTURE_DIR = join(process.cwd(), 'temp', 'real-visual-fixtures')
 
 const HAS_REAL_MODEL = existsSync(join(MODEL_DIR, 'onnx', 'vision_model_quantized.onnx'))

@@ -338,10 +338,11 @@ export class UnifiedSearchCoordinator {
   }
 
   public async searchPhotosFromTab(
-    request: SemanticSearchRequest
+    request: SemanticSearchRequest,
+    ownerSurface: SearchOwnerSurface = 'photos-tab'
   ): Promise<SemanticSearchResponse> {
     const { ownerGen, ...searchReq } = request
-    const acquired = this.acquireOwnership(this.photosState, 'photos-tab', ownerGen)
+    const acquired = this.acquireOwnership(this.photosState, ownerSurface, ownerGen)
     if (!acquired) {
       throw new SearchCancelledError('Photo search superseded by a newer owner')
     }

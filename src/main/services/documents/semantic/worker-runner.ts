@@ -14,7 +14,11 @@
 import { existsSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { Worker } from 'node:worker_threads'
-import { AppWorkerBudget, type WorkerBudgetReservation } from '../../worker-budget'
+import {
+  AppWorkerBudget,
+  acquireWorkerBudgetSlot,
+  type WorkerBudgetReservation
+} from '../../worker-budget'
 import { resolveMainWorkerScriptPath } from '../../worker-path'
 import { REQUIRED_DOC_SEMANTIC_ARTIFACTS } from './manifest'
 import {
@@ -47,6 +51,7 @@ export interface DocumentSemanticWorkerRunnerOptions {
   readonly isPackaged?: boolean
   readonly workerTimeoutMs?: number
   readonly maxQueuedRequests?: number
+  readonly idleTimeoutMs?: number
 }
 
 interface PendingRequest {
@@ -78,8 +83,10 @@ export class DocumentSemanticWorkerRunner {
   private readonly isPackagedOverride?: boolean
   private readonly workerTimeoutMs: number
   private readonly maxQueuedRequests: number
+  private readonly idleTimeoutMs: number
 
   private worker: Worker | null = null
+  private idleTimer: ReturnType<typeof setTimeout> | null = null
   private spawningWorkerPromise: Promise<Worker> | null = null
   private readonly terminatingWorkers = new Set<Worker>()
   private readonly exitedWorkers = new WeakSet<Worker>()
@@ -89,6 +96,7 @@ export class DocumentSemanticWorkerRunner {
   private activeDispatch = false
   private nextRequestId = 1
   private cancelGeneration = 0
+  private admissionAbortController = new AbortController()
   private lastCancelReason = 'CANCELLED: Document semantic task cancelled'
   private isShutdown = false
   private lastNestedWorkerAttempts = 0
@@ -105,6 +113,33 @@ export class DocumentSemanticWorkerRunner {
     this.isPackagedOverride = options.isPackaged
     this.workerTimeoutMs = options.workerTimeoutMs ?? DOC_SEMANTIC_LIMITS.WORKER_TIMEOUT_MS
     this.maxQueuedRequests = options.maxQueuedRequests ?? DOC_SEMANTIC_LIMITS.MAX_QUEUED_REQUESTS
+    this.idleTimeoutMs = Math.max(0, options.idleTimeoutMs ?? 30_000)
+  }
+
+  private clearIdleTimer(): void {
+    if (this.idleTimer !== null) {
+      clearTimeout(this.idleTimer)
+      this.idleTimer = null
+    }
+  }
+
+  private scheduleIdleTimer(): void {
+    this.clearIdleTimer()
+    if (
+      this.isShutdown ||
+      this.idleTimeoutMs <= 0 ||
+      !this.worker ||
+      this.pendingRequests.size > 0 ||
+      this.queue.length > 0 ||
+      this.activeTask !== null
+    ) {
+      return
+    }
+    this.idleTimer = setTimeout(() => {
+      this.idleTimer = null
+      void this.releaseIdleWorker().catch(() => {})
+    }, this.idleTimeoutMs)
+    this.idleTimer.unref?.()
   }
 
   public getDiagnostics(): DocSemanticRuntimeDiagnostics {
@@ -240,6 +275,7 @@ export class DocumentSemanticWorkerRunner {
   }
 
   public async releaseIdleWorker(): Promise<boolean> {
+    this.clearIdleTimer()
     if (!this.worker || this.pendingRequests.size > 0 || this.queue.length > 0) {
       return false
     }
@@ -252,7 +288,11 @@ export class DocumentSemanticWorkerRunner {
   public async cancelActiveRequests(
     reason = 'CANCELLED: Document semantic task cancelled'
   ): Promise<void> {
+    this.clearIdleTimer()
     this.cancelGeneration += 1
+    const prevAdmission = this.admissionAbortController
+    this.admissionAbortController = new AbortController()
+    prevAdmission.abort()
     this.lastCancelReason = reason
     this.rejectAllQueuedAndPending(reason, 'CANCELLED')
     const target = this.worker
@@ -341,6 +381,7 @@ export class DocumentSemanticWorkerRunner {
     }
 
     const generation = this.cancelGeneration
+    this.clearIdleTimer()
     return new Promise((resolvePromise, rejectPromise) => {
       this.queue.push({
         generation,
@@ -396,6 +437,8 @@ export class DocumentSemanticWorkerRunner {
       this.activeDispatch = false
       if (this.queue.length > 0 && !this.isShutdown) {
         void this.pumpQueue()
+      } else if (!this.isShutdown) {
+        this.scheduleIdleTimer()
       }
     }
   }
@@ -452,7 +495,10 @@ export class DocumentSemanticWorkerRunner {
     })
   }
 
-  private async reserveBudgetSlot(isCancelled: () => boolean): Promise<WorkerBudgetReservation> {
+  private async reserveBudgetSlot(
+    isCancelled: () => boolean,
+    signal: AbortSignal
+  ): Promise<WorkerBudgetReservation> {
     while (this.terminatingWorkers.size > 0) {
       if (isCancelled()) {
         throw this.makeCancelledError()
@@ -463,48 +509,24 @@ export class DocumentSemanticWorkerRunner {
       }
     }
 
-    const deadline = Date.now() + this.admissionWaitTimeoutMs
-    while (true) {
-      if (isCancelled()) {
-        throw this.makeCancelledError()
-      }
-
-      let reservation = this.workerBudget.tryReserve(this.getExternalLiveWorkers)
-      if (reservation) {
-        if (isCancelled()) {
-          this.workerBudget.releaseReservation(reservation)
-          throw this.makeCancelledError()
-        }
-        return reservation
-      }
-
-      if (this.tryReleaseExternalIdleWorker) {
-        const released = await this.tryReleaseExternalIdleWorker()
-        if (isCancelled()) {
-          throw this.makeCancelledError()
-        }
-        if (released) {
-          reservation = this.workerBudget.tryReserve(this.getExternalLiveWorkers)
-          if (reservation) {
-            if (isCancelled()) {
-              this.workerBudget.releaseReservation(reservation)
-              throw this.makeCancelledError()
-            }
-            return reservation
-          }
-        }
-      }
-
-      if (Date.now() >= deadline) {
+    return acquireWorkerBudgetSlot({
+      budget: this.workerBudget,
+      priority: 'background',
+      label: 'doc-semantic',
+      signal,
+      getExternalLiveWorkers: this.getExternalLiveWorkers,
+      tryReleaseExternalIdleWorker: this.tryReleaseExternalIdleWorker,
+      shouldCancel: isCancelled,
+      timeoutMs: this.admissionWaitTimeoutMs,
+      createCancelledError: () => this.makeCancelledError(),
+      createTimeoutError: () => {
         const err = new Error(
           'WORKER_BUDGET_EXHAUSTED: Unable to reserve AppWorkerBudget slot for document semantic worker'
         )
         ;(err as Error & { code?: string }).code = 'WORKER_BUDGET_EXHAUSTED'
-        throw err
+        return err
       }
-
-      await new Promise((r) => setTimeout(r, 25))
-    }
+    })
   }
 
   private async ensureWorker(expectedGeneration?: number): Promise<Worker> {
@@ -531,8 +553,9 @@ export class DocumentSemanticWorkerRunner {
       return existing
     }
 
+    const admissionSignal = this.admissionAbortController.signal
     const spawnPromise = (async () => {
-      const reservation = await this.reserveBudgetSlot(isCancelled)
+      const reservation = await this.reserveBudgetSlot(isCancelled, admissionSignal)
       let spawned: Worker | null = null
       try {
         if (isCancelled()) {
@@ -667,7 +690,7 @@ export class DocumentSemanticWorkerRunner {
     } catch {
       // ignore postMessage errors on closing worker
     }
-    await this.waitForWorkerExit(target, 500)
+    await this.waitForWorkerExit(target, 5_000)
     if (!this.exitedWorkers.has(target)) {
       try {
         await target.terminate()

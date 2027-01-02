@@ -17,6 +17,12 @@ import {
   writeFileSync,
   type BigIntStats
 } from 'node:fs'
+import {
+  lstat as lstatAsync,
+  readdir as readdirAsync,
+  rmdir as rmdirAsync,
+  unlink as unlinkAsync
+} from 'node:fs/promises'
 import { dirname, isAbsolute, join, normalize, resolve } from 'node:path'
 import { BackupStagingManifestV1Schema } from '../../../shared/validation/backup-schemas'
 import { canonicalizeWithAncestorPolicySync, JournalSecurityError } from '../annotations/journal'
@@ -222,6 +228,9 @@ function sameFileIdentity(
   stat: BigIntStats,
   expected: { readonly dev: bigint; readonly ino: bigint }
 ): boolean {
+  if (stat.ino === 0n || expected.ino === 0n) {
+    return false
+  }
   return stat.dev === expected.dev && stat.ino === expected.ino
 }
 
@@ -249,6 +258,488 @@ function guardCleanupIo(
       reason: 'io_error',
       diagnostic: `Cleanup I/O error: ${err instanceof Error ? err.message : String(err)}`
     }
+  }
+}
+
+async function yieldToEventLoop(): Promise<void> {
+  await new Promise<void>((resolveYield) => setImmediate(resolveYield))
+}
+
+async function lstatOptionalBigIntAsync(targetPath: string): Promise<BigIntStats | null> {
+  try {
+    return await lstatAsync(targetPath, { bigint: true })
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') {
+      return null
+    }
+    throw err
+  }
+}
+
+async function lstatOptionalAsync(
+  targetPath: string
+): Promise<ReturnType<typeof lstatSync> | null> {
+  try {
+    return (await lstatAsync(targetPath)) as unknown as ReturnType<typeof lstatSync>
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') {
+      return null
+    }
+    throw err
+  }
+}
+
+async function guardCleanupIoAsync(
+  jobId: string,
+  expectedPath: string | null,
+  recordedPath: string | null,
+  fn: () => Promise<StagingCleanupResult>
+): Promise<StagingCleanupResult> {
+  try {
+    return await fn()
+  } catch (err) {
+    return {
+      status: 'failed',
+      jobId,
+      expectedPath,
+      recordedPath,
+      reason: 'io_error',
+      diagnostic: `Cleanup I/O error: ${err instanceof Error ? err.message : String(err)}`
+    }
+  }
+}
+
+export async function safeRemoveDirectoryTreeBottomUpAsync(params: {
+  readonly targetDir: string
+  readonly expectedCanonicalParent: string
+  readonly jobId: string
+  readonly recordedPath?: string | null
+}): Promise<StagingCleanupResult> {
+  const { targetDir, expectedCanonicalParent, jobId } = params
+  const recordedPath = params.recordedPath ?? null
+  return guardCleanupIoAsync(jobId, targetDir, recordedPath, () =>
+    safeRemoveDirectoryTreeBottomUpAsyncInner({
+      targetDir,
+      expectedCanonicalParent,
+      jobId,
+      recordedPath
+    })
+  )
+}
+
+async function safeRemoveDirectoryTreeBottomUpAsyncInner(params: {
+  readonly targetDir: string
+  readonly expectedCanonicalParent: string
+  readonly jobId: string
+  readonly recordedPath: string | null
+}): Promise<StagingCleanupResult> {
+  const { targetDir, expectedCanonicalParent, jobId, recordedPath } = params
+
+  const rootStat = await lstatOptionalBigIntAsync(targetDir)
+  if (!rootStat) {
+    return {
+      status: 'missing',
+      jobId,
+      expectedPath: targetDir,
+      recordedPath,
+      reason: 'missing',
+      diagnostic: `Staging directory does not exist: "${targetDir}"`
+    }
+  }
+  if (rootStat.isSymbolicLink()) {
+    return {
+      status: 'refused',
+      jobId,
+      expectedPath: targetDir,
+      recordedPath,
+      reason: 'symlink_or_junction_rejected',
+      diagnostic: `Refused cleanup: target "${targetDir}" is a symbolic link or directory junction`
+    }
+  }
+  if (!rootStat.isDirectory()) {
+    return {
+      status: 'refused',
+      jobId,
+      expectedPath: targetDir,
+      recordedPath,
+      reason: 'not_a_directory',
+      diagnostic: `Refused cleanup: target "${targetDir}" is not a regular directory`
+    }
+  }
+
+  let canonicalRoot: string
+  try {
+    canonicalRoot = realpathSync(targetDir)
+  } catch (err) {
+    return {
+      status: 'failed',
+      jobId,
+      expectedPath: targetDir,
+      recordedPath,
+      reason: 'io_error',
+      diagnostic: `Failed to resolve canonical target "${targetDir}": ${(err as Error).message}`
+    }
+  }
+
+  if (
+    normalizePathForLookup(dirname(canonicalRoot)) !==
+    normalizePathForLookup(expectedCanonicalParent)
+  ) {
+    return {
+      status: 'refused',
+      jobId,
+      expectedPath: canonicalRoot,
+      recordedPath,
+      reason: 'outside_staging_root',
+      diagnostic: `Refused cleanup: canonical target "${canonicalRoot}" is not a direct child of "${expectedCanonicalParent}"`
+    }
+  }
+
+  const collectedPostOrder: CollectedDirNode[] = []
+  let scannedCount = 0
+  const walk = async (
+    dirPath: string
+  ): Promise<
+    | { readonly ok: true }
+    | {
+        readonly ok: false
+        readonly reason: StagingCleanupReason
+        readonly diagnostic: string
+      }
+  > => {
+    const dirStat = await lstatOptionalBigIntAsync(dirPath)
+    if (!dirStat) {
+      return {
+        ok: false,
+        reason: 'filesystem_changed_during_cleanup',
+        diagnostic: `Directory disappeared during pre-flight scan: "${dirPath}"`
+      }
+    }
+    if (dirStat.isSymbolicLink()) {
+      return {
+        ok: false,
+        reason: 'nested_symlink_or_junction',
+        diagnostic: `Refused cleanup: nested symbolic link or junction detected at "${dirPath}"`
+      }
+    }
+    if (!dirStat.isDirectory()) {
+      return {
+        ok: false,
+        reason: 'not_a_directory',
+        diagnostic: `Refused cleanup: expected regular directory at "${dirPath}"`
+      }
+    }
+
+    const canonicalSub = realpathSync(dirPath)
+    if (!isSameOrDescendantPath(canonicalRoot, canonicalSub)) {
+      return {
+        ok: false,
+        reason: 'outside_staging_root',
+        diagnostic: `Refused cleanup: canonical path "${canonicalSub}" escaped root "${canonicalRoot}"`
+      }
+    }
+
+    const entries = await readdirAsync(dirPath)
+    const files: Array<{ path: string; dev: bigint; ino: bigint }> = []
+    for (const entryName of entries) {
+      scannedCount++
+      if (scannedCount % 32 === 0) {
+        await yieldToEventLoop()
+      }
+      const childPath = join(dirPath, entryName)
+      const childStat = await lstatOptionalBigIntAsync(childPath)
+      if (!childStat) continue
+      if (childStat.isSymbolicLink()) {
+        return {
+          ok: false,
+          reason: 'nested_symlink_or_junction',
+          diagnostic: `Refused cleanup: nested symbolic link or junction detected at "${childPath}"`
+        }
+      }
+      if (childStat.isDirectory()) {
+        const subResult = await walk(childPath)
+        if (!subResult.ok) return subResult
+      } else if (childStat.isFile()) {
+        files.push({ path: childPath, dev: childStat.dev, ino: childStat.ino })
+      } else {
+        return {
+          ok: false,
+          reason: 'unexpected_file_type',
+          diagnostic: `Refused cleanup: unsupported filesystem entry type at "${childPath}"`
+        }
+      }
+    }
+
+    collectedPostOrder.push({
+      path: dirPath,
+      dev: dirStat.dev,
+      ino: dirStat.ino,
+      files
+    })
+    return { ok: true }
+  }
+
+  try {
+    const scanResult = await walk(canonicalRoot)
+    if (!scanResult.ok) {
+      return {
+        status: 'refused',
+        jobId,
+        expectedPath: canonicalRoot,
+        recordedPath,
+        reason: scanResult.reason,
+        diagnostic: scanResult.diagnostic
+      }
+    }
+
+    let removedCount = 0
+    for (const node of collectedPostOrder) {
+      const currentDirStat = await lstatOptionalBigIntAsync(node.path)
+      if (!currentDirStat) continue
+      if (
+        currentDirStat.isSymbolicLink() ||
+        !currentDirStat.isDirectory() ||
+        !sameFileIdentity(currentDirStat, node)
+      ) {
+        return {
+          status: 'refused',
+          jobId,
+          expectedPath: canonicalRoot,
+          recordedPath,
+          reason: 'filesystem_changed_during_cleanup',
+          diagnostic: `Refused cleanup: directory identity changed before removal at "${node.path}"`
+        }
+      }
+
+      for (const file of node.files) {
+        removedCount++
+        if (removedCount % 32 === 0) {
+          await yieldToEventLoop()
+        }
+        const currentFileStat = await lstatOptionalBigIntAsync(file.path)
+        if (!currentFileStat) continue
+        if (
+          currentFileStat.isSymbolicLink() ||
+          !currentFileStat.isFile() ||
+          !sameFileIdentity(currentFileStat, file)
+        ) {
+          return {
+            status: 'refused',
+            jobId,
+            expectedPath: canonicalRoot,
+            recordedPath,
+            reason: 'filesystem_changed_during_cleanup',
+            diagnostic: `Refused cleanup: file identity changed or became symlink before unlink at "${file.path}"`
+          }
+        }
+        await unlinkAsync(file.path)
+      }
+
+      removedCount++
+      if (removedCount % 32 === 0) {
+        await yieldToEventLoop()
+      }
+      const preRmdirStat = await lstatOptionalBigIntAsync(node.path)
+      if (!preRmdirStat) continue
+      if (
+        preRmdirStat.isSymbolicLink() ||
+        !preRmdirStat.isDirectory() ||
+        !sameFileIdentity(preRmdirStat, node)
+      ) {
+        return {
+          status: 'refused',
+          jobId,
+          expectedPath: canonicalRoot,
+          recordedPath,
+          reason: 'filesystem_changed_during_cleanup',
+          diagnostic: `Refused cleanup: directory identity changed before rmdir at "${node.path}"`
+        }
+      }
+      await rmdirAsync(node.path)
+    }
+
+    return {
+      status: 'cleaned',
+      jobId,
+      expectedPath: canonicalRoot,
+      recordedPath,
+      reason: 'cleaned',
+      diagnostic: `Safely cleaned staging directory "${canonicalRoot}"`
+    }
+  } catch (err) {
+    return {
+      status: 'failed',
+      jobId,
+      expectedPath: canonicalRoot,
+      recordedPath,
+      reason: 'io_error',
+      diagnostic: `Failed to clean staging directory "${canonicalRoot}": ${(err as Error).message}`
+    }
+  }
+}
+
+export async function safeRemoveContainedEntryAsync(params: {
+  readonly parentDir: string
+  readonly entryName: string
+  readonly jobId?: string
+}): Promise<StagingCleanupResult> {
+  const jobId = params.jobId ?? 'contained-entry'
+  const expectedPath =
+    params.parentDir && params.entryName ? join(params.parentDir, params.entryName) : null
+  return guardCleanupIoAsync(jobId, expectedPath, null, () =>
+    safeRemoveContainedEntryAsyncInner(params)
+  )
+}
+
+async function safeRemoveContainedEntryAsyncInner(params: {
+  readonly parentDir: string
+  readonly entryName: string
+  readonly jobId?: string
+}): Promise<StagingCleanupResult> {
+  const jobId = params.jobId ?? 'contained-entry'
+  if (!params.parentDir || typeof params.parentDir !== 'string') {
+    return {
+      status: 'refused',
+      jobId,
+      expectedPath: null,
+      recordedPath: null,
+      reason: 'invalid_user_data_dir',
+      diagnostic: 'Refused cleanup: parent directory must be a non-empty path'
+    }
+  }
+  if (
+    !params.entryName ||
+    params.entryName === '.' ||
+    params.entryName === '..' ||
+    params.entryName.includes('/') ||
+    params.entryName.includes('\\') ||
+    params.entryName.includes(':') ||
+    params.entryName.includes('\0')
+  ) {
+    return {
+      status: 'refused',
+      jobId,
+      expectedPath: null,
+      recordedPath: null,
+      reason: 'invalid_recorded_path',
+      diagnostic: `Refused cleanup: invalid entry name "${params.entryName}"`
+    }
+  }
+
+  const symlinkInParent = findSymlinkOrJunctionInChain(params.parentDir)
+  if (symlinkInParent) {
+    return {
+      status: 'refused',
+      jobId,
+      expectedPath: join(params.parentDir, params.entryName),
+      recordedPath: null,
+      reason: 'symlink_or_junction_rejected',
+      diagnostic: `Refused cleanup: parent path contains symbolic link or junction at "${symlinkInParent}"`
+    }
+  }
+
+  const parentStat = await lstatOptionalAsync(params.parentDir)
+  if (!parentStat) {
+    return {
+      status: 'missing',
+      jobId,
+      expectedPath: join(params.parentDir, params.entryName),
+      recordedPath: null,
+      reason: 'missing',
+      diagnostic: `Parent directory does not exist: "${params.parentDir}"`
+    }
+  }
+  if (parentStat.isSymbolicLink() || !parentStat.isDirectory()) {
+    return {
+      status: 'refused',
+      jobId,
+      expectedPath: join(params.parentDir, params.entryName),
+      recordedPath: null,
+      reason: 'not_a_directory',
+      diagnostic: `Refused cleanup: parent "${params.parentDir}" is not a regular directory`
+    }
+  }
+
+  const canonicalParent = realpathSync(params.parentDir)
+  const targetPath = join(canonicalParent, params.entryName)
+  const st = await lstatOptionalBigIntAsync(targetPath)
+  if (!st) {
+    return {
+      status: 'missing',
+      jobId,
+      expectedPath: targetPath,
+      recordedPath: null,
+      reason: 'missing',
+      diagnostic: `Target entry does not exist: "${targetPath}"`
+    }
+  }
+  if (st.isSymbolicLink()) {
+    return {
+      status: 'refused',
+      jobId,
+      expectedPath: targetPath,
+      recordedPath: null,
+      reason: 'symlink_or_junction_rejected',
+      diagnostic: `Refused cleanup: target "${targetPath}" is a symbolic link or directory junction`
+    }
+  }
+  if (st.isFile()) {
+    try {
+      const preUnlink = await lstatOptionalBigIntAsync(targetPath)
+      if (!preUnlink) {
+        return {
+          status: 'missing',
+          jobId,
+          expectedPath: targetPath,
+          recordedPath: null,
+          reason: 'missing',
+          diagnostic: `Target file disappeared before unlink: "${targetPath}"`
+        }
+      }
+      if (preUnlink.isSymbolicLink() || !preUnlink.isFile() || !sameFileIdentity(preUnlink, st)) {
+        return {
+          status: 'refused',
+          jobId,
+          expectedPath: targetPath,
+          recordedPath: null,
+          reason: 'filesystem_changed_during_cleanup',
+          diagnostic: `Refused cleanup: file identity changed before unlink at "${targetPath}"`
+        }
+      }
+      await unlinkAsync(targetPath)
+      return {
+        status: 'cleaned',
+        jobId,
+        expectedPath: targetPath,
+        recordedPath: null,
+        reason: 'cleaned',
+        diagnostic: `Removed contained file "${targetPath}"`
+      }
+    } catch (err) {
+      return {
+        status: 'failed',
+        jobId,
+        expectedPath: targetPath,
+        recordedPath: null,
+        reason: 'io_error',
+        diagnostic: `Failed to unlink "${targetPath}": ${(err as Error).message}`
+      }
+    }
+  }
+  if (st.isDirectory()) {
+    return safeRemoveDirectoryTreeBottomUpAsync({
+      targetDir: targetPath,
+      expectedCanonicalParent: canonicalParent,
+      jobId
+    })
+  }
+  return {
+    status: 'refused',
+    jobId,
+    expectedPath: targetPath,
+    recordedPath: null,
+    reason: 'unexpected_file_type',
+    diagnostic: `Refused cleanup: unsupported entry type at "${targetPath}"`
   }
 }
 
@@ -539,6 +1030,7 @@ function safeRemoveContainedEntryInner(params: {
     params.entryName === '..' ||
     params.entryName.includes('/') ||
     params.entryName.includes('\\') ||
+    params.entryName.includes(':') ||
     params.entryName.includes('\0')
   ) {
     return {

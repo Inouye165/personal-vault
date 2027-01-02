@@ -6,7 +6,7 @@
  * display names including the drive letter and volume label when available.
  */
 
-import { execFile, execFileSync } from 'node:child_process'
+import { execFile } from 'node:child_process'
 import { accessSync, constants, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { promisify } from 'node:util'
@@ -60,9 +60,18 @@ export interface DescribedBackupLocation {
   readonly isConnected: boolean
 }
 
-const DRIVE_CACHE_TTL_MS = 5000
+const DRIVE_CACHE_TTL_MS = 5_000
 let cachedDriveInfos: { readonly atMs: number; readonly map: Map<string, DriveVolumeInfo> } | null =
   null
+let inflightDriveProbe: {
+  readonly forced: boolean
+  readonly promise: Promise<Map<string, DriveVolumeInfo>>
+} | null = null
+
+export function clearDriveInfoCacheForTests(): void {
+  cachedDriveInfos = null
+  inflightDriveProbe = null
+}
 
 function normalizeDriveType(raw: unknown): DriveVolumeInfo['driveType'] {
   if (raw === 'Removable' || raw === 'Fixed' || raw === 'Network') {
@@ -72,14 +81,14 @@ function normalizeDriveType(raw: unknown): DriveVolumeInfo['driveType'] {
 }
 
 const DRIVE_PROBE_POWERSHELL_SCRIPT =
-  '$usbSerial = @{}; ' +
-  "try { Get-CimInstance Win32_DiskDrive | Where-Object { $_.InterfaceType -eq 'USB' } | ForEach-Object { " +
-  '$d = $_; Get-CimAssociatedInstance -InputObject $d -ResultClassName Win32_DiskPartition | ForEach-Object { ' +
-  'Get-CimAssociatedInstance -InputObject $_ -ResultClassName Win32_LogicalDisk | ForEach-Object { ' +
-  'if ($_.DeviceID) { $usbSerial[$_.DeviceID.ToUpper()] = $d.Model } } } } } catch {}; ' +
+  '$cimOk = $true; $usbSerial = @{}; ' +
+  "try { Get-CimInstance Win32_DiskDrive -ErrorAction Stop | Where-Object { $_.InterfaceType -eq 'USB' } | ForEach-Object { " +
+  '$d = $_; Get-CimAssociatedInstance -InputObject $d -ResultClassName Win32_DiskPartition -ErrorAction Stop | ForEach-Object { ' +
+  'Get-CimAssociatedInstance -InputObject $_ -ResultClassName Win32_LogicalDisk -ErrorAction Stop | ForEach-Object { ' +
+  'if ($_.DeviceID) { $usbSerial[$_.DeviceID.ToUpper()] = $d.Model } } } } } catch { $cimOk = $false }; ' +
   '$ld = @{}; ' +
-  'try { Get-CimInstance Win32_LogicalDisk | ForEach-Object { if ($_.DeviceID) { $ld[$_.DeviceID.ToUpper()] = $_.VolumeSerialNumber } } } catch {}; ' +
-  '[System.IO.DriveInfo]::GetDrives() | ForEach-Object { ' +
+  'try { Get-CimInstance Win32_LogicalDisk -ErrorAction Stop | ForEach-Object { if ($_.DeviceID) { $ld[$_.DeviceID.ToUpper()] = $_.VolumeSerialNumber } } } catch { $cimOk = $false }; ' +
+  '$drives = @([System.IO.DriveInfo]::GetDrives() | ForEach-Object { ' +
   '$dl = $_.Name.Substring(0,2).ToUpper(); ' +
   '[PSCustomObject]@{ Name=$_.Name; DriveType=$_.DriveType.ToString(); ' +
   'IsReady=[bool]$_.IsReady; ' +
@@ -88,14 +97,26 @@ const DRIVE_PROBE_POWERSHELL_SCRIPT =
   'TotalBytes=if ($_.IsReady) { [int64]$_.TotalSize } else { $null }; ' +
   'IsUsbBus=[bool]($usbSerial.ContainsKey($dl)); ' +
   'DiskModel=$usbSerial[$dl]; ' +
-  'VolumeSerial=$ld[$dl] } } | ConvertTo-Json -Compress'
+  'VolumeSerial=$ld[$dl] } }); ' +
+  '[PSCustomObject]@{ cimOk=$cimOk; drives=$drives } | ConvertTo-Json -Depth 4 -Compress'
 
-function parseWindowsDriveProbeOutput(stdout: string): Map<string, DriveVolumeInfo> {
+function parseWindowsDriveProbeOutput(stdout: string): {
+  readonly cimOk: boolean
+  readonly map: Map<string, DriveVolumeInfo>
+} {
   const map = new Map<string, DriveVolumeInfo>()
   const trimmed = stdout.trim()
-  if (!trimmed) return map
+  if (!trimmed) return { cimOk: false, map }
   const parsed: unknown = JSON.parse(trimmed)
-  const items = Array.isArray(parsed) ? parsed : [parsed]
+  let cimOk = true
+  let items: unknown[]
+  if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && 'drives' in parsed) {
+    const obj = parsed as { cimOk?: unknown; drives?: unknown }
+    cimOk = obj.cimOk !== false
+    items = Array.isArray(obj.drives) ? obj.drives : obj.drives ? [obj.drives] : []
+  } else {
+    items = Array.isArray(parsed) ? parsed : [parsed]
+  }
   for (const item of items) {
     if (!item || typeof item !== 'object') continue
     const rec = item as Record<string, unknown>
@@ -133,36 +154,24 @@ function parseWindowsDriveProbeOutput(stdout: string): Map<string, DriveVolumeIn
       volumeSerial: rawSerial
     })
   }
-  return map
+  return { cimOk, map }
 }
 
+/**
+ * Non-blocking read of cached Windows drive classification metadata.
+ * Triggers a background single-flight refresh when missing or stale so callers
+ * NEVER stall Electron's main event loop with synchronous PowerShell/WMI calls.
+ * Live folder reachability is still checked directly via `existsSync`/`accessSync`.
+ */
 export function detectWindowsDriveInfos(forceRefresh = false): Map<string, DriveVolumeInfo> {
   if (process.platform !== 'win32') {
     return new Map()
   }
   const now = Date.now()
-  if (!forceRefresh && cachedDriveInfos && now - cachedDriveInfos.atMs < DRIVE_CACHE_TTL_MS) {
-    return cachedDriveInfos.map
+  if (forceRefresh || !cachedDriveInfos || now - cachedDriveInfos.atMs >= DRIVE_CACHE_TTL_MS) {
+    void detectWindowsDriveInfosAsync(forceRefresh).catch(() => {})
   }
-
-  let map = new Map<string, DriveVolumeInfo>()
-  try {
-    const stdout = execFileSync(
-      'powershell.exe',
-      ['-NoProfile', '-NonInteractive', '-Command', DRIVE_PROBE_POWERSHELL_SCRIPT],
-      {
-        timeout: 5000,
-        windowsHide: true,
-        encoding: 'utf8'
-      }
-    )
-    map = parseWindowsDriveProbeOutput(stdout)
-  } catch {
-    // Safe fallback to unknown drive map on restricted/non-Windows environments
-  }
-
-  cachedDriveInfos = { atMs: now, map }
-  return map
+  return cachedDriveInfos?.map ?? new Map()
 }
 
 export async function detectWindowsDriveInfosAsync(
@@ -175,25 +184,63 @@ export async function detectWindowsDriveInfosAsync(
   if (!forceRefresh && cachedDriveInfos && now - cachedDriveInfos.atMs < DRIVE_CACHE_TTL_MS) {
     return cachedDriveInfos.map
   }
-
-  let map = new Map<string, DriveVolumeInfo>()
-  try {
-    const { stdout } = await execFileAsync(
-      'powershell.exe',
-      ['-NoProfile', '-NonInteractive', '-Command', DRIVE_PROBE_POWERSHELL_SCRIPT],
-      {
-        timeout: 5000,
-        windowsHide: true,
-        encoding: 'utf8'
-      }
-    )
-    map = parseWindowsDriveProbeOutput(stdout)
-  } catch {
-    // Safe fallback
+  if (inflightDriveProbe) {
+    if (!forceRefresh || inflightDriveProbe.forced) {
+      return inflightDriveProbe.promise
+    }
+    // Caller demanded a fresh probe while a non-forced probe was already running:
+    // await it, then perform a fresh probe so USB drive swaps are never missed.
+    await inflightDriveProbe.promise.catch(() => {})
   }
 
-  cachedDriveInfos = { atMs: Date.now(), map }
-  return map
+  const probePromise = (async (): Promise<Map<string, DriveVolumeInfo>> => {
+    try {
+      const { stdout } = await execFileAsync(
+        'powershell.exe',
+        ['-NoProfile', '-NonInteractive', '-Command', DRIVE_PROBE_POWERSHELL_SCRIPT],
+        {
+          timeout: 5000,
+          windowsHide: true,
+          encoding: 'utf8'
+        }
+      )
+      const { cimOk, map } = parseWindowsDriveProbeOutput(stdout)
+      if (cimOk && map.size > 0) {
+        cachedDriveInfos = { atMs: Date.now(), map }
+        return map
+      }
+      // On partial CIM failure, preserve prior cached serial/USB entries rather than
+      // caching null serials as fresh.
+      if (cachedDriveInfos) {
+        const merged = new Map(map)
+        for (const [k, prev] of cachedDriveInfos.map.entries()) {
+          const next = merged.get(k)
+          if (next && (!next.volumeSerial || !next.isUsbBus) && prev.volumeSerial) {
+            merged.set(k, {
+              ...next,
+              volumeSerial: next.volumeSerial ?? prev.volumeSerial,
+              isUsbBus: next.isUsbBus || prev.isUsbBus,
+              diskModel: next.diskModel ?? prev.diskModel
+            })
+          }
+        }
+        return merged
+      }
+      return map
+    } catch {
+      // Do NOT refresh cachedDriveInfos.atMs on transient WMI timeout/error.
+      return cachedDriveInfos?.map ?? new Map()
+    }
+  })()
+
+  inflightDriveProbe = { forced: forceRefresh, promise: probePromise }
+  try {
+    return await probePromise
+  } finally {
+    if (inflightDriveProbe?.promise === probePromise) {
+      inflightDriveProbe = null
+    }
+  }
 }
 
 export function formatAttachedUsbDrivesFromMap(

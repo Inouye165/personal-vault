@@ -50,9 +50,17 @@ export default defineConfig({
     },
     plugins: [externalizeDepsPlugin({ exclude: ['exifreader'] })],
     resolve: {
-      alias: {
-        '@shared': resolve('src/shared')
-      }
+      alias: [
+        ...(process.env.PV_PRODUCTION_RELEASE === '1'
+          ? [
+              {
+                find: /^.*(?:^|[\\/])search-test-barrier(?:\.ts)?$/,
+                replacement: resolve('src/main/services/search-test-barrier.prod.ts')
+              }
+            ]
+          : []),
+        { find: '@shared', replacement: resolve('src/shared') }
+      ]
     },
     build: {
       rollupOptions: {
@@ -78,6 +86,9 @@ export default defineConfig({
           ),
           document_classify_worker: resolve('src/main/services/documents/classification/worker.ts'),
           backup_snapshot_worker: resolve('src/main/services/backup/snapshot-worker.ts'),
+          backup_restore_rebind_worker: resolve(
+            'src/main/services/backup/restore-rebind-worker.ts'
+          ),
           people_recognition_worker: resolve('src/main/services/people/recognition-worker.ts'),
           onnx_media_worker: resolve('src/main/services/onnx/media-inference-worker.ts')
         }

@@ -290,6 +290,7 @@ if (parentPort) {
         nestedWorkerAttempts,
         outboundNetworkAttempts
       } satisfies DocumentOcrWorkerResponseMessage)
+      port.close()
       return
     }
 

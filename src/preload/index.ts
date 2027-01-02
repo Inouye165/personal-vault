@@ -1,4 +1,5 @@
 import {
+  DocVisualCancelOperationRequestSchema,
   DocVisualCoverageDtoSchema,
   DocVisualIndexPendingRequestSchema,
   DocVisualIndexPendingResponseSchema,
@@ -101,11 +102,37 @@ import {
   BackupShowItemInFolderRequestSchema,
   BackupShowItemInFolderResponseSchema,
   BackupStartRequestSchema,
+  BackupStorageOverviewRequestSchema,
+  BackupStorageOverviewResponseSchema,
+  BackupPreviewRetentionRequestSchema,
+  BackupPreviewRetentionResponseSchema,
   BackupSummarySchema,
+  type BackupStorageOverviewRequest,
+  type BackupStorageOverviewDto,
+  type BackupPreviewRetentionRequest,
+  type BackupPreviewRetentionResponse,
+  BackupCancelOperationRequestSchema,
+  BackupCancelOperationResponseSchema,
+  BackupRestoreProgressEventSchema,
   BackupVerifyProgressEventSchema,
   BackupVerifyRecoveryPointRequestSchema,
   BackupVerifyRecoveryPointResponseSchema,
+  CatalogRecoveryProgressEventSchema,
+  type BackupCancelOperationRequest,
+  type BackupCancelOperationResponse,
   type BackupCheckRecoveryKeyRequest,
+  type BackupRestoreProgressEvent,
+  type CatalogRecoveryProgressEvent,
+  BackupCancelSelfTestRequestSchema,
+  BackupCancelSelfTestResponseSchema,
+  BackupSelfTestProgressEventSchema,
+  BackupSelfTestRequestSchema,
+  BackupSelfTestResultSchema,
+  type BackupCancelSelfTestRequest,
+  type BackupCancelSelfTestResponse,
+  type BackupSelfTestProgressEvent,
+  type BackupSelfTestRequest,
+  type BackupSelfTestResult,
   type BackupCheckRecoveryKeyResponse,
   type BackupConfigureDestinationRequest,
   type BackupDestinationRecordDto,
@@ -180,8 +207,10 @@ import {
 import {
   AppInfoSchema,
   NavigationTabSchema,
+  OnboardingSummaryResponseSchema,
   TabAckSchema,
   VaultStatusSchema,
+  type OnboardingSummaryResponse,
   SelectRootsResponseSchema,
   StartScanRequestSchema,
   JobIdRequestSchema,
@@ -533,6 +562,15 @@ const api: VaultApi = {
     const result = validatePayload(VaultStatusSchema, raw)
     if (!result.success) {
       throw new Error(`Invalid VaultStatus payload from main: ${result.error}`)
+    }
+    return result.data
+  },
+
+  async getOnboardingSummary(): Promise<OnboardingSummaryResponse> {
+    const raw = await ipcRenderer.invoke(IPC_CHANNELS.LIBRARY_GET_ONBOARDING_SUMMARY)
+    const result = validatePayload(OnboardingSummaryResponseSchema, raw)
+    if (!result.success) {
+      throw new Error(`Invalid OnboardingSummary payload from main: ${result.error}`)
     }
     return result.data
   },
@@ -2512,6 +2550,39 @@ const api: VaultApi = {
     return result.data
   },
 
+  async getBackupStorageOverview(
+    request?: BackupStorageOverviewRequest
+  ): Promise<BackupStorageOverviewDto> {
+    const parsed =
+      request === undefined
+        ? { success: true as const, data: {} }
+        : validatePayload(BackupStorageOverviewRequestSchema, request)
+    if (!parsed.success) {
+      throw new Error(`Invalid getBackupStorageOverview request: ${parsed.error}`)
+    }
+    const raw = await ipcRenderer.invoke(IPC_CHANNELS.BACKUP_GET_STORAGE_OVERVIEW, parsed.data)
+    const result = validatePayload(BackupStorageOverviewResponseSchema, raw)
+    if (!result.success) {
+      throw new Error(`Invalid getBackupStorageOverview response from main: ${result.error}`)
+    }
+    return result.data
+  },
+
+  async previewBackupRetention(
+    request: BackupPreviewRetentionRequest
+  ): Promise<BackupPreviewRetentionResponse> {
+    const parsed = validatePayload(BackupPreviewRetentionRequestSchema, request)
+    if (!parsed.success) {
+      throw new Error(`Invalid previewBackupRetention request: ${parsed.error}`)
+    }
+    const raw = await ipcRenderer.invoke(IPC_CHANNELS.BACKUP_PREVIEW_RETENTION, parsed.data)
+    const result = validatePayload(BackupPreviewRetentionResponseSchema, raw)
+    if (!result.success) {
+      throw new Error(`Invalid previewBackupRetention response from main: ${result.error}`)
+    }
+    return result.data
+  },
+
   async startBackup(request: BackupStartRequest): Promise<BackupJobRecordDto> {
     const parsed = validatePayload(BackupStartRequestSchema, request)
     if (!parsed.success) {
@@ -2632,6 +2703,47 @@ const api: VaultApi = {
       throw new Error(`Invalid verifyRecoveryPoint response from main: ${result.error}`)
     }
     return result.data
+  },
+
+  async testBackupRecoveryPoint(request: BackupSelfTestRequest): Promise<BackupSelfTestResult> {
+    const parsed = validatePayload(BackupSelfTestRequestSchema, request)
+    if (!parsed.success) {
+      throw new Error(`Invalid testBackupRecoveryPoint request: ${parsed.error}`)
+    }
+    const raw = await ipcRenderer.invoke(IPC_CHANNELS.BACKUP_TEST_RECOVERY_POINT, parsed.data)
+    const result = validatePayload(BackupSelfTestResultSchema, raw)
+    if (!result.success) {
+      throw new Error(`Invalid testBackupRecoveryPoint response from main: ${result.error}`)
+    }
+    return result.data
+  },
+
+  async cancelBackupSelfTest(
+    request?: BackupCancelSelfTestRequest
+  ): Promise<BackupCancelSelfTestResponse> {
+    const parsed = validatePayload(BackupCancelSelfTestRequestSchema, request ?? {})
+    if (!parsed.success) {
+      throw new Error(`Invalid cancelBackupSelfTest request: ${parsed.error}`)
+    }
+    const raw = await ipcRenderer.invoke(IPC_CHANNELS.BACKUP_CANCEL_SELF_TEST, parsed.data)
+    const result = validatePayload(BackupCancelSelfTestResponseSchema, raw)
+    if (!result.success) {
+      throw new Error(`Invalid cancelBackupSelfTest response from main: ${result.error}`)
+    }
+    return result.data
+  },
+
+  onBackupSelfTestProgress(listener: (event: BackupSelfTestProgressEvent) => void): () => void {
+    const wrapped = (_event: Electron.IpcRendererEvent, raw: unknown): void => {
+      const result = validatePayload(BackupSelfTestProgressEventSchema, raw)
+      if (result.success) {
+        listener(result.data)
+      }
+    }
+    ipcRenderer.on(IPC_CHANNELS.BACKUP_SELF_TEST_PROGRESS_EVENT, wrapped)
+    return () => {
+      ipcRenderer.removeListener(IPC_CHANNELS.BACKUP_SELF_TEST_PROGRESS_EVENT, wrapped)
+    }
   },
 
   async restoreRecoveryPoint(request: BackupRestoreRequest): Promise<BackupRestoreResponse> {
@@ -2909,6 +3021,77 @@ const api: VaultApi = {
     }
   },
 
+  async cancelBackupVerify(
+    request?: BackupCancelOperationRequest
+  ): Promise<BackupCancelOperationResponse> {
+    const parsed = validatePayload(BackupCancelOperationRequestSchema, request ?? {})
+    if (!parsed.success) {
+      throw new Error(`Invalid cancelBackupVerify request: ${parsed.error}`)
+    }
+    const raw = await ipcRenderer.invoke(IPC_CHANNELS.BACKUP_CANCEL_VERIFY, parsed.data)
+    const result = validatePayload(BackupCancelOperationResponseSchema, raw)
+    if (!result.success) {
+      throw new Error(`Invalid cancelBackupVerify response from main: ${result.error}`)
+    }
+    return result.data
+  },
+
+  async cancelRestore(
+    request?: BackupCancelOperationRequest
+  ): Promise<BackupCancelOperationResponse> {
+    const parsed = validatePayload(BackupCancelOperationRequestSchema, request ?? {})
+    if (!parsed.success) {
+      throw new Error(`Invalid cancelRestore request: ${parsed.error}`)
+    }
+    const raw = await ipcRenderer.invoke(IPC_CHANNELS.BACKUP_CANCEL_RESTORE, parsed.data)
+    const result = validatePayload(BackupCancelOperationResponseSchema, raw)
+    if (!result.success) {
+      throw new Error(`Invalid cancelRestore response from main: ${result.error}`)
+    }
+    return result.data
+  },
+
+  onBackupRestoreProgress(listener: (event: BackupRestoreProgressEvent) => void): () => void {
+    const wrapped = (_event: Electron.IpcRendererEvent, raw: unknown): void => {
+      const result = validatePayload(BackupRestoreProgressEventSchema, raw)
+      if (result.success) {
+        listener(result.data)
+      }
+    }
+    ipcRenderer.on(IPC_CHANNELS.BACKUP_RESTORE_PROGRESS_EVENT, wrapped)
+    return () => {
+      ipcRenderer.removeListener(IPC_CHANNELS.BACKUP_RESTORE_PROGRESS_EVENT, wrapped)
+    }
+  },
+
+  async cancelCatalogRecovery(
+    request?: BackupCancelOperationRequest
+  ): Promise<BackupCancelOperationResponse> {
+    const parsed = validatePayload(BackupCancelOperationRequestSchema, request ?? {})
+    if (!parsed.success) {
+      throw new Error(`Invalid cancelCatalogRecovery request: ${parsed.error}`)
+    }
+    const raw = await ipcRenderer.invoke(IPC_CHANNELS.BACKUP_CANCEL_CATALOG_RECOVERY, parsed.data)
+    const result = validatePayload(BackupCancelOperationResponseSchema, raw)
+    if (!result.success) {
+      throw new Error(`Invalid cancelCatalogRecovery response from main: ${result.error}`)
+    }
+    return result.data
+  },
+
+  onCatalogRecoveryProgress(listener: (event: CatalogRecoveryProgressEvent) => void): () => void {
+    const wrapped = (_event: Electron.IpcRendererEvent, raw: unknown): void => {
+      const result = validatePayload(CatalogRecoveryProgressEventSchema, raw)
+      if (result.success) {
+        listener(result.data)
+      }
+    }
+    ipcRenderer.on(IPC_CHANNELS.BACKUP_CATALOG_RECOVERY_PROGRESS_EVENT, wrapped)
+    return () => {
+      ipcRenderer.removeListener(IPC_CHANNELS.BACKUP_CATALOG_RECOVERY_PROGRESS_EVENT, wrapped)
+    }
+  },
+
   async getUpdateState(): Promise<UpdateStateDto> {
     const raw = await ipcRenderer.invoke(IPC_CHANNELS.UPDATE_GET_STATE)
     const result = validatePayload(UpdateStateSchema, raw)
@@ -3172,12 +3355,21 @@ const api: VaultApi = {
 
   async searchVideos(
     query: string,
-    options?: { limit?: number; minScore?: number }
+    options?: {
+      limit?: number
+      offset?: number
+      minScore?: number
+      requestId?: string
+      selectedIdentityIds?: readonly string[]
+    }
   ): Promise<VideoSearchResponse> {
     const parsed = validatePayload(VideoSearchRequestSchema, {
       query,
       limit: options?.limit,
-      minScore: options?.minScore
+      offset: options?.offset,
+      minScore: options?.minScore,
+      requestId: options?.requestId,
+      selectedIdentityIds: options?.selectedIdentityIds
     })
     if (!parsed.success) throw new Error(`Invalid searchVideos request: ${parsed.error}`)
     const raw = await ipcRenderer.invoke(IPC_CHANNELS.VIDEO_SEARCH, parsed.data)
@@ -3228,12 +3420,14 @@ const api: VaultApi = {
 
   async searchDocumentsVisual(
     query: string,
-    options?: { limit?: number; minScore?: number }
+    options?: { limit?: number; offset?: number; minScore?: number; requestId?: string }
   ): Promise<DocVisualSearchResponse> {
     const parsed = validatePayload(DocVisualSearchRequestSchema, {
       query,
       limit: options?.limit,
-      minScore: options?.minScore
+      offset: options?.offset,
+      minScore: options?.minScore,
+      requestId: options?.requestId
     })
     if (!parsed.success) throw new Error(`Invalid searchDocumentsVisual request: ${parsed.error}`)
     const raw = await ipcRenderer.invoke(IPC_CHANNELS.DOC_VISUAL_SEARCH, parsed.data)
@@ -3242,6 +3436,18 @@ const api: VaultApi = {
       throw new Error(`Invalid searchDocumentsVisual response from main: ${result.error}`)
     }
     return result.data
+  },
+
+  async cancelDocVisualOperation(jobId: string): Promise<boolean> {
+    const parsed = validatePayload(DocVisualCancelOperationRequestSchema, { jobId })
+    if (!parsed.success) {
+      throw new Error(`Invalid cancelDocVisualOperation request: ${parsed.error}`)
+    }
+    const raw = await ipcRenderer.invoke(IPC_CHANNELS.DOC_VISUAL_CANCEL_OPERATION, parsed.data)
+    if (typeof raw !== 'boolean') {
+      throw new Error('Invalid cancelDocVisualOperation response from main: expected boolean')
+    }
+    return raw
   }
 }
 

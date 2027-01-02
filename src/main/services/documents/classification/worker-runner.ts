@@ -18,7 +18,11 @@ import type {
   DocumentClassificationInput,
   DocumentClassificationResult
 } from '../../../../shared/validation/document-schemas'
-import { AppWorkerBudget, type WorkerBudgetReservation } from '../../worker-budget'
+import {
+  AppWorkerBudget,
+  acquireWorkerBudgetSlot,
+  type WorkerBudgetReservation
+} from '../../worker-budget'
 import { resolveMainWorkerScriptPath } from '../../worker-path'
 import {
   DOC_CLASSIFY_LIMITS,
@@ -84,6 +88,7 @@ export class DocumentClassificationWorkerRunner {
   private activeDispatch = false
   private nextRequestId = 1
   private cancelGeneration = 0
+  private admissionAbortController = new AbortController()
   private lastCancelReason = 'CANCELLED: Document classification task cancelled'
   private isShutdown = false
   private lastNestedWorkerAttempts = 0
@@ -162,6 +167,9 @@ export class DocumentClassificationWorkerRunner {
   ): Promise<void> {
     this.clearIdleReleaseTimer()
     this.cancelGeneration += 1
+    const prevAdmission = this.admissionAbortController
+    this.admissionAbortController = new AbortController()
+    prevAdmission.abort()
     this.lastCancelReason = reason
 
     const queued = this.queue.splice(0, this.queue.length)
@@ -196,7 +204,7 @@ export class DocumentClassificationWorkerRunner {
       return false
     }
     this.worker = null
-    await this.terminateAndAwaitExit(activeWorker)
+    await this.terminateAndAwaitExit(activeWorker, true)
     return true
   }
 
@@ -220,6 +228,9 @@ export class DocumentClassificationWorkerRunner {
   public async shutdown(): Promise<void> {
     this.isShutdown = true
     await this.cancelActiveRequests('CANCELLED: Document classification worker shut down')
+    if (this.spawningWorkerPromise) {
+      await this.spawningWorkerPromise.catch(() => {})
+    }
     const lingering = [...this.terminatingWorkers]
     if (lingering.length > 0) {
       await Promise.all(lingering.map((w) => this.terminateAndAwaitExit(w)))
@@ -413,34 +424,23 @@ export class DocumentClassificationWorkerRunner {
   }
 
   private async acquireBudgetReservation(generation: number): Promise<WorkerBudgetReservation> {
-    const start = Date.now()
-    for (;;) {
-      if (
+    const admissionSignal = this.admissionAbortController.signal
+    return acquireWorkerBudgetSlot({
+      budget: this.workerBudget,
+      priority: 'background',
+      label: 'doc-classify',
+      signal: admissionSignal,
+      getExternalLiveWorkers: this.getExternalLiveWorkers,
+      tryReleaseExternalIdleWorker: this.tryReleaseExternalIdleWorker,
+      shouldCancel: () =>
         this.isShutdown ||
         generation !== this.cancelGeneration ||
-        this.shouldCancelAdmission?.()
-      ) {
-        throw new Error(this.lastCancelReason)
-      }
-
-      const reservation = this.workerBudget.tryReserve(this.getExternalLiveWorkers)
-      if (reservation) {
-        return reservation
-      }
-
-      if (this.tryReleaseExternalIdleWorker) {
-        const released = await this.tryReleaseExternalIdleWorker()
-        if (released) {
-          continue
-        }
-      }
-
-      if (Date.now() - start >= this.admissionWaitTimeoutMs) {
-        throw new Error('WORKER_BUDGET_TIMEOUT: Timed out waiting for AppWorkerBudget slot')
-      }
-
-      await new Promise((r) => setTimeout(r, 15))
-    }
+        Boolean(this.shouldCancelAdmission?.()),
+      timeoutMs: this.admissionWaitTimeoutMs,
+      createCancelledError: () => new Error(this.lastCancelReason),
+      createTimeoutError: () =>
+        new Error('WORKER_BUDGET_TIMEOUT: Timed out waiting for AppWorkerBudget slot')
+    })
   }
 
   private resolveWorkerScript(): string {
@@ -507,7 +507,7 @@ export class DocumentClassificationWorkerRunner {
     }
   }
 
-  private async terminateAndAwaitExit(worker: Worker): Promise<void> {
+  private async terminateAndAwaitExit(worker: Worker, graceful = false): Promise<void> {
     if (this.exitedWorkers.has(worker)) {
       this.terminatingWorkers.delete(worker)
       return
@@ -515,15 +515,34 @@ export class DocumentClassificationWorkerRunner {
     this.terminatingWorkers.add(worker)
     await new Promise<void>((resolvePromise) => {
       let settled = false
+      let fallbackTimer: ReturnType<typeof setTimeout> | null = null
       const done = () => {
         if (settled) return
         settled = true
+        if (fallbackTimer) {
+          clearTimeout(fallbackTimer)
+          fallbackTimer = null
+        }
+        worker.off('exit', done)
         this.exitedWorkers.add(worker)
         this.terminatingWorkers.delete(worker)
         resolvePromise()
       }
       worker.once('exit', done)
-      void worker.terminate().then(done, done)
+      if (graceful) {
+        fallbackTimer = setTimeout(() => {
+          fallbackTimer = null
+          void worker.terminate().then(done, done)
+        }, 5_000)
+        fallbackTimer.unref?.()
+        try {
+          worker.postMessage({ id: 0, type: 'shutdown' })
+        } catch {
+          void worker.terminate().then(done, done)
+        }
+      } else {
+        void worker.terminate().then(done, done)
+      }
     })
   }
 }

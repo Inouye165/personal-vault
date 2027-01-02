@@ -102,7 +102,8 @@ export function isEmbeddingCompatible(
 
 export function selectStratifiedReferenceBank<T extends MatchingCoreRefVector>(
   refs: readonly T[],
-  maxPerBucket?: number
+  maxPerBucket?: number,
+  minRefQuality?: number
 ): T[]
 
 export function computeChronologicalAgeYears(
@@ -161,7 +162,7 @@ export function resolveSamePhotoSiblingConflicts<
   }
 >(
   decisions: readonly T[],
-  obsById: ReadonlyMap<string, { readonly fileLocationId?: number | null }>,
+  obsById: ReadonlyMap<string, { readonly fileLocationId?: number | string | null }>,
   autoMargin: number,
   occupiedPhotoIdentities?: ReadonlySet<string> | null
 ): T[]

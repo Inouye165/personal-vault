@@ -7,6 +7,7 @@
   },
   files: [
     'out/**/*',
+    '!out/main/*.vitest.*.cjs',
     'THIRD_PARTY_NOTICES.md',
     '!node_modules/tesseract.js-core/*.wasm.js',
     '!node_modules/tesseract.js-core/tesseract-core.js',

@@ -13,20 +13,31 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import type { DatabaseSync } from 'node:sqlite'
 import { Worker } from 'node:worker_threads'
+import { globalSnapshotQueryLimiter } from '../subprocess-budget'
 import type {
+  ClassificationConfidenceBand,
+  DocumentClassificationEvidence,
+  DocumentClassificationTextSource,
+  DocumentClutterOverride,
   DocumentDetailItem,
   DocumentExtractionStatus,
+  DocumentOriginLabel,
+  DocumentOriginStatus,
   DocumentPreviewPayload,
   DocumentPreviewStatus,
+  DocumentPurposeLabel,
+  DocumentPurposeStatus,
   DocumentSummaryItem,
   GetDocumentExtensionFacetsRequest,
   GetDocumentExtensionFacetsResponse,
   GetDocumentsPageRequest,
-  GetDocumentsPageResponse
+  GetDocumentsPageResponse,
+  UncertaintyReason
 } from '../../../shared/validation/document-schemas'
 import { isObservationTimestampMatching } from '../semantic/vector'
 import { resolveMainWorkerScriptPath } from '../worker-path'
 import type { WorkerBudgetReservation } from '../worker-budget'
+import { DETERMINISTIC_RULE_VERSION } from '../documents/classification/rules'
 import {
   DOCUMENT_EXTRACTION_LIMITS,
   DOCUMENT_EXTRACTION_RECIPE_VERSION,
@@ -35,10 +46,19 @@ import {
 } from '../documents/types'
 import {
   buildClassificationFilterSql,
+  DOCUMENT_CLASSIFICATION_CANDIDATE_SELECT,
   EFFECTIVE_CLASSIFICATION_JOIN_SQL,
-  EFFECTIVE_CLUTTER_SQL_EXPR
+  EFFECTIVE_CLUTTER_SQL_EXPR,
+  isDocumentClassificationRowCompatible,
+  resolveClassificationInputTrack,
+  type DocumentClassificationCandidateRow
 } from './document-classification-snapshot-query'
-import { DocumentClassificationRepository } from './document-classification-repository'
+import {
+  DocumentClassificationRepository,
+  type DocClassificationOverrideRecord,
+  type EffectiveDocumentClassification
+} from './document-classification-repository'
+import { chunkIds } from '../video/video-metadata-policy'
 import {
   buildDocumentContentRevision,
   buildDocumentFilterSql,
@@ -277,10 +297,13 @@ export class DocumentRepository {
       .all(...combinedParams, input.limit, input.offset) as unknown as RawDocumentRow[]
 
     const clsRepo = this.getClassificationRepo()
+    const effectiveMap = this.getEffectiveDocumentClassificationsBatch(
+      rows.map((row) => row.file_location_id)
+    )
     return {
       items: rows.map((row) => {
         const summary = this.mapSummaryRow(row, options?.processingFileLocationIds, recipeVersion)
-        const eff = clsRepo.getEffectiveDocumentClassification(row.file_location_id)
+        const eff = effectiveMap.get(row.file_location_id) ?? null
         return eff
           ? { ...summary, classification: clsRepo.toEffectiveClassificationSummary(eff, false) }
           : summary
@@ -290,6 +313,275 @@ export class DocumentRepository {
       limit: input.limit,
       hiddenClutterCount: Number(hiddenCountRow.count ?? 0)
     }
+  }
+
+  private getEffectiveDocumentClassificationsBatch(
+    fileLocationIds: readonly number[]
+  ): Map<number, EffectiveDocumentClassification> {
+    const result = new Map<number, EffectiveDocumentClassification>()
+    if (fileLocationIds.length === 0) {
+      return result
+    }
+
+    const db = this.deps.getDb()
+    const uniqueFileLocationIds = Array.from(new Set(fileLocationIds))
+
+    const candidateRows: DocumentClassificationCandidateRow[] = []
+    for (const chunk of chunkIds(uniqueFileLocationIds)) {
+      const placeholders = chunk.map(() => '?').join(', ')
+      const rows = db
+        .prepare(
+          `
+          ${DOCUMENT_CLASSIFICATION_CANDIDATE_SELECT}
+          WHERE f.id IN (${placeholders}) AND f.category = 'document';
+        `
+        )
+        .all(...chunk) as unknown as DocumentClassificationCandidateRow[]
+      for (const row of rows) {
+        candidateRows.push(row)
+      }
+    }
+
+    if (candidateRows.length === 0) {
+      return result
+    }
+
+    const candidateIds = candidateRows.map((c) => c.file_location_id)
+
+    type ClsRow = {
+      id: number
+      file_location_id: number
+      rule_version: string
+      text_source_kind: DocumentClassificationTextSource
+      purpose_status: DocumentPurposeStatus
+      origin_status: DocumentOriginStatus
+      confidence_band: ClassificationConfidenceBand
+      uncertainty_reason: UncertaintyReason | null
+      uncertainty_reasons_json: string
+      is_clutter_candidate: number
+      has_personal_veto: number
+      evidence_json: string
+    }
+    const clsRows: ClsRow[] = []
+    for (const chunk of chunkIds(candidateIds)) {
+      const candPlaceholders = chunk.map(() => '?').join(', ')
+      const rows = db
+        .prepare(
+          `SELECT * FROM document_classifications WHERE file_location_id IN (${candPlaceholders}) AND is_current = 1;`
+        )
+        .all(...chunk) as unknown as ClsRow[]
+      for (const row of rows) {
+        clsRows.push(row)
+      }
+    }
+
+    const clsByLocationId = new Map<number, ClsRow>()
+    const clsIds: number[] = []
+    for (const clsRow of clsRows) {
+      clsByLocationId.set(clsRow.file_location_id, clsRow)
+      clsIds.push(clsRow.id)
+    }
+
+    const labelsByClsId = new Map<
+      number,
+      { purpose: DocumentPurposeLabel[]; origin: DocumentOriginLabel[] }
+    >()
+    if (clsIds.length > 0) {
+      for (const chunk of chunkIds(clsIds)) {
+        const clsPlaceholders = chunk.map(() => '?').join(', ')
+        const labelRows = db
+          .prepare(
+            `SELECT classification_id, axis, label FROM document_classification_labels WHERE classification_id IN (${clsPlaceholders});`
+          )
+          .all(...chunk) as unknown as Array<{
+          classification_id: number
+          axis: 'purpose' | 'origin'
+          label: string
+        }>
+        for (const lbl of labelRows) {
+          let bucket = labelsByClsId.get(lbl.classification_id)
+          if (!bucket) {
+            bucket = { purpose: [], origin: [] }
+            labelsByClsId.set(lbl.classification_id, bucket)
+          }
+          if (lbl.axis === 'purpose') {
+            bucket.purpose.push(lbl.label as DocumentPurposeLabel)
+          } else {
+            bucket.origin.push(lbl.label as DocumentOriginLabel)
+          }
+        }
+      }
+    }
+
+    type OverrideRow = {
+      id: number
+      file_location_id: number
+      discovery_observation_id: number
+      content_sha256: string
+      content_revision: string
+      purpose_labels_json: string | null
+      origin_labels_json: string | null
+      clutter_override: DocumentClutterOverride
+      override_version: number
+      is_current: number
+      created_at_ms: number
+      updated_at_ms: number
+    }
+    const allOverrideRows: OverrideRow[] = []
+    for (const chunk of chunkIds(candidateIds)) {
+      const candPlaceholders = chunk.map(() => '?').join(', ')
+      const rows = db
+        .prepare(
+          `SELECT *
+           FROM document_classification_overrides
+           WHERE file_location_id IN (${candPlaceholders})
+           ORDER BY file_location_id ASC, override_version DESC, id DESC;`
+        )
+        .all(...chunk) as unknown as OverrideRow[]
+      for (const row of rows) {
+        allOverrideRows.push(row)
+      }
+    }
+
+    const latestOverrideByLocId = new Map<number, (typeof allOverrideRows)[number]>()
+    const overridesByLocAndObs = new Map<string, (typeof allOverrideRows)[number]>()
+    for (const ov of allOverrideRows) {
+      if (!latestOverrideByLocId.has(ov.file_location_id)) {
+        latestOverrideByLocId.set(ov.file_location_id, ov)
+      }
+      if (ov.is_current === 1) {
+        const key = `${ov.file_location_id}:${ov.discovery_observation_id}`
+        if (!overridesByLocAndObs.has(key)) {
+          overridesByLocAndObs.set(key, ov)
+        }
+      }
+    }
+
+    for (const row of candidateRows) {
+      const fileLocationId = row.file_location_id
+      const resolved = resolveClassificationInputTrack(row)
+      const isCompatible = isDocumentClassificationRowCompatible(
+        row,
+        resolved,
+        DETERMINISTIC_RULE_VERSION
+      )
+      const clsRow = clsByLocationId.get(fileLocationId)
+      const labelBucket = clsRow ? labelsByClsId.get(clsRow.id) : undefined
+      const machinePurposeLabels = labelBucket?.purpose ?? []
+      const machineOriginLabels = labelBucket?.origin ?? []
+
+      const overrideRow = overridesByLocAndObs.get(
+        `${fileLocationId}:${row.discovery_observation_id}`
+      )
+      const latestOverrideRow = latestOverrideByLocId.get(fileLocationId)
+
+      const latestOverrideVersion = latestOverrideRow?.override_version ?? 0
+      const hasUnverifiedOverride =
+        !overrideRow &&
+        latestOverrideRow !== undefined &&
+        latestOverrideRow.is_current === 1 &&
+        latestOverrideRow.discovery_observation_id !== row.discovery_observation_id
+      const isExplicitResetRow =
+        latestOverrideRow !== undefined &&
+        latestOverrideRow.is_current === 0 &&
+        latestOverrideRow.clutter_override === 'inherit' &&
+        latestOverrideRow.purpose_labels_json === null &&
+        latestOverrideRow.origin_labels_json === null
+      const hasStaleOverride =
+        !overrideRow &&
+        !hasUnverifiedOverride &&
+        latestOverrideRow !== undefined &&
+        latestOverrideRow.is_current === 0 &&
+        !isExplicitResetRow
+
+      const override: DocClassificationOverrideRecord | null = overrideRow
+        ? {
+            id: overrideRow.id,
+            fileLocationId: overrideRow.file_location_id,
+            discoveryObservationId: overrideRow.discovery_observation_id,
+            contentSha256: overrideRow.content_sha256,
+            contentRevision: overrideRow.content_revision,
+            purposeLabels: overrideRow.purpose_labels_json
+              ? (JSON.parse(overrideRow.purpose_labels_json) as DocumentPurposeLabel[])
+              : null,
+            originLabels: overrideRow.origin_labels_json
+              ? (JSON.parse(overrideRow.origin_labels_json) as DocumentOriginLabel[])
+              : null,
+            clutterOverride: overrideRow.clutter_override,
+            overrideVersion: overrideRow.override_version,
+            createdAtMs: overrideRow.created_at_ms,
+            updatedAtMs: overrideRow.updated_at_ms
+          }
+        : null
+
+      const isClassified = clsRow !== undefined
+      const isStale = isClassified && !isCompatible
+      const machineIsClutterActive = isClassified && !isStale && clsRow.is_clutter_candidate === 1
+
+      const effectivePurposeLabels =
+        override?.purposeLabels !== undefined && override?.purposeLabels !== null
+          ? override.purposeLabels
+          : isClassified
+            ? machinePurposeLabels
+            : []
+      const effectiveOriginLabels =
+        override?.originLabels !== undefined && override?.originLabels !== null
+          ? override.originLabels
+          : isClassified
+            ? machineOriginLabels
+            : []
+
+      const effectivePurposeStatus: DocumentPurposeStatus =
+        effectivePurposeLabels.length > 0
+          ? 'classified'
+          : isClassified
+            ? clsRow.purpose_status
+            : 'unknown'
+      const effectiveOriginStatus: DocumentOriginStatus =
+        effectiveOriginLabels.length > 0 ? 'classified' : 'unknown'
+
+      const effectiveIsClutter =
+        override?.clutterOverride === 'force_keep'
+          ? false
+          : override?.clutterOverride === 'force_clutter'
+            ? true
+            : machineIsClutterActive && !effectiveOriginLabels.includes('personal')
+
+      result.set(fileLocationId, {
+        fileLocationId,
+        discoveryObservationId: row.discovery_observation_id,
+        contentRevision: resolved.contentRevision,
+        isClassified,
+        isStale,
+        machineRuleVersion: clsRow?.rule_version ?? null,
+        machineTextSourceKind: clsRow?.text_source_kind ?? null,
+        machinePurposeStatus: clsRow?.purpose_status ?? 'unknown',
+        machineOriginStatus: clsRow?.origin_status ?? 'unknown',
+        machinePurposeLabels,
+        machineOriginLabels,
+        confidenceBand: clsRow?.confidence_band ?? 'low',
+        uncertaintyReason: clsRow?.uncertainty_reason ?? null,
+        uncertaintyReasons: clsRow
+          ? (JSON.parse(clsRow.uncertainty_reasons_json) as UncertaintyReason[])
+          : [],
+        isClutterCandidate: clsRow ? clsRow.is_clutter_candidate === 1 : false,
+        hasPersonalVeto: clsRow ? clsRow.has_personal_veto === 1 : false,
+        evidence: clsRow
+          ? (JSON.parse(clsRow.evidence_json) as DocumentClassificationEvidence[])
+          : [],
+        override,
+        hasStaleOverride,
+        hasUnverifiedOverride,
+        latestOverrideVersion,
+        effectivePurposeLabels,
+        effectiveOriginLabels,
+        effectivePurposeStatus,
+        effectiveOriginStatus,
+        effectiveIsClutter
+      })
+    }
+
+    return result
   }
 
   public getDocumentDetail(
@@ -1340,7 +1632,7 @@ export class DocumentRepository {
     return count
   }
 
-  private runSnapshotWorker(
+  private async runSnapshotWorker(
     catalogPath: string,
     stagingFilePath: string,
     input: SnapshotJobInput,
@@ -1353,6 +1645,14 @@ export class DocumentRepository {
     },
     reservation?: WorkerBudgetReservation
   ): Promise<{ cancelled: boolean; count: number }> {
+    let releaseSnapshotLimiter: (() => void) | null = null
+    if (!reservation) {
+      releaseSnapshotLimiter = await globalSnapshotQueryLimiter.acquire('background')
+    }
+    const releaseLimiterOnce = (): void => {
+      releaseSnapshotLimiter?.()
+      releaseSnapshotLimiter = null
+    }
     return new Promise((resolvePromise, rejectPromise) => {
       let settled = false
       let cancelled = false
@@ -1365,6 +1665,7 @@ export class DocumentRepository {
           if (reservation) {
             hooks?.onSpawnFailure?.(reservation)
           }
+          releaseLimiterOnce()
           resolvePromise({ cancelled: true, count: 0 })
           return
         }
@@ -1378,6 +1679,7 @@ export class DocumentRepository {
           if (reservation) {
             hooks?.onSpawnFailure?.(reservation)
           }
+          releaseLimiterOnce()
           resolvePromise({ cancelled: true, count: 0 })
           return
         }
@@ -1387,6 +1689,7 @@ export class DocumentRepository {
         hooks?.onSpawn?.(worker, reservation)
         promoted = true
       } catch (err) {
+        releaseLimiterOnce()
         if (!promoted && reservation) {
           hooks?.onSpawnFailure?.(reservation)
         }
@@ -1413,8 +1716,10 @@ export class DocumentRepository {
         if (settled) return
         settled = true
         if (cancelPoll) clearInterval(cancelPoll)
+        releaseLimiterOnce()
         fn()
       }
+      worker.once('exit', releaseLimiterOnce)
 
       worker.on('message', (msg: { ok: boolean; count?: number; errorMessage?: string }) => {
         pendingMessage = msg

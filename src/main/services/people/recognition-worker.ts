@@ -9,6 +9,7 @@ import type { WorkerAnalyzeRequest, WorkerAnalyzeResult, WorkerDetectedSubject }
 type WorkerIncomingMessage =
   | { readonly type: 'analyze'; readonly requestId: number; readonly req: WorkerAnalyzeRequest }
   | { readonly type: 'release'; readonly requestId: number }
+  | { readonly type: 'shutdown' }
 
 const humanAdapter = new HumanFaceAdapter()
 const petAdapter = new PetRecognitionAdapter()
@@ -202,6 +203,11 @@ if (parentPort) {
     clearIdleTimer()
     queue = queue
       .then(async () => {
+        if (msg.type === 'shutdown') {
+          await releaseSessions()
+          parentPort?.close()
+          return
+        }
         if (msg.type === 'release') {
           await releaseSessions()
           parentPort?.postMessage({ type: 'release_ack', requestId: msg.requestId })

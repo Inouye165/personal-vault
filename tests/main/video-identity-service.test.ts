@@ -5,6 +5,12 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { CatalogDatabase } from '../../src/main/services/catalog/database'
+import {
+  HUMAN_EMBEDDER_MODEL_ID,
+  HUMAN_PREPROCESSING_VERSION,
+  PET_EMBEDDER_MODEL_ID,
+  PET_PREPROCESSING_VERSION
+} from '../../src/main/services/people/manifest'
 import { float32ToBuffer, l2NormalizeFloat32 } from '../../src/main/services/people/math'
 import { VideoIdentityService } from '../../src/main/services/video'
 
@@ -116,8 +122,16 @@ function seedConfirmedIdentity(
     `INSERT INTO identity_embeddings (
        observation_id, content_sha256, model_id, model_commit, model_manifest_sha256,
        preprocessing_version, dimensions, vector_blob, created_at_ms
-     ) VALUES (?, ?, 'test-model', 'v1', 'local', 'v1', ?, ?, ?)`
-  ).run(obsId, null, opts.vec.length, float32ToBuffer(opts.vec), now)
+     ) VALUES (?, ?, ?, 'v1', 'local', ?, ?, ?, ?)`
+  ).run(
+    obsId,
+    null,
+    opts.kind === 'person' ? HUMAN_EMBEDDER_MODEL_ID : PET_EMBEDDER_MODEL_ID,
+    opts.kind === 'person' ? HUMAN_PREPROCESSING_VERSION : PET_PREPROCESSING_VERSION,
+    opts.vec.length,
+    float32ToBuffer(opts.vec),
+    now
+  )
 }
 
 describe('VideoIdentityService (shared People & Pets identity graph)', () => {

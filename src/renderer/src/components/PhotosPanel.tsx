@@ -184,6 +184,8 @@ function formatEffectiveExtractionStatus(detail: PhotoTechnicalMetadataDetail | 
   }
 }
 
+import { describeProcessingFileError } from '../utils/processing-errors'
+
 function formatThumbnailErrorLabel(code: string): string {
   switch (code) {
     case 'VAULT_COPY_MISSING':
@@ -191,9 +193,22 @@ function formatThumbnailErrorLabel(code: string): string {
     case 'VAULT_COPY_CORRUPT':
     case 'VAULT_CONTAINMENT_ERROR':
       return 'Vault copy corrupt'
+    case 'UNSUPPORTED_FORMAT':
+      return 'Unsupported format'
+    case 'OVERSIZED_SOURCE':
+    case 'IMAGE_TOO_LARGE':
+    case 'OVERSIZED_DIMENSIONS':
+      return 'Too large to preview'
+    case 'CORRUPT_IMAGE':
+      return 'File may be damaged'
     default:
       return 'Preview unavailable'
   }
+}
+
+function formatThumbnailErrorTooltip(code: string, message?: string | null): string {
+  const friendly = describeProcessingFileError(code, message)
+  return `${friendly} Your original file is safe and unchanged.`
 }
 
 interface PhotoCardCellProps {
@@ -249,7 +264,9 @@ function PhotoCardCell({
         thumb.code === 'VAULT_CONTAINMENT_ERROR')
       ? `, ${formatThumbnailErrorLabel(thumb.code).toLowerCase()}`
       : (thumb?.status === 'ready' && thumb.originalUnavailable) || thumb?.status === 'missing'
-        ? ', original unavailable'
+        ? thumb?.status === 'ready' && thumb.sourceKind === 'vault_copy'
+          ? ', protected vault copy, original unavailable'
+          : ', original unavailable'
         : ''
     : ''
 
@@ -280,6 +297,7 @@ function PhotoCardCell({
               locationId={photo.id}
               fileName={photo.fileName}
               durationMs={photo.videoDurationMs}
+              contentRevision={photo.activeHash ?? String(photo.discoveryObservationId)}
             />
             {photo.videoStructureError && (
               <span className="thumbnail-status-badge" title={photo.videoStructureError}>
@@ -303,14 +321,25 @@ function PhotoCardCell({
               className="photo-thumbnail-img"
               loading="lazy"
             />
-            {thumb.originalUnavailable && (
+            {thumb.sourceKind === 'vault_copy' ? (
               <span
                 className="thumbnail-status-badge"
-                title="Cached preview only — original file is currently unavailable"
+                title={
+                  thumb.originalUnavailable
+                    ? "Showing your protected vault copy — original folder isn't connected."
+                    : 'Protected vault copy available.'
+                }
+              >
+                Vault copy
+              </span>
+            ) : thumb.originalUnavailable ? (
+              <span
+                className="thumbnail-status-badge"
+                title="Cached preview only — original folder isn't connected right now."
               >
                 Original unavailable
               </span>
-            )}
+            ) : null}
           </>
         ) : thumb?.status === 'unsupported' ? (
           <div className="thumbnail-placeholder unsupported" title={thumb.reason}>
@@ -323,7 +352,10 @@ function PhotoCardCell({
             <span className="placeholder-tag">Original unavailable</span>
           </div>
         ) : thumb?.status === 'error' ? (
-          <div className="thumbnail-placeholder error" title={thumb.message}>
+          <div
+            className="thumbnail-placeholder error"
+            title={formatThumbnailErrorTooltip(thumb.code, thumb.message)}
+          >
             <AlertTriangle size={32} />
             <span className="placeholder-tag">{formatThumbnailErrorLabel(thumb.code)}</span>
           </div>
@@ -450,6 +482,7 @@ export interface PhotosPanelProps {
   readonly onPeopleUpdated?: () => void
   readonly onFavoriteUpdated?: () => void
   readonly onSelectIdentity?: (identityId: string) => void
+  readonly onOpenSettings?: () => void
   readonly requestedIdentityFilter?: {
     readonly identityId: string
     readonly displayName: string
@@ -472,6 +505,7 @@ export function PhotosPanel({
   onPeopleUpdated,
   onFavoriteUpdated,
   onSelectIdentity,
+  onOpenSettings,
   requestedIdentityFilter = null,
   peopleDataVersion = 0
 }: PhotosPanelProps = {}) {
@@ -989,13 +1023,35 @@ export function PhotosPanel({
   const scrollDirection =
     scrollState.generation === filterGeneration ? scrollState.direction : 'down'
   const prevScrollTopRef = useRef<number>(0)
+  const scrollRafRef = useRef<number | null>(null)
+  const pendingScrollRef = useRef<{
+    generation: number
+    top: number
+    direction: 'down' | 'up'
+  } | null>(null)
   const activeThumbIdsRef = useRef<Set<number>>(new Set())
   const [containerHeight, setContainerHeight] = useState(600)
   const [containerWidth, setContainerWidth] = useState(800)
 
+  // Cancel any pending rAF scroll update on unmount so zero leaked callbacks remain
+  useEffect(() => {
+    return () => {
+      if (scrollRafRef.current !== null) {
+        cancelAnimationFrame(scrollRafRef.current)
+        scrollRafRef.current = null
+      }
+      pendingScrollRef.current = null
+    }
+  }, [])
+
   // Reset scroll viewport DOM position whenever filters change or reset so result pages never mix
   useEffect(() => {
     prevScrollTopRef.current = 0
+    if (scrollRafRef.current !== null) {
+      cancelAnimationFrame(scrollRafRef.current)
+      scrollRafRef.current = null
+    }
+    pendingScrollRef.current = null
     if (filterGeneration > 0 && containerRef.current) {
       containerRef.current.scrollTop = 0
     }
@@ -1031,9 +1087,23 @@ export function PhotosPanel({
     const nextTop = target.scrollTop
     const prevTop = prevScrollTopRef.current
     const direction: 'down' | 'up' =
-      nextTop > prevTop ? 'down' : nextTop < prevTop ? 'up' : scrollDirection
+      nextTop > prevTop
+        ? 'down'
+        : nextTop < prevTop
+          ? 'up'
+          : (pendingScrollRef.current?.direction ?? scrollDirection)
     prevScrollTopRef.current = nextTop
-    setScrollState({ generation: filterGeneration, top: nextTop, direction })
+    pendingScrollRef.current = { generation: filterGeneration, top: nextTop, direction }
+    if (scrollRafRef.current === null) {
+      scrollRafRef.current = requestAnimationFrame(() => {
+        scrollRafRef.current = null
+        const pending = pendingScrollRef.current
+        pendingScrollRef.current = null
+        if (pending) {
+          setScrollState(pending)
+        }
+      })
+    }
   }
 
   // Responsive virtualization calculations filling available content width
@@ -1332,7 +1402,16 @@ export function PhotosPanel({
                   }
                   const semLabel =
                     sp.status === 'running'
-                      ? `Photo search: preparing ${sp.processedPhotos.toLocaleString()} of ${sp.totalPhotos.toLocaleString()}`
+                      ? sp.totalCatalogPhotos > sp.totalPhotos && sp.totalCatalogPhotos > 0
+                        ? (() => {
+                            const ready = Math.min(
+                              sp.totalCatalogPhotos,
+                              Math.max(0, sp.currentIndexedPhotos)
+                            )
+                            const remaining = Math.max(0, sp.totalCatalogPhotos - ready)
+                            return `Photo search: ${ready.toLocaleString()} of ${sp.totalCatalogPhotos.toLocaleString()} photos ready to search · ${remaining.toLocaleString()} remaining`
+                          })()
+                        : `Photo search: preparing ${sp.processedPhotos.toLocaleString()} of ${sp.totalPhotos.toLocaleString()}`
                       : sp.status === 'paused' || sp.status === 'interrupted'
                         ? `Photo search: paused (${sp.pendingPhotos.toLocaleString()} left)`
                         : semAttention > 0
@@ -1739,6 +1818,73 @@ export function PhotosPanel({
                 )
               })()}
 
+            {/* Library-level banner when visible photos have unavailable originals */}
+            {!isLoading &&
+              !error &&
+              totalCount > 0 &&
+              (() => {
+                let unavailableCount = 0
+                let vaultCopyReadableCount = 0
+                for (const idx of visibleIndices) {
+                  const p = getPhoto(idx)
+                  if (!p || p.mediaKind === 'video') continue
+                  const t = thumbnails.get(p.id)
+                  if (t?.status === 'missing') {
+                    unavailableCount++
+                  } else if (t?.status === 'ready' && t.originalUnavailable) {
+                    unavailableCount++
+                    if (t.sourceKind === 'vault_copy') vaultCopyReadableCount++
+                  }
+                }
+                if (unavailableCount === 0) return null
+                return (
+                  <div
+                    className="notice notice-warning"
+                    role="status"
+                    data-testid="photos-unavailable-originals-banner"
+                    style={{
+                      display: 'flex',
+                      flexWrap: 'wrap',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: '10px',
+                      marginBottom: '12px'
+                    }}
+                  >
+                    <div className="notice-content" style={{ minWidth: 0, flex: '1 1 260px' }}>
+                      <strong>Some original folders aren&apos;t connected right now</strong>
+                      <p>
+                        {unavailableCount} visible{' '}
+                        {unavailableCount === 1 ? 'photo has' : 'photos have'} an unavailable
+                        original.
+                        {vaultCopyReadableCount > 0
+                          ? ` ${vaultCopyReadableCount} ${vaultCopyReadableCount === 1 ? 'is' : 'are'} still viewable from your protected vault copy.`
+                          : ' Reconnect your drive or check your connected folders to view originals.'}
+                      </p>
+                    </div>
+                    {onOpenSettings ? (
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        data-testid="photos-unavailable-check-folders-btn"
+                        onClick={onOpenSettings}
+                      >
+                        View Settings
+                      </button>
+                    ) : scanJobs ? (
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        data-testid="photos-unavailable-check-folders-btn"
+                        onClick={() => void handleAddPhotosClick()}
+                      >
+                        Check folders
+                      </button>
+                    ) : null}
+                  </div>
+                )
+              })()}
+
             {/* Virtualized Grid & Search Results Container */}
             {totalCount > 0 && (
               <div
@@ -1913,7 +2059,10 @@ export function PhotosPanel({
                       return (
                         <div
                           className="details-preview-placeholder error"
-                          title={selectedThumb.message}
+                          title={formatThumbnailErrorTooltip(
+                            selectedThumb.code,
+                            selectedThumb.message
+                          )}
                         >
                           <AlertTriangle size={36} />
                           <span>{formatThumbnailErrorLabel(selectedThumb.code)}</span>
@@ -1933,7 +2082,14 @@ export function PhotosPanel({
                 (thumbnails.get(selectedPhoto.id) as Extract<ThumbnailResult, { status: 'ready' }>)
                   .originalUnavailable && (
                   <p className="sub-text details-preview-unavailable-note" role="status">
-                    Original unavailable — showing cached preview
+                    {(
+                      thumbnails.get(selectedPhoto.id) as Extract<
+                        ThumbnailResult,
+                        { status: 'ready' }
+                      >
+                    ).sourceKind === 'vault_copy'
+                      ? "Showing your protected vault copy — original folder isn't connected."
+                      : "Original folder isn't connected right now — showing cached preview."}
                   </p>
                 )}
               {selectedPhoto.mediaKind !== 'video' &&
@@ -2005,7 +2161,12 @@ export function PhotosPanel({
                     {formatMediaDuration(selectedPhoto.videoDurationMs) && (
                       <>
                         <dt>Duration</dt>
-                        <dd>{formatMediaDuration(selectedPhoto.videoDurationMs)}</dd>
+                        <dd>
+                          {formatMediaDuration(selectedPhoto.videoDurationMs)}
+                          {selectedPhoto.videoDurationSource === 'partial_recovery'
+                            ? ' · Partial recovered copy'
+                            : ''}
+                        </dd>
                       </>
                     )}
                     {selectedPhoto.videoWidthPx && selectedPhoto.videoHeightPx && (
@@ -2823,57 +2984,102 @@ export function PhotosPanel({
                 <h4>Copy &amp; Backup Protection</h4>
                 {(() => {
                   const prot = selectedMetadataDetail?.protectionStatus
+                  const vaultCopyState = prot?.hasVerifiedVaultCopy
+                    ? 'verified'
+                    : prot?.vaultCopyRelativePath
+                      ? 'pending'
+                      : 'none'
                   return (
-                    <dl className="details-list">
-                      <dt>Cataloged Original</dt>
-                      <dd>Tracked read-only in catalog (source file is never altered)</dd>
+                    <>
+                      <dl className="details-list">
+                        <dt>Original file</dt>
+                        <dd>
+                          Stays untouched in your folder (read-only). A catalog entry alone is not a
+                          protected backup.
+                        </dd>
 
-                      <dt>Verified Vault Copy</dt>
-                      <dd>
-                        {prot?.hasVerifiedVaultCopy ? (
-                          <div className="metadata-provenance-stack">
-                            <span>Verified copy in vault</span>
-                            {prot.vaultCopyVerifiedAtMs && (
-                              <span className="sub-text">
-                                Verified {formatDate(prot.vaultCopyVerifiedAtMs)}
-                              </span>
-                            )}
-                            {prot.vaultCopyRelativePath && (
-                              <span className="sub-text path-text">
-                                {prot.vaultCopyRelativePath}
-                              </span>
-                            )}
-                          </div>
-                        ) : (
-                          <span className="photo-protection-warning">
-                            No verified vault copy yet
-                          </span>
-                        )}
-                      </dd>
-
-                      <dt>Verified Backup</dt>
-                      <dd>
-                        {prot?.hasVerifiedBackup ? (
-                          <div className="metadata-provenance-stack">
-                            <span>
-                              {prot.latestBackupDestinationName ?? 'Verified destination'}
+                        <dt>Verified Vault Copy</dt>
+                        <dd>
+                          {vaultCopyState === 'verified' ? (
+                            <div className="metadata-provenance-stack">
+                              <span>Verified copy — protected vault copy in Personal Vault</span>
+                              {prot?.vaultCopyVerifiedAtMs && (
+                                <span className="sub-text">
+                                  Verified {formatDate(prot.vaultCopyVerifiedAtMs)}
+                                </span>
+                              )}
+                              {prot?.vaultCopyRelativePath && (
+                                <span className="sub-text path-text">
+                                  {prot.vaultCopyRelativePath}
+                                </span>
+                              )}
+                            </div>
+                          ) : vaultCopyState === 'pending' ? (
+                            <span className="photo-protection-warning">
+                              Verification pending — vault copy not verified yet
                             </span>
-                            {prot.latestBackupVerifiedAtMs && (
-                              <span className="sub-text">
-                                Verified {formatDate(prot.latestBackupVerifiedAtMs)}
-                                {prot.hasVerifiedVaultCopy
-                                  ? prot.backupCoversVaultCopy
-                                    ? ' · includes this vault copy'
-                                    : ' · vault copy created after last backup'
-                                  : ' · catalog snapshot only (no vault copy for this file)'}
+                          ) : (
+                            <span className="photo-protection-warning">
+                              No verified vault copy yet
+                            </span>
+                          )}
+                        </dd>
+
+                        <dt>Verified Backup</dt>
+                        <dd>
+                          {prot?.hasVerifiedBackup ? (
+                            <div className="metadata-provenance-stack">
+                              <span>
+                                {prot.latestBackupDestinationName ?? 'Verified destination'}
                               </span>
-                            )}
-                          </div>
-                        ) : (
-                          <span className="photo-protection-warning">No verified backup yet</span>
-                        )}
-                      </dd>
-                    </dl>
+                              {prot.latestBackupVerifiedAtMs && (
+                                <span className="sub-text">
+                                  Verified {formatDate(prot.latestBackupVerifiedAtMs)}
+                                  {prot.hasVerifiedVaultCopy
+                                    ? prot.backupCoversVaultCopy
+                                      ? ' · includes this vault copy'
+                                      : ' · vault copy created after last backup'
+                                    : ' · catalog snapshot only (no vault copy for this file)'}
+                                </span>
+                              )}
+                            </div>
+                          ) : (
+                            <span className="photo-protection-warning">No verified backup yet</span>
+                          )}
+                        </dd>
+                      </dl>
+                      <details
+                        className="metadata-raw-json-details"
+                        data-testid="photo-copy-legend"
+                      >
+                        <summary>What these copy terms mean</summary>
+                        <ul className="sub-text" style={{ margin: '6px 0 0', paddingLeft: '18px' }}>
+                          <li>
+                            <strong>Original file:</strong> stays untouched in your folder.
+                          </li>
+                          <li>
+                            <strong>Protected vault copy:</strong> verified copy stored in Personal
+                            Vault.
+                          </li>
+                          <li>
+                            <strong>Backup copy:</strong> separate snapshot on another drive or
+                            cloud.
+                          </li>
+                          <li>
+                            <strong>Recovered copy:</strong> playable copy created without altering
+                            the original.
+                          </li>
+                          <li>
+                            <strong>Unavailable original:</strong> original folder isn&apos;t
+                            connected right now.
+                          </li>
+                          <li>
+                            <strong>Verified copy / Verification pending:</strong> whether the
+                            copy&apos;s integrity has been confirmed.
+                          </li>
+                        </ul>
+                      </details>
+                    </>
                   )
                 })()}
               </div>

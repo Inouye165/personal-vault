@@ -14,6 +14,10 @@ import * as ExifReader from 'exifreader'
 import { identifyNonPhotoImage, unsupportedPhotoReason } from '../thumbnails/file-content'
 import { isPathContainedInRoot } from '../hashing/path-security'
 import sharp, { type Metadata as SharpMetadata } from 'sharp'
+import { hasValidSharpRasterHeader } from '../thumbnails/file-content'
+
+sharp.cache(false)
+sharp.concurrency(1)
 import { resolveCaptureDate } from './date-policy'
 import { resolveGpsCoordinates } from './gps-policy'
 import {
@@ -970,6 +974,14 @@ export async function extractPhotoMetadataFromBuffer(params: {
   // Header-only container validation via sharp().metadata() (does NOT decode full pixel raster)
   let sharpMeta: SharpMetadata
   try {
+    if (detectedSig === 'heic' || detectedSig === 'avif') {
+      const ftypSize = params.fileBuffer.length >= 16 ? params.fileBuffer.readUInt32BE(0) : 0
+      if (params.fileBuffer.length < 32 || ftypSize < 16 || ftypSize >= params.fileBuffer.length) {
+        throw new Error('Truncated ISOBMFF image header')
+      }
+    } else if (!hasValidSharpRasterHeader(params.fileBuffer)) {
+      throw new Error('Truncated or corrupt raster image header')
+    }
     sharpMeta = await sharp(params.fileBuffer, { limitInputPixels: false }).metadata()
   } catch (err: unknown) {
     return buildEmptyFailureResult({

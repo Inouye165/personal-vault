@@ -14,7 +14,12 @@ import { monitorEventLoopDelay, type IntervalHistogram } from 'node:perf_hooks'
 import { hasValidWebPStructure, ThumbnailDiskCache, readWebPDimensions } from './cache'
 import { isPathContainedInRoot } from '../hashing/path-security'
 import { resolveMainWorkerScriptPath } from '../worker-path'
-import { AppWorkerBudget } from '../worker-budget'
+import {
+  AppWorkerBudget,
+  acquireWorkerBudgetSlot,
+  type WorkerBudgetPriority
+} from '../worker-budget'
+import { openSync, readSync, closeSync } from 'node:fs'
 import {
   THUMBNAIL_LIMITS,
   type CancelThumbnailOptions,
@@ -184,6 +189,7 @@ interface ActiveWorkerEntry {
   item: QueuedItem | null
   timeoutTimer: NodeJS.Timeout | null
   isTerminating: boolean
+  isReady: boolean
   hasLoadedSemanticModel: boolean
 }
 
@@ -239,11 +245,19 @@ export class ThumbnailCoordinator {
   private readonly workerScriptPath: string
   private readonly maxAppLiveWorkers: number
   private readonly getExternalLiveWorkers?: () => number
+  private readonly tryReleaseExternalIdleWorker?: () => Promise<boolean>
   private readonly workerBudget: AppWorkerBudget
+  private readonly idleWorkerTimeoutMs: number
   private readonly eventLoopMonitor: IntervalHistogram
 
   private workers: ActiveWorkerEntry[] = []
   private queue: QueuedItem[] = []
+  private readonly pendingSlotAcquisitions = new Map<
+    symbol,
+    { readonly priority: WorkerBudgetPriority; readonly ac: AbortController }
+  >()
+  private slotRetryTimer: ReturnType<typeof setTimeout> | null = null
+  private idleTimer: ReturnType<typeof setTimeout> | null = null
   private nextJobId = 1
   private nextWaiterId = 1
   private isShuttingDown = false
@@ -276,7 +290,9 @@ export class ThumbnailCoordinator {
     this.workerScriptPath = resolveWorkerScriptPath(options.workerScriptPath)
     this.maxAppLiveWorkers = Math.max(1, options.maxAppLiveWorkers ?? 3)
     this.getExternalLiveWorkers = options.getExternalLiveWorkers
+    this.tryReleaseExternalIdleWorker = options.tryReleaseExternalIdleWorker
     this.workerBudget = options.workerBudget ?? new AppWorkerBudget(this.maxAppLiveWorkers)
+    this.idleWorkerTimeoutMs = Math.max(0, options.idleWorkerTimeoutMs ?? 0)
     this.eventLoopMonitor = monitorEventLoopDelay({ resolution: 10 })
     this.eventLoopMonitor.enable()
     void this.cache.cleanupStagingFiles()
@@ -310,28 +326,78 @@ export class ThumbnailCoordinator {
     return this.queue.length
   }
 
+  private clearIdleTimer(): void {
+    if (this.idleTimer) {
+      clearTimeout(this.idleTimer)
+      this.idleTimer = null
+    }
+  }
+
+  private scheduleIdleTimer(): void {
+    this.clearIdleTimer()
+    if (this.isShuttingDown || this.idleWorkerTimeoutMs <= 0) {
+      return
+    }
+    const hasIdle = this.workers.some((w) => w.jobId === null && !w.isTerminating)
+    if (!hasIdle || this.queue.length > 0) {
+      return
+    }
+    this.idleTimer = setTimeout(() => {
+      this.idleTimer = null
+      if (this.isShuttingDown || this.queue.length > 0) return
+      void this.releaseOneIdleWorker().finally(() => {
+        if (!this.isShuttingDown && this.queue.length === 0) {
+          this.scheduleIdleTimer()
+        }
+      })
+    }, this.idleWorkerTimeoutMs)
+    this.idleTimer.unref?.()
+  }
+
   public async releaseOneIdleWorker(): Promise<boolean> {
     const idleEntry =
-      this.workers.find((w) => w.jobId === null && !w.isTerminating && !w.hasLoadedSemanticModel) ??
-      this.workers.find((w) => w.jobId === null && !w.isTerminating)
+      this.workers.find(
+        (w) => w.isReady && w.jobId === null && !w.isTerminating && !w.hasLoadedSemanticModel
+      ) ?? this.workers.find((w) => w.isReady && w.jobId === null && !w.isTerminating)
     if (!idleEntry) {
       return false
     }
     idleEntry.isTerminating = true
+    if (idleEntry.timeoutTimer) {
+      clearTimeout(idleEntry.timeoutTimer)
+      idleEntry.timeoutTimer = null
+    }
     await new Promise<void>((resolveExit) => {
       let settled = false
+      let fallbackTimer: ReturnType<typeof setTimeout> | null = null
       const done = () => {
         if (!settled) {
           settled = true
+          if (fallbackTimer) {
+            clearTimeout(fallbackTimer)
+            fallbackTimer = null
+          }
+          idleEntry.worker.off('exit', done)
           this.removeWorker(idleEntry)
           this.processNext()
           resolveExit()
         }
       }
       idleEntry.worker.once('exit', done)
-      void idleEntry.worker.terminate().catch(() => {
-        done()
-      })
+      fallbackTimer = setTimeout(() => {
+        fallbackTimer = null
+        void idleEntry.worker.terminate().catch(() => {
+          done()
+        })
+      }, 5_000)
+      fallbackTimer.unref?.()
+      try {
+        idleEntry.worker.postMessage({ id: -1, action: 'shutdown' })
+      } catch {
+        void idleEntry.worker.terminate().catch(() => {
+          done()
+        })
+      }
     })
     return true
   }
@@ -873,6 +939,30 @@ export class ThumbnailCoordinator {
   /**
    * Decodes a photograph at full resolution on demand without caching it in the thumbnail cache.
    */
+  private isOversizedPhotoshopHeader(filePath: string): boolean {
+    let fd: number | null = null
+    try {
+      fd = openSync(filePath, 'r')
+      const hdr = Buffer.alloc(6)
+      const bytesRead = readSync(fd, hdr, 0, hdr.length, 0)
+      return (
+        bytesRead === 6 &&
+        hdr.toString('ascii', 0, 4) === '8BPS' &&
+        (hdr.readUInt16BE(4) === 1 || hdr.readUInt16BE(4) === 2)
+      )
+    } catch {
+      return false
+    } finally {
+      if (fd !== null) {
+        try {
+          closeSync(fd)
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }
+
   public async getOriginalPhoto(
     params: ThumbnailRequestParams & { readonly locationId: number }
   ): Promise<OriginalPhotoResult> {
@@ -1182,7 +1272,10 @@ export class ThumbnailCoordinator {
     // Check live source stability
     try {
       const st = statSync(params.sourcePath)
-      if (st.size > this.maxSourceSizeBytes) {
+      if (
+        st.size > this.maxSourceSizeBytes &&
+        !this.isOversizedPhotoshopHeader(params.sourcePath)
+      ) {
         return {
           status: 'error',
           locationId: params.locationId,
@@ -1279,7 +1372,10 @@ export class ThumbnailCoordinator {
 
       try {
         const st = await fsPromises.stat(params.sourcePath)
-        if (st.size > this.maxSourceSizeBytes) {
+        if (
+          st.size > this.maxSourceSizeBytes &&
+          !this.isOversizedPhotoshopHeader(params.sourcePath)
+        ) {
           return {
             status: 'error',
             locationId: params.locationId,
@@ -1341,7 +1437,10 @@ export class ThumbnailCoordinator {
             }
           }
         }
-        if (lst.size > this.maxSourceSizeBytes) {
+        if (
+          lst.size > this.maxSourceSizeBytes &&
+          !this.isOversizedPhotoshopHeader(params.sourcePath)
+        ) {
           return {
             status: 'error',
             locationId: params.locationId,
@@ -1534,9 +1633,14 @@ export class ThumbnailCoordinator {
   }
 
   private processNext(): void {
-    if (this.isShuttingDown || this.queue.length === 0) {
+    if (this.isShuttingDown) {
       return
     }
+    if (this.queue.length === 0) {
+      this.scheduleIdleTimer()
+      return
+    }
+    this.clearIdleTimer()
 
     // Total live workers (including terminating workers) cannot exceed maxActiveJobs.
     const idleWorkers = this.workers.filter((w) => w.jobId === null && !w.isTerminating)
@@ -1588,6 +1692,105 @@ export class ThumbnailCoordinator {
     this.dispatchToWorker(item)
   }
 
+  private getBudgetPriority(item: QueuedItem): WorkerBudgetPriority {
+    return item.priorityOrder < 2 ? 'interactive' : 'background'
+  }
+
+  private upgradePendingBackgroundSlotIfNeeded(item: QueuedItem): void {
+    if (this.getBudgetPriority(item) !== 'interactive') {
+      return
+    }
+    for (const pending of this.pendingSlotAcquisitions.values()) {
+      if (pending.priority === 'background' && !pending.ac.signal.aborted) {
+        pending.ac.abort()
+        break
+      }
+    }
+  }
+
+  private requestWorkerSlot(priority: WorkerBudgetPriority, label: string): void {
+    if (
+      this.isShuttingDown ||
+      this.workers.length + this.pendingSlotAcquisitions.size >= this.maxActiveJobs
+    ) {
+      return
+    }
+
+    const token = Symbol('thumbnail-slot-request')
+    const ac = new AbortController()
+    this.pendingSlotAcquisitions.set(token, { priority, ac })
+
+    void acquireWorkerBudgetSlot({
+      budget: this.workerBudget,
+      priority,
+      label,
+      signal: ac.signal,
+      getExternalLiveWorkers: this.getExternalLiveWorkers,
+      tryReleaseExternalIdleWorker: this.tryReleaseExternalIdleWorker,
+      shouldCancel: () => this.isShuttingDown
+    })
+      .then((reservation) => {
+        this.pendingSlotAcquisitions.delete(token)
+        const hasIdleWorker = this.workers.some((w) => w.jobId === null && !w.isTerminating)
+        if (
+          this.isShuttingDown ||
+          this.queue.length === 0 ||
+          this.workers.length >= this.maxActiveJobs ||
+          hasIdleWorker
+        ) {
+          this.workerBudget.releaseReservation(reservation)
+          if (!this.isShuttingDown) {
+            this.processNext()
+          }
+          return
+        }
+
+        let promoted = false
+        try {
+          const entry = this.spawnWorker()
+          this.workerBudget.promote(reservation, entry.worker)
+          promoted = true
+        } catch (err) {
+          const head = this.queue.shift()
+          if (head) {
+            this.resolveWorkerErrorItem(
+              head,
+              'WORKER_SPAWN_FAILED',
+              err instanceof Error ? err.message : 'Failed to spawn thumbnail worker'
+            )
+          }
+        } finally {
+          if (!promoted) {
+            this.workerBudget.releaseReservation(reservation)
+          }
+        }
+
+        if (!this.isShuttingDown) {
+          this.processNext()
+        }
+      })
+      .catch(() => {
+        this.pendingSlotAcquisitions.delete(token)
+        if (this.isShuttingDown || this.queue.length === 0) {
+          return
+        }
+        if (ac.signal.aborted) {
+          // Upgraded to interactive priority or cancelled cleanly; re-evaluate queue.
+          this.processNext()
+          return
+        }
+        if (!this.slotRetryTimer && this.workers.length === 0) {
+          this.slotRetryTimer = setTimeout(() => {
+            this.slotRetryTimer = null
+            if (!this.isShuttingDown) {
+              this.processNext()
+            }
+          }, 25)
+          this.slotRetryTimer.unref?.()
+        }
+      })
+  }
+
   private dispatchToWorker(item: QueuedItem): void {
     let entry: ActiveWorkerEntry | undefined
 
@@ -1606,29 +1809,12 @@ export class ThumbnailCoordinator {
     }
 
     if (!entry) {
-      const reservation =
-        this.workers.length < this.maxActiveJobs
-          ? this.workerBudget.tryReserve(this.getExternalLiveWorkers)
-          : null
-      if (reservation) {
-        try {
-          entry = this.spawnWorker()
-          this.workerBudget.promote(reservation, entry.worker)
-        } catch (err) {
-          this.workerBudget.releaseReservation(reservation)
-          throw err
-        }
-      } else {
-        this.queue.unshift(item)
-        if (this.workers.length === 0) {
-          setTimeout(() => {
-            if (!this.isShuttingDown) {
-              this.processNext()
-            }
-          }, 25)
-        }
-        return
-      }
+      this.queue.unshift(item)
+      this.upgradePendingBackgroundSlotIfNeeded(item)
+      const priority = this.getBudgetPriority(item)
+      const label = priority === 'interactive' ? 'thumbnail-decode' : 'thumbnail-background'
+      this.requestWorkerSlot(priority, label)
+      return
     }
 
     const currentEntry = entry
@@ -1796,10 +1982,12 @@ export class ThumbnailCoordinator {
       item: null,
       timeoutTimer: null,
       isTerminating: false,
+      isReady: false,
       hasLoadedSemanticModel: false
     }
 
     worker.on('message', (msg: { id: number; status: string; [key: string]: unknown }) => {
+      entry.isReady = true
       this.handleWorkerMessage(entry, msg)
     })
 
@@ -2317,6 +2505,15 @@ export class ThumbnailCoordinator {
 
   public async shutdown(): Promise<void> {
     this.isShuttingDown = true
+    this.clearIdleTimer()
+    if (this.slotRetryTimer) {
+      clearTimeout(this.slotRetryTimer)
+      this.slotRetryTimer = null
+    }
+    for (const pending of this.pendingSlotAcquisitions.values()) {
+      pending.ac.abort()
+    }
+    this.pendingSlotAcquisitions.clear()
     this.cache.abort()
     try {
       this.eventLoopMonitor.disable()

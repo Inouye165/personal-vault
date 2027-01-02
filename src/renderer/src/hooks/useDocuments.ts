@@ -27,6 +27,7 @@ import {
   getDocumentSearchSetupController,
   type DocumentSetupSnapshot
 } from './document-search-setup'
+import { mapSearchErrorToUserMessage } from '../utils/processing-errors'
 
 export const DOCUMENTS_PAGE_SIZE = 50
 export const DOCUMENT_FACETS_PAGE_SIZE = 50
@@ -70,6 +71,7 @@ export interface UseDocumentsState {
   readonly docSearchOffset: number
   readonly docSearchResults: DocSemanticSearchResponseDto | null
   readonly isDocSearching: boolean
+  readonly docSearchCancelled: boolean
   readonly docSearchError: string | null
   readonly purposeFilter: DocumentPurposeFilter | null
   readonly originFilter: DocumentOriginFilter | null
@@ -226,9 +228,25 @@ export function useDocuments(): UseDocumentsState {
     null
   )
   const [isDocSearching, setIsDocSearching] = useState(false)
+  const [docSearchCancelled, setDocSearchCancelled] = useState(false)
   const [docSearchError, setDocSearchError] = useState<string | null>(null)
   const docSearchGenRef = useRef(0)
   const docSearchOwnerGenRef = useRef<number | null>(null)
+  const docSearchQueryRef = useRef('')
+  const prevDocSemStatusRef = useRef<string | null>(null)
+  const runDocSemanticSearchRef = useRef<
+    | ((
+        nextQuery: string,
+        nextOffset?: number,
+        nextTrackFilter?: 'native' | 'ocr' | null,
+        nextPurposeFilter?: DocumentPurposeFilter | null,
+        nextOriginFilter?: DocumentOriginFilter | null,
+        nextClutterFilter?: DocumentClutterFilter,
+        nextExtensionFilter?: string | null,
+        nextFilenameQuery?: string
+      ) => Promise<void>)
+    | null
+  >(null)
 
   const [purposeFilter, setPurposeFilterState] = useState<DocumentPurposeFilter | null>(null)
   const [originFilter, setOriginFilterState] = useState<DocumentOriginFilter | null>(null)
@@ -257,6 +275,7 @@ export function useDocuments(): UseDocumentsState {
     purposeFilter,
     originFilter,
     clutterFilter,
+    docSearchTrackFilter,
     selectedFileLocationId
   })
   useEffect(() => {
@@ -267,6 +286,7 @@ export function useDocuments(): UseDocumentsState {
       purposeFilter,
       originFilter,
       clutterFilter,
+      docSearchTrackFilter,
       selectedFileLocationId
     }
   }, [
@@ -276,6 +296,7 @@ export function useDocuments(): UseDocumentsState {
     purposeFilter,
     originFilter,
     clutterFilter,
+    docSearchTrackFilter,
     selectedFileLocationId
   ])
 
@@ -336,7 +357,27 @@ export function useDocuments(): UseDocumentsState {
     const unsubSemProg =
       typeof window.api.onDocumentSemanticProgress === 'function'
         ? window.api.onDocumentSemanticProgress((prog) => {
-            if (isMountedRef.current) setDocSemanticProgress(prog)
+            if (!isMountedRef.current) return
+            const prevStatus = prevDocSemStatusRef.current
+            prevDocSemStatusRef.current = prog.status
+            setDocSemanticProgress(prog)
+            if (
+              prog.status === 'completed' &&
+              prevStatus !== 'completed' &&
+              docSearchQueryRef.current.trim().length > 0
+            ) {
+              const cur = filterStateRef.current
+              void runDocSemanticSearchRef.current?.(
+                docSearchQueryRef.current,
+                0,
+                cur.docSearchTrackFilter,
+                cur.purposeFilter,
+                cur.originFilter,
+                cur.clutterFilter,
+                cur.extensionFilter,
+                cur.filenameQuery
+              )
+            }
           })
         : undefined
     const unsubSetup = setupController.subscribe((snap) => {
@@ -421,7 +462,7 @@ export function useDocuments(): UseDocumentsState {
         setIsLoading(false)
       } catch (err) {
         if (!isMountedRef.current || gen !== pageGenRef.current) return
-        setError(err instanceof Error ? err.message : String(err))
+        setError(mapSearchErrorToUserMessage(err, 'document search').userMessage)
         setIsLoading(false)
       }
     },
@@ -459,7 +500,7 @@ export function useDocuments(): UseDocumentsState {
       setIsOcrPreviewLoading(false)
     } catch (err) {
       if (!isMountedRef.current || gen !== detailGenRef.current) return
-      const msg = err instanceof Error ? err.message : String(err)
+      const msg = mapSearchErrorToUserMessage(err, 'document details').userMessage
       setDetailError(msg)
       setPreviewError(msg)
       setOcrPreviewError(msg)
@@ -517,7 +558,7 @@ export function useDocuments(): UseDocumentsState {
       })
       .catch((err) => {
         if (cancelled || !isMountedRef.current || gen !== pageGenRef.current) return
-        setError(err instanceof Error ? err.message : String(err))
+        setError(mapSearchErrorToUserMessage(err, 'document search').userMessage)
         setIsLoading(false)
       })
     return () => {
@@ -1043,13 +1084,17 @@ export function useDocuments(): UseDocumentsState {
       nextTrackFilter: 'native' | 'ocr' | null = docSearchTrackFilter,
       nextPurposeFilter: DocumentPurposeFilter | null = purposeFilter,
       nextOriginFilter: DocumentOriginFilter | null = originFilter,
-      nextClutterFilter: DocumentClutterFilter = clutterFilter
+      nextClutterFilter: DocumentClutterFilter = clutterFilter,
+      nextExtensionFilter: string | null = extensionFilter,
+      nextFilenameQuery: string = filenameQuery
     ) => {
       const trimmed = nextQuery.trim()
       const gen = ++docSearchGenRef.current
+      docSearchQueryRef.current = nextQuery
       setDocSearchQuery(nextQuery)
       setDocSearchOffset(nextOffset)
       setDocSearchTrackFilterState(nextTrackFilter)
+      setDocSearchCancelled(false)
       setDocSearchError(null)
 
       if (!trimmed) {
@@ -1076,8 +1121,8 @@ export function useDocuments(): UseDocumentsState {
           query: trimmed,
           limit: DOCUMENTS_PAGE_SIZE,
           offset: nextOffset,
-          extensionFilter,
-          filenameQuery: filenameQuery.trim() || undefined,
+          extensionFilter: nextExtensionFilter,
+          filenameQuery: nextFilenameQuery.trim() || undefined,
           textSourceKindFilter: nextTrackFilter,
           purposeFilter: nextPurposeFilter,
           originFilter: nextOriginFilter,
@@ -1089,7 +1134,13 @@ export function useDocuments(): UseDocumentsState {
         setIsDocSearching(false)
       } catch (err) {
         if (!isMountedRef.current || gen !== docSearchGenRef.current) return
-        setDocSearchError(err instanceof Error ? err.message : String(err))
+        const msg = err instanceof Error ? err.message : String(err)
+        if (/cancel/i.test(msg)) {
+          setDocSearchCancelled(true)
+          setDocSearchError(null)
+        } else {
+          setDocSearchError(mapSearchErrorToUserMessage(err, 'document search').userMessage)
+        }
         setIsDocSearching(false)
       }
     },
@@ -1102,6 +1153,10 @@ export function useDocuments(): UseDocumentsState {
       purposeFilter
     ]
   )
+
+  useEffect(() => {
+    runDocSemanticSearchRef.current = runDocSemanticSearch
+  }, [runDocSemanticSearch])
 
   const setDocSearchTrackFilter = useCallback(
     (trackFilter: 'native' | 'ocr' | null) => {
@@ -1118,8 +1173,10 @@ export function useDocuments(): UseDocumentsState {
     const cancelOwnerGen = docSearchOwnerGenRef.current
     docSearchOwnerGenRef.current = null
     setDocSearchQuery('')
+    docSearchQueryRef.current = ''
     setDocSearchOffset(0)
     setDocSearchResults(null)
+    setDocSearchCancelled(false)
     setDocSearchError(null)
     setIsDocSearching(false)
     void window.api
@@ -1134,6 +1191,8 @@ export function useDocuments(): UseDocumentsState {
     const cancelOwnerGen = docSearchOwnerGenRef.current
     docSearchOwnerGenRef.current = null
     setIsDocSearching(false)
+    setDocSearchCancelled(true)
+    setDocSearchError(null)
     try {
       await window.api.cancelDocumentSemanticSearch(
         cancelOwnerGen !== null ? { ownerGen: cancelOwnerGen } : undefined
@@ -1143,15 +1202,61 @@ export function useDocuments(): UseDocumentsState {
     }
   }, [])
 
-  const setFilenameQuery = useCallback((q: string) => {
-    setOffset(0)
-    setFilenameQueryState(q)
-  }, [])
+  const setFilenameQuery = useCallback(
+    (q: string) => {
+      setOffset(0)
+      setFilenameQueryState(q)
+      if (docSearchQuery.trim()) {
+        void runDocSemanticSearch(
+          docSearchQuery,
+          0,
+          docSearchTrackFilter,
+          purposeFilter,
+          originFilter,
+          clutterFilter,
+          extensionFilter,
+          q
+        )
+      }
+    },
+    [
+      clutterFilter,
+      docSearchQuery,
+      docSearchTrackFilter,
+      extensionFilter,
+      originFilter,
+      purposeFilter,
+      runDocSemanticSearch
+    ]
+  )
 
-  const setExtensionFilter = useCallback((ext: string | null) => {
-    setOffset(0)
-    setExtensionFilterState(ext)
-  }, [])
+  const setExtensionFilter = useCallback(
+    (ext: string | null) => {
+      setOffset(0)
+      setExtensionFilterState(ext)
+      if (docSearchQuery.trim()) {
+        void runDocSemanticSearch(
+          docSearchQuery,
+          0,
+          docSearchTrackFilter,
+          purposeFilter,
+          originFilter,
+          clutterFilter,
+          ext,
+          filenameQuery
+        )
+      }
+    },
+    [
+      clutterFilter,
+      docSearchQuery,
+      docSearchTrackFilter,
+      filenameQuery,
+      originFilter,
+      purposeFilter,
+      runDocSemanticSearch
+    ]
+  )
 
   const setPurposeFilter = useCallback(
     (nextPurpose: DocumentPurposeFilter | null) => {
@@ -1569,6 +1674,7 @@ export function useDocuments(): UseDocumentsState {
     docSearchOffset,
     docSearchResults,
     isDocSearching,
+    docSearchCancelled,
     docSearchError,
     purposeFilter,
     originFilter,

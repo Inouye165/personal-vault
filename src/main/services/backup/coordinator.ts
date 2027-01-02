@@ -73,6 +73,7 @@ import {
 import {
   checkUsbDeviceMismatchReason,
   describeBackupDestinationLocation,
+  detectWindowsDriveInfosAsync,
   type BackupFreshnessStatus,
   type BackupLocationType,
   type DriveVolumeInfo
@@ -100,6 +101,10 @@ import { LocalFsTransport, type LocalBackupTestHooks } from './transport'
 export interface BackupCoordinatorGoogleDriveOptions {
   readonly rootFolderId?: string
   readonly getAccessToken: () => Promise<string> | string
+  readonly forceRefreshAccessToken?: () => Promise<string> | string
+  readonly onAuthExpired?: (reason: string) => void
+  readonly requestTimeoutMs?: number
+  readonly transferTimeoutMs?: number
   readonly fetchFn?: typeof fetch
   readonly apiBaseUrl?: string
   readonly uploadBaseUrl?: string
@@ -354,6 +359,7 @@ export class BackupCoordinator {
   public initialize(): BackupInitializeSummary {
     const repo = this.catalog.getBackupRepository()
     const interruptedCount = repo.markRunningJobsAsInterrupted()
+    this.pruneTerminalOperationalRecordsSafe()
 
     const cleanedStagingDirs: string[] = []
     const refusedStagingDirs: string[] = []
@@ -432,6 +438,14 @@ export class BackupCoordinator {
     }
 
     return { interruptedCount, cleanedStagingDirs, refusedStagingDirs }
+  }
+
+  private pruneTerminalOperationalRecordsSafe(): void {
+    try {
+      this.catalog.getBackupRepository().pruneTerminalOperationalRecords()
+    } catch {
+      // Non-fatal maintenance: never fail backup completion/cancellation/startup
+    }
   }
 
   public setUpdateInstallPending(pending: boolean): void {
@@ -1003,9 +1017,36 @@ export class BackupCoordinator {
     }
   }
 
+  public async getDestinationStatusesAsync(): Promise<BackupDestinationStatus[]> {
+    const repo = this.catalog.getBackupRepository()
+    const destinations = repo.listDestinations({ enabledOnly: true })
+    const needsDriveProbe =
+      !this.detectDriveInfo &&
+      process.platform === 'win32' &&
+      destinations.some((d) => d.kind === 'local_fs' && d.targetPath)
+    const driveMap = needsDriveProbe ? await detectWindowsDriveInfosAsync(false) : null
+    const detectFn =
+      this.detectDriveInfo ??
+      (driveMap
+        ? (targetPath: string): DriveVolumeInfo | null => {
+            const m = /^([A-Za-z]:)/.exec(targetPath.trim())
+            return m?.[1] ? (driveMap.get(m[1].toUpperCase()) ?? null) : null
+          }
+        : undefined)
+    return this.buildDestinationStatuses(destinations, detectFn)
+  }
+
   public getDestinationStatuses(): BackupDestinationStatus[] {
     const repo = this.catalog.getBackupRepository()
     const destinations = repo.listDestinations({ enabledOnly: true })
+    return this.buildDestinationStatuses(destinations, this.detectDriveInfo)
+  }
+
+  private buildDestinationStatuses(
+    destinations: readonly BackupDestinationRecord[],
+    detectFn?: (targetPath: string) => DriveVolumeInfo | null
+  ): BackupDestinationStatus[] {
+    const repo = this.catalog.getBackupRepository()
     const currentFingerprint = this.computeCurrentLibraryFingerprint()
 
     return destinations.map((dest) => {
@@ -1013,7 +1054,7 @@ export class BackupCoordinator {
         dest.kind === 'local_fs'
           ? checkUsbDeviceMismatchReason(dest, {
               userDataDir: this.userDataDir,
-              detectDriveInfo: this.detectDriveInfo
+              detectDriveInfo: detectFn
             })
           : null
       let available: boolean
@@ -1024,7 +1065,7 @@ export class BackupCoordinator {
       }
 
       const described = describeBackupDestinationLocation(dest, {
-        detectDriveInfo: this.detectDriveInfo,
+        detectDriveInfo: detectFn,
         isConnected: available
       })
 
@@ -1222,6 +1263,10 @@ export class BackupCoordinator {
     return new GoogleDriveTransport({
       rootFolderId,
       getAccessToken: this.googleDrive.getAccessToken,
+      forceRefreshAccessToken: this.googleDrive.forceRefreshAccessToken,
+      onAuthExpired: this.googleDrive.onAuthExpired,
+      requestTimeoutMs: this.googleDrive.requestTimeoutMs,
+      transferTimeoutMs: this.googleDrive.transferTimeoutMs,
       fetchFn: this.googleDrive.fetchFn,
       apiBaseUrl: this.googleDrive.apiBaseUrl,
       uploadBaseUrl: this.googleDrive.uploadBaseUrl,
@@ -1269,6 +1314,7 @@ export class BackupCoordinator {
         snapshotId: current.snapshotId,
         recordedStagingDir: current.stagingDir
       })
+      this.secretCache.delete(current.destinationId)
       const cancelled = TERMINAL_BACKUP_JOB_STATUSES.has(current.status)
         ? current
         : (repo.transitionJobStateIfStatus(
@@ -1284,6 +1330,7 @@ export class BackupCoordinator {
           ) ??
           repo.getJob(current.id) ??
           current)
+      this.pruneTerminalOperationalRecordsSafe()
       this.emitProgress(cancelled)
       return cancelled
     }
@@ -1497,6 +1544,9 @@ export class BackupCoordinator {
             err.code === 'wrong_recovery_secret' ||
             err.code === 'destination_unavailable' ||
             err.code === 'destination_access_denied' ||
+            err.code === 'destination_rate_limited' ||
+            err.code === 'rate_limited' ||
+            err.code === 'source_unavailable' ||
             err.code === 'restore_cancelled' ||
             err.code === 'backup_cancelled')
         ) {
@@ -1559,6 +1609,9 @@ export class BackupCoordinator {
             err.code === 'wrong_recovery_secret' ||
             err.code === 'destination_unavailable' ||
             err.code === 'destination_access_denied' ||
+            err.code === 'destination_rate_limited' ||
+            err.code === 'rate_limited' ||
+            err.code === 'source_unavailable' ||
             err.code === 'restore_cancelled' ||
             err.code === 'backup_cancelled')
         ) {
@@ -1631,6 +1684,9 @@ export class BackupCoordinator {
             err.code === 'wrong_recovery_secret' ||
             err.code === 'destination_unavailable' ||
             err.code === 'destination_access_denied' ||
+            err.code === 'destination_rate_limited' ||
+            err.code === 'rate_limited' ||
+            err.code === 'source_unavailable' ||
             err.code === 'restore_cancelled' ||
             err.code === 'backup_cancelled')
         ) {
@@ -1671,6 +1727,7 @@ export class BackupCoordinator {
       snapshotId: job.snapshotId,
       recordedStagingDir: job.stagingDir
     })
+    this.pruneTerminalOperationalRecordsSafe()
     this.emitProgress(reconciled)
     return reconciled
   }
@@ -1761,12 +1818,22 @@ export class BackupCoordinator {
           }
           if (
             (err instanceof BackupSnapshotError || err instanceof BackupRestoreError) &&
-            (err.code === 'destination_unavailable' || err.code === 'destination_access_denied')
+            (err.code === 'destination_unavailable' ||
+              err.code === 'destination_access_denied' ||
+              err.code === 'destination_rate_limited' ||
+              err.code === 'rate_limited' ||
+              err.code === 'source_unavailable')
           ) {
+            const mappedErrorCode =
+              err.code === 'rate_limited'
+                ? 'destination_rate_limited'
+                : err.code === 'source_unavailable'
+                  ? 'destination_unavailable'
+                  : err.code
             const paused = repo.updateJobState(job.id, {
               status: 'paused',
               pauseReason: 'destination_unavailable',
-              errorCode: err.code,
+              errorCode: mappedErrorCode,
               errorMessage: err.message
             })
             this.emitProgress(paused)
@@ -1879,6 +1946,7 @@ export class BackupCoordinator {
           snapshotId: job.snapshotId,
           recordedStagingDir: job.stagingDir
         })
+        this.pruneTerminalOperationalRecordsSafe()
 
         const newJobId = randomUUID()
         const newSnapshotId = options?.snapshotId ?? generateSnapshotId()
@@ -2000,6 +2068,17 @@ export class BackupCoordinator {
     let reusedChunks = 0
     let transferredBytes = 0
     const signal = op.abortController.signal
+    // Capture the library fingerprint at snapshot time (T0) so edits made during upload
+    // are never stamped as already backed up (prevents dropped coalesced follow-ups).
+    const snapshotFingerprintT0 =
+      initialJob.lastVerifiedFingerprint ??
+      (() => {
+        try {
+          return this.computeCurrentLibraryFingerprint()
+        } catch {
+          return null
+        }
+      })()
 
     let result: RunLocalBackupResult
     try {
@@ -2015,6 +2094,7 @@ export class BackupCoordinator {
         sourceRoots,
         vaultRoots,
         appVersion: this.appVersion,
+        expectedRepositoryId: dest.repositoryId,
         rateLimiter,
         encryptionMode: dest.encryptionMode,
         recoverySecret,
@@ -2023,12 +2103,16 @@ export class BackupCoordinator {
         workerScriptPath: this.workerScriptPath,
         appPath: this.appPath,
         isPackaged: this.isPackaged,
+        captureGuard: this.captureGuard,
         onRepositoryResolved: (repositoryId: string) => {
           if (!this.isCurrentOperation(op.token) || op.abortIntent !== null) return
           const existing = repo.getJob(initialJob.id)
           if (!existing || TERMINAL_BACKUP_JOB_STATUSES.has(existing.status)) return
+          if (dest.repositoryId !== null && dest.repositoryId !== repositoryId) {
+            return
+          }
           repo.updateJobState(initialJob.id, { repositoryId })
-          if (dest.repositoryId !== repositoryId) {
+          if (dest.repositoryId === null) {
             repo.updateDestination(dest.id, { repositoryId })
           }
         },
@@ -2094,9 +2178,7 @@ export class BackupCoordinator {
         } else {
           const runningJob = repo.updateJobState(initialJob.id, { status: 'running' })
           this.emitProgress(runningJob)
-          result = await this.captureGuard.runExclusive(() =>
-            runBackupWithTransport({ ...sharedOptions, transport }, hooks)
-          )
+          result = await runBackupWithTransport({ ...sharedOptions, transport }, hooks)
         }
       } else {
         const localOptions = {
@@ -2108,7 +2190,7 @@ export class BackupCoordinator {
         } else {
           const runningJob = repo.updateJobState(initialJob.id, { status: 'running' })
           this.emitProgress(runningJob)
-          result = await this.captureGuard.runExclusive(() => runLocalBackup(localOptions, hooks))
+          result = await runLocalBackup(localOptions, hooks)
         }
       }
     } catch (err) {
@@ -2134,6 +2216,7 @@ export class BackupCoordinator {
           snapshotId: initialJob.snapshotId,
           recordedStagingDir: initialJob.stagingDir
         })
+        this.secretCache.delete(dest.id)
         const cancelled = repo.updateJobState(initialJob.id, {
           status: 'cancelled',
           pauseReason: null,
@@ -2141,6 +2224,7 @@ export class BackupCoordinator {
           errorMessage: 'Backup cancelled by user',
           completedAtMs: Date.now()
         })
+        this.pruneTerminalOperationalRecordsSafe()
         this.emitProgress(cancelled)
         return cancelled
       }
@@ -2171,6 +2255,17 @@ export class BackupCoordinator {
           status: 'paused',
           pauseReason: 'destination_unavailable',
           errorCode: 'destination_unavailable',
+          errorMessage: message
+        })
+        this.emitProgress(paused)
+        return paused
+      }
+
+      if (classifiedCode === 'destination_rate_limited') {
+        const paused = repo.updateJobState(initialJob.id, {
+          status: 'paused',
+          pauseReason: 'destination_unavailable',
+          errorCode: 'destination_rate_limited',
           errorMessage: message
         })
         this.emitProgress(paused)
@@ -2211,17 +2306,10 @@ export class BackupCoordinator {
         errorMessage: message,
         completedAtMs: Date.now()
       })
+      this.pruneTerminalOperationalRecordsSafe()
       this.emitProgress(failed)
       return failed
     }
-
-    const completedFingerprint = (() => {
-      try {
-        return this.computeCurrentLibraryFingerprint()
-      } catch {
-        return null
-      }
-    })()
 
     const completed = repo.completeJobAndUpdateDestinationAtomically({
       jobId: initialJob.id,
@@ -2236,9 +2324,10 @@ export class BackupCoordinator {
       totalStoredBytes: result.totalStoredBytes,
       manifestSha256: result.manifestSha256,
       completedAtMs: Date.now(),
-      lastVerifiedFingerprint: completedFingerprint
+      lastVerifiedFingerprint: snapshotFingerprintT0
     })
     this.secretCache.delete(dest.id)
+    this.pruneTerminalOperationalRecordsSafe()
     this.emitProgress(completed)
     return completed
   }
@@ -2290,6 +2379,7 @@ export class BackupCoordinator {
         recordedStagingDir: job.stagingDir
       })
       this.secretCache.delete(job.destinationId)
+      this.pruneTerminalOperationalRecordsSafe()
       this.emitProgress(cancelled)
       return true
     }

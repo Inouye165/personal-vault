@@ -22,6 +22,7 @@ import {
 import { open } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { Worker } from 'node:worker_threads'
+import { globalBackupWorkerLimiter } from '../subprocess-budget'
 import {
   BackupStagingManifestV1Schema,
   type BackupStagedVaultCopy,
@@ -56,6 +57,7 @@ export interface CaptureConsistentBackupSnapshotOptions {
   readonly workerScriptPath?: string
   readonly appPath?: string | null
   readonly isPackaged?: boolean
+  readonly signal?: AbortSignal
 }
 
 export interface BackupSnapshotTestHooks {
@@ -110,17 +112,101 @@ function writeStagingManifestAtomically(
   }
 }
 
-function runSnapshotWorker(
+async function runSnapshotWorker(
   workerScriptPath: string,
-  data: BackupSnapshotWorkerData
+  data: BackupSnapshotWorkerData,
+  signal?: AbortSignal
 ): Promise<BackupSnapshotWorkerSuccessResult> {
+  if (signal?.aborted) {
+    throw new BackupSnapshotError('backup_cancelled', 'Backup cancelled')
+  }
+  let releaseLimiter: (() => void) | null = null
+  try {
+    releaseLimiter = await globalBackupWorkerLimiter.acquire('background', signal)
+  } catch (err) {
+    const isOverload =
+      !signal?.aborted && (err as { code?: string })?.code === 'RESOURCE_LIMITER_OVERLOAD'
+    throw new BackupSnapshotError(
+      isOverload ? 'snapshot_sqlite_error' : 'backup_cancelled',
+      isOverload ? 'Backup is busy right now. Please try again in a moment.' : 'Backup cancelled'
+    )
+  }
   return new Promise((resolvePromise, rejectPromise) => {
     let settled = false
-    const worker = new Worker(workerScriptPath, { workerData: data })
+    let hasExited = false
+    const cancelFlag = new Int32Array(new SharedArrayBuffer(4))
+    let worker: Worker
+    try {
+      worker = new Worker(workerScriptPath, { workerData: { ...data, cancelFlag } })
+    } catch (err) {
+      releaseLimiter?.()
+      releaseLimiter = null
+      rejectPromise(
+        new BackupSnapshotError(
+          'snapshot_sqlite_error',
+          `Snapshot worker spawn error: ${err instanceof Error ? err.message : String(err)}`
+        )
+      )
+      return
+    }
+    const releaseOnce = (): void => {
+      releaseLimiter?.()
+      releaseLimiter = null
+    }
+    worker.once('exit', () => {
+      hasExited = true
+      releaseOnce()
+    })
+
+    const cleanupAbort = (): void => {
+      if (signal) {
+        signal.removeEventListener('abort', onAbort)
+      }
+    }
+
+    const onAbort = (): void => {
+      if (settled) return
+      settled = true
+      cleanupAbort()
+      Atomics.store(cancelFlag, 0, 1)
+      if (hasExited) {
+        releaseOnce()
+        rejectPromise(new BackupSnapshotError('backup_cancelled', 'Backup cancelled'))
+        return
+      }
+      let finished = false
+      let fallbackTimer: ReturnType<typeof setTimeout> | null = null
+      const finishAbort = (): void => {
+        if (finished) return
+        finished = true
+        if (fallbackTimer) {
+          clearTimeout(fallbackTimer)
+          fallbackTimer = null
+        }
+        worker.off('exit', finishAbort)
+        releaseOnce()
+        rejectPromise(new BackupSnapshotError('backup_cancelled', 'Backup cancelled'))
+      }
+      worker.once('exit', finishAbort)
+      fallbackTimer = setTimeout(() => {
+        fallbackTimer = null
+        if (!hasExited) {
+          void worker.terminate().then(finishAbort, finishAbort)
+        } else {
+          finishAbort()
+        }
+      }, 5_000)
+      fallbackTimer.unref?.()
+    }
+
+    if (signal) {
+      signal.addEventListener('abort', onAbort, { once: true })
+    }
 
     worker.on('message', (msg: BackupSnapshotWorkerMessage) => {
       if (settled) return
       settled = true
+      cleanupAbort()
       if (msg.ok) {
         resolvePromise(msg.result)
       } else {
@@ -131,6 +217,7 @@ function runSnapshotWorker(
     worker.on('error', (err) => {
       if (settled) return
       settled = true
+      cleanupAbort()
       rejectPromise(
         new BackupSnapshotError(
           'snapshot_sqlite_error',
@@ -142,6 +229,7 @@ function runSnapshotWorker(
     worker.on('exit', (code) => {
       if (settled) return
       settled = true
+      cleanupAbort()
       rejectPromise(
         new BackupSnapshotError(
           'snapshot_sqlite_error',
@@ -157,6 +245,7 @@ async function captureAndVerifyJournal(options: {
   readonly stagedAnnotationsDir: string
   readonly requiredJournalSeq: number
   readonly snapshotJournalOpIds: readonly string[]
+  readonly signal?: AbortSignal
 }): Promise<BackupStagingManifestV1['annotations']> {
   const ownerMarkerSrc = join(options.annotationsDir, '.pv_annotations_owner')
   const journalSrc = join(options.annotationsDir, 'review-journal.jsonl')
@@ -243,6 +332,9 @@ async function captureAndVerifyJournal(options: {
     let lineNumber = 0
 
     while (fileOffset < totalSize && !stoppedAtWatermark) {
+      if (options.signal?.aborted) {
+        throw new BackupSnapshotError('backup_cancelled', 'Backup cancelled')
+      }
       const { bytesRead } = await fileHandle.read(buffer, 0, CHUNK_SIZE, fileOffset)
       if (bytesRead === 0) break
       fileOffset += bytesRead
@@ -362,7 +454,8 @@ async function verifyVaultPayloadReadOnly(
   vaultPath: string,
   relativePath: string,
   expectedSha256: string,
-  expectedByteSize: number
+  expectedByteSize: number,
+  signal?: AbortSignal
 ): Promise<void> {
   const absPath = join(vaultPath, relativePath)
   assertPathContainedInVault(vaultPath, absPath, 'vault payload file')
@@ -397,6 +490,9 @@ async function verifyVaultPayloadReadOnly(
     let totalRead = 0
     let offset = 0
     while (true) {
+      if (signal?.aborted) {
+        throw new BackupSnapshotError('backup_cancelled', 'Backup cancelled')
+      }
       const { bytesRead } = await handle.read(buf, 0, buf.length, offset)
       if (bytesRead === 0) break
       hash.update(buf.subarray(0, bytesRead))
@@ -431,6 +527,7 @@ async function captureAndVerifyActiveVault(options: {
   readonly stagingDir: string
   readonly workerResult: BackupSnapshotWorkerSuccessResult
   readonly hooks?: BackupSnapshotTestHooks
+  readonly signal?: AbortSignal
 }): Promise<BackupStagingManifestV1['vault']> {
   const { activeVault, vaultCopies, importJobIds, importItems } = options.workerResult
   if (!activeVault) {
@@ -472,88 +569,118 @@ async function captureAndVerifyActiveVault(options: {
   const importItemMap = new Map(
     importItems.map((it) => [`${it.importJobId}:${it.fileLocationId}`, it])
   )
-  const stagedCopies: BackupStagedVaultCopy[] = []
+  const stagedCopies = new Array<BackupStagedVaultCopy>(vaultCopies.length)
+  const VAULT_VERIFY_CONCURRENCY = 4
+  let nextIndex = 0
+  let firstError: unknown = null
+  const workerCount = Math.min(VAULT_VERIFY_CONCURRENCY, vaultCopies.length)
 
-  for (const copy of vaultCopies) {
-    await verifyVaultPayloadReadOnly(vaultPath, copy.relativePath, copy.sha256, copy.byteSize)
-
-    await options.hooks?.onBeforeManifestRead?.(copy.sha256)
-
-    const manifestSrcPath = join(vaultPath, copy.manifestRelativePath)
-    try {
-      assertPathContainedInVault(vaultPath, manifestSrcPath, 'manifest.json')
-    } catch (err) {
-      throw new BackupSnapshotError(
-        'source_vault_integrity_error',
-        `Manifest containment check failed: ${(err as Error).message}`
-      )
-    }
-
-    let manifestBuf: Buffer
-    let parsedManifest
-    try {
-      manifestBuf = readFileSync(manifestSrcPath)
-      parsedManifest = VaultManifestSchema.parse(JSON.parse(manifestBuf.toString('utf8')))
-      if (parsedManifest.sha256.toLowerCase() !== copy.sha256.toLowerCase()) {
-        throw new Error(
-          `manifest.sha256 "${parsedManifest.sha256}" does not match "${copy.sha256}"`
-        )
+  const workers = Array.from({ length: workerCount }, async () => {
+    while (true) {
+      if (firstError !== null) return
+      if (options.signal?.aborted) {
+        firstError = new BackupSnapshotError('backup_cancelled', 'Backup cancelled')
+        return
       }
-      if (parsedManifest.vaultId !== activeVault.vaultId) {
-        throw new Error(
-          `manifest.vaultId "${parsedManifest.vaultId}" does not match "${activeVault.vaultId}"`
+      const idx = nextIndex++
+      if (idx >= vaultCopies.length) return
+      const copy = vaultCopies[idx]!
+      try {
+        await verifyVaultPayloadReadOnly(
+          vaultPath,
+          copy.relativePath,
+          copy.sha256,
+          copy.byteSize,
+          options.signal
         )
-      }
-    } catch (err) {
-      throw new BackupSnapshotError(
-        'source_vault_integrity_error',
-        `Vault manifest corrupt or missing at "${copy.manifestRelativePath}": ${(err as Error).message}`
-      )
-    }
 
-    // Detect concurrent duplicate-content import skew against staged T0 catalog
-    for (const src of parsedManifest.sources) {
-      const jobId = src.importResult.importJobId
-      if (importJobSet.size > 0) {
-        if (!importJobSet.has(jobId)) {
+        await options.hooks?.onBeforeManifestRead?.(copy.sha256)
+
+        const manifestSrcPath = join(vaultPath, copy.manifestRelativePath)
+        try {
+          assertPathContainedInVault(vaultPath, manifestSrcPath, 'manifest.json')
+        } catch (err) {
           throw new BackupSnapshotError(
-            'source_vault_concurrent_modification',
-            `Manifest "${copy.manifestRelativePath}" references post-snapshot import job "${jobId}"`
+            'source_vault_integrity_error',
+            `Manifest containment check failed: ${(err as Error).message}`
           )
         }
-        const t0Item = importItemMap.get(`${jobId}:${src.fileLocationId}`)
-        if (
-          !t0Item ||
-          t0Item.status !== 'completed' ||
-          t0Item.discoveryObservationId !== src.recordedFacts.discoveryObservationId ||
-          t0Item.sha256.toLowerCase() !== copy.sha256.toLowerCase()
-        ) {
+
+        let manifestBuf: Buffer
+        let parsedManifest
+        try {
+          manifestBuf = readFileSync(manifestSrcPath)
+          parsedManifest = VaultManifestSchema.parse(JSON.parse(manifestBuf.toString('utf8')))
+          if (parsedManifest.sha256.toLowerCase() !== copy.sha256.toLowerCase()) {
+            throw new Error(
+              `manifest.sha256 "${parsedManifest.sha256}" does not match "${copy.sha256}"`
+            )
+          }
+          if (parsedManifest.vaultId !== activeVault.vaultId) {
+            throw new Error(
+              `manifest.vaultId "${parsedManifest.vaultId}" does not match "${activeVault.vaultId}"`
+            )
+          }
+        } catch (err) {
           throw new BackupSnapshotError(
-            'source_vault_concurrent_modification',
-            `Manifest "${copy.manifestRelativePath}" source (${jobId}:${src.fileLocationId}) is not completed in T0 catalog`
+            'source_vault_integrity_error',
+            `Vault manifest corrupt or missing at "${copy.manifestRelativePath}": ${(err as Error).message}`
           )
         }
-      } else if (src.importResult.importedAtMs > copy.updatedAtMs) {
-        throw new BackupSnapshotError(
-          'source_vault_concurrent_modification',
-          `Manifest "${copy.manifestRelativePath}" timestamp exceeds T0 vault_copies.updated_at_ms`
-        )
+
+        // Detect concurrent duplicate-content import skew against staged T0 catalog
+        for (const src of parsedManifest.sources) {
+          const jobId = src.importResult.importJobId
+          if (importJobSet.size > 0) {
+            if (!importJobSet.has(jobId)) {
+              throw new BackupSnapshotError(
+                'source_vault_concurrent_modification',
+                `Manifest "${copy.manifestRelativePath}" references post-snapshot import job "${jobId}"`
+              )
+            }
+            const t0Item = importItemMap.get(`${jobId}:${src.fileLocationId}`)
+            if (
+              !t0Item ||
+              t0Item.status !== 'completed' ||
+              t0Item.discoveryObservationId !== src.recordedFacts.discoveryObservationId ||
+              t0Item.sha256.toLowerCase() !== copy.sha256.toLowerCase()
+            ) {
+              throw new BackupSnapshotError(
+                'source_vault_concurrent_modification',
+                `Manifest "${copy.manifestRelativePath}" source (${jobId}:${src.fileLocationId}) is not completed in T0 catalog`
+              )
+            }
+          } else if (src.importResult.importedAtMs > copy.updatedAtMs) {
+            throw new BackupSnapshotError(
+              'source_vault_concurrent_modification',
+              `Manifest "${copy.manifestRelativePath}" timestamp exceeds T0 vault_copies.updated_at_ms`
+            )
+          }
+        }
+
+        const stagedManifestRel = `manifests/${copy.sha256}.manifest.json`
+        const stagedManifestAbs = join(options.stagingDir, stagedManifestRel)
+        writeBufferSyncFsync(stagedManifestAbs, manifestBuf)
+
+        stagedCopies[idx] = {
+          sha256: copy.sha256,
+          byteSize: copy.byteSize,
+          sourcePayloadRelativePath: copy.relativePath,
+          sourceManifestRelativePath: copy.manifestRelativePath,
+          stagedManifestRelativePath: stagedManifestRel,
+          manifestSha256: sha256Buffer(manifestBuf),
+          manifestByteSize: manifestBuf.length
+        }
+      } catch (err) {
+        if (firstError === null) firstError = err
+        return
       }
     }
+  })
 
-    const stagedManifestRel = `manifests/${copy.sha256}.manifest.json`
-    const stagedManifestAbs = join(options.stagingDir, stagedManifestRel)
-    writeBufferSyncFsync(stagedManifestAbs, manifestBuf)
-
-    stagedCopies.push({
-      sha256: copy.sha256,
-      byteSize: copy.byteSize,
-      sourcePayloadRelativePath: copy.relativePath,
-      sourceManifestRelativePath: copy.manifestRelativePath,
-      stagedManifestRelativePath: stagedManifestRel,
-      manifestSha256: sha256Buffer(manifestBuf),
-      manifestByteSize: manifestBuf.length
-    })
+  await Promise.all(workers)
+  if (firstError !== null) {
+    throw firstError
   }
 
   return {
@@ -600,10 +727,14 @@ export async function captureConsistentBackupSnapshot(
     esbuildExternals: ['electron', 'esbuild']
   })
 
-  const workerResult = await runSnapshotWorker(workerScriptPath, {
-    catalogPath: options.catalogPath,
-    stagingCatalogPath
-  })
+  const workerResult = await runSnapshotWorker(
+    workerScriptPath,
+    {
+      catalogPath: options.catalogPath,
+      stagingCatalogPath
+    },
+    options.signal
+  )
 
   await hooks?.onAfterSqliteSnapshot?.()
 
@@ -611,13 +742,15 @@ export async function captureConsistentBackupSnapshot(
     annotationsDir: options.annotationsDir,
     stagedAnnotationsDir: join(canonicalStagingDir, 'annotations'),
     requiredJournalSeq: workerResult.requiredJournalSeq,
-    snapshotJournalOpIds: workerResult.snapshotJournalOpIds
+    snapshotJournalOpIds: workerResult.snapshotJournalOpIds,
+    signal: options.signal
   })
 
   const vault = await captureAndVerifyActiveVault({
     stagingDir: canonicalStagingDir,
     workerResult,
-    hooks
+    hooks,
+    signal: options.signal
   })
 
   const stagingManifest: BackupStagingManifestV1 = {

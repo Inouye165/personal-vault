@@ -1,6 +1,7 @@
 export const IPC_CHANNELS = {
   APP_GET_INFO: 'app:get-info',
   VAULT_GET_STATUS: 'vault:get-status',
+  LIBRARY_GET_ONBOARDING_SUMMARY: 'library:get-onboarding-summary',
   NAVIGATE_SET_TAB: 'navigation:set-tab',
   SCAN_SELECT_ROOTS: 'scan:select-roots',
   SCAN_START_JOB: 'scan:start-job',
@@ -166,6 +167,8 @@ export const IPC_CHANNELS = {
   BACKUP_GET_DESTINATION_STATUSES: 'backup:get-destination-statuses',
   BACKUP_SET_VAULT_COPY_EXCLUSION: 'backup:set-vault-copy-exclusion',
   BACKUP_GET_SUMMARY: 'backup:get-summary',
+  BACKUP_GET_STORAGE_OVERVIEW: 'backup:get-storage-overview',
+  BACKUP_PREVIEW_RETENTION: 'backup:preview-retention',
   BACKUP_START: 'backup:start',
   BACKUP_PAUSE: 'backup:pause',
   BACKUP_RESUME: 'backup:resume',
@@ -175,6 +178,8 @@ export const IPC_CHANNELS = {
   BACKUP_GET_JOB: 'backup:get-job',
   BACKUP_LIST_RECOVERY_POINTS: 'backup:list-recovery-points',
   BACKUP_VERIFY_RECOVERY_POINT: 'backup:verify-recovery-point',
+  BACKUP_TEST_RECOVERY_POINT: 'backup:test-recovery-point',
+  BACKUP_CANCEL_SELF_TEST: 'backup:cancel-self-test',
   BACKUP_CHECK_RECOVERY_KEY: 'backup:check-recovery-key',
   BACKUP_RESTORE_RECOVERY_POINT: 'backup:restore-recovery-point',
   BACKUP_LIST_RECOVERED_LIBRARIES: 'backup:list-recovered-libraries',
@@ -192,6 +197,12 @@ export const IPC_CHANNELS = {
   BACKUP_GDRIVE_SIMULATE_EXPIRY: 'backup:gdrive-simulate-expiry',
   BACKUP_PROGRESS_EVENT: 'backup:progress-event',
   BACKUP_VERIFY_PROGRESS_EVENT: 'backup:verify-progress-event',
+  BACKUP_CANCEL_VERIFY: 'backup:cancel-verify',
+  BACKUP_CANCEL_RESTORE: 'backup:cancel-restore',
+  BACKUP_RESTORE_PROGRESS_EVENT: 'backup:restore-progress-event',
+  BACKUP_CANCEL_CATALOG_RECOVERY: 'backup:cancel-catalog-recovery',
+  BACKUP_CATALOG_RECOVERY_PROGRESS_EVENT: 'backup:catalog-recovery-progress-event',
+  BACKUP_SELF_TEST_PROGRESS_EVENT: 'backup:self-test-progress-event',
   UPDATE_GET_STATE: 'update:get-state',
   PEOPLE_LIST_IDENTITIES: 'people:list-identities',
   PEOPLE_LOOKUP_BY_NAME: 'people:lookup-by-name',
@@ -258,7 +269,8 @@ export const IPC_CHANNELS = {
   VIDEO_PREPARE_DERIVED_PLAYBACK: 'video:prepare-derived-playback',
   DOC_VISUAL_GET_COVERAGE: 'doc-visual:get-coverage',
   DOC_VISUAL_INDEX_PENDING: 'doc-visual:index-pending',
-  DOC_VISUAL_SEARCH: 'doc-visual:search'
+  DOC_VISUAL_SEARCH: 'doc-visual:search',
+  DOC_VISUAL_CANCEL_OPERATION: 'docVisual:cancel-operation'
 } as const
 
 export type IpcChannel = (typeof IPC_CHANNELS)[keyof typeof IPC_CHANNELS]
