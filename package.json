@@ -67,6 +67,7 @@
     "verify:unified-search:unpacked": "node scripts/verify-electron-unified-search.mjs --mode=unpacked",
     "verify:doc-acceptance": "node scripts/verify-electron-document-acceptance.mjs",
     "verify:doc-acceptance:unpacked": "node scripts/verify-electron-document-acceptance.mjs --mode=unpacked",
+    "stage:live-backup-kits": "node scripts/stage-live-backup-acceptance-kits.mjs",
     "verify:backup": "node scripts/verify-electron-backup-restore.mjs --mode=built",
     "verify:backup:unpacked": "node scripts/verify-electron-backup-restore.mjs --mode=unpacked",
     "verify:simulated-gdrive": "node scripts/verify-electron-simulated-gdrive.mjs --mode=built",

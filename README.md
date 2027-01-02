@@ -110,6 +110,8 @@ npm run verify:semantic-search:unpacked # real Electron natural-language photo s
 npm run verify:documents # real Electron document browsing, local extraction & preview verification
 npm run verify:documents:unpacked # real Electron document browsing & extraction verification in unpacked binary
 npm run verify:documents-setup # real Electron unified Documents search setup UI verification
+npm run verify:doc-acceptance:unpacked # real Electron contract-strict document, OCR, search & negative-control verification
+npm run stage:live-backup-kits # stage separated Physical USB & Live Google Drive 20-step acceptance kits
 npm run verify:backup:unpacked # real Electron local backup & restore verification in unpacked desktop binary
 npm run verify:simulated-gdrive:unpacked # real Electron Simulated Google Drive backup/expiry/reconnect/restore verification in TEST MODE
 npm run verify:recovery:unpacked # real Electron surviving-vault catalog recovery verification in unpacked desktop binary

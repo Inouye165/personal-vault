@@ -4,7 +4,14 @@ These procedures are for **authorized manual acceptance testing** on disposable 
 
 ## 0. Safety Preconditions (All Targets)
 
-1. Use an isolated Personal Vault TEST MODE or dedicated disposable `--user-data-dir` profile (`PV_TEST_ROOT=<disposable-dir>` for local/USB/NAS; dedicated non-production profile with `PV_GOOGLE_CLIENT_ID` / `PV_GOOGLE_CLIENT_SECRET` set only for authorized live Google Drive acceptance).
+1. Stage two **completely separate** non-`TEST MODE` acceptance environments (one for Physical USB, one for Live Google Drive) using:
+
+   ```powershell
+   npm run stage:live-backup-kits -- --unpacked-dir dist/win-unpacked --usb-out-dir <usb-kit-dir> --gdrive-out-dir <gdrive-kit-dir> --sources-dir <synthetic-sources-dir>
+   ```
+
+   Each environment isolates its own `profile`, `vault`, `temp`, `logs`, `restore-targets`, and `lib` tooling (`scripts/run-live-backup-acceptance.mjs` + `scripts/verify-restored-backup-integrity.ps1`). Never share a profile or vault across USB and Google Drive tests, and never use a production profile. Both launchers enforce `--require-live-target`, refusing local fixed-disk dry runs and simulated Google Drive results from qualifying as live acceptance.
+
 2. Use only **synthetic or authorized disposable test media** (mixed JPEG/PNG/WebP photos, playable MP4 video, PDF/DOCX/TXT documents, duplicate files, Unicode filename).
 3. Record exact source SHA-256 hashes before starting (`Get-FileHash -Algorithm SHA256`). After every test, confirm all original files remain byte-for-byte identical (size, `mtime`, SHA-256).
 4. Record the tested Personal Vault commit SHA, version, Windows build, and filesystem type.
