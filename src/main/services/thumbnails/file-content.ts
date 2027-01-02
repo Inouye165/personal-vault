@@ -321,7 +321,8 @@ export function readPhotoshopThumbnail(buffer: Buffer): Buffer | null {
 }
 
 export function unsupportedPhotoReason(format: string): string {
-  return `This file is a ${format}. Photo search and metadata extraction do not support this format.`
+  const article = /^[aeiou]/i.test(format.trim()) ? 'an' : 'a'
+  return `This file is ${article} ${format}. Photo search and metadata extraction do not support this format.`
 }
 
 /** Checks whether a canonical file path is contained inside one of the approved roots. */

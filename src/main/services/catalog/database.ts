@@ -8470,9 +8470,12 @@ export class CatalogDatabase {
   }
 
   public getThumbnailPrepSummary(
-    recipeVersion: string
+    recipeVersion: string,
+    compatibleReadyVersions: readonly string[] = []
   ): import('./types').PhotoThumbnailPrepSummary {
     this.assertOpen()
+    const readyVersions = Array.from(new Set([recipeVersion, ...compatibleReadyVersions]))
+    const readyPlaceholders = readyVersions.map(() => '?').join(', ')
     const row = this.db
       .prepare(
         `
@@ -8480,7 +8483,7 @@ export class CatalogDatabase {
           COUNT(*) AS total_photos,
           COALESCE(SUM(CASE
             WHEN ts.file_location_id IS NOT NULL
-              AND ts.recipe_version = ?
+              AND ts.recipe_version IN (${readyPlaceholders})
               AND ts.discovery_observation_id = d.id
               AND ts.observed_byte_size = d.byte_size
               AND ((ts.observed_mtime_ms IS NULL AND d.filesystem_mtime_ms IS NULL) OR ts.observed_mtime_ms = d.filesystem_mtime_ms)
@@ -8522,7 +8525,7 @@ export class CatalogDatabase {
           AND fl.media_kind = 'photo';
       `
       )
-      .get(recipeVersion, recipeVersion, recipeVersion, recipeVersion) as {
+      .get(...readyVersions, recipeVersion, recipeVersion, recipeVersion) as {
       total_photos: number
       prepared_photos: number
       unsupported_photos: number
@@ -8551,12 +8554,17 @@ export class CatalogDatabase {
 
   public getNextPendingThumbnailPrepBatch(params: {
     recipeVersion: string
+    compatibleReadyVersions?: readonly string[]
     limit: number
     afterLocationId?: number
   }): import('./types').PhotoThumbnailPrepCandidate[] {
     this.assertOpen()
     const limit = Math.max(1, Math.min(200, Math.floor(params.limit)))
     const afterId = Math.max(0, Math.floor(params.afterLocationId ?? 0))
+    const readyVersions = Array.from(
+      new Set([params.recipeVersion, ...(params.compatibleReadyVersions ?? [])])
+    )
+    const readyPlaceholders = readyVersions.map(() => '?').join(', ')
     const rows = this.db
       .prepare(
         `
@@ -8580,7 +8588,10 @@ export class CatalogDatabase {
           AND fl.id > ?
           AND (
             ts.file_location_id IS NULL
-            OR ts.recipe_version != ?
+            OR (
+              ts.recipe_version != ?
+              AND NOT (ts.status = 'ready' AND ts.recipe_version IN (${readyPlaceholders}))
+            )
             OR ts.discovery_observation_id != d.id
             OR ts.observed_byte_size != d.byte_size
             OR NOT ((ts.observed_mtime_ms IS NULL AND d.filesystem_mtime_ms IS NULL) OR ts.observed_mtime_ms = d.filesystem_mtime_ms)
@@ -8590,7 +8601,7 @@ export class CatalogDatabase {
         LIMIT ?;
       `
       )
-      .all(afterId, params.recipeVersion, limit) as Array<{
+      .all(afterId, params.recipeVersion, ...readyVersions, limit) as Array<{
       file_location_id: number
       source_id: number
       source_root_path: string
@@ -8617,25 +8628,30 @@ export class CatalogDatabase {
 
   public getReadyThumbnailStateRowsBatch(params: {
     recipeVersion: string
+    compatibleReadyVersions?: readonly string[]
     limit: number
     afterLocationId?: number
   }): import('./types').PhotoThumbnailReadyStateRow[] {
     this.assertOpen()
     const limit = Math.max(1, Math.min(500, Math.floor(params.limit)))
     const afterId = Math.max(0, Math.floor(params.afterLocationId ?? 0))
+    const readyVersions = Array.from(
+      new Set([params.recipeVersion, ...(params.compatibleReadyVersions ?? [])])
+    )
+    const readyPlaceholders = readyVersions.map(() => '?').join(', ')
     const rows = this.db
       .prepare(
         `
         SELECT file_location_id, cache_key
         FROM photo_thumbnail_state
-        WHERE recipe_version = ?
+        WHERE recipe_version IN (${readyPlaceholders})
           AND status = 'ready'
           AND file_location_id > ?
         ORDER BY file_location_id ASC
         LIMIT ?;
       `
       )
-      .all(params.recipeVersion, afterId, limit) as Array<{
+      .all(...readyVersions, afterId, limit) as Array<{
       file_location_id: number
       cache_key: string | null
     }>

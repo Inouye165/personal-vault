@@ -19,6 +19,7 @@ import {
   acquireWorkerBudgetSlot,
   type WorkerBudgetPriority
 } from '../worker-budget'
+import { openSync, readSync, closeSync } from 'node:fs'
 import {
   THUMBNAIL_LIMITS,
   type CancelThumbnailOptions,
@@ -938,6 +939,30 @@ export class ThumbnailCoordinator {
   /**
    * Decodes a photograph at full resolution on demand without caching it in the thumbnail cache.
    */
+  private isOversizedPhotoshopHeader(filePath: string): boolean {
+    let fd: number | null = null
+    try {
+      fd = openSync(filePath, 'r')
+      const hdr = Buffer.alloc(6)
+      const bytesRead = readSync(fd, hdr, 0, hdr.length, 0)
+      return (
+        bytesRead === 6 &&
+        hdr.toString('ascii', 0, 4) === '8BPS' &&
+        (hdr.readUInt16BE(4) === 1 || hdr.readUInt16BE(4) === 2)
+      )
+    } catch {
+      return false
+    } finally {
+      if (fd !== null) {
+        try {
+          closeSync(fd)
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }
+
   public async getOriginalPhoto(
     params: ThumbnailRequestParams & { readonly locationId: number }
   ): Promise<OriginalPhotoResult> {
@@ -1247,7 +1272,10 @@ export class ThumbnailCoordinator {
     // Check live source stability
     try {
       const st = statSync(params.sourcePath)
-      if (st.size > this.maxSourceSizeBytes) {
+      if (
+        st.size > this.maxSourceSizeBytes &&
+        !this.isOversizedPhotoshopHeader(params.sourcePath)
+      ) {
         return {
           status: 'error',
           locationId: params.locationId,
@@ -1344,7 +1372,10 @@ export class ThumbnailCoordinator {
 
       try {
         const st = await fsPromises.stat(params.sourcePath)
-        if (st.size > this.maxSourceSizeBytes) {
+        if (
+          st.size > this.maxSourceSizeBytes &&
+          !this.isOversizedPhotoshopHeader(params.sourcePath)
+        ) {
           return {
             status: 'error',
             locationId: params.locationId,
@@ -1406,7 +1437,10 @@ export class ThumbnailCoordinator {
             }
           }
         }
-        if (lst.size > this.maxSourceSizeBytes) {
+        if (
+          lst.size > this.maxSourceSizeBytes &&
+          !this.isOversizedPhotoshopHeader(params.sourcePath)
+        ) {
           return {
             status: 'error',
             locationId: params.locationId,

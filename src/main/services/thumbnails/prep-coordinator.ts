@@ -57,6 +57,7 @@ export class ThumbnailPrepCoordinator {
   private readonly maxConcurrency: number
   private readonly log?: (message: string) => void
   private readonly recipeVersion = THUMBNAIL_LIMITS.RECIPE_VERSION
+  private readonly compatibleReadyVersions = THUMBNAIL_LIMITS.LEGACY_READY_RECIPE_VERSIONS
 
   private readonly listeners = new Set<(progress: ThumbnailPrepProgress) => void>()
   private startupTimer: NodeJS.Timeout | null = null
@@ -111,7 +112,10 @@ export class ThumbnailPrepCoordinator {
         pendingPhotos: 0
       }
     }
-    const summary = this.catalog.getThumbnailPrepSummary(this.recipeVersion)
+    const summary = this.catalog.getThumbnailPrepSummary(
+      this.recipeVersion,
+      this.compatibleReadyVersions
+    )
     const status: ThumbnailPrepProgress['status'] = this.isRunning
       ? 'running'
       : summary.totalPhotos === 0
@@ -248,6 +252,7 @@ export class ThumbnailPrepCoordinator {
     while (!this.isShutdown && !this.catalog.isClosed()) {
       const rows = this.catalog.getReadyThumbnailStateRowsBatch({
         recipeVersion: this.recipeVersion,
+        compatibleReadyVersions: this.compatibleReadyVersions,
         limit: 32,
         afterLocationId: afterId
       })
@@ -323,6 +328,7 @@ export class ThumbnailPrepCoordinator {
       while (!this.isShutdown && !this.catalog.isClosed()) {
         const batch = this.catalog.getNextPendingThumbnailPrepBatch({
           recipeVersion: this.recipeVersion,
+          compatibleReadyVersions: this.compatibleReadyVersions,
           limit: this.batchSize,
           afterLocationId: afterId
         })

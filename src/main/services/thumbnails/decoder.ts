@@ -136,16 +136,35 @@ export type FingerprintDecodeResult =
       readonly message: string
     }
 
-async function sniffOversizedNonPhotoFormat(sourcePath: string): Promise<string | null> {
+const MAX_OVERSIZED_PSD_PREVIEW_BYTES = 4 * 1024 * 1024
+
+async function sniffOversizedSourceFormat(sourcePath: string): Promise<{
+  readonly format: string | null
+  readonly photoshopPreview: Buffer | null
+}> {
   let headerHandle
   try {
     headerHandle = await open(sourcePath, 'r')
     const headerBuf = Buffer.alloc(64)
     const { bytesRead } = await headerHandle.read(headerBuf, 0, headerBuf.length, 0)
-    if (bytesRead <= 0) return null
-    return identifyNonPhotoImage(headerBuf.subarray(0, bytesRead))
+    if (bytesRead <= 0) return { format: null, photoshopPreview: null }
+    const format = identifyNonPhotoImage(headerBuf.subarray(0, bytesRead))
+    if (format !== 'Photoshop document') {
+      return { format, photoshopPreview: null }
+    }
+    // Bounded read (<= 4 MiB) to extract embedded JPEG preview (Image Resource 1036)
+    // without loading the oversized PSD into memory.
+    const stat = await headerHandle.stat()
+    const readLen = Math.min(stat.size, MAX_OVERSIZED_PSD_PREVIEW_BYTES)
+    const previewSlice = Buffer.alloc(readLen)
+    const { bytesRead: previewBytesRead } = await headerHandle.read(previewSlice, 0, readLen, 0)
+    const photoshopPreview =
+      previewBytesRead >= 34
+        ? readPhotoshopThumbnail(previewSlice.subarray(0, previewBytesRead))
+        : null
+    return { format, photoshopPreview }
   } catch {
-    return null
+    return { format: null, photoshopPreview: null }
   } finally {
     if (headerHandle) {
       try {
@@ -155,6 +174,90 @@ async function sniffOversizedNonPhotoFormat(sourcePath: string): Promise<string 
       }
     }
   }
+}
+
+export async function readOversizedPhotoshopPreview(
+  params: DecodeInputParams
+): Promise<
+  | { readonly status: 'preview'; readonly previewBuffer: Buffer }
+  | { readonly status: 'none' }
+  | { readonly status: 'unsupported'; readonly reason: string }
+  | { readonly status: 'error'; readonly code: string; readonly message: string }
+> {
+  const {
+    sourcePath,
+    expectedByteSize,
+    expectedMtimeMs,
+    approvedRoots,
+    maxSourceSizeBytes = THUMBNAIL_LIMITS.MAX_SOURCE_SIZE_BYTES
+  } = params
+  if (approvedRoots && approvedRoots.length > 0) {
+    try {
+      const canonicalSource = realpathSync.native(sourcePath)
+      const isContained = approvedRoots.some((root) => {
+        try {
+          const canonicalRoot = realpathSync.native(root)
+          return isPathContainedInRoot(canonicalRoot, canonicalSource)
+        } catch {
+          return false
+        }
+      })
+      if (!isContained) {
+        return {
+          status: 'error',
+          code: 'ACCESS_DENIED',
+          message: `Source path is outside approved roots: ${sourcePath}`
+        }
+      }
+    } catch {
+      return {
+        status: 'error',
+        code: 'ACCESS_DENIED',
+        message: `Failed to resolve source path: ${sourcePath}`
+      }
+    }
+  }
+
+  let st
+  try {
+    st = lstatSync(sourcePath)
+  } catch {
+    return { status: 'none' }
+  }
+  if (st.isSymbolicLink() || !st.isFile() || st.size <= maxSourceSizeBytes) {
+    return { status: 'none' }
+  }
+  const sniffed = await sniffOversizedSourceFormat(sourcePath)
+  if (sniffed.photoshopPreview) {
+    if (expectedByteSize !== undefined && st.size !== expectedByteSize) {
+      return {
+        status: 'error',
+        code: 'SOURCE_MODIFIED',
+        message: `Source size mismatch: expected ${expectedByteSize}, found ${st.size}`
+      }
+    }
+    if (
+      expectedMtimeMs !== null &&
+      expectedMtimeMs !== undefined &&
+      Math.abs(st.mtimeMs - expectedMtimeMs) > 1.0
+    ) {
+      return {
+        status: 'error',
+        code: 'SOURCE_MODIFIED',
+        message: `Source modification time changed: expected ${expectedMtimeMs}, found ${st.mtimeMs}`
+      }
+    }
+    return { status: 'preview', previewBuffer: sniffed.photoshopPreview }
+  }
+  if (sniffed.format) {
+    return { status: 'unsupported', reason: unsupportedPhotoReason(sniffed.format) }
+  }
+  return { status: 'none' }
+}
+
+async function sniffOversizedNonPhotoFormat(sourcePath: string): Promise<string | null> {
+  const sniffed = await sniffOversizedSourceFormat(sourcePath)
+  return sniffed.format
 }
 
 export async function readAndVerifySourceFile(
@@ -428,22 +531,32 @@ export async function decodeThumbnail(params: DecodeInputParams): Promise<Decode
     maxInputPixels = THUMBNAIL_LIMITS.MAX_INPUT_PIXELS
   } = params
 
-  const verified = await readAndVerifySourceFile(params)
-  if (verified.status !== 'success') {
-    return verified
+  const oversizedPreview = await readOversizedPhotoshopPreview(params)
+  if (oversizedPreview.status === 'error' || oversizedPreview.status === 'unsupported') {
+    return oversizedPreview
   }
 
-  const format = identifyNonPhotoImage(verified.fileBuffer)
-  const photoshopPreview =
-    format === 'Photoshop document' ? readPhotoshopThumbnail(verified.fileBuffer) : null
-  if (format && !photoshopPreview) {
-    return { status: 'unsupported', reason: unsupportedPhotoReason(format) }
+  let sourcePayload: Buffer
+  if (oversizedPreview.status === 'preview') {
+    sourcePayload = oversizedPreview.previewBuffer
+  } else {
+    const verified = await readAndVerifySourceFile(params)
+    if (verified.status !== 'success') {
+      return verified
+    }
+
+    const format = identifyNonPhotoImage(verified.fileBuffer)
+    const photoshopPreview =
+      format === 'Photoshop document' ? readPhotoshopThumbnail(verified.fileBuffer) : null
+    if (format && !photoshopPreview) {
+      return { status: 'unsupported', reason: unsupportedPhotoReason(format) }
+    }
+    sourcePayload = photoshopPreview ?? verified.fileBuffer
   }
 
   // Shared bounded decode (Sharp + libheif-js WASM for HEIC) and WebP resize.
   // Retry non-HEIC images with failOn: 'none' when strict parsing rejects recoverable
   // trailing chunk/EOI anomalies (without touching original files).
-  const sourcePayload = photoshopPreview ?? verified.fileBuffer
   const attemptEncode = async (lenient: boolean) => {
     const { image, isHeic } = await openSharpFromImageBuffer(sourcePayload, maxInputPixels, {
       lenient
@@ -497,16 +610,31 @@ export async function decodeThumbnail(params: DecodeInputParams): Promise<Decode
 export async function decodeOriginalPhoto(params: DecodeInputParams): Promise<DecodeResult> {
   const { maxInputPixels = THUMBNAIL_LIMITS.MAX_INPUT_PIXELS } = params
 
-  const verified = await readAndVerifySourceFile(params)
-  if (verified.status !== 'success') {
-    return verified
+  const oversizedPreview = await readOversizedPhotoshopPreview(params)
+  if (oversizedPreview.status === 'error' || oversizedPreview.status === 'unsupported') {
+    return oversizedPreview
   }
-  const format = identifyNonPhotoImage(verified.fileBuffer)
-  if (format) return { status: 'unsupported', reason: unsupportedPhotoReason(format) }
+
+  let sourcePayload: Buffer
+  if (oversizedPreview.status === 'preview') {
+    sourcePayload = oversizedPreview.previewBuffer
+  } else {
+    const verified = await readAndVerifySourceFile(params)
+    if (verified.status !== 'success') {
+      return verified
+    }
+    const format = identifyNonPhotoImage(verified.fileBuffer)
+    const photoshopPreview =
+      format === 'Photoshop document' ? readPhotoshopThumbnail(verified.fileBuffer) : null
+    if (format && !photoshopPreview) {
+      return { status: 'unsupported', reason: unsupportedPhotoReason(format) }
+    }
+    sourcePayload = photoshopPreview ?? verified.fileBuffer
+  }
 
   try {
     const attemptDecodeOriginal = async (lenient: boolean) => {
-      const { image } = await openSharpFromImageBuffer(verified.fileBuffer, maxInputPixels, {
+      const { image } = await openSharpFromImageBuffer(sourcePayload, maxInputPixels, {
         lenient
       })
       let encoded = await image.webp({ quality: 92 }).toBuffer({ resolveWithObject: true })
@@ -514,18 +642,16 @@ export async function decodeOriginalPhoto(params: DecodeInputParams): Promise<De
       // Keep encoded payload well under the 24 MB data URL IPC schema cap
       if (encoded.data.length > 15 * 1024 * 1024) {
         const { image: lowerQualImg } = await openSharpFromImageBuffer(
-          verified.fileBuffer,
+          sourcePayload,
           maxInputPixels,
           { lenient }
         )
         encoded = await lowerQualImg.webp({ quality: 80 }).toBuffer({ resolveWithObject: true })
       }
       if (encoded.data.length > 16 * 1024 * 1024) {
-        const { image: jpegImg } = await openSharpFromImageBuffer(
-          verified.fileBuffer,
-          maxInputPixels,
-          { lenient }
-        )
+        const { image: jpegImg } = await openSharpFromImageBuffer(sourcePayload, maxInputPixels, {
+          lenient
+        })
         encoded = await jpegImg.jpeg({ quality: 86 }).toBuffer({ resolveWithObject: true })
         mimeType = 'image/jpeg'
       }

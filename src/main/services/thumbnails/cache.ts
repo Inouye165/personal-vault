@@ -417,7 +417,7 @@ export class ThumbnailDiskCache {
       const normPath = params.sourcePath ? resolve(params.sourcePath).toLowerCase() : 'nopath'
       identity = `unhashed:${locId}:${normPath}:${params.byteSize}:${params.mtimeMs ?? 'nomtime'}`
     }
-    const content = `${identity}:${THUMBNAIL_LIMITS.RECIPE_VERSION}`
+    const content = `${identity}:${THUMBNAIL_LIMITS.CACHE_KEY_RECIPE_VERSION}`
     return createHash('sha256').update(content).digest('hex')
   }
 

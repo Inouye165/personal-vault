@@ -305,6 +305,115 @@ describe('Thumbnail Coalescing, Unavailable Originals & Background Preparation',
     await prep.shutdown()
   })
 
+  it('re-evaluates stale failed thumbnail states from an earlier recipe version without re-decoding ready v1 thumbnails', async () => {
+    const validPng = await sharp({
+      create: { width: 64, height: 48, channels: 3, background: { r: 25, g: 140, b: 220 } }
+    })
+      .png()
+      .toBuffer()
+    const readyBuf = await makeJpeg(64, 48, { r: 10, g: 200, b: 10 })
+
+    // Corrupt PNG IDAT CRC so an older strict decoder would have marked it failed
+    const crcDamagedPng = Buffer.from(validPng)
+    const idatPos = crcDamagedPng.indexOf('IDAT')
+    if (idatPos !== -1) {
+      const len = crcDamagedPng.readUInt32BE(idatPos - 4)
+      const crcPos = idatPos + 4 + len
+      if (crcPos < crcDamagedPng.length) {
+        crcDamagedPng[crcPos] = (crcDamagedPng[crcPos]! ^ 0xff) & 0xff
+      }
+    }
+
+    const readyId = seedPhoto(
+      catalog,
+      sourceRoot,
+      join(sourceRoot, 'already_ready.jpg'),
+      'already_ready.jpg',
+      readyBuf
+    )
+    const staleFailedId = seedPhoto(
+      catalog,
+      sourceRoot,
+      join(sourceRoot, 'stale_failed.jpg'),
+      'stale_failed.jpg',
+      crcDamagedPng
+    )
+    const staleXmlId = seedPhoto(
+      catalog,
+      sourceRoot,
+      join(sourceRoot, 'stale_xml.jpg'),
+      'stale_xml.jpg',
+      Buffer.from('<?xml version="1.0"?><plist/>')
+    )
+
+    // Warm disk cache for readyId and record all 3 at legacy recipe version v1_512_webp
+    const readyLoc = catalog.getFileLocationById(readyId)!
+    const readyWarm = await coordinator.prepareThumbnailIfNeeded({
+      locationId: readyLoc.id,
+      sourcePath: readyLoc.originalPath,
+      expectedByteSize: readyLoc.byteSize,
+      expectedMtimeMs: readyLoc.filesystemMtimeMs,
+      expectedSha256: readyLoc.activeHash
+    })
+    expect(readyWarm.status).toBe('ready')
+    if (readyWarm.status !== 'ready') return
+
+    const failedLoc = catalog.getFileLocationById(staleFailedId)!
+    const xmlLoc = catalog.getFileLocationById(staleXmlId)!
+    catalog.upsertPhotoThumbnailState({
+      fileLocationId: readyLoc.id,
+      discoveryObservationId: readyLoc.discoveryObservationId,
+      contentSha256: readyLoc.activeHash,
+      observedByteSize: readyLoc.byteSize,
+      observedMtimeMs: readyLoc.filesystemMtimeMs,
+      recipeVersion: 'v1_512_webp',
+      cacheKey: readyWarm.cacheKey,
+      status: 'ready'
+    })
+    catalog.upsertPhotoThumbnailState({
+      fileLocationId: failedLoc.id,
+      discoveryObservationId: failedLoc.discoveryObservationId,
+      contentSha256: failedLoc.activeHash,
+      observedByteSize: failedLoc.byteSize,
+      observedMtimeMs: failedLoc.filesystemMtimeMs,
+      recipeVersion: 'v1_512_webp',
+      cacheKey: null,
+      status: 'failed',
+      errorCode: 'DECODE_FAILED',
+      errorMessage: 'vipspng: libpng read error'
+    })
+    catalog.upsertPhotoThumbnailState({
+      fileLocationId: xmlLoc.id,
+      discoveryObservationId: xmlLoc.discoveryObservationId,
+      contentSha256: xmlLoc.activeHash,
+      observedByteSize: xmlLoc.byteSize,
+      observedMtimeMs: xmlLoc.filesystemMtimeMs,
+      recipeVersion: 'v1_512_webp',
+      cacheKey: null,
+      status: 'failed',
+      errorCode: 'DECODE_FAILED',
+      errorMessage: 'Input buffer contains unsupported image format'
+    })
+
+    const decodesBefore = coordinator.getDiagnostics().totalDecodes
+    const prep = new ThumbnailPrepCoordinator({
+      catalog,
+      thumbnailCoordinator: coordinator,
+      startupDelayMs: 0
+    })
+    prep.initialize()
+    const progress = await prep.waitForCompletion()
+
+    expect(progress.status).toBe('completed')
+    expect(progress.totalPhotos).toBe(3)
+    expect(progress.preparedPhotos).toBe(2) // readyId kept + staleFailedId recovered!
+    expect(progress.unsupportedPhotos).toBe(1) // staleXmlId reclassified!
+    expect(progress.failedPhotos).toBe(0)
+    // readyId must NOT have been re-decoded! Only staleFailedId + staleXmlId entered the worker.
+    expect(coordinator.getDiagnostics().totalDecodes - decodesBefore).toBe(2)
+    await prep.shutdown()
+  })
+
   it('re-prepares newly vault-imported photos under the vault-copy cache key so thumbnails stay ready without originalUnavailable when originals disconnect', async () => {
     const prep = new ThumbnailPrepCoordinator({
       catalog,

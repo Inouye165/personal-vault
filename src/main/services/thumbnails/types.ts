@@ -11,7 +11,9 @@ export const THUMBNAIL_LIMITS = {
   MAX_THUMBNAIL_BYTES: 1024 * 1024, // 1 MiB max encoded thumbnail
   JOB_TIMEOUT_MS: 15_000, // 15 seconds
   DISK_CACHE_BUDGET_BYTES: 1024 * 1024 * 1024, // 1 GiB
-  RECIPE_VERSION: 'v1_512_webp'
+  CACHE_KEY_RECIPE_VERSION: 'v1_512_webp',
+  RECIPE_VERSION: 'v2_512_webp',
+  LEGACY_READY_RECIPE_VERSIONS: ['v1_512_webp']
 } as const
 
 export interface ThumbnailCacheKeyParams {

@@ -6659,6 +6659,50 @@ summary:focus-visible {
   cursor: grabbing;
 }
 
+.original-photo-error-panel {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  max-width: 520px;
+  padding: 20px 24px;
+  text-align: center;
+  background: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+}
+
+.original-photo-error-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: center;
+}
+
+.original-photo-tech-details {
+  width: 100%;
+  font-size: 12px;
+  color: var(--text-muted);
+  text-align: left;
+}
+
+.original-photo-tech-details summary {
+  cursor: pointer;
+  color: var(--text-secondary);
+}
+
+.original-photo-tech-details code {
+  display: block;
+  margin-top: 6px;
+  padding: 8px 10px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  word-break: break-word;
+}
+
 .original-photo-img {
   max-width: 100%;
   max-height: 100%;

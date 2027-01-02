@@ -184,6 +184,8 @@ function formatEffectiveExtractionStatus(detail: PhotoTechnicalMetadataDetail | 
   }
 }
 
+import { describeProcessingFileError } from '../utils/processing-errors'
+
 function formatThumbnailErrorLabel(code: string): string {
   switch (code) {
     case 'VAULT_COPY_MISSING':
@@ -191,9 +193,22 @@ function formatThumbnailErrorLabel(code: string): string {
     case 'VAULT_COPY_CORRUPT':
     case 'VAULT_CONTAINMENT_ERROR':
       return 'Vault copy corrupt'
+    case 'UNSUPPORTED_FORMAT':
+      return 'Unsupported format'
+    case 'OVERSIZED_SOURCE':
+    case 'IMAGE_TOO_LARGE':
+    case 'OVERSIZED_DIMENSIONS':
+      return 'Too large to preview'
+    case 'CORRUPT_IMAGE':
+      return 'File may be damaged'
     default:
       return 'Preview unavailable'
   }
+}
+
+function formatThumbnailErrorTooltip(code: string, message?: string | null): string {
+  const friendly = describeProcessingFileError(code, message)
+  return `${friendly} Your original file is safe and unchanged.`
 }
 
 interface PhotoCardCellProps {
@@ -337,7 +352,10 @@ function PhotoCardCell({
             <span className="placeholder-tag">Original unavailable</span>
           </div>
         ) : thumb?.status === 'error' ? (
-          <div className="thumbnail-placeholder error" title={thumb.message}>
+          <div
+            className="thumbnail-placeholder error"
+            title={formatThumbnailErrorTooltip(thumb.code, thumb.message)}
+          >
             <AlertTriangle size={32} />
             <span className="placeholder-tag">{formatThumbnailErrorLabel(thumb.code)}</span>
           </div>
@@ -2041,7 +2059,10 @@ export function PhotosPanel({
                       return (
                         <div
                           className="details-preview-placeholder error"
-                          title={selectedThumb.message}
+                          title={formatThumbnailErrorTooltip(
+                            selectedThumb.code,
+                            selectedThumb.message
+                          )}
                         >
                           <AlertTriangle size={36} />
                           <span>{formatThumbnailErrorLabel(selectedThumb.code)}</span>

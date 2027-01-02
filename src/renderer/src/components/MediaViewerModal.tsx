@@ -31,6 +31,7 @@ import {
 } from 'lucide-react'
 import { useFocusTrap } from '../hooks/useFocusTrap'
 import { usePeopleDisplayPreferences } from '../hooks/usePeopleDisplayPreferences'
+import { describeProcessingFileError, sanitizeDiagnosticDetail } from '../utils/processing-errors'
 import type {
   OpenInDefaultPlayerResponse,
   OriginalPhotoResult,
@@ -200,6 +201,11 @@ function MediaViewerItemContent({
   const [photoError, setPhotoError] = useState<string | null>(
     !isVideo && !hasOriginalPhotoApi ? 'Original photograph viewer API is unavailable.' : null
   )
+  const [photoErrorRaw, setPhotoErrorRaw] = useState<string | null>(null)
+  const [photoErrorStatus, setPhotoErrorStatus] = useState<
+    'missing' | 'unsupported' | 'corrupt' | 'error' | null
+  >(null)
+  const [photoRetryCount, setPhotoRetryCount] = useState(0)
   const [zoomMode, setZoomMode] = useState<'fit' | 'zoom'>('fit')
   const [zoomScale, setZoomScale] = useState<number>(1)
   const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 })
@@ -345,13 +351,39 @@ function MediaViewerItemContent({
           setPhotoLoading(false)
           setPhotoResult(res)
           if (res.status !== 'ready') {
-            setPhotoError(res.reason)
+            setPhotoErrorStatus(res.status)
+            setPhotoErrorRaw(res.reason)
+            const rawLower = res.reason.toLowerCase()
+            const looksTechnicalDecoderError =
+              /vips|libpng|libheif|huffman|premature end|corrupt jpeg|input buffer|heic pixel|worker|invoke remote|enoent|eacces|eperm/.test(
+                rawLower
+              )
+            if (res.status === 'missing') {
+              setPhotoError(res.reason)
+            } else if (res.status === 'unsupported') {
+              const code = 'UNSUPPORTED_FORMAT'
+              setPhotoError(
+                `${describeProcessingFileError(code, res.reason)} Your original file is safe and unchanged.`
+              )
+            } else if (res.status === 'corrupt' || looksTechnicalDecoderError) {
+              const code = res.status === 'corrupt' ? 'CORRUPT_IMAGE' : 'DECODE_FAILED'
+              setPhotoError(
+                `${describeProcessingFileError(code, res.reason)} Your original file is safe and unchanged.`
+              )
+            } else {
+              setPhotoError(`${res.reason} Your original file is safe and unchanged.`)
+            }
           }
         })
         .catch((err: unknown) => {
           if (cancelled) return
           setPhotoLoading(false)
-          setPhotoError(err instanceof Error ? err.message : 'Failed to load full photograph')
+          const raw = err instanceof Error ? err.message : 'Failed to load full photograph'
+          setPhotoErrorStatus('error')
+          setPhotoErrorRaw(raw)
+          setPhotoError(
+            `${describeProcessingFileError('DECODE_FAILED', raw)} Your original file is safe and unchanged.`
+          )
         })
     }
 
@@ -368,7 +400,7 @@ function MediaViewerItemContent({
         derivedTokens.clear()
       }
     }
-  }, [item.id, isVideo])
+  }, [item.id, isVideo, photoRetryCount])
 
   // Ensure mounted <video> stops and detaches its pv-media:// range stream on unmount or item switch
   const activeVideoStreamUrl =
@@ -1475,13 +1507,46 @@ function MediaViewerItemContent({
               </p>
             )}
             {!photoLoading && photoError && (
-              <p
-                className="original-photo-error error-text"
-                data-testid="photos-original-error"
-                role="alert"
-              >
-                {photoError}
-              </p>
+              <div className="original-photo-error-panel">
+                <p
+                  className="original-photo-error error-text"
+                  data-testid="photos-original-error"
+                  role="alert"
+                >
+                  {photoError}
+                </p>
+                <div className="original-photo-error-actions">
+                  {photoErrorStatus !== 'unsupported' && hasOriginalPhotoApi && (
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      data-testid="photos-original-retry-btn"
+                      onClick={() => {
+                        setPhotoLoading(true)
+                        setPhotoError(null)
+                        setPhotoErrorRaw(null)
+                        setPhotoErrorStatus(null)
+                        setPhotoRetryCount((c) => c + 1)
+                      }}
+                    >
+                      Retry
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => onOpenDetails(item)}
+                  >
+                    Open details
+                  </button>
+                </div>
+                {photoErrorRaw && sanitizeDiagnosticDetail(photoErrorRaw) !== photoError && (
+                  <details className="original-photo-tech-details">
+                    <summary>Technical details</summary>
+                    <code>{sanitizeDiagnosticDetail(photoErrorRaw)}</code>
+                  </details>
+                )}
+              </div>
             )}
             {!photoLoading &&
               readyPhoto &&
